@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.90.0](https://github.com/caelis-labs/caelis/compare/v0.89.1...v0.90.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* Opening a Store upgrades it to schema 5. Returning to an older Host requires restoring a complete pre-upgrade Store backup.
+
+### Features
+
+* **control:** select Session Profile tool sets ([#326](https://github.com/caelis-labs/caelis/issues/326)) ([9fbe5af](https://github.com/caelis-labs/caelis/commit/9fbe5af3a0c2e38b23e928b0a91c71b94870ebf7))
+
+
+### Bug Fixes
+
+* fence Store upgrades and isolate Windows sandbox repair ([#327](https://github.com/caelis-labs/caelis/issues/327)) ([57279f7](https://github.com/caelis-labs/caelis/commit/57279f7d51a63f159c794c26646b224be433a669))
+* **runtime:** improve tool feedback and command retry evidence ([#325](https://github.com/caelis-labs/caelis/issues/325)) ([b3af4ff](https://github.com/caelis-labs/caelis/commit/b3af4ffef2bc34c14404afafdb1b71626002b247))
+* **runtime:** preserve active work during context compaction ([#328](https://github.com/caelis-labs/caelis/issues/328)) ([ab7de0d](https://github.com/caelis-labs/caelis/commit/ab7de0d0ac9a16fa66aed2ef55797ffa4472387c))
+* **windows:** preserve ACL receipts across short and long paths ([#329](https://github.com/caelis-labs/caelis/issues/329)) ([3601031](https://github.com/caelis-labs/caelis/commit/3601031056efeb932b3a06f3ca51e24ba388fa31))
+* **windows:** repair sandbox ACLs in the addressed workspace and linked worktrees ([#323](https://github.com/caelis-labs/caelis/issues/323)) ([005c52d](https://github.com/caelis-labs/caelis/commit/005c52dcea4d4f52664585300d5a2bcc211ef8a7))
+
 ## [0.89.1](https://github.com/caelis-labs/caelis/compare/v0.89.0...v0.89.1) (2026-11-28)
 
 
