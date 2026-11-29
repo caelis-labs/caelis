@@ -105,6 +105,26 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 			return appserver.CommandResult{}, errorcode.New(errorcode.Unsupported, "explicit input source requires a configured Session")
 		}
 	}
+	if req, ok := request.(appserver.SandboxRequest); ok && req.RepairSessionID != "" {
+		auth := appserver.SessionAuthorizer{Sessions: s.composition.sessions, SessionProfiles: s.composition.authorities.sessionProfiles}
+		if err := auth.Authorize(ctx, principal, appserver.ActionSessionInspect, req.RepairSessionID); err != nil {
+			return appserver.CommandResult{}, configurationRejectedError(err)
+		}
+		active, err := s.composition.sessions.Session(ctx, session.SessionRef{SessionID: req.RepairSessionID})
+		if err != nil {
+			return appserver.CommandResult{}, configurationRejectedError(err)
+		}
+		registry := s.runtimeRegistry()
+		if registry == nil {
+			return appserver.CommandResult{}, configurationRejectedError(sessionRuntimeHostClosingError())
+		}
+		workspace, err := registry.storedSessionWorkspace(active)
+		if err != nil {
+			return appserver.CommandResult{}, configurationRejectedError(err)
+		}
+		req.RepairWorkspace = &workspace
+		request = req
+	}
 	if isHostConfigurationCommandRequest(request) {
 		return s.executeConfigurationCommand(ctx, action, request)
 	}

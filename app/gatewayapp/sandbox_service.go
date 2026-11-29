@@ -85,6 +85,37 @@ func (s *runtimeComposition) SandboxStatusForWorkspace(workspace session.Workspa
 	return s.sandboxStatus(includeRuntime)
 }
 
+// Detailed diagnostics need setup checks for the addressed directory even before
+// a Session exists. Lightweight status reads avoid constructing a runtime.
+func (s *runtimeComposition) doctorSandboxStatus(workspace session.WorkspaceRef) (SandboxStatus, error) {
+	status := s.SandboxStatusForWorkspace(workspace)
+	if runtime.GOOS != "windows" || sameWorkspaceCWD(workspace.CWD, s.workspace.CWD) || workspace.CWD == "" {
+		return status, nil
+	}
+	backend := sandbox.CanonicalBackend(sandbox.Backend(status.RequestedBackend))
+	if backend != "" && backend != sandbox.BackendWindows {
+		return status, nil
+	}
+	s.mu.RLock()
+	var persisted SandboxConfig
+	if s.process != nil {
+		persisted = cloneSandboxConfig(s.process.sandboxPersisted)
+	}
+	s.mu.RUnlock()
+	cfg := mergeSandboxConfig(persisted, s.runtimeProcessSnapshot().sandboxOverride)
+	cfg.RequestedType = string(sandbox.BackendWindows)
+	port := sandboxConfigToPortWithAuthority(cfg, workspace.CWD, s.authorities.storeDir, s.authorities.sandboxHostAuthorityDir)
+	port.SkipAvailabilityProbe = true
+	target, err := sandbox.LifecycleTargetFor(port, nil)
+	if err != nil {
+		return SandboxStatus{}, err
+	}
+	if target.Runtime == nil {
+		return SandboxStatus{}, errors.New("gatewayapp: Windows diagnostics runtime is unavailable")
+	}
+	return sandboxStatusFromRuntime(cfg, target.Runtime), target.Close()
+}
+
 func sameWorkspaceCWD(left, right string) bool {
 	left = strings.TrimSpace(left)
 	right = strings.TrimSpace(right)

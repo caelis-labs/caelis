@@ -2,17 +2,99 @@ package controlserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/httpclient"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
+
+func TestSandboxRepairRouteCompatibility(t *testing.T) {
+	configuration := &focusedConfigurationService{}
+	services := testAppServerServices(&fakeService{}, staticStatusService{})
+	services.Configuration = configuration
+	server, err := New(HandlerConfig{Services: services, Authenticator: testAuthenticator(), AllowedHosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const startup = apiPrefix + "/configuration/sandbox-repair"
+	const addressed = apiPrefix + "/configuration/sandbox-repair-target"
+	oldHost := http.NewServeMux()
+	oldHost.Handle("POST "+startup, server)
+	revision := uint64(8)
+	for _, tc := range []struct {
+		name string
+		req  appserver.SandboxRequest
+		path string
+	}{
+		{"startup", appserver.SandboxRequest{}, startup},
+		{"session", appserver.SandboxRequest{RepairSessionID: "selected-session"}, addressed},
+		{"workspace", appserver.SandboxRequest{RepairWorkspace: &session.WorkspaceRef{Key: "selected", CWD: "/work/selected"}}, addressed},
+	} {
+		for _, legacy := range []bool{false, true} {
+			host := http.Handler(server)
+			name := tc.name + "/current"
+			if legacy {
+				host = oldHost
+				name = tc.name + "/legacy"
+			}
+			t.Run(name, func(t *testing.T) {
+				calls := 0
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.URL.Path != tc.path {
+						t.Fatalf("repair path = %s, want %s", r.URL.Path, tc.path)
+					}
+					host.ServeHTTP(w, r)
+				})
+				client, err := httpclient.New(httpclient.Config{BaseURL: "http://127.0.0.1", BearerToken: "test-token", HTTPClient: &http.Client{Transport: controlHandlerRoundTripper{handler: handler}}, Compatibility: appserver.CurrentCompatibility()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := tc.req
+				req.WriteBase = appserver.WriteBase{OperationID: "repair", ExpectedRevision: &revision}
+				configuration.repair = appserver.SandboxRequest{}
+				result, err := client.RepairSandbox(context.Background(), req)
+				if calls != 1 {
+					t.Fatalf("requests = %d, want 1", calls)
+				}
+				if legacy && tc.path == addressed {
+					var remote *httpclient.RemoteError
+					if !errors.As(err, &remote) || remote.StatusCode != http.StatusNotFound || configuration.repair.OperationID != "" {
+						t.Fatalf("legacy repair = %#v, %v", configuration.repair, err)
+					}
+					return
+				}
+				if err != nil || result.Outcome != appserver.OutcomeCommitted || !reflect.DeepEqual(configuration.repair, req) {
+					t.Fatalf("repair = %#v, result = %#v, error = %v", configuration.repair, result, err)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct{ path, body string }{
+		{addressed, "{}"}, {addressed, `{"repair_workspace":null}`}, {startup, `{"repair_session_id":"selected-session"}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "forged")
+		req.Header.Set("If-Match", `"8"`)
+		resp := httptest.NewRecorder()
+		configuration.repair = appserver.SandboxRequest{}
+		server.ServeHTTP(resp, req)
+		if resp.Code != http.StatusBadRequest || configuration.repair.OperationID != "" {
+			t.Fatalf("%s %s = %d, request = %#v", tc.path, tc.body, resp.Code, configuration.repair)
+		}
+	}
+}
 
 func TestFocusedClientsRoundTripThroughHTTPAppServer(t *testing.T) {
 	participants := &focusedParticipantService{}
@@ -359,6 +441,7 @@ type focusedConfigurationService struct {
 	presentationMode appserver.SessionPresentationModeRequest
 	presentation     appserver.SessionPresentationConfigRequest
 	connect          appserver.ConnectModelRequest
+	repair           appserver.SandboxRequest
 	reset            appserver.SandboxRequest
 	trust            appserver.WorkspaceTrustRequest
 	modelCalls       int
@@ -396,6 +479,11 @@ func (s *focusedConfigurationService) ConfigureSessionPresentationMode(_ context
 func (s *focusedConfigurationService) ConfigureSessionPresentation(_ context.Context, _ appserver.Principal, request appserver.SessionPresentationConfigRequest) (appserver.CommandResult, error) {
 	s.presentation = request
 	return appserver.CommandResult{OperationID: request.OperationID, SessionID: request.SessionID, Outcome: appserver.OutcomeCommitted}, nil
+}
+
+func (s *focusedConfigurationService) RepairSandbox(_ context.Context, _ appserver.Principal, req appserver.SandboxRequest) (appserver.CommandResult, error) {
+	s.repair = req
+	return appserver.CommandResult{OperationID: req.OperationID, Outcome: appserver.OutcomeCommitted}, nil
 }
 
 func (s *focusedConfigurationService) ResetSandbox(_ context.Context, principal appserver.Principal, request appserver.SandboxRequest) (appserver.CommandResult, error) {

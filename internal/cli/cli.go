@@ -24,6 +24,7 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/internal/acpagentenv"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
+	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/productpaths"
 	"github.com/caelis-labs/caelis/internal/version"
 	"github.com/caelis-labs/caelis/internal/workspaceidentity"
@@ -466,7 +467,9 @@ func runWithProductClientOpener(
 		if err != nil {
 			return err
 		}
-		return runDoctor(ctx, product.Clients.Status, strings.TrimSpace(*sessionID), doctorRepairs, outFmt, stdout)
+		return runDoctor(ctx, product.Clients, appserver.StatusRequest{
+			SessionID: strings.TrimSpace(*sessionID), WorkspaceKey: product.Workspace.WorkspaceKey, CWD: product.Workspace.WorkspaceCWD,
+		}, doctorRepairs, outFmt, stdout, stderr)
 	}
 
 	if headlessMode {
@@ -798,26 +801,19 @@ func createOrResumeHeadlessSession(
 	return strings.TrimSpace(result.SessionID), nil
 }
 
-func runDoctor(
-	ctx context.Context,
-	statusClient appserver.StatusClient,
-	sessionID string,
-	repairs []doctorRepairResult,
-	format outputFormat,
-	stdout io.Writer,
-) error {
-	if statusClient == nil {
-		return errors.New("cli: status client is unavailable")
-	}
-	status, err := statusClient.SessionStatus(ctx, appserver.StatusRequest{
-		SessionID: strings.TrimSpace(sessionID), Surface: "cli", IncludeDiagnostics: true,
-	})
-	if err != nil {
+func runDoctor(ctx context.Context, clients appserver.AppServerClients, target appserver.StatusRequest, repairs []doctorRepairResult, format outputFormat, stdout, stderr io.Writer) error {
+	target.Surface = "cli"
+	report, err := controlprompt.RunDoctor(ctx, clients.Status, clients.Configuration, target, func(message string) { fmt.Fprintln(stderr, message) })
+	if err != nil && report.Repair == nil && len(repairs) == 0 {
 		return err
 	}
-	result := doctorResultFromStatus(status)
-	result.Repairs = append([]doctorRepairResult(nil), repairs...)
-	return writeDoctorResult(stdout, format, result)
+	result := doctorResultFromStatus(report.Status)
+	result.Repairs = repairs
+	result.SandboxRepair = report.Repair
+	if err != nil {
+		result.Warnings = append(result.Warnings, err.Error())
+	}
+	return errors.Join(err, writeDoctorResult(stdout, format, result))
 }
 
 func runSandboxSetupFromConfig(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, format outputFormat, stdout io.Writer) error {
@@ -830,20 +826,20 @@ func runSandboxSetup(ctx context.Context, client appserver.ConfigurationClient, 
 	if client == nil {
 		return errors.New("cli: configuration client is unavailable")
 	}
-	return runSandboxMutation(ctx, statusClient, client.PrepareSandbox, format, stdout)
+	return runSandboxMutation(ctx, statusClient, client.PrepareSandbox, nil, format, stdout)
 }
 
 func runSandboxFixFromConfig(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, format outputFormat, stdout io.Writer) error {
 	return withCLIAppServer(ctx, cfg, options, func(clients appserver.AppServerClients) error {
-		return runSandboxFix(ctx, clients.Configuration, clients.Status, format, stdout)
+		return runSandboxFix(ctx, clients.Configuration, clients.Status, session.WorkspaceRef{Key: cfg.WorkspaceKey, CWD: cfg.WorkspaceCWD}, format, stdout)
 	})
 }
 
-func runSandboxFix(ctx context.Context, client appserver.ConfigurationClient, statusClient appserver.StatusClient, format outputFormat, stdout io.Writer) error {
+func runSandboxFix(ctx context.Context, client appserver.ConfigurationClient, statusClient appserver.StatusClient, workspace session.WorkspaceRef, format outputFormat, stdout io.Writer) error {
 	if client == nil {
 		return errors.New("cli: configuration client is unavailable")
 	}
-	return runSandboxMutation(ctx, statusClient, client.RepairSandbox, format, stdout)
+	return runSandboxMutation(ctx, statusClient, client.RepairSandbox, &workspace, format, stdout)
 }
 
 func runSandboxResetFromConfig(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, format outputFormat, stdout io.Writer) error {
@@ -856,25 +852,30 @@ func runSandboxReset(ctx context.Context, client appserver.ConfigurationClient, 
 	if client == nil {
 		return errors.New("cli: configuration client is unavailable")
 	}
-	return runSandboxMutation(ctx, statusClient, client.ResetSandbox, format, stdout)
+	return runSandboxMutation(ctx, statusClient, client.ResetSandbox, nil, format, stdout)
 }
 
 func runSandboxMutation(
 	ctx context.Context,
 	statusClient appserver.StatusClient,
 	mutate func(context.Context, appserver.SandboxRequest) (appserver.CommandResult, error),
+	workspace *session.WorkspaceRef,
 	format outputFormat,
 	stdout io.Writer,
 ) error {
 	if statusClient == nil {
 		return errors.New("cli: status client is unavailable")
 	}
-	before, err := statusClient.SessionStatus(ctx, appserver.StatusRequest{Surface: "cli", IncludeDiagnostics: true})
+	request := appserver.StatusRequest{Surface: "cli", IncludeDiagnostics: true}
+	if workspace != nil {
+		request.WorkspaceKey, request.CWD = workspace.Key, workspace.CWD
+	}
+	before, err := statusClient.SessionStatus(ctx, request)
 	if err != nil {
 		return fmt.Errorf("cli: read Host configuration revision: %w", err)
 	}
 	expectedRevision := before.Configuration.Revision
-	result, operationErr := mutate(ctx, appserver.SandboxRequest{WriteBase: appserver.WriteBase{
+	result, operationErr := mutate(ctx, appserver.SandboxRequest{RepairWorkspace: workspace, WriteBase: appserver.WriteBase{
 		OperationID:      "cli-sandbox-" + uuid.NewString(),
 		ExpectedRevision: &expectedRevision,
 	}})
@@ -884,7 +885,7 @@ func runSandboxMutation(
 	if result.Outcome == appserver.OutcomeAccepted {
 		return &appserver.CommandReceiptError{Receipt: result, Err: operationErr}
 	}
-	status, statusErr := statusClient.SessionStatus(ctx, appserver.StatusRequest{Surface: "cli", IncludeDiagnostics: true})
+	status, statusErr := statusClient.SessionStatus(ctx, request)
 	if statusErr != nil {
 		return &appserver.CommandReceiptError{Receipt: result, Err: errors.Join(operationErr, statusErr)}
 	}

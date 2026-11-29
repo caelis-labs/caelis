@@ -40,6 +40,8 @@ type RouterConfig struct {
 // Request carries one prompt submission into a control prompt router.
 type Request struct {
 	Submission Submission
+	// Progress presents a notice while a synchronous command is running.
+	Progress func(string)
 	// NewSessionWorkspace overrides the retained workspace when routing /new.
 	// The zero address keeps the current workspace.
 	NewSessionWorkspace session.WorkspaceRef

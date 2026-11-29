@@ -1135,10 +1135,11 @@ func (c *cliStatusClientProbe) SessionStatus(_ context.Context, request appserve
 
 type cliConfigurationClientProbe struct {
 	appserver.ConfigurationClient
-	action  string
-	request appserver.SandboxRequest
-	result  appserver.CommandResult
-	err     error
+	beforeRepair func()
+	action       string
+	request      appserver.SandboxRequest
+	result       appserver.CommandResult
+	err          error
 }
 
 func (c *cliConfigurationClientProbe) PrepareSandbox(_ context.Context, request appserver.SandboxRequest) (appserver.CommandResult, error) {
@@ -1147,6 +1148,9 @@ func (c *cliConfigurationClientProbe) PrepareSandbox(_ context.Context, request 
 }
 
 func (c *cliConfigurationClientProbe) RepairSandbox(_ context.Context, request appserver.SandboxRequest) (appserver.CommandResult, error) {
+	if c.beforeRepair != nil {
+		c.beforeRepair()
+	}
 	c.action, c.request = "repair", request
 	return c.result, c.err
 }
@@ -1165,7 +1169,7 @@ func TestRunDoctorUsesDiagnosticStatusClient(t *testing.T) {
 		ModelStatus: controlstatus.StatusModel{Provider: "mimo", Name: "mimo-v2.5-pro"},
 	}}
 	var out bytes.Buffer
-	if err := runDoctor(context.Background(), client, "session-1", nil, outputJSON, &out); err != nil {
+	if err := runDoctor(context.Background(), appserver.AppServerClients{Status: client}, appserver.StatusRequest{SessionID: "session-1"}, nil, outputJSON, &out, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if client.request.SessionID != "session-1" || client.request.Surface != "cli" || !client.request.IncludeDiagnostics {
@@ -1177,6 +1181,65 @@ func TestRunDoctorUsesDiagnosticStatusClient(t *testing.T) {
 	}
 	if result.ActiveProvider != "mimo" || result.ActiveModel != "mimo-v2.5-pro" {
 		t.Fatalf("doctor result = %#v, want canonical model status", result)
+	}
+}
+
+func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
+	const cwd = `C:\workspace\project`
+	for _, tc := range []struct {
+		name, sessionID, scope string
+		observeErr             error
+	}{
+		{name: "workspace", scope: "workspace"}, {name: "selected-session", sessionID: "selected", scope: "scratch"}, {name: "final-diagnostics-error", observeErr: errors.New("diagnostics offline")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "windows"}}
+			before.Configuration.Revision = 7
+			before.SandboxStatus.Setup.Checks = []controlstatus.SandboxSetupCheck{{Name: "workspace", Root: cwd, Current: false, Required: false}}
+			after := before
+			details := map[string]string{"repair_probe_scope": tc.scope}
+			const preservedDeny = cwd + `\.codex`
+			if tc.scope == "workspace" {
+				details["historical_denies_preserved"] = preservedDeny
+			}
+			after.SandboxStatus.Setup.Checks = []controlstatus.SandboxSetupCheck{{Name: "workspace", Root: cwd, Details: details}}
+			status := &cliStatusClientProbe{statuses: []controlstatus.StatusSnapshot{before, after}, errors: []error{nil, tc.observeErr}}
+			config := &cliConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeCommitted}}
+			var out, progress bytes.Buffer
+			config.beforeRepair = func() {
+				if !strings.Contains(progress.String(), cwd) || !strings.Contains(progress.String(), "UAC") {
+					t.Fatalf("missing pre-repair notice: %q", progress.String())
+				}
+			}
+			target := appserver.StatusRequest{WorkspaceKey: "project", CWD: cwd, SessionID: tc.sessionID}
+			err := runDoctor(t.Context(), appserver.AppServerClients{Status: status, Configuration: config}, target, []doctorRepairResult{{Code: "prior", Status: "repaired"}}, outputJSON, &out, &progress)
+			if !errors.Is(err, tc.observeErr) {
+				t.Fatalf("error = %v, want %v", err, tc.observeErr)
+			}
+			if status.calls != 2 || config.action != "repair" || *config.request.ExpectedRevision != 7 || config.request.RepairSessionID != tc.sessionID {
+				t.Fatalf("calls=%d, mutation=%+v", status.calls, config.request)
+			}
+			if tc.sessionID != "" {
+				if config.request.RepairWorkspace != nil || status.request.WorkspaceKey != "" || status.request.CWD != "" || status.request.SessionID != tc.sessionID {
+					t.Fatalf("session request=%+v repair=%+v", status.request, config.request)
+				}
+			} else if w := config.request.RepairWorkspace; w == nil || w.Key != "project" || w.CWD != cwd || status.request.CWD != cwd {
+				t.Fatalf("workspace request=%+v repair=%+v", status.request, config.request)
+			}
+			var report doctorResult
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.SandboxRepair == nil || report.SandboxRepair.Outcome != "committed" || report.SandboxRepair.ProbeScope != tc.scope || len(report.Repairs) != 1 || report.Repairs[0].Code != "prior" {
+				t.Fatalf("incomplete report: %s", out.String())
+			}
+			if tc.observeErr != nil && !strings.Contains(out.String(), tc.observeErr.Error()) {
+				t.Fatalf("missing observation error: %s", out.String())
+			}
+			if tc.scope == "workspace" && !strings.Contains(report.SandboxRepair.Detail, "Existing write denies at "+preservedDeny+" remain under external management.") {
+				t.Fatalf("missing external deny decision: %s", out.String())
+			}
+		})
 	}
 }
 
@@ -1285,6 +1348,10 @@ func TestDoctorResultPreservesLegacySandboxDiagnostics(t *testing.T) {
 	}
 }
 
+func runSandboxFixForTest(ctx context.Context, c appserver.ConfigurationClient, s appserver.StatusClient, f outputFormat, w io.Writer) error {
+	return runSandboxFix(ctx, c, s, session.WorkspaceRef{Key: "project", CWD: "/project"}, f, w)
+}
+
 func TestSandboxCommandsUseConfigurationClient(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1292,7 +1359,7 @@ func TestSandboxCommandsUseConfigurationClient(t *testing.T) {
 		run    func(context.Context, appserver.ConfigurationClient, appserver.StatusClient, outputFormat, io.Writer) error
 	}{
 		{name: "setup", action: "prepare", run: runSandboxSetup},
-		{name: "fix", action: "repair", run: runSandboxFix},
+		{name: "fix", action: "repair", run: runSandboxFixForTest},
 		{name: "reset", action: "reset", run: runSandboxReset},
 	}
 	for _, tt := range tests {
@@ -1310,6 +1377,9 @@ func TestSandboxCommandsUseConfigurationClient(t *testing.T) {
 			if client.action != tt.action || client.request.SessionID != "" ||
 				client.request.OperationID == "" || client.request.ExpectedRevision == nil || *client.request.ExpectedRevision != 17 {
 				t.Fatalf("sandbox client call = action %q request %#v", client.action, client.request)
+			}
+			if tt.action == "repair" && (client.request.RepairWorkspace == nil || client.request.RepairWorkspace.Key != "project" || client.request.RepairWorkspace.CWD != "/project" || statusClient.request.CWD != "/project") {
+				t.Fatalf("repair and status addressed different workspaces: %#v %#v", client.request, statusClient.request)
 			}
 			if statusClient.calls != 2 {
 				t.Fatalf("sandbox status calls = %d, want precondition and observation", statusClient.calls)
@@ -1345,7 +1415,7 @@ func TestSandboxCommandReadsCanonicalStatusAfterOperationFailure(t *testing.T) {
 		run    func(context.Context, appserver.ConfigurationClient, appserver.StatusClient, outputFormat, io.Writer) error
 	}{
 		{name: "setup", action: "prepare", run: runSandboxSetup},
-		{name: "fix", action: "repair", run: runSandboxFix},
+		{name: "fix", action: "repair", run: runSandboxFixForTest},
 		{name: "reset", action: "reset", run: runSandboxReset},
 	}
 	for _, tt := range tests {

@@ -11,12 +11,15 @@ import (
 
 	"github.com/caelis-labs/caelis/app/gatewayapp"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
+	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/productpaths"
 )
 
 // doctorResult preserves the established CLI output contract while the data
 // source remains the canonical Control status snapshot.
 type doctorResult struct {
+	SandboxRepair *controlprompt.SandboxDoctorRepair `json:"sandbox_repair,omitempty"`
+
 	GoVersion                       string                            `json:"go_version,omitempty"`
 	GOOS                            string                            `json:"goos,omitempty"`
 	GOARCH                          string                            `json:"goarch,omitempty"`
@@ -284,6 +287,9 @@ func doctorResultFromStatus(status controlstatus.StatusSnapshot) doctorResult {
 
 func formatDoctorResult(report doctorResult) string {
 	lines := make([]string, 0, 48)
+	if report.SandboxRepair != nil {
+		lines = append(lines, report.SandboxRepair.Detail)
+	}
 	for _, repair := range report.Repairs {
 		lines = append(lines, fmt.Sprintf(
 			"repair [%s]: %s (affected_sessions=%d repaired_sessions=%d repaired_tasks=%d conflicting_workspace_keys=%d)",

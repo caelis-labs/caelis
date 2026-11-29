@@ -438,7 +438,14 @@ func (a *SessionClientAdapter) configureSandbox(ctx context.Context, action, bac
 	if a == nil || a.configClient == nil || a.statusClient == nil {
 		return controlstatus.StatusSnapshot{}, errors.New("app/gatewayapp/controladapter: configuration client is unavailable")
 	}
-	before, err := a.addressedStatus(ctx, "", true)
+	a.sessionMu.RLock()
+	workspace, sessionID := a.workspace, a.sessionID
+	a.sessionMu.RUnlock()
+	statusRequest := appserver.StatusRequest{WorkspaceKey: workspace.Key, CWD: workspace.CWD, Surface: a.surface, IncludeDiagnostics: true}
+	if action == "repair" {
+		statusRequest.SessionID = sessionID
+	}
+	before, err := a.statusClient.SessionStatus(ctx, statusRequest)
 	if err != nil {
 		return controlstatus.StatusSnapshot{}, fmt.Errorf("app/gatewayapp/controladapter: read Host configuration revision: %w", err)
 	}
@@ -457,6 +464,11 @@ func (a *SessionClientAdapter) configureSandbox(ctx context.Context, action, bac
 	case "prepare":
 		result, err = a.configClient.PrepareSandbox(ctx, request)
 	case "repair":
+		if sessionID != "" {
+			request.RepairSessionID = sessionID
+		} else {
+			request.RepairWorkspace = &workspace
+		}
 		result, err = a.configClient.RepairSandbox(ctx, request)
 	case "refresh":
 		result, err = a.configClient.RefreshSandbox(ctx, request)
@@ -474,7 +486,8 @@ func (a *SessionClientAdapter) configureSandbox(ctx context.Context, action, bac
 		}
 		return controlstatus.StatusSnapshot{}, &appserver.CommandReceiptError{Receipt: result, Err: err}
 	}
-	observed, observationErr := a.addressedStatus(ctx, a.clientSessionID(), true)
+	statusRequest.SessionID = sessionID
+	observed, observationErr := a.statusClient.SessionStatus(ctx, statusRequest)
 	if observationErr != nil {
 		observationErr = fmt.Errorf(
 			"app/gatewayapp/controladapter: sandbox %s committed as operation %q but status observation failed; do not retry blindly: %w",

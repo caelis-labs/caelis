@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
+	"github.com/caelis-labs/caelis/control/workspacetrust"
+	"github.com/caelis-labs/caelis/internal/sandboxrouter"
 )
 
 type sandboxLifecycleAction = sandbox.LifecycleAction
@@ -22,8 +26,9 @@ type sandboxLifecycleSnapshot struct {
 }
 
 type sandboxLifecycleCommand struct {
-	action  sandboxLifecycleAction
-	refresh bool
+	action    sandboxLifecycleAction
+	refresh   bool
+	workspace *session.WorkspaceRef
 }
 
 // runSandboxLifecycleCommand fixes the canonical revision before selecting a
@@ -46,7 +51,7 @@ func (s *controlCommandBackend) runSandboxLifecycleCommand(
 	if err != nil {
 		return SandboxStatus{}, doc.ConfigurationRevision, false, err
 	}
-	target, err := s.selectSandboxLifecycleTarget(doc.Sandbox)
+	target, err := s.selectSandboxLifecycleTarget(doc, command.workspace)
 	if err != nil {
 		return SandboxStatus{}, doc.ConfigurationRevision, false, err
 	}
@@ -69,7 +74,7 @@ func (s *controlCommandBackend) runSandboxLifecycleCommand(
 		return status, doc.ConfigurationRevision, true, errors.Join(effectErr, closeErr)
 	}
 	if target.NoOp {
-		return s.composition.SandboxStatus(), doc.ConfigurationRevision, false, nil
+		return s.sandboxLifecycleStatus(target), doc.ConfigurationRevision, false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		closeErr := target.Close()
@@ -81,13 +86,37 @@ func (s *controlCommandBackend) runSandboxLifecycleCommand(
 	return status, doc.ConfigurationRevision, true, errors.Join(effectErr, closeErr)
 }
 
-func (s *controlCommandBackend) selectSandboxLifecycleTarget(config SandboxConfig) (sandbox.LifecycleTarget, error) {
+func (s *controlCommandBackend) selectSandboxLifecycleTarget(doc AppConfig, requested *session.WorkspaceRef) (sandbox.LifecycleTarget, error) {
 	snapshot, err := s.sandboxLifecycleSnapshot()
 	if err != nil {
 		return sandbox.LifecycleTarget{}, err
 	}
+	if requested != nil {
+		if !filepath.IsAbs(requested.CWD) || requested.Key == "" {
+			return sandbox.LifecycleTarget{}, errorcode.New(errorcode.InvalidArgument, "gatewayapp: absolute repair workspace and key are required")
+		}
+		resolver := WorkspaceReadService{composition: s.composition, registry: s.runtimeRegistry()}
+		workspace, err := resolver.Resolve(*requested)
+		if err != nil {
+			return sandbox.LifecycleTarget{}, err
+		}
+		if !sameWorkspaceCWD(workspace.CWD, snapshot.workspaceCWD) {
+			if workspacetrust.Lookup(doc.WorkspaceTrust, workspace.CWD) != workspacetrust.Trusted {
+				return sandbox.LifecycleTarget{}, errorcode.New(errorcode.PermissionDenied, "gatewayapp: sandbox repair requires a trusted workspace")
+			}
+			snapshot.workspaceCWD = workspace.CWD
+			snapshot.exec = nil // The running sandbox belongs to the Host startup workspace.
+		}
+	}
 	override := s.composition.runtimeProcessSnapshot().sandboxOverride
-	config = mergeSandboxConfig(config, override)
+	config := mergeSandboxConfig(doc.Sandbox, override)
+	if snapshot.exec == nil && sandbox.CanonicalBackend(sandbox.Backend(config.RequestedType)) == "" {
+		route, err := sandboxrouter.Current("")
+		if err != nil {
+			return sandbox.LifecycleTarget{}, err
+		}
+		config.RequestedType = string(route.Backend)
+	}
 	if isHostSandboxBackend(config.RequestedType) {
 		cfg := sandboxConfigToPort(config, snapshot.workspaceCWD, snapshot.storeDir)
 		return sandbox.LifecycleTarget{Config: cfg, NoOp: true}, nil

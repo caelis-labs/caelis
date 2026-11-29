@@ -135,7 +135,12 @@ func (c *Client) PrepareSandbox(ctx context.Context, req appserver.SandboxReques
 	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-prepare", req.WriteBase, req)
 }
 func (c *Client) RepairSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
-	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-repair", req.WriteBase, req)
+	path := "/configuration/sandbox-repair"
+	if req.RepairSessionID != "" || req.RepairWorkspace != nil {
+		// Older Hosts ignore unknown SandboxRequest fields on the startup-workspace route.
+		path = "/configuration/sandbox-repair-target"
+	}
+	return c.doCommand(ctx, http.MethodPost, path, req.WriteBase, req)
 }
 func (c *Client) ResetSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
 	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-reset", req.WriteBase, req)

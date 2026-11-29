@@ -1,0 +1,104 @@
+package controlprompt
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/appserver"
+	controlstatus "github.com/caelis-labs/caelis/control/status"
+	"github.com/google/uuid"
+)
+
+// DoctorResult retains the repair outcome if final diagnostics fail.
+type DoctorResult struct {
+	Status controlstatus.StatusSnapshot
+	Repair *SandboxDoctorRepair
+}
+
+// SandboxDoctorRepair describes the Host command and its verified probe scope.
+type SandboxDoctorRepair struct {
+	Outcome     string `json:"outcome"`
+	OperationID string `json:"operation_id,omitempty"`
+	ProbeScope  string `json:"probe_scope,omitempty"`
+	Detail      string `json:"detail"`
+}
+
+// RunDoctor diagnoses one target. Windows Repair performs a restricted-token
+// probe even when cached checks report no required work.
+func RunDoctor(ctx context.Context, status appserver.StatusClient, config appserver.ConfigurationClient, target appserver.StatusRequest, progress func(string)) (DoctorResult, error) {
+	var report DoctorResult
+	if status == nil {
+		return report, errors.New("doctor: status client is unavailable")
+	}
+	target.IncludeDiagnostics = true
+	if target.SessionID != "" {
+		target.WorkspaceKey = ""
+		target.CWD = ""
+	}
+	before, err := status.SessionStatus(ctx, target)
+	if err != nil {
+		return report, err
+	}
+	report.Status = before
+	if !controlstatus.SandboxSetupViewFromStatus(before).IsWindows {
+		return report, nil
+	}
+	if config == nil {
+		return report, errors.New("doctor: configuration client is unavailable")
+	}
+	request := appserver.SandboxRequest{
+		WriteBase: appserver.WriteBase{
+			OperationID:      "sandbox-doctor-" + uuid.NewString(),
+			ExpectedRevision: &before.Configuration.Revision,
+		},
+		RepairSessionID: target.SessionID,
+	}
+	if target.SessionID == "" {
+		request.RepairWorkspace = &session.WorkspaceRef{Key: target.WorkspaceKey, CWD: target.CWD}
+	}
+	if progress != nil {
+		workspace, _ := before.SandboxStatus.Setup.Check("workspace")
+		path := cmp.Or(workspace.Root, before.Session.Workspace, target.CWD, target.SessionID)
+		progress(fmt.Sprintf("Checking Windows sandbox access for %s. Approve the UAC prompt if repair requires elevation.", path))
+	}
+	receipt, err := config.RepairSandbox(ctx, request)
+	repair := &SandboxDoctorRepair{Outcome: string(receipt.Outcome), OperationID: request.OperationID}
+	report.Repair = repair
+	if err != nil || receipt.Outcome != appserver.OutcomeCommitted {
+		if err == nil {
+			err = fmt.Errorf("sandbox repair outcome %q: %s", receipt.Outcome, receipt.Detail)
+		}
+		if repair.Outcome == "" {
+			repair.Outcome = "unknown"
+		}
+		repair.Detail = err.Error()
+		return report, &appserver.CommandReceiptError{Receipt: receipt, Err: err}
+	}
+	repair.Detail = "Windows sandbox repair completed."
+	after, err := status.SessionStatus(ctx, target)
+	if err != nil {
+		return report, &appserver.CommandReceiptError{Receipt: receipt, Err: fmt.Errorf("%s Reading final diagnostics: %w", repair.Detail, err)}
+	}
+	report.Status = after
+	if controlstatus.SandboxSetupViewFromStatus(after).AnyRequired {
+		repair.Detail = "Windows sandbox repair completed. Setup still requires attention."
+		return report, errors.New(repair.Detail)
+	}
+	workspace, _ := after.SandboxStatus.Setup.Check("workspace")
+	switch workspace.Details["repair_probe_scope"] {
+	case "workspace":
+		repair.ProbeScope = "workspace"
+		repair.Detail = "Windows sandbox workspace write verified."
+	case "scratch":
+		repair.ProbeScope = "scratch"
+		repair.Detail = "Windows sandbox scratch write verified. Workspace writes are restricted by policy."
+	}
+	if preserved := workspace.Details["historical_denies_preserved"]; preserved != "" {
+		repair.Detail += fmt.Sprintf(" Existing write denies at %s remain under external management.", strings.ReplaceAll(preserved, "\n", ", "))
+	}
+	return report, nil
+}

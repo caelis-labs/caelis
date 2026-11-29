@@ -5,16 +5,19 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
 
 func (s *Stack) runSandboxLifecycle(ctx context.Context, action sandboxLifecycleAction) (SandboxStatus, error) {
-	target, err := s.commandBackend.selectSandboxLifecycleTarget(s.composition.sandbox)
+	target, err := s.commandBackend.selectSandboxLifecycleTarget(AppConfig{Sandbox: s.composition.sandbox}, nil)
 	if err != nil {
 		return SandboxStatus{}, err
 	}
@@ -556,4 +559,93 @@ func (r *sandboxLifecycleRefreshRuntime) Refresh(context.Context) error {
 func sandboxLifecycleTestDiagnostics() (*slog.Logger, *bytes.Buffer) {
 	logs := &bytes.Buffer{}
 	return slog.New(slog.NewJSONHandler(logs, nil)), logs
+}
+
+func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
+	ctx := t.Context()
+	stack := newLocalStateTestHost(t)
+	t.Cleanup(func() { _ = stack.Close() })
+	owner := appserver.Principal{ID: stack.UserID()}
+	client, err := appserver.BindSessionClient(stack.ControlClient(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := canonicalWorkspaceRef(session.WorkspaceRef{Key: "other", CWD: t.TempDir()}, session.WorkspaceRef{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := createWorkspaceRuntimeTestSession(t, client, "create-repair-session", "repair-session", workspace.Key, workspace.CWD)
+	// Use the persisted Windows backend instead of the fixture's host override.
+	stack.composition.process.config.setSandboxOverride(SandboxConfig{})
+	doc, err := stack.composition.authorities.store.LoadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Sandbox.RequestedType = "windows"
+	if err := stack.composition.authorities.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	stack.commandBackend.sandboxLifecycleFactory = func(cfg sandbox.Config, current sandbox.Runtime) (sandbox.LifecycleTarget, error) {
+		calls++
+		if current != nil || !sameWorkspaceCWD(cfg.CWD, workspace.CWD) || !slices.Contains(cfg.WritableRoots, workspace.CWD) || slices.Contains(cfg.WritableRoots, stack.composition.workspace.CWD) {
+			t.Fatalf("incorrect repair target: %#v, current=%T", cfg, current)
+		}
+		return sandbox.LifecycleTarget{Config: cfg, Runtime: &sandboxLifecyclePrepareRuntime{sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows)}}, nil
+	}
+	repair := func(op string, principal appserver.Principal, request appserver.SandboxRequest) error {
+		t.Helper()
+		revision, err := stack.ControlStatus().ConfigurationRevision(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.WriteBase = appserver.WriteBase{OperationID: op, ExpectedRevision: &revision}
+		_, err = stack.ConfigurationCommands().RepairSandbox(ctx, principal, request)
+		return err
+	}
+	if err := repair("unknown-workspace", owner, appserver.SandboxRequest{RepairWorkspace: &workspace}); err == nil {
+		t.Fatal("repair accepted workspace without trust")
+	}
+	doc.WorkspaceTrust, err = workspacetrust.Set(doc.WorkspaceTrust, workspace.CWD, workspacetrust.Trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stack.composition.authorities.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := repair("foreign-session", appserver.Principal{ID: "other-user"}, appserver.SandboxRequest{RepairSessionID: id}); !errors.Is(err, appserver.ErrUnauthorized) {
+		t.Fatalf("foreign Session error: %v", err)
+	}
+	spoof := session.WorkspaceRef{Key: workspace.Key, CWD: stack.composition.workspace.CWD}
+	if err := repair("mismatched-workspace", owner, appserver.SandboxRequest{RepairWorkspace: &spoof}); err == nil {
+		t.Fatal("repair accepted conflicting workspace identity")
+	}
+	if calls != 0 {
+		t.Fatalf("constructed %d runtimes before authorization", calls)
+	}
+	for op, req := range map[string]appserver.SandboxRequest{"workspace-repair": {RepairWorkspace: &workspace}, "session-repair": {RepairSessionID: id}} {
+		if err := repair(op, owner, req); err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("constructed %d addressed repair runtimes, want 2", calls)
+	}
+}
+
+func TestDoctorInspectsAddressedWindowsWorkspace(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows sandbox diagnostics")
+	}
+	stack := sandboxLifecycleTestStack(newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows), "windows")
+	stack.composition.authorities.storeDir = t.TempDir()
+	stack.composition.authorities.sandboxHostAuthorityDir = t.TempDir()
+	workspace := session.WorkspaceRef{Key: "other", CWD: t.TempDir()}
+	status, err := stack.composition.doctorSandboxStatus(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameWorkspaceCWD(status.WorkspaceSetupRoot, workspace.CWD) {
+		t.Fatalf("doctor workspace root = %q, want %q (reason %q)", status.WorkspaceSetupRoot, workspace.CWD, status.WorkspaceSetupReason)
+	}
 }

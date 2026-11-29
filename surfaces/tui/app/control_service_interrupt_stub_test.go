@@ -93,6 +93,9 @@ func (*interruptBridgeStub) SetSandboxBackend(context.Context, string) (controls
 func (*interruptBridgeStub) PrepareSandbox(context.Context) (controlstatus.StatusSnapshot, error) {
 	return controlstatus.StatusSnapshot{}, nil
 }
+func (*interruptBridgeStub) Doctor(context.Context, func(string)) (controlprompt.DoctorResult, error) {
+	return controlprompt.DoctorResult{}, nil
+}
 func (*interruptBridgeStub) RepairSandbox(context.Context) (controlstatus.StatusSnapshot, error) {
 	return controlstatus.StatusSnapshot{}, nil
 }

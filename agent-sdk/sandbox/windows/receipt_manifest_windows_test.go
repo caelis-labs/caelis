@@ -3,16 +3,198 @@
 package windows
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/acl"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/win32"
 	"golang.org/x/sys/windows"
 )
+
+func TestPreparedGrantRecoveryAfterOwnerChange(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		grantPresent    bool
+		changedIdentity bool
+		ledgerOnly      bool
+	}{
+		{name: "absent grant"},
+		{name: "pending grant from another manifest", ledgerOnly: true},
+		{name: "ambiguous grant", grantPresent: true},
+		{name: "different file", changedIdentity: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			rt, err := New(sandbox.Config{CWD: workspace, StateDir: t.TempDir(), WritableRoots: []string{workspace}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rt.Close()
+			r := rt.(*runtime)
+			policy, err := r.policyForRequestMode(sandbox.CommandRequest{Dir: workspace}, ensureModeBackgroundRefresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			effect := receiptEffect{Path: workspace, Entry: acl.Entry{Principal: policy.sidForWriteRoot(workspace), Mode: acl.Grant, Rights: acl.Modify, Inherit: true}}
+			current, err := acl.PrepareExactFileDACLEntry(effect.Path, effect.Entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.grantPresent {
+				if err := acl.EnsureFileDACLReceipt(workspace, current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Model the previous owner's durable record without requiring WRITE_OWNER.
+			old := current
+			old.OwnerSID = "S-1-5-21-9-8-7-6"
+			if tc.changedIdentity {
+				old.FileIdentity.FileID[0] ^= 1
+			}
+			manifest := workspaceManifestForPolicy(policy)
+			manifest.Phase = manifestPhasePrepared
+			manifest.ManagedReceipts = []manifestReceipt{{Path: workspace, Entry: effect.Entry, Receipt: old}}
+			if tc.ledgerOnly {
+				err = r.withHostReceiptLedger(func(ledger *hostReceiptLedger) error {
+					_, err := r.registerHostReceipt(ledger, &manifest.ManagedReceipts[0], "another-workspace-manifest")
+					return err
+				})
+			} else {
+				err = r.persistManifest(manifest)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.stateCoordinator.aclMu.Lock()
+			err = r.activateReceiptPolicyLocked(context.Background(), policy, true)
+			r.stateCoordinator.aclMu.Unlock()
+			rejected := tc.grantPresent || tc.changedIdentity
+			if (err != nil) != rejected {
+				t.Fatalf("recovery error = %v, want rejection %t", err, rejected)
+			}
+			var ambiguous *acl.OwnershipAmbiguousError
+			if tc.grantPresent && !errors.As(err, &ambiguous) {
+				t.Fatalf("recovery error = %v, want ambiguous ownership", err)
+			}
+			durable, err := r.readManifest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger, err := r.readHostReceiptLedger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mi := receiptIndex(durable.ManagedReceipts, receiptEffectKey(workspace, effect.Entry))
+			li := hostReceiptIndex(ledger, workspace, effect.Entry)
+			if mi < 0 || li < 0 {
+				t.Fatal("workspace grant missing from manifest or Host ledger")
+			}
+			wantReceipt, wantPhase := current, manifestPhaseActive
+			if rejected {
+				wantReceipt, wantPhase = old, manifestPhasePrepared
+			}
+			managed, host := durable.ManagedReceipts[mi], ledger.Effects[li]
+			if durable.Phase != wantPhase || managed.Applied == rejected || host.Applied == rejected || !sameACEReceipt(managed.Receipt, wantReceipt) || !sameACEReceipt(host.Receipt, wantReceipt) {
+				t.Fatalf("unexpected durable state: phase %s, manifest %+v, Host %+v", durable.Phase, managed, host)
+			}
+			wantCount := uint32(1)
+			if tc.changedIdentity {
+				wantCount = 0
+			}
+			if n, err := acl.ExactFileDACLEntryCount(workspace, effect.Entry); err != nil || n != wantCount {
+				t.Fatalf("exact grant count = %d, %v; want %d", n, err, wantCount)
+			}
+		})
+	}
+}
+
+func TestPreparedDenyRecoveryKeepsCanonicalReceiptPending(t *testing.T) {
+	workspace := t.TempDir()
+	protected := filepath.Join(workspace, ".codex")
+	if err := os.Mkdir(protected, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := New(sandbox.Config{
+		CWD:              workspace,
+		StateDir:         t.TempDir(),
+		HostAuthorityDir: t.TempDir(),
+		WritableRoots:    []string{workspace},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	r := rt.(*runtime)
+	policy, err := r.policyForRequestMode(sandbox.CommandRequest{Dir: workspace}, ensureModeBackgroundRefresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := acl.Entry{Principal: policy.sidForWriteRoot(workspace), Mode: acl.Deny, Rights: acl.Write, Inherit: true}
+	pending, err := acl.PrepareExactFileDACLEntry(protected, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := manifestReceipt{Path: protected, Entry: entry, Receipt: pending}
+	if err := r.withHostReceiptLedger(func(ledger *hostReceiptLedger) error {
+		_, err := r.registerHostReceipt(ledger, &canonical, "other-store")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acl.EnsureFileDACLReceipt(protected, pending); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := acl.Entry{Principal: "S-1-5-21-9-8-7-6", Mode: acl.Grant, Rights: acl.ReadExecute}
+	unrelatedReceipt, err := acl.EnsureExactFileDACLEntry(protected, unrelated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrowed, err := acl.PrepareExactFileDACLEntry(protected, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if borrowed.Owned {
+		t.Fatal("matching deny should be borrowed when preparing against the changed DACL")
+	}
+	manifest := workspaceManifestForPolicy(policy)
+	manifest.Phase = manifestPhasePrepared
+	manifest.ManagedReceipts = []manifestReceipt{{Path: protected, Entry: entry, Receipt: borrowed, Applied: true}}
+	if err := r.persistManifest(manifest); err != nil {
+		t.Fatal(err)
+	}
+	err = r.withHostReceiptLedger(func(ledger *hostReceiptLedger) error {
+		return r.finishPreparedReceiptManifest(context.Background(), &manifest, ledger)
+	})
+	var ambiguous *acl.OwnershipAmbiguousError
+	if !errors.As(err, &ambiguous) {
+		t.Fatalf("finish prepared manifest error = %v, want ambiguous ownership", err)
+	}
+	durable, err := r.readManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if durable.Phase != manifestPhasePrepared || len(durable.ManagedReceipts) != 1 || durable.ManagedReceipts[0].Applied || !sameACEReceipt(durable.ManagedReceipts[0].Receipt, pending) {
+		t.Fatalf("unexpected durable manifest state: %s, %+v", durable.Phase, durable.ManagedReceipts)
+	}
+	ledger, err := r.readHostReceiptLedger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := hostReceiptIndex(ledger, protected, entry)
+	if index < 0 || ledger.Effects[index].Applied || !sameACEReceipt(ledger.Effects[index].Receipt, pending) {
+		t.Fatal("canonical receipt must remain pending in the Host ledger")
+	}
+	for _, receipt := range []acl.ACEReceipt{pending, unrelatedReceipt} {
+		if err := acl.VerifyFileDACLReceipt(protected, receipt); err != nil {
+			t.Fatalf("ACE after refused recovery: %v", err)
+		}
+	}
+}
 
 func TestProtectHostAuthorityAlreadyOwnedWithModifyAccess(t *testing.T) {
 	root := t.TempDir()
