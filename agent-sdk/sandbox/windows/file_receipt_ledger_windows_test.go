@@ -11,6 +11,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/acl"
+	"golang.org/x/sys/windows"
 )
 
 func TestHostLedgerScopesRecoveryEvidenceToTheSelectedEffect(t *testing.T) {
@@ -134,5 +135,61 @@ func TestHostLedgerMigratesLinkedWorktreeFileEntryForV2Reader(t *testing.T) {
 	}
 	if count, err := acl.ExactFileDACLEntryCount(path, entry); count != 0 || err != nil {
 		t.Fatalf("ledger-only migration changed the DACL: count = %d, %v", count, err)
+	}
+}
+
+func TestHostLedgerReadsLegacyShortPathWithoutChangingReceipt(t *testing.T) {
+	workspace := t.TempDir()
+	input, err := windows.UTF16PtrFromString(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]uint16, 32768)
+	length, err := windows.GetShortPathName(input, &buffer[0], uint32(len(buffer)))
+	if err != nil || length == 0 || length >= uint32(len(buffer)) {
+		t.Skipf("8.3 path unavailable: %v", err)
+	}
+	short := windows.UTF16ToString(buffer[:length])
+	entry := acl.Entry{Principal: "S-1-5-21-9-8-7-6", Mode: acl.Grant, Rights: acl.Modify, Inherit: true}
+	receipt, err := acl.PrepareExactFileDACLEntry(short, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := canonicalReceiptPath(workspace)
+	if durablePathKey(short) == durablePathKey(long) {
+		t.Skip("workspace has no distinct 8.3 path")
+	}
+	if durablePathKey(receipt.Path) != durablePathKey(long) {
+		t.Fatalf("new receipt path = %q, want %q", receipt.Path, long)
+	}
+	legacy := receipt
+	legacy.Path = short
+	rt, err := New(sandbox.Config{CWD: workspace, StateDir: t.TempDir(), HostAuthorityDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	r := rt.(*runtime)
+	for _, path := range []string{long, short} {
+		if err := r.persistHostReceiptLedger(hostReceiptLedger{Effects: []hostReceiptEffect{
+			{Path: path, Entry: entry, Receipt: legacy},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := r.readHostReceiptLedger()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hostReceiptIndex(ledger, short, entry) != 0 || !sameACEReceipt(ledger.Effects[0].Receipt, legacy) {
+			t.Fatal("ledger changed the legacy evidence or lost its path key")
+		}
+	}
+	if err := r.persistHostReceiptLedger(hostReceiptLedger{Effects: []hostReceiptEffect{
+		{Path: t.TempDir(), Entry: entry, Receipt: legacy},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.readHostReceiptLedger(); err == nil || !strings.Contains(err.Error(), "mismatched path") {
+		t.Fatalf("different path was accepted: %v", err)
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/win32"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -49,7 +51,7 @@ func ReconcilePreparedDeny(path string, receipt ACEReceipt, parentGrant *ACERece
 		return receipt, nil
 	}
 	grant := parentGrantForDeny(receipt.RawACE)
-	if !bytes.Equal(grant, parentGrant.RawACE) || !strings.EqualFold(filepath.Dir(object.path), parentGrant.Path) {
+	if !bytes.Equal(grant, parentGrant.RawACE) || !win32.SameDOSPath(filepath.Dir(object.path), parentGrant.Path) {
 		return ACEReceipt{}, fmt.Errorf("acl: parent grant does not match prepared deny on %s", path)
 	}
 	parent, err := readInheritanceParent(object.path)
@@ -268,7 +270,7 @@ func validateInheritanceReceipt(receipt ACEReceipt) error {
 	}
 	prior := receipt.PriorOwnedDeny
 	if receipt.InheritedParent != nil || prior == nil || prior.NonInheritingFile || prior.InheritedParent != nil || prior.PriorOwnedDeny != nil || !prior.Owned || receipt.BaselineExactCount != 1 ||
-		!strings.EqualFold(prior.Path, receipt.Path) || prior.FileIdentity != receipt.FileIdentity || !strings.EqualFold(prior.OwnerSID, receipt.OwnerSID) ||
+		!win32.SameDOSPath(prior.Path, receipt.Path) || prior.FileIdentity != receipt.FileIdentity || !strings.EqualFold(prior.OwnerSID, receipt.OwnerSID) ||
 		prior.AppliedDACLControl != receipt.DACLControl || receipt.AppliedDACLControl != receipt.DACLControl || receipt.BaselineDACLSHA256 != receipt.AppliedDACLSHA256 {
 		return fmt.Errorf("acl: borrowed historical deny has invalid prior receipt evidence")
 	}

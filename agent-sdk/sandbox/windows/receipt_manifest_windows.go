@@ -967,10 +967,10 @@ func (r *runtime) readHostReceiptLedger() (hostReceiptLedger, error) {
 	seen := map[string]struct{}{}
 	for i := range ledger.Effects {
 		effect := &ledger.Effects[i]
-		effect.Path = durableCleanPath(effect.Path)
+		effect.Path = canonicalReceiptPath(effect.Path)
 		effect.Entry.Principal = strings.TrimSpace(effect.Entry.Principal)
 		effect.References = dedupeSortedStrings(effect.References)
-		if effect.Path == "" || durablePathKey(effect.Path) != durablePathKey(effect.Receipt.Path) {
+		if effect.Path == "" || !win32.SameDOSPath(effect.Path, durableCleanPath(effect.Receipt.Path)) {
 			return hostReceiptLedger{}, fmt.Errorf("impl/sandbox/windows: Host ACL receipt ledger effect has mismatched path")
 		}
 		if err := acl.ValidateACEReceiptEntry(effect.Receipt, effect.Entry); err != nil {
@@ -1147,7 +1147,7 @@ func (r *runtime) registerHostReceipt(ledger *hostReceiptLedger, managed *manife
 			return false, err
 		}
 		ledger.Effects = append(ledger.Effects, hostReceiptEffect{
-			Path:    managed.Path,
+			Path:    canonicalReceiptPath(managed.Path),
 			Entry:   managed.Entry,
 			Receipt: managed.Receipt,
 			Applied: managed.Applied,
@@ -1219,7 +1219,7 @@ func (r *runtime) releaseHostReceipt(ledger *hostReceiptLedger, managed manifest
 			return err
 		}
 		ledger.Effects = append(ledger.Effects, hostReceiptEffect{
-			Path:       managed.Path,
+			Path:       canonicalReceiptPath(managed.Path),
 			Entry:      managed.Entry,
 			Receipt:    managed.Receipt,
 			Applied:    managed.Applied,
@@ -1274,7 +1274,7 @@ func settleUnreferencedHostReceipt(record hostReceiptEffect) error {
 func hostReceiptIndex(ledger hostReceiptLedger, path string, entry acl.Entry) int {
 	key := receiptEffectKey(path, entry)
 	for i := range ledger.Effects {
-		if receiptEffectKey(ledger.Effects[i].Path, ledger.Effects[i].Entry) == key {
+		if canonicalReceiptEffectKey(ledger.Effects[i].Path, ledger.Effects[i].Entry) == key {
 			return i
 		}
 	}
@@ -1359,6 +1359,10 @@ func (p workspacePolicy) sidForCoveredPath(path string) string {
 }
 
 func receiptEffectKey(path string, entry acl.Entry) string {
+	return canonicalReceiptEffectKey(canonicalReceiptPath(path), entry)
+}
+
+func canonicalReceiptEffectKey(path string, entry acl.Entry) string {
 	// Only a regular file can share the inheritable policy key and the
 	// flag-free v2 storage key. Mutation also verifies the receipt identity.
 	if !entry.Inherit && regularFileWriteDeny(path, entry) {
@@ -1369,6 +1373,18 @@ func receiptEffectKey(path string, entry acl.Entry) string {
 
 func storedReceiptEffectKey(path string, entry acl.Entry) string {
 	return strings.Join([]string{durablePathKey(path), strings.ToUpper(strings.TrimSpace(entry.Principal)), string(entry.Mode), string(entry.Rights), fmt.Sprint(entry.Inherit)}, "\x00")
+}
+
+// Legacy receipts can carry the 8.3 spelling of the same directory. Match
+// names in the ledger without changing the original receipt or sidecar key.
+func canonicalReceiptPath(path string) string {
+	path = durableCleanPath(path)
+	if path != "" {
+		if long, err := win32.LongDOSPath(path); err == nil {
+			return long
+		}
+	}
+	return path
 }
 
 // durablePathKey compares paths that have already crossed a normalization
