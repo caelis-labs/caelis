@@ -277,9 +277,9 @@ Top-level bindings persist and can be redeclared in later scripts. Scope and con
 
 Success returns a Body. result.data is schema-checked structured output (undefined if absent, null if JSON null). result.text joins only text blocks with newlines. Return the original Body to preserve raw JSON, or select fields and original result.media references. Copies cannot attach media. Numbers may round. Omit undefined and stringify BigInt.
 
-await tools.search({query?,after?}) returns {tools,next:string|null}. Browse without args or query by service and method. Pass next as after with the same query. await tools.search({name}) returns and binds one entry. Read input_schema, call_path and output_format:"body". Optional output_schema describes .data. tools.search({names}) returns {tools:[{name,entry} or {name,error_code}]} in input order (1–16 names).
+await tools.search({query?,after?}) returns {tools,next:string|null}. Browse with tools.search() or query by service and method. Pass next as after with the same query. await tools.search({name}) returns and binds one entry. Read input_schema, call_path and output_format:"body". Optional output_schema describes .data. tools.search({names}) returns {tools:[{name,entry} or {name,error_code}]} in input order (1–16 names).
 
-Inspect error.message, error.code and error.result (reply alias) when present. Return failures as plain JSON fields. error.result.text() joins text and raw JSON, and .json() parses it. Return the whole error Body or its original media. On stale_revision, search again and rebuild args. Check child outcomes before retrying. Never replay unknown outcomes. runtime.state() reports generation/execution.`
+Inspect error.message, error.code and error.result when present (reply alias). Return failures as plain JSON fields. error.result.text() joins text and raw JSON, and .json() parses it. Return the whole error Body or its original media. On stale_revision, search again and rebuild args. Check child outcomes before retrying. Never replay unknown outcomes. runtime.state() reports generation/execution.`
 
 // Tool is a concrete declaration, retained until Runtime injects its Host.
 // Product assembly uses the fixed ToolName. Runtime binds one environment to each active Session.
