@@ -264,6 +264,20 @@ func FinalDOSPath(handle windows.Handle) (string, error) {
 	}
 }
 
+// SameDOSPath compares existing long and short DOS spellings without
+// changing the path recorded by a receipt.
+func SameDOSPath(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	left, err := LongDOSPath(a)
+	if err != nil {
+		return false
+	}
+	right, err := LongDOSPath(b)
+	return err == nil && strings.EqualFold(left, right)
+}
+
 // LongDOSPath expands an existing path to its long DOS spelling.
 func LongDOSPath(path string) (string, error) {
 	pathPtr, err := windows.UTF16PtrFromString(path)

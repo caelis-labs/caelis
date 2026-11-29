@@ -12,6 +12,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/acl"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/capability"
 )
 
 func TestExplicitRepairSandboxProbe(t *testing.T) {
@@ -35,7 +36,7 @@ func TestExplicitRepairSandboxProbe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if proof.Scope != scope || proof.Path == "" || (scope == "workspace" && proof.Path != cwd) || r.Status().Setup.Required {
+			if proof.Scope != scope || proof.Path == "" || (scope == "workspace" && capability.PathKey(proof.Path) != capability.PathKey(cwd)) || r.Status().Setup.Required {
 				t.Fatalf("verified scope = %+v, want %s", proof, scope)
 			}
 			entries, err := os.ReadDir(cwd)
@@ -148,7 +149,7 @@ func TestBackgroundRecoveryPreservesCanonicalHistoricalDeny(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := r.Status().Setup.Checks[0]
-	if check.Required || check.Details["historical_denies_preserved"] != protected {
+	if check.Required || check.Details["historical_denies_preserved"] != capability.NormalizePath(protected) {
 		t.Fatalf("unexpected repair diagnostics: %+v", check)
 	}
 	for _, path := range []string{protected, nested} {

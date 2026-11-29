@@ -6,7 +6,8 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
-	"strings"
+
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/win32"
 
 	"golang.org/x/sys/windows"
 )
@@ -67,7 +68,7 @@ func matchesHistoricalFileDeny(baseline daclSnapshot, prior ACEReceipt, parentGr
 		return false
 	}
 	grant := parentGrantForDeny(prior.RawACE)
-	if !bytes.Equal(grant, parentGrant.RawACE) || !strings.EqualFold(filepath.Dir(prior.Path), parentGrant.Path) {
+	if !bytes.Equal(grant, parentGrant.RawACE) || !win32.SameDOSPath(filepath.Dir(prior.Path), parentGrant.Path) {
 		return false
 	}
 	parent, err := readInheritanceParent(prior.Path)

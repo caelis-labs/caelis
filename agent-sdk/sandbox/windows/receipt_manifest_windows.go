@@ -970,7 +970,7 @@ func (r *runtime) readHostReceiptLedger() (hostReceiptLedger, error) {
 		effect.Path = canonicalReceiptPath(effect.Path)
 		effect.Entry.Principal = strings.TrimSpace(effect.Entry.Principal)
 		effect.References = dedupeSortedStrings(effect.References)
-		if effect.Path == "" || durablePathKey(effect.Path) != durablePathKey(canonicalReceiptPath(effect.Receipt.Path)) {
+		if effect.Path == "" || !win32.SameDOSPath(effect.Path, durableCleanPath(effect.Receipt.Path)) {
 			return hostReceiptLedger{}, fmt.Errorf("impl/sandbox/windows: Host ACL receipt ledger effect has mismatched path")
 		}
 		if err := acl.ValidateACEReceiptEntry(effect.Receipt, effect.Entry); err != nil {
