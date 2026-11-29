@@ -417,8 +417,8 @@ deletion and arbitrary outside-workspace publication are not supported.
 
 ## Persistence compatibility
 
-Store schema 4 has one profile/configuration, historical callback receipt, resource, grant and common
-operation owner. The isolated importer
+Store schema 5 holds Profiles, desired configurations, historical callback
+receipts, resources, grants, and common operation receipts. The isolated importer
 [`control/internal/storemigration/applicationv3`](../control/internal/storemigration/applicationv3/doc.go)
 transactionally imports schema 1/2 data, validates identity/digests, then drops
 retired `app_*` tables. It preserves original Session/child/resource/callback IDs,
@@ -426,11 +426,9 @@ bytes, provenance and known/unknown outcomes without replay. Schema-1 desired
 configuration retains its original native tool selection. No current execution
 path reads the retired schema.
 
-The schema-3 upgrade raises only the format marker; existing profile and receipt
-bytes are unchanged. Schema 4 adds ordinary native plugin selectors to the same
-configuration owner. Older writers reject the Store so an empty override cannot
-silently become Host inheritance. Native selectors never classify their Session
-as an explicit Profile or enable application background grants.
+Upgrades from schemas 3 and 4 advance only the format marker. Explicit Profiles
+can persist `tool_sets` in schema 5. Ordinary Session plugin selectors remain
+under the same configuration owner, and never enable Profile background grants.
 
 Historical connection-scoped operation IDs map deterministically into the common
 principal namespace. The importer owns this mapping; clients migrating journals
@@ -439,12 +437,9 @@ The inert archive retains original records for audit, not execution authority.
 Imported permanent receipts remain permanent. Conflicting or corrupt evidence
 aborts the complete transaction rather than inventing completion.
 
-The `app_schema` floor marker rejects old writers after migration. Binary rollback
-alone cannot downgrade a Store; restore a complete stopped-Host backup when a
-schema-incompatible rollback is required. Remove the importer once the minimum
-accepted Store format is 3; archive retention/deletion is an explicit separate
-decision. Keep the rejection marker while old binaries may target the directory.
-Protocol compatibility, Store readability and Host replacement are separate gates.
+The `app_schema` format marker prevents an older Host from opening a Store it
+cannot read. See [Release](release.md#unified-control-and-store-upgrades) for the
+backup and restore procedure.
 
 ## Verification
 

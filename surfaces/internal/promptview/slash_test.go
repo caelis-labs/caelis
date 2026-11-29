@@ -43,8 +43,11 @@ func TestFormatSlashResultDoctorUsesSurfaceFormatter(t *testing.T) {
 	result := controlprompt.NewDoctorSlashResult(controlstatus.StatusSnapshot{
 		Session:     controlstatus.StatusSession{ID: "session-1", StoreDir: "/tmp/store"},
 		ModelStatus: controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
+		Diagnostics: controlstatus.StatusDiagnostics{
+			Warnings: []string{"Upgrade the Control Host to repair this Windows sandbox."},
+		},
 		SandboxStatus: controlstatus.StatusSandbox{
-			ResolvedBackend: "seatbelt",
+			ResolvedBackend: "windows",
 			Route:           "sandbox",
 		},
 	})
@@ -53,7 +56,8 @@ func TestFormatSlashResultDoctorUsesSurfaceFormatter(t *testing.T) {
 		"doctor:",
 		"ok provider/model: openai / gpt-5.6",
 		"ok session: session-1",
-		"ok sandbox: seatbelt",
+		"ok sandbox: windows",
+		"warn Upgrade the Control Host to repair this Windows sandbox.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FormatSlashResult(doctor) = %q, want %q", got, want)

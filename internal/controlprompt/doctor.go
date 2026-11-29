@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
@@ -28,8 +30,8 @@ type SandboxDoctorRepair struct {
 	Detail      string `json:"detail"`
 }
 
-// RunDoctor diagnoses one target. Windows Repair performs a restricted-token
-// probe even when cached checks report no required work.
+// RunDoctor diagnoses one target. A Host with addressed Windows repair probes
+// access even when cached checks report no required work.
 func RunDoctor(ctx context.Context, status appserver.StatusClient, config appserver.ConfigurationClient, target appserver.StatusRequest, progress func(string)) (DoctorResult, error) {
 	var report DoctorResult
 	if status == nil {
@@ -45,7 +47,8 @@ func RunDoctor(ctx context.Context, status appserver.StatusClient, config appser
 		return report, err
 	}
 	report.Status = before
-	if !controlstatus.SandboxSetupViewFromStatus(before).IsWindows {
+	setup := controlstatus.SandboxSetupViewFromStatus(before)
+	if !setup.IsWindows {
 		return report, nil
 	}
 	if config == nil {
@@ -67,6 +70,13 @@ func RunDoctor(ctx context.Context, status appserver.StatusClient, config appser
 		progress(fmt.Sprintf("Checking Windows sandbox access for %s. Approve the UAC prompt if repair requires elevation.", path))
 	}
 	receipt, err := config.RepairSandbox(ctx, request)
+	if receipt.Outcome == "" && errorcode.Is(err, errorcode.Unsupported) {
+		if setup.AnyRequired {
+			report.Status.Diagnostics.Warnings = append(slices.Clone(before.Diagnostics.Warnings),
+				"Upgrade the Control Host to repair this Windows sandbox.")
+		}
+		return report, nil
+	}
 	repair := &SandboxDoctorRepair{Outcome: string(receipt.Outcome), OperationID: request.OperationID}
 	report.Repair = repair
 	if proof := receipt.SandboxRepair; proof != nil && proof.Path != "" {

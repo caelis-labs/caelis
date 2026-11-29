@@ -106,9 +106,8 @@ func Run(ctx context.Context, db *sql.DB, now time.Time) error {
 	if version == sessionstate.Version {
 		return tx.Commit()
 	}
-	if version == 3 {
-		// Tables and retained bytes are unchanged. The format fence prevents
-		// older writers from misinterpreting native configuration adjuncts.
+	if version == 3 || version == 4 {
+		// The current Host can read both formats without rewriting records.
 		if _, err = tx.ExecContext(ctx, `UPDATE app_schema SET version=? WHERE singleton=1`, sessionstate.Version); err != nil {
 			return err
 		}
