@@ -114,7 +114,10 @@ return {content: file.content, images: response.media};
 ```
 
 `runtime.state()` returns this environment's generation and the current execution
-identity on demand. `js_exec({reset:true})`, mutually exclusive with `code` and
+identity on demand. `runtime.sha256(input)` returns a lowercase hexadecimal hash
+of a UTF-8 string, `Uint8Array`, `Uint8ClampedArray`, or array of integer
+bytes up to 1 MiB. Reuse a byte view when hashing many candidates.
+`js_exec({reset:true})`, mutually exclusive with `code` and
 `file`, replaces the environment and cancels its old script. It works independently
 of the occupied VM. A new environment does not wait for the old environment's
 cleanup. Old responses stay bound to their old execution and generation; no tool
@@ -165,11 +168,13 @@ reading the current directory of the same request's MCP source. It does not
 rewrite existing prompt slices or model tool arrays.
 
 Tool-specific error codes and effect details stay in the reply's original content.
-Catching does not erase failed records. An uncaught script exception produces
-`javascript_error` plus the Runtime-retained failed replies, including original
-call IDs and JSON tokens. Caught failures retain compact disposition records and
-explicitly selected output. JavaScript exception properties do not determine
-execution outcomes or attachment identity. Model delivery and Task completion
+Catching does not erase failed records. For a batch, return explicit JSON
+fields from each error, such as its message and optional code. An uncaught
+script exception produces `javascript_error` plus the Runtime-retained failed
+replies, including original call IDs and JSON tokens. Caught failures retain
+compact disposition records and explicitly selected output. JavaScript
+exception properties do not determine execution outcomes or attachment
+identity. Model delivery and Task completion
 use the same public diagnostics; internal Host causes stay private. Permission
 messages are generic unless the Runtime owner explicitly marks a fixed diagnostic
 as public. Uncaught failures retain media handles as JSON evidence without
@@ -200,7 +205,10 @@ Goja has one VM goroutine; Host completions resolve promises on that owner.
 Tool arguments have no Code Mode byte budget; JSON type, cycle and depth checks
 and each tool's schema still apply. The process protocol uses a uint32 payload
 length per frame. Source, reply, output, retention, call and CPU budgets remain
-independent of argument size.
+independent of argument size. The Goja worker has three seconds of CPU time per
+execution. If the worker exceeds it, the next script starts with a fresh
+environment. A reply exceeding the transfer budget keeps its full receipt.
+Request a smaller page for read tools that support pagination.
 
 Calls pass through Tool Policy, Guardian/approval, generation admission, and
 lifecycle checks. The Manager refreshes the directory independently of prompt

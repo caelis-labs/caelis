@@ -69,9 +69,10 @@ func ControllerInstructions(tools []tool.Definition) string {
 		lines = append(lines, "Use WaitThread to wait for participant results or incoming messages.")
 	}
 	if hasTool(tools, "SendMessage") {
-		lines = append(lines, "Use SendMessage with a participant handle to continue the conversation.")
+		lines = append(lines, "Use SendMessage with another participant's handle to continue the conversation.")
 	}
 	if len(lines) > 0 {
+		lines = append([]string{"You are the root Session controller. Your handle is " + session.AgentCommunicationParentHandle + ". This Session has no parent Agent."}, lines...)
 		lines = append(lines, "Own integration, validation, and the user-facing result. Verify findings that affect the next action.")
 	}
 	return strings.Join(lines, "\n")

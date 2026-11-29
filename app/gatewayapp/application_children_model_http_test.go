@@ -147,11 +147,13 @@ func TestApplicationProfileChildModelSpawnKeepsBackgroundSource(t *testing.T) {
 		messages := string(payload.Messages)
 		if strings.Contains(messages, "Your assigned handle is leaf.") {
 			childGuidance = strings.Contains(messages, "Use SendMessage to report meaningful progress") &&
+				strings.Contains(messages, "Address the parent as parent.") && !strings.Contains(messages, "This Session has no parent Agent.") &&
 				strings.Contains(messages, "Use ReadMessages for an unread page") &&
 				!strings.Contains(messages, "Use WaitThread") && !strings.Contains(messages, "use ReadThread")
 		}
 		if strings.Contains(messages, "SPAWN_PROFILE_CHILD") {
-			parentGuidance = strings.Contains(messages, "Create a collaborator with StartThread") && strings.Contains(messages, "Use WaitThread")
+			parentGuidance = strings.Contains(messages, "You are the root Session controller. Your handle is parent. This Session has no parent Agent.") &&
+				strings.Contains(messages, "Create a collaborator with StartThread") && strings.Contains(messages, "Use WaitThread")
 		}
 	}
 	if !parentGuidance || !childGuidance {

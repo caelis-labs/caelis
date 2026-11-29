@@ -12,6 +12,9 @@ import (
 // ErrorCodeJavaScript identifies a script exception or invalid script result.
 const ErrorCodeJavaScript tool.ErrorCode = "javascript_error"
 
+// ErrReplyTransferBudget identifies an oversized projection of a retained result.
+var ErrReplyTransferBudget = NewReplyBudgetError("code mode result exceeds reply transfer budget. Full receipt retained. For a paginated read, request a smaller page.")
+
 // ExecutionError carries a Runtime-normalized failure. Its tool result already
 // contains public diagnostics and must be preserved rather than rebuilt from Err,
 // whose underlying Host causes may contain private transport details.

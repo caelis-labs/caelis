@@ -22,6 +22,7 @@ const (
 
 type guardianPromptItems struct {
 	Text                   string
+	RetainedText           string
 	UserEvidence           []string
 	ParentCursor           guardianParentCanonicalCursor
 	MandatoryInputTooLarge bool

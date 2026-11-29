@@ -1,5 +1,5 @@
 // Trusted glue retains pristine intrinsics and private identities across scripts.
-(function(rpc) {
+(function(rpc, digest, maxDigestBytes) {
   "use strict";
   const globals=globalThis, SyntaxErrorType=SyntaxError;
   const parse=JSON.parse, stringify=JSON.stringify, keys=Object.keys, isArray=Array.isArray;
@@ -12,6 +12,8 @@
   const charCode=Function.prototype.call.bind(String.prototype.charCodeAt);
   const slice=Function.prototype.call.bind(String.prototype.slice);
   const then=Function.prototype.call.bind(Promise.prototype.then);
+  const ByteArray=Uint8Array, isView=ArrayBuffer.isView;
+  const viewLength=Function.prototype.call.bind(descriptor(Object.getPrototypeOf(ByteArray.prototype),"length").get);
   const test=Function.prototype.call.bind(RegExp.prototype.test);
   const identifier=/^[A-Za-z_$][A-Za-z0-9_$]*$/;
   const has=Function.prototype.call.bind(Set.prototype.has);
@@ -87,7 +89,8 @@
         case "boolean": return put(v ? "true" : "false", v ? 4 : 5);
         case "number": {if (!finite(v)) throw invalid("non-finite JSON number");const s=""+v;return put(s,s.length);}
         case "object": break;
-        default: throw invalid("only JSON values are supported; omit undefined fields or use null");
+        case "undefined": throw invalid("undefined is not a JSON value. Omit the field or use null.");
+        default: throw invalid("expected a JSON value, received "+typeof v);
       }
       if (has(seen,v)) throw invalid("cyclic JSON");
       add(seen,v);
@@ -320,7 +323,21 @@
       if(!onlyIfMissing||!own(bindings,name)) publish(name,cell);
     };
   }
-  define(globals,"runtime",{value:freeze({state:()=>({generation:state.generation,execution:state.execution})})});
+  function sha256(input) {
+    const string=typeof input==="string", view=isView(input);
+    if(!string&&!view&&!isArray(input)) throw new ErrorType("runtime.sha256 expects a string or byte array");
+    const length=view?viewLength(input):input.length;
+    if(!integer(length)||length<0||length>maxDigestBytes) throw new ErrorType("runtime.sha256 input exceeds 1 MiB");
+    if(string||view) return digest(input,length);
+    const data=new ByteArray(length);
+    for(let i=0;i<length;i++){
+      const byte=input[i];
+      if(!integer(byte)||byte<0||byte>255) throw new ErrorType("runtime.sha256 expects integer bytes from 0 to 255");
+      data[i]=byte;
+    }
+    return digest(data,length);
+  }
+  define(globals,"runtime",{value:freeze({state:()=>({generation:state.generation,execution:state.execution}),sha256})});
   const noop=()=>{};
   define(globals,"console",{value:freeze({log:noop,warn:noop,error:noop}),configurable:true});
   return freeze({

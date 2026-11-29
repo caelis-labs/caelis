@@ -1,6 +1,7 @@
 package gojaexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,8 +12,46 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 )
+
+func TestSHA256InWorker(t *testing.T) {
+	t.Parallel()
+	e := &Executor{}
+	code := `
+const data = new Uint8Array(130).subarray(1, 129).fill(7);
+let last;
+for (let n = 0; n < 4096; n++) {
+  data[0] = n & 255;
+  data[1] = n >>> 8;
+  last = runtime.sha256(data);
+}
+return {text: runtime.sha256("中"), bytes: last, plain: runtime.sha256([97, 98, 99])};
+`
+	result, err := e.Execute(t.Context(), fixed(code), codemode.Limits{}, testHost{})
+	input := bytes.Repeat([]byte{7}, 128)
+	input[0], input[1] = 255, 15
+	wantText := sha256.Sum256([]byte("中"))
+	wantBytes := sha256.Sum256(input)
+	wantPlain := sha256.Sum256([]byte("abc"))
+	var hashes struct{ Text, Bytes, Plain string }
+	if err != nil || json.Unmarshal(result.Value, &hashes) != nil || hashes.Text != hex.EncodeToString(wantText[:]) || hashes.Bytes != hex.EncodeToString(wantBytes[:]) || hashes.Plain != hex.EncodeToString(wantPlain[:]) {
+		t.Fatalf("hashes = %s, %v", result.Value, err)
+	}
+	for _, tc := range []struct{ expression, want string }{
+		{`[1, 256]`, "expects integer bytes"},
+		{`{length: 1, 0: 1}`, "expects a string or byte array"},
+		{`new Uint16Array(1)`, "expects an unsigned byte view"},
+		{`new Uint8Array(1048577)`, "input exceeds 1 MiB"},
+		{`Array(1048577)`, "input exceeds 1 MiB"},
+		{`"中".repeat(350000)`, "input exceeds 1 MiB"},
+	} {
+		if _, err := e.Execute(t.Context(), fixed(`return runtime.sha256(`+tc.expression+`);`), codemode.Limits{}, testHost{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("input %s: %v", tc.expression, err)
+		}
+	}
+}
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == WorkerArgument {
@@ -59,7 +98,7 @@ func TestCancelInterruptAndCPU(t *testing.T) {
 	t.Parallel()
 	for _, cancelEarly := range []bool{true, false} {
 		t.Run(map[bool]string{true: "cancel", false: "cpu"}[cancelEarly], func(t *testing.T) {
-			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			ctx, stop := context.WithTimeout(t.Context(), 5*CPUBudget)
 			defer stop()
 			var metrics Metrics
 			e := Executor{Observe: func(m Metrics) { metrics = m }}
@@ -74,7 +113,7 @@ func TestCancelInterruptAndCPU(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("worker did not preserve cancellation: %v", err)
 				}
-			} else if !strings.Contains(err.Error(), "exceeded 1s CPU budget") || metrics.CPU <= 0 || metrics.CPU > 2*CPUBudget {
+			} else if !errorcode.Is(err, errorcode.ResourceExhausted) || !strings.Contains(err.Error(), "environment was discarded") || metrics.CPU < CPUBudget || metrics.CPU > 2*CPUBudget {
 				// CPU admission does not promise wall latency under concurrent
 				// test load. Require the budget cause and actual child CPU usage.
 				t.Fatalf("worker did not enforce its CPU budget: %v; %+v", err, metrics)
@@ -86,7 +125,7 @@ func TestCancelInterruptAndCPU(t *testing.T) {
 func TestHostWaitDoesNotConsumeCPUBudget(t *testing.T) {
 	t.Parallel()
 	h := testHost{call: func(context.Context, string, json.RawMessage) (codemode.Reply, error) {
-		time.Sleep(1200 * time.Millisecond)
+		time.Sleep(CPUBudget + 200*time.Millisecond)
 		return codemode.Reply{}, nil
 	}}
 	e := Executor{}

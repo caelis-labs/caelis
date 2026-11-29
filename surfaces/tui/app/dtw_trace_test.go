@@ -157,7 +157,7 @@ func TestDesktopWorldTraceGoldenAndDisclosure(t *testing.T) {
 				if collapsed != string(want) {
 					t.Fatalf("replay=%v rendered rows differ from %s:\n%s", replay, path, collapsed)
 				}
-				for _, hidden := range []string{"unknown", "coverage", "RESULT_DETAIL", "OUTER_SOURCE", "await app", "approved", "Plan to", "Run a script", "more"} {
+				for _, hidden := range []string{"unknown", "coverage", "RESULT_DETAIL", "OUTER_SOURCE", "await app", "approved", "Plan to", "Run a script", "more", "fixture permission denied"} {
 					if strings.Contains(collapsed, hidden) {
 						t.Fatalf("collapsed trace exposes detail %q:\n%s", hidden, collapsed)
 					}
@@ -177,7 +177,7 @@ func TestDesktopWorldTraceGoldenAndDisclosure(t *testing.T) {
 					}
 					clickScriptToken(t, m, b, ctx, acpToolPanelClickToken(callID))
 				}
-				assertDesktopCallNotClickable(t, b, ctx, "failed")
+				clickScriptToken(t, m, b, ctx, acpToolPanelClickToken("failed"))
 				failure := strings.Join(strings.Fields(joinRenderedPlain(b.Render(ctx))), "")
 				if !strings.Contains(failure, "fixturepermissiondenied") {
 					t.Fatalf("failed call lost error detail: %s", failure)
@@ -265,8 +265,10 @@ if (false) await app.quit({});
 await app.look({text:'order number'});
 return {text};`, "completed", `{"execution_id":"fixture"}`,
 			"Look for “order number”", "Inspect", "press"},
-		{"interrupted", beforeKey + key, "failed", `{"execution_id":"fixture","error":{"code":"execution_interrupted"}}`,
-			"execution_interrupted", "execution_interrupt", "press"},
+		{"keypress refused after an acknowledged click", beforeKey + key, "failed", `{"execution_id":"fixture","failure":{"operation":"scene.keypress","code":"execution_focus_changed","message":"Foreground owner changed"},"error":{"code":"execution_focus_changed","message":"Foreground owner changed"},"effects":{"dispatch":{"dispatched":1,"not_dispatched":1},"acknowledgements":[{"operation":"scene.click"}]}}`,
+			"Press keys in fixture.desktop", "Press", "Foreground owner changed"},
+		{"stale click", `await app.click({x:12,y:25});`, "failed", `{"execution_id":"fixture","error":"The observation is expired","failure":{"operation":"scene.click"}}`,
+			"Click in fixture.desktop", "Click", "The observation is expired"},
 		{"early return", beforeKey + "return 42;\n" + key, "completed", `{"execution_id":"fixture","result":42}`,
 			"Click “Search inventory” in fixture.desktop", "Click", "press"},
 		{"refused input caught by script", beforeKey + "try { " + key + " } catch (e) { return e.code; }", "completed",
@@ -298,9 +300,23 @@ await new Clicker().effect;`, "completed", twoDispatches, "", "", "Using compute
 					}
 					for _, replay := range []bool{false, true} {
 						m, b := desktopTraceModel(t, events, width, replay)
-						got := joinRenderedPlain(b.Render(m.blockRenderContext(width)))
+						ctx := m.blockRenderContext(width)
+						ctx.Theme = tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor)
+						rows := b.Render(ctx)
+						got := joinRenderedPlain(rows)
 						if !strings.Contains(got, want) || test.forbidden != "" && strings.Contains(strings.ToLower(got), strings.ToLower(test.forbidden)) {
 							t.Fatalf("nested=%t replay=%t width=%d want %q without %q:\n%s", nested, replay, width, want, test.forbidden, got)
+						}
+						if test.status == "failed" && width == 112 {
+							for _, row := range rows {
+								if strings.Contains(row.Plain, want) && row.Styled != ctx.Theme.ErrorStyle().Render(row.Plain) {
+									t.Fatalf("failed action is missing the error style: %q", row.Styled)
+								}
+							}
+							clickScriptToken(t, m, b, ctx, acpToolPanelClickToken(fact.ID))
+							if expanded := joinRenderedPlain(b.Render(ctx)); !strings.Contains(expanded, test.forbidden) {
+								t.Fatalf("nested=%t replay=%t missing error from disclosure:\n%s", nested, replay, expanded)
+							}
 						}
 					}
 				}
@@ -571,11 +587,14 @@ func TestDesktopWorldTracePreservesOuterFailureAfterPureChildren(t *testing.T) {
 	events = append(events[:7:7], events[len(events)-1])
 	for _, replay := range []bool{false, true} {
 		m, b := desktopTraceModel(t, events, 112, replay)
-		text := joinRenderedPlain(b.Render(m.blockRenderContext(112)))
-		requireDesktopTraceOrder(t, text, "• Using computer", "Click", "ReferenceError")
-		if strings.Contains(text, "Ran script") || strings.Contains(text, "Used computer") {
+		ctx := m.blockRenderContext(112)
+		text := joinRenderedPlain(b.Render(ctx))
+		requireDesktopTraceOrder(t, text, "• Using computer", "Click", "Script failed")
+		if strings.Contains(text, "Ran script") || strings.Contains(text, "Used computer") || strings.Contains(text, "ReferenceError") {
 			t.Fatalf("replay=%v outer failure split the group:\n%s", replay, text)
 		}
+		clickScriptToken(t, m, b, ctx, acpToolPanelClickToken(events[len(events)-1].Tool.ID))
+		requireDesktopTraceOrder(t, joinRenderedPlain(b.Render(ctx)), "Script failed", "ReferenceError")
 	}
 }
 
@@ -604,11 +623,12 @@ func TestDesktopWorldTraceKeepsEarlierFailureVisible(t *testing.T) {
 		m, b := desktopTraceModel(t, events, 112, replay)
 		ctx := m.blockRenderContext(112)
 		text := joinRenderedPlain(b.Render(ctx))
-		if strings.Contains(text, "No apps in scope") || !strings.Contains(text, "fixture permission denied") ||
+		if strings.Contains(text, "No apps in scope") || !strings.Contains(text, "Desktop action in com.example.Editor") || strings.Contains(text, "fixture permission denied") ||
 			strings.Count(text, "└") != 1 || strings.Count(text, "Click") != 2 {
 			t.Fatalf("replay=%v earlier error lost its diagnostic or displaced a recent summary:\n%s", replay, text)
 		}
-		assertDesktopCallNotClickable(t, b, ctx, "failed")
+		clickScriptToken(t, m, b, ctx, acpToolPanelClickToken("failed"))
+		requireDesktopTraceOrder(t, joinRenderedPlain(b.Render(ctx)), "Desktop action in com.example.Editor", "fixture permission denied")
 	}
 }
 

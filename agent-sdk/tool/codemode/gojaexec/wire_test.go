@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -53,7 +54,8 @@ func TestRPCSizeRejectsBeforePayloadRead(t *testing.T) {
 	if _, err := readFrame(&headerOnly{kind: frameCall}, 1024, false); err == nil {
 		t.Fatal("worker accepted an oversized inbound call frame")
 	}
-	if boundedReply(codemode.Reply{Parts: make([]codemode.Part, 100)}, 1024) {
+	reply := codemode.Reply{Parts: make([]codemode.Part, 100)}
+	if _, err := reply.MarshalTransfer(1024, false); !errors.Is(err, codemode.ErrReplyTransferBudget) {
 		t.Fatal("oversized reply would be encoded")
 	}
 }

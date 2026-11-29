@@ -75,6 +75,39 @@ func (r Reply) Text() string { return r.joinText(true) }
 // PlainText joins only text parts in order, separated by newlines.
 func (r Reply) PlainText() string { return r.joinText(false) }
 
+// MarshalTransfer fills BodyText and encodes the reply within its UTF-8 JSON
+// budget. The raw field sizes bound temporary allocations before JSON escaping.
+func (r *Reply) MarshalTransfer(budget int, diagnostic bool) ([]byte, error) {
+	size := 128 + len(r.CallID) + len(r.Origin) + len(r.Outcome) + len(r.Value)
+	lines := 0
+	for _, part := range r.Parts {
+		size += 64 + len(part.Kind) + len(part.Text) + len(part.JSON) + len(part.Handle) + len(part.MimeType)
+		switch {
+		case part.Kind == "text":
+			size += len(part.Text)
+			lines++
+		case diagnostic && part.Kind == "json":
+			size += len(part.JSON)
+			lines++
+		}
+		if size > budget {
+			return nil, ErrReplyTransferBudget
+		}
+	}
+	if size+max(0, lines-1) > budget {
+		return nil, ErrReplyTransferBudget
+	}
+	r.BodyText = r.joinText(diagnostic)
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > budget {
+		return nil, ErrReplyTransferBudget
+	}
+	return raw, nil
+}
+
 func (r Reply) joinText(includeJSON bool) string {
 	var entries []string
 	for _, p := range r.Parts {
@@ -240,13 +273,13 @@ const MetadataScriptCompletion = "code_mode_script_completion"
 const Guidance = `Call known tools directly, including schemas from Skills. Search for unknown tools or arguments. Await dependent operations; express independent work concurrently. Runtime schedules execution. Submit js_exec scripts sequentially. After yield, observe the original Task to completion before the next script, or use reset:true to abort the old script. Task controls work independently of the VM.`
 
 const description = `Set code, file or reset:true. Top-level await works. Use return to select output (omitted: null). Reuse declared tool schemas. For example, return (await Read(args)).data.content. Use tools.call(name,args) as a fallback.
-Top-level names persist in the active environment. Later scripts can read, assign or redeclare them. Within one script, JavaScript scope and const rules still apply.
+Top-level names persist in the active environment. Later scripts can read, assign or redeclare them. Within one script, JavaScript scope and const rules still apply. runtime.sha256(input) computes a lowercase hex digest of a UTF-8 string, unsigned byte view or array of integer bytes up to 1 MiB.
 
 Success returns a Body. result.data is explicit structured output, checked against any output schema. Missing data is undefined. JSON null stays null. result.text joins only text blocks with newlines. Return the original Body to preserve raw JSON, or select fields and original result.media references. Copies cannot attach media. Numbers may round. Omit undefined and stringify BigInt.
 
 await tools.search({query?,after?}) returns a plain page {tools,next:string|null}. Browse with tools.search() or query by service and method. Pass next as after with the same query. await tools.search({name}) returns the exact entry and binds it. Read input_schema, call_path and output_format:"body". Optional output_schema describes .data. tools.search({names}) returns {tools:[{name,entry} or {name,error_code}]} in input order (1–16 names).
 
-Inspect error.message, error.code and error.result when present (reply alias). error.result.text() joins text and raw JSON. error.result.json() parses that string. Return error.result whole or select its media references. On stale_revision, search again and rebuild args. Check child outcomes before retrying. Never replay unknown outcomes. runtime.state() reports generation/execution.`
+Inspect error.message, error.code and error.result when present (reply alias). Return failures as plain JSON fields with strings or null. error.result.text() joins text and raw JSON. error.result.json() parses that string. Return error.result whole or select its media references. On stale_revision, search again and rebuild args. Check child outcomes before retrying. Never replay unknown outcomes. runtime.state() reports generation/execution.`
 
 // Tool is a concrete declaration, retained until Runtime injects its Host.
 // Product assembly uses the fixed ToolName. Runtime binds one environment to each active Session.

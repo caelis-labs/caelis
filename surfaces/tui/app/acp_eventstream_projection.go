@@ -67,10 +67,7 @@ func (p tuiTranscriptProjector) decorateTool(input transcript.ToolProjectionInpu
 	if !p.desktopWorld {
 		return
 	}
-	if summary := projectDesktopWorldDisplay(input); summary != nil {
-		if transcript.ToolStatusFinal(event.ToolStatus, event.ToolError) {
-			summary.recordProjectedResult(input, event)
-		}
+	if summary := projectDesktopWorldDisplay(input, event); summary != nil {
 		if event.Meta == nil {
 			event.Meta = make(map[string]any)
 		}

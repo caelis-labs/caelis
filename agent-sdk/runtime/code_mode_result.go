@@ -69,13 +69,12 @@ func (h *codeModeHost) project(id string, result tool.Result, outcome string, de
 	if len(events) > 0 && events[0] != nil {
 		receipt.id, receipt.seq = events[0].ID, events[0].Seq
 	}
-	retained, projected := 0, len(id)*6+128
-	textEntries := 0
+	retained, projected := 0, len(id)+128
 	if receipt.seq != 0 {
 		if len(receipt.id) > maxCodeModeReceiptID {
 			return reply, codemode.NewReplyBudgetError("code mode receipt identity exceeds transfer budget; full receipt retained")
 		}
-		projected += 32 + 6*(codeModeOriginBytes(receipt.id))
+		projected += codeModeOriginBytes(receipt.id)
 	}
 	if projected > h.limits.ReplyBytes {
 		return reply, codemode.NewReplyBudgetError("code mode reply identity exceeds transfer budget; full receipt retained")
@@ -85,25 +84,19 @@ func (h *codeModeHost) project(id string, result tool.Result, outcome string, de
 		switch part := block.(type) {
 		case tool.Text:
 			retained += len(part)
-			projected += len(part)*12 + 64
-			textEntries++
+			projected += len(part) + 64
 		case tool.StructuredContent:
 			if structured != nil || !json.Valid(part.Value) {
 				return reply, fmt.Errorf("invalid structured result: expected one valid JSON block")
 			}
 			structured = part.Value
 			retained += len(part.Value)
-			// JSON is projected both as a part and as Value on success, or
-			// in the diagnostic text on failure.
-			projected += len(part.Value)*12 + 64
-			if !succeeded {
-				textEntries++
-			}
+			projected += len(part.Value) + 64
 		case tool.Image:
 			if receipt.seq == 0 && part.Attachment.Instance == "" {
 				retained += len(part.Data) + len(part.MIMEType) + len(part.Name)
 			}
-			projected += codeModeMediaReplyBytes(receipt, len(part.MIMEType))
+			projected += len(part.MIMEType) + 64
 		case tool.Resource:
 			retained += len(part.URI) + len(part.Name) + len(part.MIMEType) + len(part.Title) + len(part.Description)
 			if part.Size != nil {
@@ -112,7 +105,7 @@ func (h *codeModeHost) project(id string, result tool.Result, outcome string, de
 			if part.Text != nil {
 				retained += len(*part.Text)
 			}
-			projected += codeModeMediaReplyBytes(receipt, len(part.MIMEType))
+			projected += len(part.MIMEType) + 64
 		default:
 			return reply, fmt.Errorf("unsupported Code Mode result block %T", part)
 		}
@@ -120,12 +113,8 @@ func (h *codeModeHost) project(id string, result tool.Result, outcome string, de
 			return reply, codemode.NewReplyBudgetError("code mode result exceeds cumulative non-image retention budget; full receipt retained")
 		}
 		if projected > h.limits.ReplyBytes {
-			return reply, codemode.NewReplyBudgetError("code mode result exceeds reply transfer budget; full receipt retained")
+			return reply, codemode.ErrReplyTransferBudget
 		}
-	}
-	projected += max(0, textEntries-1) * 6
-	if projected > h.limits.ReplyBytes {
-		return reply, codemode.NewReplyBudgetError("code mode text exceeds reply transfer budget; full receipt retained")
 	}
 	if succeeded && structured != nil && def.OutputSchema != nil {
 		if err := tool.ValidateOutput(def.OutputSchema, structured); err != nil {
@@ -134,47 +123,42 @@ func (h *codeModeHost) project(id string, result tool.Result, outcome string, de
 	}
 	// The bridge owns its Reply bytes. A live VM handle keeps only the original
 	// receipt position and block ordinal, including for inline legacy results.
+	projection := reply
 	if receipt.seq != 0 {
-		reply.Origin = h.sealCodeModeOrigin(receipt, 0)
+		projection.Origin = h.sealCodeModeOrigin(receipt, 0)
 	}
 	for i, block := range result.Content {
 		value := codeModePart(block)
 		switch value.Kind {
 		case "json":
 			if succeeded {
-				reply.Value = value.JSON
+				projection.Value = value.JSON
 			}
 		case "media", "file_ref":
 			if receipt.seq != 0 {
 				value.Handle = h.sealCodeModeOrigin(receipt, i+1)
 			} else {
 				value.Handle = uuid.NewString()
-				h.handles[value.Handle] = block
 			}
 		}
-		reply.Parts = append(reply.Parts, value)
+		projection.Parts = append(projection.Parts, value)
 	}
-	if succeeded {
-		reply.BodyText = reply.PlainText()
-	} else {
-		reply.BodyText = reply.Text()
+	if _, err := projection.MarshalTransfer(h.limits.ReplyBytes, !succeeded); err != nil {
+		return reply, err
 	}
 	if receipt.seq == 0 {
-		receipt.inMemory = reply.Parts
+		for i, part := range projection.Parts {
+			if part.Handle != "" {
+				h.handles[part.Handle] = result.Content[i]
+			}
+		}
+		receipt.inMemory = projection.Parts
 		h.retained += retained
 	}
 	// Actual call IDs support the trusted Executor contract within this script.
 	// Persistent Body objects use reply.Origin instead.
 	h.replyParts[id] = receipt
-	return reply, nil
-}
-
-func codeModeMediaReplyBytes(receipt codeModeReplyReceipt, mimeBytes int) int {
-	handleBytes := 36
-	if receipt.seq != 0 {
-		handleBytes = codeModeOriginBytes(receipt.id)
-	}
-	return 40 + 6*(handleBytes+mimeBytes)
+	return projection, nil
 }
 
 // validCodeModeOutput bounds trusted adapter metadata separately from business

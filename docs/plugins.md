@@ -187,6 +187,7 @@ The TUI limits MCP output previews by rendered rows, including long single-line
 JSON. Disclosure shows the original output and complete invocation parameters.
 DTW calls show compact action summaries both directly and inside a `js_exec`
 group. The summaries use DTW's dispatch counts and available acknowledgements.
+A failed action uses the error color. Expand its row to read the diagnostic.
 Disclosure retains the original invocation, including script source.
 
 Control applies the app policy to the configured plugin ID `desktop-world`
