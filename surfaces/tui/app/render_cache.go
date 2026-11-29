@@ -979,7 +979,6 @@ func writeSubagentEvents(builder *blockKeyBuilder, events []SubagentEvent, ctx B
 			builder.addBool(desktop.search)
 			builder.addString(desktop.query)
 			builder.addBool(desktop.scopedEmpty)
-			builder.addString(desktop.failure)
 			builder.addInt(len(desktop.actions))
 			for _, action := range desktop.actions {
 				builder.addString(action.phrase)

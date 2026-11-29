@@ -794,10 +794,19 @@ authorize execution.
 The Harness projects original user messages and public main-Assistant prose from
 the root Session in source order. The disposable source cache advances
 independently of completed reviews and never deletes canonical originals.
-Tool payloads and results, reasoning, summaries, mirrors and journal records
-are not approval context. When a canonical output contains both assistant prose
-and a tool call, only the prose is included. User documents and quotations
-remain evidence rather than new instructions.
+The dialogue excludes tool payloads, tool results, reasoning, summaries, mirrors
+and journal records. When a canonical output contains both assistant prose and
+a tool call, only the prose is included. User documents and quotations remain
+evidence rather than new instructions.
+
+For a built-in main Agent's Host retry of `RunCommand`, the Harness can attach
+one matching Windows ACL setup failure from the bounded durable tail of the
+same turn. Runtime provenance, command, working directory, terminal mode and
+occurrence order bind the observation to the action. The observation can
+establish that the earlier command failed before launch. Current user authority,
+policy and the supplied options still govern the retry. This review goes directly
+to the Agent because the classifier receives only dialogue and the current
+action. The Harness attaches the diagnostic only to the active review request.
 
 Instructions, tool definitions and output schema are stable. Newly observed
 dialogue appends after the existing prefix, without moving it ahead of retained

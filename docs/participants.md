@@ -92,9 +92,9 @@ findings before you propose a fix. Do not edit production code yet.
 
 The controller starts conversations with `StartThread` and reads their public
 results with `ReadThread` or `WaitThread`. Each participant can use `ListThreads`
-to discover the Session roster and `SendMessage` to send mail to another handle,
-including the reserved controller address `parent`. Follow-up messages reuse the
-same conversation rather than starting a new isolated task.
+to discover the Session roster and `SendMessage` to send mail to another handle.
+Children reach the root controller at `parent`. The root controller has no parent
+Agent. Follow-up messages continue the existing conversation.
 
 `ReadMessages` lets each Agent observe explicit group messages, including mail
 addressed to other participants. The TUI shows only messages addressed to the

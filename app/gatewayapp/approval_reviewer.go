@@ -120,7 +120,9 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 			}
 		}
 	}()
-	if req.Judgment != nil {
+	priorFailure := guardianPriorCommandFailure(ctx, r.sessions, req)
+	// The dialogue-only classifier cannot evaluate the Runtime observation.
+	if req.Judgment != nil && priorFailure == nil {
 		decision, err := r.runGuardianJudgment(ctx, req, attempts)
 		if ctx.Err() != nil {
 			return kernel.ApprovalReviewResult{}, ctx.Err()
@@ -151,7 +153,7 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 	// Only Agent receipts count here: a screening receipt cannot suppress the
 	// accounting fallback for an injected legacy Agent runner.
 	beforeAgent := len(attempts.snapshot())
-	promptItems, _, assistantEvent, parsed, err := r.runGuardianReview(ctx, req)
+	promptItems, _, assistantEvent, parsed, err := r.runGuardianReview(ctx, req, priorFailure)
 	if err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}

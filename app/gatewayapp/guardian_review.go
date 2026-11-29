@@ -13,6 +13,7 @@ import (
 func (r *guardianApprovalReviewer) runGuardianReview(
 	ctx context.Context,
 	req kernel.ApprovalReviewRequest,
+	priorFailure *guardianCommandFailure,
 ) (items guardianPromptItems, prompt *session.Event, assistant *session.Event, assessment guardianReviewModelOutput, reviewErr error) {
 	started := kernel.AutoReviewStarted(ctx)
 	ctx, cancel := kernel.WithAutoReviewBudget(ctx)
@@ -96,6 +97,7 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 	windowReq := req
 	windowReq.ReviewID = turnKey
 	compactionCfg := guardianCompactionConfig(req.Model, outputSpec, r.queryTools)
+	conversation.PriorCommandFailure = priorFailure
 	historyEvents, promptItems, err := guardianWindow(conversation, windowReq, outputSpec, r.queryTools)
 	metrics.ContextTrimmed = promptItems.ContextTrimmed
 	if err != nil {
@@ -108,7 +110,7 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 	if req.Approval != nil {
 		options = req.Approval.Options
 	}
-	promptEvent := guardianUserEvent(activeSession, promptItems.Text)
+	promptEvent := guardianUserEvent(activeSession, promptItems.RetainedText)
 	annotateGuardianReviewEvent(promptEvent, req.ReviewID)
 	metrics.PrepareMS = guardianElapsed(started) - metrics.QueueMS
 	var lastAssistantEvent *session.Event

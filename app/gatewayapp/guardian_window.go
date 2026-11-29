@@ -2,11 +2,13 @@ package gatewayapp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	sdkruntime "github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/internal/kernel"
@@ -42,13 +44,27 @@ func guardianWindow(snapshot guardianConversationSnapshot, req kernel.ApprovalRe
 	if !hasOptions {
 		return nil, items, fmt.Errorf("guardian requires normalized options")
 	}
-	items.Text = "Approval request:\n" + action + "\nOptions:\n" + options
+	items.RetainedText = "Approval request:\n" + action + "\nOptions:\n" + options
+	items.Text = items.RetainedText
 	if oversized || optionsOversized {
 		items.MandatoryInputTooLarge = true
 		return history, items, nil
 	}
 	beforeRetention := history
 	history, fits := guardianFitHistory(history, req.Model, items.Text, output, queryTools)
+	if fits && snapshot.PriorCommandFailure != nil {
+		evidence, err := json.Marshal(snapshot.PriorCommandFailure)
+		if err != nil {
+			return nil, items, err
+		}
+		withEvidence := items.Text + "\nRuntime observation of the same command and working directory failing before process launch:\n" + string(evidence)
+		cfg := guardianCompactionConfig(req.Model, output, queryTools)
+		budget := sdkruntime.EvaluateModelRequestBudget(req.Model, guardianModelRequest(history, withEvidence, output, queryTools), cfg)
+		// Optional diagnostic evidence cannot displace retained user constraints.
+		if budget.TotalTokens <= budget.EffectiveInputBudget {
+			items.Text = withEvidence
+		}
+	}
 	items.MandatoryInputTooLarge = !fits
 	items.ContextTrimmed = !reflect.DeepEqual(beforeRetention, history)
 	return history, items, nil

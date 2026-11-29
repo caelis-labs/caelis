@@ -66,7 +66,10 @@ func TestProductAgentFinalModelRequestIncludesCanonicalTaskCommunicationTools(t 
 	provider.mu.Lock()
 	messages := provider.messages
 	provider.mu.Unlock()
-	for _, instruction := range []string{"Create a collaborator with StartThread", "use ReadThread with the participant handle", "Use WaitThread", "Use SendMessage with a participant handle"} {
+	for _, instruction := range []string{
+		"You are the root Session controller. Your handle is parent. This Session has no parent Agent.",
+		"Create a collaborator with StartThread", "use ReadThread with the participant handle", "Use WaitThread", "Use SendMessage with another participant's handle",
+	} {
 		if !strings.Contains(messages, instruction) {
 			t.Fatalf("model instructions missing %q: %s", instruction, messages)
 		}

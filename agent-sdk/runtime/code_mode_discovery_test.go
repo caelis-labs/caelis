@@ -1149,16 +1149,16 @@ func TestCodeModeMinimalModelInterface(t *testing.T) {
 		}
 	}
 	for _, contract := range []string{
-		"Top-level await", "Use return to select output (omitted: null)",
-		"Top-level names persist in the active environment", "Later scripts can read, assign or redeclare them",
-		"JavaScript scope and const rules still apply",
-		"Reuse declared tool schemas", "(await Read(args)).data.content", "tools.call(name,args)",
-		"await tools.search({query?,after?}) returns a plain page", "next:string|null", "Pass next as after",
-		"await tools.search({name}) returns the exact entry and binds it", "input_schema", `output_format:"body"`, "output_schema describes .data", "call_path",
+		"Top-level await", "Use return to select output (default null)",
+		"Top-level bindings persist", "can be redeclared in later scripts", "Scope and const rules apply within a script",
+		"runtime.sha256(input)", "UTF-8 string", "unsigned byte view or integer byte array (up to 1 MiB) to lowercase hex",
+		"(await Read(args)).data.content", "tools.call(name,args)",
+		"await tools.search({query?,after?})", "next:string|null", "Pass next as after",
+		"await tools.search({name}) returns and binds one entry", "input_schema", `output_format:"body"`, "output_schema describes .data", "call_path",
 		"tools.search({names})", "{name,error_code}", "in input order",
-		"result.data is explicit structured output", "checked against any output schema", "Missing data is undefined", "JSON null stays null",
+		"result.data is schema-checked structured output", "undefined if absent", "null if JSON null",
 		"result.text joins only text blocks", "Return the original Body to preserve raw JSON", "original result.media references", "Omit undefined",
-		"error.result.text() joins text and raw JSON", "error.result.json() parses that string", "Return error.result whole or select its media references",
+		"error.result.text() joins text and raw JSON, and .json() parses it", "Return the whole error Body or its original media",
 		"runtime.state()", "reset:true", "error.message, error.code and error.result",
 		"stale_revision, search again and rebuild args", "Check child outcomes before retrying", "Never replay unknown outcomes",
 	} {

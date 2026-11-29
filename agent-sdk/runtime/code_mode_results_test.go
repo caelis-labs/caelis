@@ -70,7 +70,7 @@ func TestCodeModeProjectionFailureDoesNotRetainMedia(t *testing.T) {
 		image,
 		tool.StructuredContent{Value: raw},
 	}}
-	for _, failure := range []string{"duplicate_structured", "structured_budget"} {
+	for _, failure := range []string{"duplicate_structured", "escaped_budget"} {
 		t.Run(failure, func(t *testing.T) {
 			limits := codemode.DefaultLimits()
 			retained := len(image.Data) + len(image.MIMEType) + len(image.Name) + len(raw)
@@ -82,10 +82,11 @@ func TestCodeModeProjectionFailureDoesNotRetainMedia(t *testing.T) {
 			}
 			invalid := result
 			invalid.Content = append(result.Content, tool.StructuredContent{Value: raw})
-			if failure == "structured_budget" {
-				invalid = result
-				// Original parts fit exactly; the additional structured Value does not.
-				h.limits.ReplyBytes = len("failed")*6 + 128 + 256 + len("image/png")*6 + len(raw)*6 + 64
+			if failure == "escaped_budget" {
+				// Raw text fits, but both serialized copies escape each control byte.
+				invalid.Content = append(result.Content, tool.Text(strings.Repeat("\x00", 32)))
+				h.limits.RetainedBytes += 32
+				h.limits.ReplyBytes = 500
 			}
 			for i := range 5 {
 				if _, err := h.project("failed", invalid, codemode.OutcomeSucceeded, tool.Definition{OutputSchema: map[string]any{"type": "object"}}); err == nil {
@@ -96,6 +97,7 @@ func TestCodeModeProjectionFailureDoesNotRetainMedia(t *testing.T) {
 				}
 			}
 			h.limits.ReplyBytes = limits.ReplyBytes
+			h.limits.RetainedBytes = limits.RetainedBytes
 			second, err := h.project("second", result, codemode.OutcomeSucceeded, tool.Definition{OutputSchema: map[string]any{"type": "object"}})
 			if err != nil || h.retained != limits.RetainedBytes || len(h.handles) != 2 || len(h.replyParts) != 2 {
 				t.Fatalf("legal projection at exact retention limit: handles=%d replies=%d bytes=%d err=%v", len(h.handles), len(h.replyParts), h.retained, err)
@@ -125,6 +127,10 @@ func TestCodeModeNativeBusinessResult(t *testing.T) {
 		{"read", `
 const {data: file} = await Read({path: "input.txt"});
 return {content: file.content, done: !file.has_more};`, "1: business-value", ""},
+		{"read_large_page", `
+const {data: file} = await Read({path: "large.log", limit: 1});
+if (file.content.length !== 153603) throw Error("Read page length changed");
+return {content: file.content.slice(0, 4), done: !file.has_more};`, "1: x", ""},
 		{"caught_failure", `
 let failure;
 try {
@@ -160,6 +166,9 @@ return {content: file.content, done: !file.has_more};`, "2: follow-up-value", ""
 				t.Fatal(err)
 			}
 			if err = os.WriteFile(filepath.Join(root, "other.txt"), []byte("header\nfollow-up-value"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(root, "large.log"), bytes.Repeat([]byte("x"), 150<<10), 0600); err != nil {
 				t.Fatal(err)
 			}
 			driver := &mcpScriptModel{steps: func(i int, _ *model.Request) []model.ToolCall {

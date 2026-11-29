@@ -55,7 +55,7 @@ func WorkerMain() int {
 			case <-ticker.C:
 				cpuMu.Lock()
 				if cpuStart > 0 && processCPU()-cpuStart >= CPUBudget {
-					vm.Interrupt("1s CPU budget exceeded")
+					vm.Interrupt("CPU budget exceeded")
 					_ = w.send(frameBudget, 0, nil, 0)
 					cpuStart = 0
 				}
@@ -102,7 +102,10 @@ func WorkerMain() int {
 	if !ok {
 		return 2
 	}
-	bridge, err := build(goja.Undefined(), vm.ToValue(rpc))
+	digest := func(call goja.FunctionCall) goja.Value {
+		return digestSHA256(vm, call.Argument(0), call.Argument(1).ToInteger())
+	}
+	bridge, err := build(goja.Undefined(), vm.ToValue(rpc), vm.ToValue(digest), vm.ToValue(maxDigestBytes))
 	if err != nil {
 		return 2
 	}

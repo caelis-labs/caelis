@@ -16,8 +16,9 @@ func TestUserSourceAndJSONFieldDiagnostics(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, code, want string }{
 		{"file_throw", "const x=1;\nthrow new Error('user failure');", "/task/probe.js:2"},
-		{"undefined", `return {nested:{optional:undefined}};`, "$.nested.optional"},
+		{"undefined", `return [{error:undefined}];`, "$[0].error: undefined is not a JSON value"},
 		{"array_undefined", `return {items:[undefined]};`, "$.items[0]"},
+		{"function", `return [{error:() => "failure"}];`, "$[0].error: expected a JSON value, received function"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := fixed(tc.code)

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
@@ -177,14 +178,21 @@ func (s *Service) Send(ctx context.Context, i Identity, to, text, replyTo string
 			return Message{}, errors.New("reply_to must be a canonical message UUID")
 		}
 	}
+	if to == i.Member {
+		if to == session.AgentCommunicationParentHandle {
+			return Message{}, fmt.Errorf("the root Session has no parent Agent. %q is your own handle. Use ListThreads to find another participant", to)
+		}
+		return Message{}, fmt.Errorf("cannot send a message to your own handle %q. Use ListThreads to find another participant", to)
+	}
 	found := false
 	for _, t := range threads {
 		if t.Handle == to {
 			found = true
+			break
 		}
 	}
-	if !found || to == i.Member {
-		return Message{}, errors.New("recipient must be another Session participant")
+	if !found {
+		return Message{}, fmt.Errorf("unknown Session participant %q. Use ListThreads to find a current handle", to)
 	}
 	m := Message{ID: uuid.NewString(), From: i.Member, To: to, Text: text, ReplyTo: replyTo}
 	body, err := json.Marshal(m)

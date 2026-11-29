@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -32,6 +33,15 @@ func TestToolResultsKeepMailReferencesAndObservationCursors(t *testing.T) {
 			t.Fatalf("list repeated internal identity: %#v", thread)
 		}
 	}
+	for _, test := range []struct{ to, diagnostic string }{
+		{"@parent", "the root Session has no parent Agent"},
+		{"missing", "unknown Session participant"},
+	} {
+		args, _ := json.Marshal(map[string]any{"to": test.to, "message": "Progress"})
+		if _, err := s.Call(t.Context(), Identity{"work", "parent"}, Request{Tool: "SendMessage", Arguments: args}); err == nil || !strings.Contains(err.Error(), test.diagnostic) {
+			t.Fatalf("SendMessage(%q) = %v, want %q", test.to, err, test.diagnostic)
+		}
+	}
 	var receipt map[string]any
 	if err := json.Unmarshal(call("a", "SendMessage", `{"to":"b","message":"Review complete."}`), &receipt); err != nil || len(receipt) != 2 || receipt["status"] != "queued" {
 		t.Fatalf("receipt = %#v, %v", receipt, err)
@@ -46,7 +56,7 @@ func TestToolResultsKeepMailReferencesAndObservationCursors(t *testing.T) {
 	if mail["id"] != receipt["id"] || mail["from"] != "a" || mail["message"] != "Review complete." || mail["to"] != nil {
 		t.Fatalf("mail = %#v", mail)
 	}
-	args, _ := json.Marshal(map[string]any{"to": "parent", "message": "Thanks.", "reply_to": receipt["id"]})
+	args, _ := json.Marshal(map[string]any{"to": "@parent", "message": "Thanks.", "reply_to": receipt["id"]})
 	call("b", "SendMessage", string(args))
 	var waited struct {
 		Reason   string           `json:"reason"`

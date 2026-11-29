@@ -22,7 +22,6 @@ type desktopWorldDisplay struct {
 	query       string
 	actions     []desktopWorldAction
 	scopedEmpty bool
-	failure     string
 }
 
 func desktopWorldProjection(env eventstream.Envelope) bool {
@@ -36,16 +35,21 @@ func desktopWorldProjection(env eventstream.Envelope) bool {
 			env.ParentTool.ToolName == "js_exec" && env.ParentTool.ToolCallID != ""
 }
 
-func projectDesktopWorldDisplay(input transcript.ToolProjectionInput) *desktopWorldDisplay {
+func projectDesktopWorldDisplay(input transcript.ToolProjectionInput, event *transcript.Event) *desktopWorldDisplay {
 	// The existing Control projector emits these titles only for the verified
 	// Desktop World binding on native tool facts. Ordinary names, titles on
 	// untrusted deliveries, and ACP display metadata carry no binding evidence.
 	name := input.ToolName
+	final := transcript.ToolStatusFinal(event.ToolStatus, event.ToolError)
 	switch name {
 	case "dtw__apps", "desktop_world__apps":
 		if input.ToolTitle == name+" · Apps" {
 			query, _ := input.RawInput["query"].(string)
-			return &desktopWorldDisplay{search: true, query: desktopWorldInline(query)}
+			display := &desktopWorldDisplay{search: true, query: desktopWorldInline(query)}
+			if final {
+				display.recordAppsResult(input, event)
+			}
+			return display
 		}
 	case "dtw__exec", "desktop_world__exec":
 		app, _ := input.RawInput["app"].(string)
@@ -53,7 +57,10 @@ func projectDesktopWorldDisplay(input transcript.ToolProjectionInput) *desktopWo
 		detail, ok := strings.CutPrefix(input.ToolTitle, name+" · ")
 		if ok && app != "" && (detail == app || strings.HasSuffix(detail, " · "+app)) {
 			display := &desktopWorldDisplay{app: desktopWorldAppLabel(app), actions: desktopWorldScriptActions(source)}
-			if effects, ok := strings.CutSuffix(detail, " · "+app); ok {
+			if final {
+				display.recordExecResult(input, event)
+			}
+			if effects, ok := strings.CutSuffix(detail, " · "+app); ok && !event.ToolError {
 				display.recordEffects(effects)
 			}
 			return display
@@ -97,20 +104,11 @@ func (d *desktopWorldDisplay) recordEffects(effects string) {
 	}
 }
 
-func (d *desktopWorldDisplay) recordProjectedResult(input transcript.ToolProjectionInput, event *transcript.Event) {
+func (d *desktopWorldDisplay) recordAppsResult(input transcript.ToolProjectionInput, event *transcript.Event) {
 	output := transcript.RawMap(input.RawOutput)
-	if !d.search {
-		d.recordExecResult(input, event, output)
-		return
-	}
 	apps, ok := output["apps"].([]any)
 	d.scopedEmpty = ok && len(apps) == 0 && output["next"] == nil && output["error"] == nil
-	if output["error"] != nil {
-		event.ToolError = true
-	}
-	if event.ToolError {
-		d.failure = desktopWorldFailure(output, event.ToolOutput, event.ToolOutputSynthetic)
-	}
+	event.ToolError = event.ToolError || output["error"] != nil
 	// Preserve the original output for disclosure, including replies whose
 	// ACP content only carries a generic status.
 	text := strings.TrimSpace(event.ToolOutput)
@@ -124,7 +122,8 @@ func (d *desktopWorldDisplay) recordProjectedResult(input transcript.ToolProject
 
 // Nested native calls may carry only bounded ACP content. Read the DTW
 // response from its own result, never from the enclosing script's return.
-func (d *desktopWorldDisplay) recordExecResult(input transcript.ToolProjectionInput, event *transcript.Event, output map[string]any) {
+func (d *desktopWorldDisplay) recordExecResult(input transcript.ToolProjectionInput, event *transcript.Event) {
+	output := transcript.RawMap(input.RawOutput)
 	if len(output) == 0 {
 		for _, content := range acpToolContentToDisplay(input.Content) {
 			text := acpprojector.FormatToolContent([]acpprojector.ToolContent{content})
@@ -139,11 +138,18 @@ func (d *desktopWorldDisplay) recordExecResult(input transcript.ToolProjectionIn
 		plain = desktopWorldReadableText(event.ToolOutput)
 	}
 
-	event.ToolError = event.ToolError || output["error"] != nil
+	failure, _ := output["failure"].(map[string]any)
+	event.ToolError = event.ToolError || output["error"] != nil || len(failure) != 0
 	if event.ToolError {
-		detail := firstNonEmpty(desktopWorldReadableText(toolFailureMessage(output["error"])), plain)
-		d.failure, _, _ = strings.Cut(detail, "\n")
-		event.ToolOutput = detail
+		// Earlier acknowledgements describe earlier actions. The failure names
+		// the operation whose summary should be highlighted.
+		operation, _ := failure["operation"].(string)
+		if method, ok := strings.CutPrefix(operation, "scene."); ok {
+			if action, known := desktopWorldActions[method]; known {
+				d.actions = []desktopWorldAction{action}
+			}
+		}
+		event.ToolOutput = firstNonEmpty(toolFailureMessage(output["error"]), toolFailureMessage(failure), plain)
 	} else {
 		value, _ := output["value"].(map[string]any)
 		text := firstNonEmpty(desktopWorldResultValue(output["result"]), desktopWorldResultValue(value["result"]),
@@ -195,23 +201,6 @@ func desktopWorldReadableText(text string) string {
 	return text
 }
 
-func desktopWorldFailure(output map[string]any, text string, synthetic bool) string {
-	if detail := toolFailureMessage(output["error"]); detail != "" {
-		return desktopWorldInline(detail)
-	}
-	if synthetic {
-		return ""
-	}
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "{") {
-		return desktopWorldInline(structuredToolFailureMessage(text))
-	}
-	if text != "failed" && text != "completed" {
-		return desktopWorldInline(strings.Split(text, "\n")[0])
-	}
-	return ""
-}
-
 func structuredToolFailureMessage(text string) string {
 	var raw map[string]any
 	if json.Unmarshal([]byte(text), &raw) == nil {
@@ -246,15 +235,9 @@ func (d *desktopWorldDisplay) sameObservation(other *desktopWorldDisplay) bool {
 }
 
 func (d *desktopWorldDisplay) label(width int, failed bool) string {
-	if failed {
-		if d.search {
-			return ansi.Truncate("App search failed", width, "…")
-		}
-		return desktopWorldTargetLabel("Desktop action failed", "Failed", d.app, width)
-	}
 	if d.search {
 		category := "Find apps"
-		if d.scopedEmpty {
+		if d.scopedEmpty && !failed {
 			category = "No apps in scope"
 		}
 		if d.query != "" {
@@ -266,6 +249,9 @@ func (d *desktopWorldDisplay) label(width int, failed bool) string {
 		return ansi.Truncate(category, width, "…")
 	}
 	if len(d.actions) == 0 {
+		if failed {
+			return desktopWorldTargetLabel("Desktop action", "Action", d.app, width)
+		}
 		return ""
 	}
 	long := desktopWorldSentence(desktopWorldActionList(d.actions, " and ", false))

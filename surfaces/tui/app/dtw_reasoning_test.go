@@ -299,7 +299,8 @@ func TestDesktopWorldTelegramSequenceLiveReplay(t *testing.T) {
 							t.Fatalf("Turn completion closed the reasoning tail:\n%s", tail)
 						}
 					}
-					if i >= 4 && (strings.Contains(plain, "Ran script") != !trustedChild || !strings.Contains(plain, "TypeError")) {
+					if i >= 4 && (strings.Contains(plain, "Ran script") != !trustedChild || strings.Contains(plain, "TypeError") != !trustedChild ||
+						strings.Contains(plain, "Script failed") != trustedChild || strings.Contains(plain, "Target unavailable")) {
 						t.Fatalf("stage %d lost the failure or classified the script incorrectly:\n%s", i+1, plain)
 					}
 					if i == 4 {
@@ -321,7 +322,7 @@ func TestDesktopWorldTelegramSequenceLiveReplay(t *testing.T) {
 				clickScriptToken(t, m, block, ctx, acpStableExplorationClickToken("computer:first"))
 				if trustedChild {
 					requireDesktopTraceOrder(t, joinRenderedPlain(block.Render(ctx)), "Using computer", "First thought.", "Second thought.",
-						"Target unavailable", "TypeError", "Third thought.", "Fourth thought.")
+						"Click", "Script failed", "Third thought.", "Fourth thought.")
 				} else {
 					clickScriptToken(t, m, block, ctx, acpStableExplorationClickToken("computer:list"))
 					requireDesktopTraceOrder(t, joinRenderedPlain(block.Render(ctx)), "Used computer", "First thought.", "Second thought.",

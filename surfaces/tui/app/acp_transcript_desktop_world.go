@@ -70,20 +70,20 @@ func renderDesktopWorldGroupRows(blockID string, events []SubagentEvent, parents
 	// confirms it belongs between computer calls.
 	group = group[:confirmed]
 
-	visibleCalls, reasoning := 0, 0
-	failed := false
+	visibleCalls, failedCalls, reasoning := 0, 0, 0
 	for _, ev := range group {
 		if ev.Kind == SEReasoning {
 			reasoning++
 			continue
 		}
 		done = done && ev.Done
-		failed = failed || ev.Err
-		if ev.desktopWorld == nil || ev.desktopWorld.visible(ev.Err) {
+		if ev.Err {
+			failedCalls++
+		} else if ev.desktopWorld.visible(false) {
 			visibleCalls++
 		}
 	}
-	if visibleCalls == 0 {
+	if visibleCalls+failedCalls == 0 {
 		// An unrecognized action has no summary. Leave its surrounding
 		// reasoning in the transcript if there is no group to disclose it.
 		if reasoning != 0 {
@@ -99,7 +99,7 @@ func renderDesktopWorldGroupRows(blockID string, events []SubagentEvent, parents
 		token = acpStableExplorationClickToken(key)
 	}
 	expanded := opts.ExplorationExpanded != nil && opts.ExplorationExpanded(key)
-	rows := []RenderedRow{renderACPToolHeaderRow(blockID, ansi.Truncate("• Using computer", width, "…"), width, ctx, token, failed, done)}
+	rows := []RenderedRow{renderACPToolHeaderRow(blockID, ansi.Truncate("• Using computer", width, "…"), width, ctx, token, failedCalls != 0, done)}
 	for i, ev := range group {
 		first := len(rows) == 1
 		if ev.Kind == SEReasoning {
@@ -112,20 +112,21 @@ func renderDesktopWorldGroupRows(blockID string, events []SubagentEvent, parents
 		if ev.desktopWorld == nil {
 			// A failed script with trusted DTW children still owns its
 			// JavaScript error independently of those calls' outcomes.
-			detail := firstNonEmpty(structuredToolFailureMessage(ev.Output), desktopWorldReadableText(ev.Output), "Script failed")
-			rows = append(rows, renderDesktopWorldDetailRows(blockID, prefix, detail, width, ctx, ctx.Theme.ToolErrorStyle(), "")...)
+			panel := acpToolPanelClickTokenIf(ev.CallID, opts.ToolOutputPanels && !ev.OutputSynthetic && renderableTextHasContent(ev.Output))
+			label := ansi.Truncate("Script failed", maxInt(1, width-displayColumns(prefix)), "…")
+			rows = append(rows, renderDesktopWorldSummaryRow(blockID, ev, prefix, label, ctx, panel))
+			if panel != "" && opts.ToolPanelFullOutput != nil && opts.ToolPanelFullOutput(ev.CallID) {
+				detail := firstNonEmpty(structuredToolFailureMessage(ev.Output), ev.Output)
+				indent := strings.Repeat(" ", displayColumns(prefix))
+				rows = append(rows, renderDesktopWorldDetailRows(blockID, indent, detail, width, ctx, ctx.Theme.ToolErrorStyle(), panel)...)
+			}
 			continue
 		}
 		if !ev.desktopWorld.visible(ev.Err) {
 			continue
 		}
-		switch {
-		case expanded, slices.Contains(summaries, i), ev.Err && opts.ToolPanelFullOutput != nil && opts.ToolPanelFullOutput(ev.CallID):
+		if expanded || ev.Err || slices.Contains(summaries, i) {
 			rows = append(rows, renderDesktopWorldCallRows(blockID, ev, prefix, width, ctx, opts, false)...)
-		case ev.Err:
-			token := acpToolPanelClickTokenIf(ev.CallID, opts.ToolOutputPanels && desktopWorldCallCanExpand(ev))
-			detail := firstNonEmpty(ev.desktopWorld.failure, ev.desktopWorld.label(maxInt(1, width-displayColumns(prefix)), true))
-			rows = append(rows, renderDesktopWorldDetailRows(blockID, prefix, detail, width, ctx, ctx.Theme.ToolErrorStyle(), token)...)
 		}
 	}
 	return rows, end, true
@@ -153,33 +154,15 @@ func desktopWorldSummaryCalls(group []SubagentEvent) []int {
 			}
 		}
 	}
-	summaries := operations
-	if len(summaries) == 0 {
-		summaries = observations
+	if len(operations) != 0 {
+		return operations
 	}
-	// Failures outside the regular row budget still disclose a diagnostic.
-	for i := len(group) - 1; i >= 0 && len(summaries) < desktopWorldVisibleCalls; i-- {
-		if group[i].Err {
-			summaries = append(summaries, i)
-		}
-	}
-	return summaries
+	return observations
 }
 
 func desktopWorldCallCanExpand(ev SubagentEvent) bool {
-	if ev.desktopWorld.search {
-		return renderableTextHasContent(ev.FullArgs) || (!ev.OutputSynthetic && renderableTextHasContent(ev.Output))
-	}
-	return desktopWorldCallDetail(ev) != ""
-}
-
-func desktopWorldCallDetail(ev SubagentEvent) string {
-	// The first error line is already shown with the action.
-	if ev.Err {
-		_, rest, _ := strings.Cut(ev.Output, "\n")
-		return strings.TrimSpace(rest)
-	}
-	return ev.Output
+	return ev.desktopWorld.search && renderableTextHasContent(ev.FullArgs) ||
+		!ev.OutputSynthetic && renderableTextHasContent(ev.Output)
 }
 
 func renderDesktopWorldCallRows(blockID string, ev SubagentEvent, prefix string, width int, ctx BlockRenderContext, opts acpTranscriptRenderOptions, showToolName bool) []RenderedRow {
@@ -212,9 +195,6 @@ func renderDesktopWorldCallRows(blockID string, ev SubagentEvent, prefix string,
 	}
 	rows = append(rows, renderDesktopWorldSummaryRow(blockID, ev, prefix, header, ctx, token))
 	detailPrefix := strings.Repeat(" ", displayColumns(prefix))
-	if ev.Err && ev.desktopWorld.failure != "" {
-		rows = append(rows, renderDesktopWorldDetailRows(blockID, detailPrefix, ev.desktopWorld.failure, width, ctx, ctx.Theme.ToolErrorStyle(), token)...)
-	}
 	if token == "" || opts.ToolPanelFullOutput == nil || !opts.ToolPanelFullOutput(ev.CallID) {
 		return rows
 	}
@@ -223,7 +203,7 @@ func renderDesktopWorldCallRows(blockID string, ev SubagentEvent, prefix string,
 		if ev.Err {
 			style = ctx.Theme.ToolErrorStyle()
 		}
-		return append(rows, renderDesktopWorldDetailRows(blockID, detailPrefix, desktopWorldCallDetail(ev), width, ctx, style, token)...)
+		return append(rows, renderDesktopWorldDetailRows(blockID, detailPrefix, ev.Output, width, ctx, style, token)...)
 	}
 	if renderableTextHasContent(ev.FullArgs) {
 		rows = append(rows, renderACPToolOutputRowsWithToken(blockID, detailPrefix, "Arguments\n"+ev.FullArgs, width, ctx, ctx.Theme.ToolArgsStyle(), token)...)

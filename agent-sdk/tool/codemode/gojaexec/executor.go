@@ -13,13 +13,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/google/uuid"
 )
 
 // CPUBudget bounds child user/system CPU; idle Host waits are not charged.
-const CPUBudget = time.Second
+const CPUBudget = 3 * time.Second
 
 // Metrics describe one child process, including its final wait/reap. CPU covers
 // all child user+system time (VM, IPC, GC, startup), not idle Host wall time. RSS
@@ -347,7 +348,8 @@ func (e *environment) Execute(ctx context.Context, source codemode.Source, limit
 				}
 				p.mu.Unlock()
 			case frameBudget:
-				return output, fmt.Errorf("worker exceeded 1s CPU budget")
+				message := fmt.Sprintf("worker exceeded %s CPU budget. The JavaScript environment was discarded. Initialize needed bindings again.", CPUBudget)
+				return output, tool.NewError(errorcode.ResourceExhausted, message)
 			case frameCall:
 				requests++
 				if workCtx.Err() != nil || f.id == 0 || requests > l.Calls {
@@ -388,21 +390,8 @@ func (e *environment) Execute(ctx context.Context, source codemode.Source, limit
 					if failed {
 						reply.Value = nil
 					}
-					if !boundedReply(reply, l.ReplyBytes) {
-						cancel()
-						return
-					}
-					if failed {
-						reply.BodyText = reply.Text()
-					} else {
-						reply.BodyText = reply.PlainText()
-					}
-					if !boundedReply(reply, l.ReplyBytes) {
-						cancel()
-						return
-					}
-					raw, err := json.Marshal(reply)
-					if err != nil || len(raw) > l.ReplyBytes {
+					raw, err := reply.MarshalTransfer(l.ReplyBytes, failed)
+					if err != nil {
 						cancel()
 						return
 					}
@@ -449,35 +438,4 @@ func (e *environment) Execute(ctx context.Context, source codemode.Source, limit
 			}
 		}
 	}
-}
-
-// Use a conservative JSON escaping bound before allocating a serialized Reply.
-// This is transport validation, not a new tool permission or result authority.
-func boundedReply(r codemode.Reply, budget int) bool {
-	remaining := budget - 128
-	consume := func(n int) bool {
-		if n > remaining/6 {
-			return false
-		}
-		remaining -= n * 6
-		return remaining >= 0
-	}
-	if remaining < 0 || !consume(len(r.CallID)) || !consume(len(r.Origin)) || !consume(len(r.Outcome)) || !consume(len(r.BodyText)) || !consume(len(r.Value)) {
-		return false
-	}
-	for _, p := range r.Parts {
-		remaining -= 64
-		if remaining < 0 {
-			return false
-		}
-		for _, s := range []string{p.Kind, p.Text, p.Handle, p.MimeType} {
-			if !consume(len(s)) {
-				return false
-			}
-		}
-		if !consume(len(p.JSON)) {
-			return false
-		}
-	}
-	return true
 }
