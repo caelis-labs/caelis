@@ -216,8 +216,8 @@ func (d *assembler) status(ctx context.Context, includeDiagnostics bool) (contro
 					rawModelText = alias
 					status.ModelStatus.Display = formatReasoningModelDisplay(alias, status.ModelStatus.ReasoningEffort)
 				}
-			} else if ctx.Err() != nil {
-				return controlstatus.StatusSnapshot{}, ctx.Err()
+			} else {
+				return controlstatus.StatusSnapshot{}, err
 			}
 		}
 		if status.ModelStatus.ReasoningEffort == "" {

@@ -60,6 +60,9 @@ func TestRequiresElevatedACLRepairOnlyForTypedWriteAccessDenial(t *testing.T) {
 	if !requiresElevatedACLRepair(typed) {
 		t.Fatal("requiresElevatedACLRepair(typed access denied) = false, want true")
 	}
+	if !requiresElevatedACLRepair(&acl.DACLWriteAccessError{Path: `C:\workspace`, Err: xwindows.STATUS_ACCESS_DENIED}) {
+		t.Fatal("NtCreateFile WRITE_DAC denial should allow explicit repair")
+	}
 	if requiresElevatedACLRepair(xwindows.ERROR_ACCESS_DENIED) {
 		t.Fatal("requiresElevatedACLRepair(untyped access denied) = true, want false")
 	}
@@ -609,7 +612,7 @@ func TestStatusReportsLastWorkspaceSetupError(t *testing.T) {
 	defer rt.Close()
 	windowsRT := rt.(*runtime)
 
-	windowsRT.recordWorkspaceSetupError(errors.New("acl: write D:\\xue\\code\\cmpctl DACL: Access is denied."))
+	windowsRT.recordWorkspaceSetupError(&acl.DACLWriteAccessError{Path: `D:\xue\code\cmpctl`, Err: xwindows.ERROR_ACCESS_DENIED})
 	status := rt.Status()
 	if !status.Setup.Required {
 		t.Fatalf("Setup.Required = false, want explicit repair required")
@@ -621,7 +624,7 @@ func TestStatusReportsLastWorkspaceSetupError(t *testing.T) {
 	if !check.Required || check.Current {
 		t.Fatalf("workspace check = %+v, want required and not current", check)
 	}
-	for _, want := range []string{"acl: write", "Access is denied", "caelis sandbox fix"} {
+	for _, want := range []string{"DACL write access", xwindows.ERROR_ACCESS_DENIED.Error(), "caelis doctor"} {
 		if !strings.Contains(status.Setup.Error+check.Error+check.Details["manual_fix_hint"], want) {
 			t.Fatalf("workspace setup status = %+v, want %q", status.Setup, want)
 		}
@@ -631,6 +634,45 @@ func TestStatusReportsLastWorkspaceSetupError(t *testing.T) {
 	status = rt.Status()
 	if status.Setup.Required {
 		t.Fatalf("Setup.Required after clear = true, want false")
+	}
+}
+
+func TestStatusObservesRepairByAnotherRuntime(t *testing.T) {
+	cwd := t.TempDir()
+	cfg := sandbox.Config{CWD: cwd, StateDir: t.TempDir(), WritableRoots: []string{cwd}}
+	original, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
+	other, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	original.(*runtime).recordWorkspaceSetupError(errors.New("previous ACL failure"))
+	if err := other.(*runtime).Repair(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status := original.Status(); status.Setup.Required || status.Setup.Error != "" {
+		t.Fatalf("status after repair from another runtime = %+v", status.Setup)
+	}
+}
+
+func TestStatusRequiresRepairForPersistedPreparedManifest(t *testing.T) {
+	rt, err := New(sandbox.Config{CWD: t.TempDir(), StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	r := rt.(*runtime)
+	if err := r.persistManifest(workspaceManifest{Version: workspaceManifestVersion, Phase: manifestPhasePrepared}); err != nil {
+		t.Fatal(err)
+	}
+	status := rt.Status()
+	check, ok := status.Setup.Check("workspace")
+	if !ok || !status.Setup.Required || !check.Required || check.Current || check.Root != r.cfg.CWD {
+		t.Fatalf("status after interrupted preparation = %+v", status.Setup)
 	}
 }
 
@@ -2669,7 +2711,7 @@ func TestEnsureForRequestReturnsManifestWriteError(t *testing.T) {
 	if err == nil {
 		t.Fatal("ensureForRequest() error = nil, want manifest write error")
 	}
-	if setupErr := windowsRT.workspaceSetupError(); setupErr == "" {
+	if setupErr, _, _ := windowsRT.workspaceSetupError(); setupErr == "" {
 		t.Fatal("workspaceSetupError() = empty, want recorded manifest write error")
 	}
 }

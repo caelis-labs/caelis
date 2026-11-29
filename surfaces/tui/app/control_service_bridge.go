@@ -587,6 +587,11 @@ func executeLineViaControlServiceWithContextResult(ctx context.Context, service 
 			Attachments: convertAttachments(sub.Attachments),
 		},
 		NewSessionWorkspace: sub.newSessionWorkspace,
+		Progress: func(text string) {
+			if send := sender.sendFunc(); send != nil {
+				send(SlashNoticeMsg{Text: text})
+			}
+		},
 	})
 	if err != nil {
 		if sender != nil {

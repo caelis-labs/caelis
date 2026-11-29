@@ -26,9 +26,10 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		Scope:    sandbox.SetupScopeWorkspace,
 		Required: false,
 	}
-	lastErr := r.workspaceSetupError()
+	lastErr, lastErrAt, needsElevation := r.workspaceSetupError()
 	defer func() {
-		if lastErr == "" {
+		// A different runtime can complete the repair for this workspace.
+		if lastErr == "" || (check.Current && check.UpdatedAt.After(lastErrAt)) {
 			return
 		}
 		check.Current = false
@@ -38,8 +39,19 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		if check.Details == nil {
 			check.Details = map[string]string{}
 		}
-		check.Details["manual_fix_hint"] = "run `/doctor` in TUI or `caelis sandbox fix`"
+		if needsElevation {
+			check.Details["recovery_requires_elevation"] = "true"
+			check.Details["manual_fix_hint"] = "run `/doctor` in TUI or `caelis doctor`"
+		}
 	}()
+	manifest, manifestErr := r.readManifest()
+	if manifestErr == nil && manifest.Version == workspaceManifestVersion && manifest.Phase == manifestPhasePrepared {
+		check.Root = r.cfg.CWD
+		check.Required = true
+		check.UpdatedAt = manifest.UpdatedAt
+		check.Reason = "workspace ACL preparation is incomplete"
+		return check
+	}
 	policy, err := r.inspectPolicyForRequest(sandbox.CommandRequest{Dir: r.cfg.CWD, Constraints: r.Describe().DefaultConstraints})
 	if err != nil {
 		check.Reason = err.Error()
@@ -68,12 +80,21 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		"write_roots": len(policy.WriteRoots),
 		"deny_write":  len(policy.DenyWritePaths),
 	}
-	manifest, err := r.readManifest()
-	if err != nil {
+	if manifestErr != nil {
 		check.Reason = "workspace ACL manifest will be prepared lazily"
 		return check
 	}
 	check.Current = manifestFresh(manifest, policy)
+	var externalDenies []string
+	for _, managed := range manifest.ManagedReceipts {
+		if managed.Applied && managed.Receipt.PriorOwnedDeny != nil {
+			externalDenies = append(externalDenies, managed.Path)
+		}
+	}
+	if len(externalDenies) != 0 {
+		check.Counts["historical_denies_preserved"] = len(externalDenies)
+		check.Details["historical_denies_preserved"] = strings.Join(externalDenies, "\n")
+	}
 	check.UpdatedAt = manifest.UpdatedAt
 	if !check.Current {
 		check.Reason = "workspace ACL manifest is stale and will be repaired lazily"
@@ -88,6 +109,8 @@ func (r *runtime) recordWorkspaceSetupError(err error) {
 	r.setupMu.Lock()
 	defer r.setupMu.Unlock()
 	r.lastWorkspaceSetupError = strings.TrimSpace(err.Error())
+	r.lastWorkspaceSetupErrorAt = time.Now().UTC()
+	r.workspaceSetupNeedsElevation = requiresElevatedACLRepair(err)
 }
 
 func (r *runtime) clearWorkspaceSetupError() {
@@ -97,15 +120,17 @@ func (r *runtime) clearWorkspaceSetupError() {
 	r.setupMu.Lock()
 	defer r.setupMu.Unlock()
 	r.lastWorkspaceSetupError = ""
+	r.lastWorkspaceSetupErrorAt = time.Time{}
+	r.workspaceSetupNeedsElevation = false
 }
 
-func (r *runtime) workspaceSetupError() string {
+func (r *runtime) workspaceSetupError() (string, time.Time, bool) {
 	if r == nil {
-		return ""
+		return "", time.Time{}, false
 	}
 	r.setupMu.RLock()
 	defer r.setupMu.RUnlock()
-	return strings.TrimSpace(r.lastWorkspaceSetupError)
+	return r.lastWorkspaceSetupError, r.lastWorkspaceSetupErrorAt, r.workspaceSetupNeedsElevation
 }
 
 func (r *runtime) workspaceCleanupPaths() []string {

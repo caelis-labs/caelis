@@ -524,21 +524,22 @@ type CommandResource struct {
 }
 
 type CommandResult struct {
-	AcpConnect      *ACPConnectReceipt      `json:"acp_connect,omitempty"`
-	BackgroundGrant *SessionBackgroundGrant `json:"background_grant,omitempty"`
-	CheckpointId    *string                 `json:"checkpoint_id,omitempty"`
-	Configuration   *SessionConfiguration   `json:"configuration,omitempty"`
-	Detail          *string                 `json:"detail,omitempty"`
-	ErrorCode       ErrorCode               `json:"error_code,omitempty"`
-	ErrorKind       ErrorKind               `json:"error_kind,omitempty"`
-	InputStatus     *string                 `json:"input_status,omitempty"`
-	OperationId     string                  `json:"operation_id"`
-	Outcome         Outcome                 `json:"outcome"`
-	Resource        *CommandResource        `json:"resource,omitempty"`
-	Revision        *Uint64Decimal          `json:"revision,omitempty"`
-	SessionId       *string                 `json:"session_id,omitempty"`
-	SessionResource *SessionResource        `json:"session_resource,omitempty"`
-	Target          *CommandTarget          `json:"target,omitempty"`
+	AcpConnect      *ACPConnectReceipt         `json:"acp_connect,omitempty"`
+	BackgroundGrant *SessionBackgroundGrant    `json:"background_grant,omitempty"`
+	CheckpointId    *string                    `json:"checkpoint_id,omitempty"`
+	Configuration   *SessionConfiguration      `json:"configuration,omitempty"`
+	Detail          *string                    `json:"detail,omitempty"`
+	ErrorCode       ErrorCode                  `json:"error_code,omitempty"`
+	ErrorKind       ErrorKind                  `json:"error_kind,omitempty"`
+	InputStatus     *string                    `json:"input_status,omitempty"`
+	OperationId     string                     `json:"operation_id"`
+	Outcome         Outcome                    `json:"outcome"`
+	Resource        *CommandResource           `json:"resource,omitempty"`
+	Revision        *Uint64Decimal             `json:"revision,omitempty"`
+	SandboxRepair   *SandboxRepairVerification `json:"sandbox_repair,omitempty"`
+	SessionId       *string                    `json:"session_id,omitempty"`
+	SessionResource *SessionResource           `json:"session_resource,omitempty"`
+	Target          *CommandTarget             `json:"target,omitempty"`
 }
 
 type CommandTarget struct {
@@ -1550,6 +1551,25 @@ type SDKMetadata map[string]JSONValue
 
 type SDKUsageMetadata map[string]JSONValue
 
+type SandboxRepairTargetRequest struct {
+	ExpectedControllerEpoch *string                 `json:"expected_controller_epoch,omitempty"`
+	ExpectedRevision        *Uint64Decimal          `json:"expected_revision,omitempty"`
+	OperationId             *string                 `json:"operation_id,omitempty"`
+	RepairSessionId         *string                 `json:"repair_session_id,omitempty"`
+	RepairWorkspace         *SandboxRepairWorkspace `json:"repair_workspace,omitempty"`
+	SessionId               *string                 `json:"session_id,omitempty"`
+}
+
+type SandboxRepairVerification struct {
+	Path  string `json:"path"`
+	Scope string `json:"scope"`
+}
+
+type SandboxRepairWorkspace struct {
+	Cwd string `json:"cwd"`
+	Key string `json:"key"`
+}
+
 type SandboxRequest struct {
 	Backend                 *string        `json:"backend,omitempty"`
 	ExpectedControllerEpoch *string        `json:"expected_controller_epoch,omitempty"`
@@ -2516,4 +2536,4 @@ type WriteBase struct {
 	SessionId               *string        `json:"session_id,omitempty"`
 }
 
-var OperationIDs = []string{"acknowledgeSessionRead", "cancelParticipant", "cancelSessionTurn", "closeSession", "compactSession", "completeFiles", "completeSessions", "completeSkills", "completeSlashArguments", "configureSessionControllerMode", "configureSessionMode", "configureSessionPresentation", "configureSessionPresentationMode", "createSession", "createSessionBackgroundGrant", "createSessionResource", "executeShell", "experimentalFeatures", "getAgentStatus", "getHostStatus", "getIdleSessionState", "getOperation", "getPresentationCapabilities", "getSessionBackgroundGrant", "getSessionConfiguration", "getSessionMCPStatus", "getSessionModelCapabilities", "getSessionPresentation", "getSessionProfile", "getSessionResource", "getSessionReviewerState", "getSessionState", "getSessionStatus", "getSessionToolCall", "getTerminalOutput", "handoffAgent", "hostAddMarketplace", "hostAddPluginPath", "hostApplyAgentBindingSet", "hostBindAgent", "hostCompleteFiles", "hostCompleteSessions", "hostCompleteSkills", "hostCompleteSlashArguments", "hostConnectACP", "hostConnectModel", "hostCreateAgentRole", "hostDeleteAgentBindingSet", "hostDeleteAgentRole", "hostDeleteModel", "hostDeleteModels", "hostDisablePlugin", "hostDisconnectACP", "hostEnablePlugin", "hostGetACPPreparation", "hostGetAgentBindingStatus", "hostGetAgentStatus", "hostInspectPlugin", "hostInstallPlugin", "hostListAgents", "hostListDisconnectCandidates", "hostListMarketplaces", "hostListPlugins", "hostPrepareACP", "hostPrepareACPAuthentication", "hostRemoveMarketplace", "hostRemovePlugin", "hostResetAgentBinding", "hostResolveSkill", "hostSaveAgentBindingSet", "hostUpdateMarketplace", "hostUseModel", "initializeClient", "inspectPlugin", "interruptSession", "killTerminal", "listAgents", "listMarketplaces", "listParticipantHandles", "listPlugins", "listSessionBackgroundGrants", "listSessionTasks", "listSessionToolCalls", "listSessionWorkbench", "listSessions", "loadUIPreferences", "prepareSandbox", "promptParticipant", "promptSession", "readSessionResource", "readTaskEvents", "reconnectSession", "refreshMCPTools", "refreshSandbox", "releaseTerminal", "repairSandbox", "resetSandbox", "resolveApproval", "resolveSkill", "revokeSessionBackgroundGrant", "saveUIPreferences", "setExperimentalFeatures", "setSandboxBackend", "setWorkspaceTrust", "shutdownHost", "startParticipant", "steerSession", "subagentInputStatuses", "submitModelAuthenticationInput", "submitSubagentInput", "subscribeTaskEvents", "updateSessionConfiguration", "useSessionModel", "waitTerminal", "watchSessionTaskDirectory"}
+var OperationIDs = []string{"acknowledgeSessionRead", "cancelParticipant", "cancelSessionTurn", "closeSession", "compactSession", "completeFiles", "completeSessions", "completeSkills", "completeSlashArguments", "configureSessionControllerMode", "configureSessionMode", "configureSessionPresentation", "configureSessionPresentationMode", "createSession", "createSessionBackgroundGrant", "createSessionResource", "executeShell", "experimentalFeatures", "getAgentStatus", "getHostStatus", "getIdleSessionState", "getOperation", "getPresentationCapabilities", "getSessionBackgroundGrant", "getSessionConfiguration", "getSessionMCPStatus", "getSessionModelCapabilities", "getSessionPresentation", "getSessionProfile", "getSessionResource", "getSessionReviewerState", "getSessionState", "getSessionStatus", "getSessionToolCall", "getTerminalOutput", "handoffAgent", "hostAddMarketplace", "hostAddPluginPath", "hostApplyAgentBindingSet", "hostBindAgent", "hostCompleteFiles", "hostCompleteSessions", "hostCompleteSkills", "hostCompleteSlashArguments", "hostConnectACP", "hostConnectModel", "hostCreateAgentRole", "hostDeleteAgentBindingSet", "hostDeleteAgentRole", "hostDeleteModel", "hostDeleteModels", "hostDisablePlugin", "hostDisconnectACP", "hostEnablePlugin", "hostGetACPPreparation", "hostGetAgentBindingStatus", "hostGetAgentStatus", "hostInspectPlugin", "hostInstallPlugin", "hostListAgents", "hostListDisconnectCandidates", "hostListMarketplaces", "hostListPlugins", "hostPrepareACP", "hostPrepareACPAuthentication", "hostRemoveMarketplace", "hostRemovePlugin", "hostResetAgentBinding", "hostResolveSkill", "hostSaveAgentBindingSet", "hostUpdateMarketplace", "hostUseModel", "initializeClient", "inspectPlugin", "interruptSession", "killTerminal", "listAgents", "listMarketplaces", "listParticipantHandles", "listPlugins", "listSessionBackgroundGrants", "listSessionTasks", "listSessionToolCalls", "listSessionWorkbench", "listSessions", "loadUIPreferences", "prepareSandbox", "promptParticipant", "promptSession", "readSessionResource", "readTaskEvents", "reconnectSession", "refreshMCPTools", "refreshSandbox", "releaseTerminal", "repairSandboxTarget", "resetSandbox", "resolveApproval", "resolveSkill", "revokeSessionBackgroundGrant", "saveUIPreferences", "setExperimentalFeatures", "setSandboxBackend", "setWorkspaceTrust", "shutdownHost", "startParticipant", "steerSession", "subagentInputStatuses", "submitModelAuthenticationInput", "submitSubagentInput", "subscribeTaskEvents", "updateSessionConfiguration", "useSessionModel", "waitTerminal", "watchSessionTaskDirectory"}

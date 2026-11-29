@@ -59,6 +59,10 @@ func TestProductionRequestAndResponseJSONConformsToOpenAPI(t *testing.T) {
 		"SandboxRequest": appserver.SandboxRequest{
 			WriteBase: appserver.WriteBase{OperationID: "sandbox-operation-1", ExpectedRevision: &revision}, Backend: "host",
 		},
+		"SandboxRepairTargetRequest": appserver.SandboxRequest{
+			WriteBase:       appserver.WriteBase{OperationID: "sandbox-repair-1", ExpectedRevision: &revision},
+			RepairWorkspace: &session.WorkspaceRef{Key: "workspace-1", CWD: "/tmp/workspace"},
+		},
 		"WorkspaceTrustRequest": appserver.WorkspaceTrustRequest{
 			WriteBase:    appserver.WriteBase{OperationID: "workspace-trust-operation-1", ExpectedRevision: &revision},
 			WorkspaceKey: "workspace-1", CWD: "/tmp/workspace", TrustLevel: workspacetrust.Trusted,
@@ -324,6 +328,29 @@ func TestEveryProductionEnvelopeVariantConformsToOpenAPI(t *testing.T) {
 		"error":               failure,
 	} {
 		t.Run(name, func(t *testing.T) { validateWireValue(t, "Envelope", envelope) })
+	}
+}
+
+func TestSandboxRepairTargetSchema(t *testing.T) {
+	target := openAPIValidator(t, "SandboxRepairTargetRequest")
+	startup := openAPIValidator(t, "SandboxRequest")
+	workspace := map[string]any{"key": "selected", "cwd": "/work/selected"}
+	for _, tc := range []struct {
+		body                   map[string]any
+		addressed, unaddressed bool
+	}{
+		{map[string]any{}, false, true},
+		{map[string]any{"repair_session_id": "selected"}, true, false},
+		{map[string]any{"repair_workspace": workspace}, true, false},
+		{map[string]any{"repair_session_id": "selected", "repair_workspace": workspace}, false, false},
+		{map[string]any{"repair_workspace": map[string]any{"cwd": "/work/selected"}}, false, false},
+	} {
+		if ok := target.Validate(tc.body) == nil; ok != tc.addressed {
+			t.Errorf("target schema accepts %v = %v", tc.body, ok)
+		}
+		if ok := startup.Validate(tc.body) == nil; ok != tc.unaddressed {
+			t.Errorf("startup schema accepts %v = %v", tc.body, ok)
+		}
 	}
 }
 

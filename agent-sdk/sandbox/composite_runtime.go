@@ -141,6 +141,23 @@ func (r *compositeRuntime) Repair(ctx context.Context) error {
 	return preparer.Prepare(ctx)
 }
 
+func (r *compositeRuntime) RecoverPending(ctx context.Context) {
+	if r != nil {
+		if recoverer, ok := r.sandbox.(PendingRecoveryRuntime); ok {
+			recoverer.RecoverPending(ctx)
+		}
+	}
+}
+
+func (r *compositeRuntime) RepairAndVerify(ctx context.Context) (RepairVerification, error) {
+	if r != nil {
+		if repairer, ok := r.sandbox.(VerifiedRepairRuntime); ok {
+			return repairer.RepairAndVerify(ctx)
+		}
+	}
+	return RepairVerification{}, fmt.Errorf("ports/sandbox: verified repair is unavailable")
+}
+
 func (r *compositeRuntime) Preflight(ctx context.Context, opts PreflightOptions) error {
 	if r == nil || r.sandbox == nil {
 		return nil

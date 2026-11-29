@@ -517,6 +517,11 @@ func validateRepairReceipts(receipts []manifestReceipt, effects []receiptEffect)
 		if _, ok := expected[key]; !ok {
 			return fmt.Errorf("impl/sandbox/windows: elevated repair receipt for %s is outside the expected policy", managed.Path)
 		}
+		if !managed.Entry.Inherit && regularFileWriteDeny(managed.Path, managed.Entry) {
+			if err := acl.VerifyFileReceiptTarget(managed.Path, managed.Receipt); err != nil {
+				return err
+			}
+		}
 		if _, duplicate := seen[key]; duplicate {
 			return fmt.Errorf("impl/sandbox/windows: duplicate elevated repair receipt for %s", managed.Path)
 		}

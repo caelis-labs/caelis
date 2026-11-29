@@ -306,6 +306,8 @@ type CommandResult struct {
 	// CheckpointID identifies the durable event committed by a successful manual compact.
 	CheckpointID string `json:"checkpoint_id,omitempty"`
 
+	// SandboxRepair is the verified result of an addressed Windows repair.
+	SandboxRepair *sandbox.RepairVerification `json:"sandbox_repair,omitempty"`
 	// InputStatus is accepted when steering is admitted to the exact Turn.
 	// Application at a safe point is reported by a canonical feed input receipt.
 	InputStatus     string                          `json:"input_status,omitempty"`

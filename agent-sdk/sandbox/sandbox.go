@@ -459,6 +459,22 @@ type RepairableRuntime interface {
 	Repair(context.Context) error
 }
 
+// RepairVerification records where the repaired sandbox actually verified writes.
+type RepairVerification struct {
+	Scope string `json:"scope"`
+	Path  string `json:"path"`
+}
+
+// PendingRecoveryRuntime schedules ordinary-token recovery of interrupted setup.
+type PendingRecoveryRuntime interface {
+	RecoverPending(context.Context)
+}
+
+// VerifiedRepairRuntime reports the probe performed by the explicit repair.
+type VerifiedRepairRuntime interface {
+	RepairAndVerify(context.Context) (RepairVerification, error)
+}
+
 // PreflightOptions controls best-effort setup checks that must not request
 // elevation. Preflight can repair state only when the current user already has
 // enough permissions to do so.

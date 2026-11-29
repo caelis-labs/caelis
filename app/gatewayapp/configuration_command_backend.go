@@ -37,10 +37,6 @@ func (s *controlCommandBackend) executeConfigurationCommand(ctx context.Context,
 		_, revision, effectStarted, err = s.runSandboxLifecycleCommand(ctx, sandboxLifecycleCommand{
 			action: prepareSandboxRuntime,
 		}, req.ExpectedRevision)
-	case appserver.ActionSandboxRepair:
-		_, revision, effectStarted, err = s.runSandboxLifecycleCommand(ctx, sandboxLifecycleCommand{
-			action: repairSandboxRuntime,
-		}, req.ExpectedRevision)
 	case appserver.ActionSandboxReset:
 		_, revision, effectStarted, err = s.runSandboxLifecycleCommand(ctx, sandboxLifecycleCommand{
 			action: resetSandboxRuntime,

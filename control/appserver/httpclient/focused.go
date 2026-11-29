@@ -134,8 +134,8 @@ func (c *Client) SetSandboxBackend(ctx context.Context, req appserver.SandboxReq
 func (c *Client) PrepareSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
 	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-prepare", req.WriteBase, req)
 }
-func (c *Client) RepairSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
-	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-repair", req.WriteBase, req)
+func (c *Client) RepairSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) { // Never retry against the old route, which repairs the Host startup directory.
+	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-repair-target", req.WriteBase, req)
 }
 func (c *Client) ResetSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
 	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-reset", req.WriteBase, req)

@@ -259,14 +259,15 @@ type StatusSnapshot struct {
 
 // SandboxSetupView describes whether the current sandbox needs setup or repair.
 type SandboxSetupView struct {
-	GlobalRequired    bool
-	WorkspaceRequired bool
-	AnyRequired       bool
-	RepairRequired    bool
-	IsWindows         bool
-	SetupError        string
-	GlobalDetail      string
-	WorkspaceDetail   string
+	GlobalRequired            bool
+	WorkspaceRequired         bool
+	RecoveryRequiresElevation bool
+	AnyRequired               bool
+	RepairRequired            bool
+	IsWindows                 bool
+	SetupError                string
+	GlobalDetail              string
+	WorkspaceDetail           string
 }
 
 // SandboxSetupViewFromStatus derives setup/repair state from a status snapshot.
@@ -274,9 +275,10 @@ func SandboxSetupViewFromStatus(snapshot StatusSnapshot) SandboxSetupView {
 	global, hasGlobal := snapshot.SandboxStatus.Setup.Check("global")
 	workspace, hasWorkspace := snapshot.SandboxStatus.Setup.Check("workspace")
 	view := SandboxSetupView{
-		GlobalRequired:    hasGlobal && global.Required,
-		WorkspaceRequired: hasWorkspace && workspace.Required,
-		IsWindows:         sandboxStatusIsWindows(snapshot.SandboxStatus),
+		GlobalRequired:            hasGlobal && global.Required,
+		WorkspaceRequired:         hasWorkspace && workspace.Required,
+		RecoveryRequiresElevation: workspace.Details["recovery_requires_elevation"] == "true",
+		IsWindows:                 sandboxStatusIsWindows(snapshot.SandboxStatus),
 		SetupError: firstNonEmpty(
 			snapshot.SandboxStatus.Setup.Error,
 			global.Error,

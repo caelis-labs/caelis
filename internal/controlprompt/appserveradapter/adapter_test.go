@@ -1288,73 +1288,6 @@ func TestAppServerAdapterFallsBackToHostSkillCatalogWhenSessionSnapshotIsUnavail
 	}
 }
 
-func TestSessionClientAdapterSandboxMutationUsesHostRevisionAndObservesOnlyCommittedReceipt(t *testing.T) {
-	committedStatus := controlstatus.StatusSnapshot{
-		Configuration: controlstatus.StatusConfiguration{Revision: 41},
-		SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "host"},
-	}
-	statusClient := &sandboxStatusClientProbe{statuses: []controlstatus.StatusSnapshot{
-		{Configuration: controlstatus.StatusConfiguration{Revision: 41}},
-		committedStatus,
-	}}
-	configuration := &sandboxConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeCommitted}}
-	adapter := &SessionClientAdapter{
-		statusClient: statusClient, configClient: configuration, surface: "tui", sessionID: "session-1",
-	}
-	status, err := adapter.SetSandboxBackend(context.Background(), "host")
-	if err != nil || !reflect.DeepEqual(status, committedStatus) {
-		t.Fatalf("SetSandboxBackend() = %#v, %v", status, err)
-	}
-	if len(statusClient.requests) != 2 || statusClient.requests[0].SessionID != "" || statusClient.requests[1].SessionID != "session-1" {
-		t.Fatalf("status requests = %#v", statusClient.requests)
-	}
-	if configuration.calls != 1 || configuration.request.SessionID != "" || configuration.request.Backend != "host" ||
-		configuration.request.OperationID == "" || configuration.request.ExpectedRevision == nil || *configuration.request.ExpectedRevision != 41 {
-		t.Fatalf("sandbox command request = %#v calls=%d", configuration.request, configuration.calls)
-	}
-
-	unknownErr := errors.New("effect outcome cannot be proven")
-	statusClient = &sandboxStatusClientProbe{statuses: []controlstatus.StatusSnapshot{{Configuration: controlstatus.StatusConfiguration{Revision: 42}}}}
-	configuration = &sandboxConfigurationClientProbe{
-		result: appserver.CommandResult{Outcome: appserver.OutcomeUnknown}, err: unknownErr,
-	}
-	adapter.statusClient, adapter.configClient = statusClient, configuration
-	if _, err := adapter.SetSandboxBackend(context.Background(), "auto"); !errors.Is(err, unknownErr) {
-		t.Fatalf("SetSandboxBackend(unknown) error = %v", err)
-	}
-	if len(statusClient.requests) != 1 {
-		t.Fatalf("unknown outcome performed %d status reads, want precondition only", len(statusClient.requests))
-	}
-	var receiptErr *appserver.CommandReceiptError
-	if _, err := adapter.SetSandboxBackend(context.Background(), "auto"); !errors.As(err, &receiptErr) || receiptErr.Receipt.Outcome != appserver.OutcomeUnknown {
-		t.Fatalf("SetSandboxBackend(unknown replay) receipt error = %#v, %v", receiptErr, err)
-	}
-
-	statusClient = &sandboxStatusClientProbe{statuses: []controlstatus.StatusSnapshot{{Configuration: controlstatus.StatusConfiguration{Revision: 42}}}}
-	configuration = &sandboxConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeAccepted}}
-	adapter.statusClient, adapter.configClient = statusClient, configuration
-	receiptErr = nil
-	if _, err := adapter.SetSandboxBackend(context.Background(), "auto"); !errors.As(err, &receiptErr) || receiptErr.Receipt.Outcome != appserver.OutcomeAccepted {
-		t.Fatalf("SetSandboxBackend(accepted) receipt error = %#v, %v", receiptErr, err)
-	}
-	if len(statusClient.requests) != 1 {
-		t.Fatalf("accepted outcome performed %d status reads, want precondition only", len(statusClient.requests))
-	}
-
-	observationErr := errors.New("status unavailable")
-	statusClient = &sandboxStatusClientProbe{
-		statuses: []controlstatus.StatusSnapshot{{Configuration: controlstatus.StatusConfiguration{Revision: 43}}, {}},
-		errors:   []error{nil, observationErr},
-	}
-	configuration = &sandboxConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeCommitted}}
-	adapter.statusClient, adapter.configClient = statusClient, configuration
-	if _, err := adapter.SetSandboxBackend(context.Background(), "host"); !errors.Is(err, observationErr) ||
-		!errors.As(err, &receiptErr) || receiptErr.Receipt.Outcome != appserver.OutcomeCommitted ||
-		!strings.Contains(err.Error(), "do not retry blindly") {
-		t.Fatalf("SetSandboxBackend(observation failure) error = %v", err)
-	}
-}
-
 func TestSessionClientAdapterAgentBindingMutationUsesHostRevisionAndObservesOnlyCommittedReceipt(t *testing.T) {
 	statusClient := &sandboxStatusClientProbe{statuses: []controlstatus.StatusSnapshot{{
 		Configuration: controlstatus.StatusConfiguration{Revision: 51},
@@ -2538,14 +2471,6 @@ func (c *sandboxStatusClientProbe) SessionStatus(_ context.Context, request apps
 	return status, err
 }
 
-type sandboxConfigurationClientProbe struct {
-	appserver.ConfigurationClient
-	request appserver.SandboxRequest
-	result  appserver.CommandResult
-	err     error
-	calls   int
-}
-
 type agentBindingClientProbe struct {
 	appserver.AgentClient
 	bindRequest  appserver.BindAgentBindingRequest
@@ -2642,14 +2567,6 @@ func (c *modelConfigurationClientProbe) DeleteModel(_ context.Context, request a
 	result := c.deleteResult
 	result.OperationID = request.OperationID
 	return result, c.deleteErr
-}
-
-func (c *sandboxConfigurationClientProbe) SetSandboxBackend(_ context.Context, request appserver.SandboxRequest) (appserver.CommandResult, error) {
-	c.calls++
-	c.request = request
-	result := c.result
-	result.OperationID = request.OperationID
-	return result, c.err
 }
 
 type sessionClientAdapterTestConfigurationClient struct{}

@@ -39,6 +39,12 @@ revision of the same Host snapshot as the bindings and targets, as a decimal
 string. This opt-in preserves the response shape for existing strict clients.
 The Team picker uses that revision for saves and requires a Host that returns it.
 
+The Control HTTP client sends an addressed sandbox repair to
+`/configuration/sandbox-repair-target` with exactly one of `repair_session_id` or
+`repair_workspace`. Older Hosts return 404 on this route. The successful repair
+receipt identifies the actual restricted-token verification scope and directory.
+The command does not fall back to the former unaddressed route.
+
 ## Shell execution
 
 Hosts with `shell-execution-v1` expose `POST /api/control/v1/shell/execute`. Use

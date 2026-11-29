@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,262 @@ func TestPreparedExactFileDACLReceiptIsDurableBeforeEffect(t *testing.T) {
 	if _, err := RemoveFileDACLReceipt(dir, durable); err != nil {
 		t.Fatalf("RemoveFileDACLReceipt() error = %v", err)
 	}
+}
+
+func TestPreparedDenyReceiptRoundTripsOnInheritedDirectory(t *testing.T) {
+	root := t.TempDir()
+	grant := Entry{Principal: testCapabilitySID, Rights: Modify, Mode: Grant, Inherit: true}
+	rootGrant, err := EnsureExactFileDACLEntry(root, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := filepath.Join(root, ".codex")
+	nested := filepath.Join(protected, "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(protected, "existing")
+	if err := os.WriteFile(file, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := Entry{Principal: "S-1-5-21-9-8-7-6", Rights: ReadExecute, Mode: Grant, Inherit: true}
+	if _, err := EnsureExactFileDACLEntry(protected, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{root, protected, nested, file}
+	baseline := make(map[string]daclSnapshot, len(paths))
+	for _, path := range paths {
+		baseline[path] = readTestSnapshot(t, path)
+	}
+	inheritedGrant := bytes.Clone(rootGrant.RawACE)
+	inheritedGrant[1] |= windows.INHERITED_ACE
+	if snapshot := baseline[protected]; snapshot.daclControl&windows.SE_DACL_PROTECTED != 0 || countExactACE(snapshot.aces, inheritedGrant) != 1 {
+		t.Fatal("fixture .codex must inherit the workspace grant")
+	}
+	deny := Entry{Principal: testCapabilitySID, Rights: Write, Mode: Deny, Inherit: true}
+	receipt, err := PrepareExactFileDACLEntry(protected, deny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recovered ACEReceipt
+	if err := json.Unmarshal(data, &recovered); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureFileDACLReceipt(protected, receipt); err != nil {
+		t.Fatalf("apply prepared deny: %v", err)
+	}
+	if err := EnsureFileDACLReceipt(protected, recovered); err != nil {
+		t.Fatalf("resume prepared deny: %v", err)
+	}
+	for _, path := range []string{protected, nested, file} {
+		raw := bytes.Clone(receipt.RawACE)
+		switch path {
+		case nested:
+			raw[1] |= windows.INHERITED_ACE
+		case file:
+			raw[1] = windows.INHERITED_ACE
+		}
+		if count := countExactACE(readTestSnapshot(t, path).aces, raw); count != 1 {
+			t.Fatalf("deny ACE count on %s = %d, want 1", path, count)
+		}
+	}
+	if removed, err := RemoveFileDACLReceipt(protected, recovered); err != nil || !removed {
+		t.Fatalf("remove recovered deny = %t, %v", removed, err)
+	}
+	for _, path := range paths {
+		before := baseline[path]
+		after := readTestSnapshot(t, path)
+		if err := verifyPostWriteObject(before, after, before.daclControl); err != nil {
+			t.Fatalf("object metadata changed on %s: %v", path, err)
+		}
+		if !equalACESequence(before.aces, after.aces) {
+			t.Fatalf("ordered ACEs changed after deny removal on %s", path)
+		}
+	}
+}
+
+func TestPreparedDenyPredictsMissingInheritedParentGrant(t *testing.T) {
+	root, protected, parentGrant, historical := staleInheritedDenyFixture(t)
+	nested := filepath.Join(protected, "nested")
+	file := filepath.Join(protected, "file")
+	before := readTestSnapshot(t, protected)
+	childrenBefore := map[string]daclSnapshot{
+		nested: readTestSnapshot(t, nested),
+		file:   readTestSnapshot(t, file),
+	}
+	projected, err := ReconcilePreparedDeny(protected, historical, &parentGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projected.Version != aceReceiptVersion || projected.InheritedParent == nil || projected.InheritedParent.ObservedChildSHA256 != historical.BaselineDACLSHA256 ||
+		projected.BaselineDACLSHA256 == historical.BaselineDACLSHA256 || projected.AppliedDACLSHA256 == historical.AppliedDACLSHA256 {
+		t.Fatalf("expected a projected postimage on the original observed baseline, got %+v", projected)
+	}
+	data, err := json.Marshal(projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var durable ACEReceipt
+	if err := json.Unmarshal(data, &durable); err != nil {
+		t.Fatal(err)
+	}
+	parentBefore := readTestSnapshot(t, root)
+	legacy := durable
+	legacy.InheritedParent = nil
+	if err := EnsureFileDACLReceipt(protected, legacy); err == nil || !strings.Contains(err.Error(), "DACL baseline changed") {
+		t.Fatalf("ensure with only the original v2 fields = %v, want refusal before write", err)
+	}
+	stale := durable
+	wrongParent := *durable.InheritedParent
+	wrongParent.FileIdentity.FileID[0] ^= 1
+	stale.InheritedParent = &wrongParent
+	if err := EnsureFileDACLReceipt(protected, stale); err == nil || !strings.Contains(err.Error(), "parent DACL changed") {
+		t.Fatalf("ensure with stale parent evidence = %v, want refusal before write", err)
+	}
+	if got := readTestSnapshot(t, protected); !equalACESequence(got.aces, before.aces) {
+		t.Fatal("refused attempts modified the DACL")
+	}
+	if err := EnsureFileDACLReceipt(protected, durable); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureFileDACLReceipt(protected, durable); err != nil {
+		t.Fatalf("recover before Applied was committed: %v", err)
+	}
+	if current := readTestSnapshot(t, protected); daclSnapshotSHA256(current) != durable.AppliedDACLSHA256 {
+		t.Fatal("actual and durable ordered postimages differ")
+	}
+	for _, path := range []string{nested, file} {
+		deny := inheritedGrantForChild(durable.RawACE, true)
+		if path == file {
+			deny[1] = windows.INHERITED_ACE
+		}
+		if count := countExactACE(readTestSnapshot(t, path).aces, deny); count != 1 {
+			t.Fatalf("inherited deny on %s = %d, want 1", path, count)
+		}
+	}
+	if removed, err := RemoveFileDACLReceipt(protected, durable); err != nil || !removed {
+		t.Fatalf("remove projected deny = %t, %v", removed, err)
+	}
+	after := readTestSnapshot(t, protected)
+	remaining, ok := removeOneExactACE(after.aces, inheritedGrantForChild(parentGrant.RawACE, true))
+	if !ok || !equalACESequence(remaining, before.aces) {
+		t.Fatal("deny removal did not retain the original ACEs and the inherited grant")
+	}
+	for path, baseline := range childrenBefore {
+		current := readTestSnapshot(t, path)
+		if err := verifyPostWriteObject(baseline, current, baseline.daclControl); err != nil {
+			t.Fatalf("descendant metadata changed on %s: %v", path, err)
+		}
+		grant := inheritedGrantForChild(parentGrant.RawACE, true)
+		if path == file {
+			grant[1] = windows.INHERITED_ACE
+		}
+		remaining, ok := removeOneExactACE(current.aces, grant)
+		if !ok || !equalACESequence(remaining, baseline.aces) {
+			t.Fatalf("deny removal changed other ordered ACEs on %s", path)
+		}
+	}
+	if current := readTestSnapshot(t, root); daclSnapshotSHA256(current) != daclSnapshotSHA256(parentBefore) {
+		t.Fatal("child ACL change modified the parent DACL")
+	}
+}
+
+func TestHistoricalDenyRequiresExplicitPreservationAndRemainsBorrowed(t *testing.T) {
+	_, protected, parentGrant, historical := staleInheritedDenyFixture(t)
+	object, err := openManagedObject(protected, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := readDACL(object)
+	if err != nil {
+		object.close()
+		t.Fatal(err)
+	}
+	err = writeDACL(object, before.revision, insertCanonicalACE(before.aces, historical.RawACE))
+	object.close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := readTestSnapshot(t, protected)
+	if daclSnapshotSHA256(live) == historical.AppliedDACLSHA256 {
+		t.Fatal("fixture must reproduce the historical readback mismatch")
+	}
+	var conflict *OwnershipAmbiguousError
+	borrowed, err := ReconcilePreparedDeny(protected, historical, &parentGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if borrowed.Owned || borrowed.PriorOwnedDeny == nil || borrowed.PriorOwnedDeny.AppliedDACLSHA256 != historical.AppliedDACLSHA256 {
+		t.Fatalf("historical conflict was not retained in the borrowed receipt: %+v", borrowed)
+	}
+	if err := EnsureFileDACLReceipt(protected, borrowed); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := RemoveFileDACLReceipt(protected, borrowed); err != nil || removed {
+		t.Fatalf("remove borrowed deny = %t, %v", removed, err)
+	}
+	if got := readTestSnapshot(t, protected); !equalACESequence(got.aces, live.aces) {
+		t.Fatal("preserving the external deny changed the DACL")
+	}
+	unrelated := Entry{Principal: "S-1-5-21-6-7-8-9", Mode: Grant, Rights: ReadExecute}
+	if _, err := EnsureExactFileDACLEntry(protected, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReconcilePreparedDeny(protected, historical, &parentGrant); !errors.As(err, &conflict) {
+		t.Fatalf("recovery with another ACE change = %v, want ownership ambiguity", err)
+	}
+}
+
+func staleInheritedDenyFixture(t *testing.T) (string, string, ACEReceipt, ACEReceipt) {
+	t.Helper()
+	root := t.TempDir()
+	protected := filepath.Join(root, ".codex")
+	if err := os.MkdirAll(filepath.Join(protected, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(protected, "file"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := Entry{Principal: "S-1-5-21-9-8-7-6", Mode: Grant, Rights: ReadExecute, Inherit: true}
+	if _, err := EnsureExactFileDACLEntry(protected, unrelated); err != nil {
+		t.Fatal(err)
+	}
+	grant := Entry{Principal: testCapabilitySID, Mode: Grant, Rights: Modify, Inherit: true}
+	parentGrant, err := PrepareExactFileDACLEntry(root, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SetSecurityInfo does not propagate to children on a MAXIMUM_ALLOWED handle.
+	parentBefore := readTestSnapshot(t, root)
+	handle, err := windows.CreateFile(path, windows.MAXIMUM_ALLOWED, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantErr := writeDACL(managedObject{path: root, handle: handle}, parentBefore.revision, insertCanonicalACE(parentBefore.aces, parentGrant.RawACE))
+	if err := errors.Join(grantErr, windows.CloseHandle(handle)); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyFileDACLReceipt(root, parentGrant); err != nil {
+		t.Fatal(err)
+	}
+	before := readTestSnapshot(t, protected)
+	if before.daclControl&windows.SE_DACL_PROTECTED != 0 || countExactACE(before.aces, inheritedGrantForChild(parentGrant.RawACE, true)) != 0 {
+		t.Fatal("fixture requires an unprotected child still missing the parent grant")
+	}
+	deny := Entry{Principal: testCapabilitySID, Mode: Deny, Rights: Write, Inherit: true}
+	historical, err := PrepareExactFileDACLEntry(protected, deny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, protected, parentGrant, historical
 }
 
 func TestExactFileDACLReceiptOwnedRoundTrip(t *testing.T) {

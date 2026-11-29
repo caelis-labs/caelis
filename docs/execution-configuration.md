@@ -120,6 +120,14 @@ Clients omitting the field inherit the Host user environment and use the default
 non-login shell. This includes application clients: there is no automatic HOME
 redirection or fixed toolchain PATH.
 
+## Windows sandbox recovery
+
+Windows recovers verifiable interrupted ACL preparation with the ordinary Host
+token during background maintenance or command admission. When workspace ACL
+repair requires elevation, run `/doctor` in the affected Session or
+`caelis doctor` from the affected workspace. Doctor uses the addressed
+execution policy and reports where the restricted-token write probe succeeded.
+
 ## Durability and confidentiality
 
 The explicit configuration is pinned in the canonical Session at creation and

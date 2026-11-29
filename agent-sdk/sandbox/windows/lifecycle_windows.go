@@ -3,16 +3,23 @@
 package windows
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/acl"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/capability"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/win32"
+	"golang.org/x/sys/windows"
 )
 
 func (r *runtime) Status() sandbox.Status {
@@ -48,23 +55,17 @@ func (r *runtime) Prepare(ctx context.Context) error {
 		return fmt.Errorf("impl/sandbox/windows: prepare sandbox: %w", err)
 	}
 	defer releaseUse()
-	return r.prepareUsingCoordinator(ctx)
+	_, err = r.prepareUsingCoordinator(ctx)
+	return err
 }
 
 func requiresElevatedACLRepair(err error) bool {
-	if err == nil {
-		return false
-	}
-	if !errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
-		return false
-	}
 	var accessErr *acl.DACLWriteAccessError
-	return errors.As(err, &accessErr)
+	return errors.As(err, &accessErr) && (errors.Is(accessErr.Err, syscall.ERROR_ACCESS_DENIED) || errors.Is(accessErr.Err, windows.STATUS_ACCESS_DENIED))
 }
 
-func (r *runtime) prepareUsingCoordinator(ctx context.Context) error {
-
-	_, err := r.ensureForRequestMode(ctx, sandbox.CommandRequest{
+func (r *runtime) prepareUsingCoordinator(ctx context.Context) (workspacePolicy, error) {
+	return r.ensureForRequestMode(ctx, sandbox.CommandRequest{
 		Dir: r.cfg.CWD,
 		Constraints: sandbox.Constraints{
 			Route:      sandbox.RouteSandbox,
@@ -73,34 +74,99 @@ func (r *runtime) prepareUsingCoordinator(ctx context.Context) error {
 			Network:    sandbox.NetworkEnabled,
 		},
 	}, ensureModeBackgroundRefresh)
-	return err
 }
 
 func (r *runtime) Repair(ctx context.Context) error {
+	_, err := r.RepairAndVerify(ctx)
+	return err
+}
+
+func (r *runtime) RepairAndVerify(ctx context.Context) (sandbox.RepairVerification, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	releaseUse, err := r.beginRuntimeUse()
 	if err != nil {
-		return fmt.Errorf("impl/sandbox/windows: repair sandbox: %w", err)
+		return sandbox.RepairVerification{}, fmt.Errorf("impl/sandbox/windows: repair sandbox: %w", err)
 	}
-	defer releaseUse()
-	if err := r.prepareUsingCoordinator(ctx); err == nil {
-		return nil
-	} else if !requiresElevatedACLRepair(err) {
-		return err
+	keepUse := false
+	defer func() {
+		if !keepUse {
+			releaseUse()
+		}
+	}()
+	policy, err := r.prepareUsingCoordinator(ctx)
+	if requiresElevatedACLRepair(err) {
+		if repairErr := r.runElevatedRepair(ctx); repairErr != nil {
+			r.recordWorkspaceSetupError(errors.Join(err, repairErr))
+			return sandbox.RepairVerification{}, repairErr
+		}
+		policy, err = r.prepareUsingCoordinator(ctx)
 	}
+	if err != nil {
+		return sandbox.RepairVerification{}, err
+	}
+	dir, scope := repairProbeDirectory(policy.CommandDir, policy.SandboxEnvRoot, policy.WriteRoots, policy.DenyWritePaths)
+	keepUse, err = verifyRepairProbe(ctx, policy, dir, releaseUse)
+	if err != nil {
+		return sandbox.RepairVerification{}, fmt.Errorf("impl/sandbox/windows: ACL repair succeeded but sandbox %s create/read/delete verification failed in %q: %w", scope, dir, err)
+	}
+	return sandbox.RepairVerification{Scope: scope, Path: dir}, nil
+}
 
-	if err := r.runElevatedRepair(ctx); err != nil {
-		r.recordWorkspaceSetupError(err)
-		return err
+func repairProbeDirectory(cwd, envRoot string, writeRoots, denyWrite []string) (string, string) {
+	for _, path := range denyWrite {
+		if capability.IsPathUnder(cwd, path) {
+			return sandboxTempRoot(envRoot), "scratch"
+		}
 	}
+	for _, path := range writeRoots {
+		if capability.IsPathUnder(cwd, path) {
+			return cwd, "workspace"
+		}
+	}
+	return sandboxTempRoot(envRoot), "scratch"
+}
 
-	if err := r.prepareUsingCoordinator(ctx); err != nil {
-		r.recordWorkspaceSetupError(err)
-		return err
+// CreateNew and DeleteOnClose operate on the same handle, even on cancellation.
+// No project paths are interpreted as command text or used for executable lookup.
+const repairProbeScript = `
+$ErrorActionPreference = 'Stop'
+$p = $env:CAELIS_PROBE_FILE
+$f = [IO.FileStream]::new([string]$p, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, [int]4096, [IO.FileOptions]::DeleteOnClose)
+try {
+    $f.WriteByte(73)
+    $f.Flush()
+    $f.Position = 0
+    if ($f.ReadByte() -ne 73) { throw 'probe read mismatch' }
+} finally { $f.Dispose() }
+if ([IO.File]::Exists($p)) { throw 'probe file still exists' }
+`
+
+func verifyRepairProbe(ctx context.Context, policy workspacePolicy, dir string, releaseUse func()) (bool, error) {
+	systemDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return false, err
 	}
-	return nil
+	name, err := newID(".caelis-repair-probe")
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, windowsPreflightTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, filepath.Join(systemDir, `WindowsPowerShell\v1.0\powershell.exe`), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", repairProbeScript)
+	cmd.Dir = systemDir
+	cmd.Env = []string{"SystemRoot=" + filepath.Dir(systemDir), "TEMP=" + sandboxTempRoot(policy.SandboxEnvRoot), "CAELIS_PROBE_FILE=" + filepath.Join(dir, name)}
+	token, err := win32.RestrictedCurrentProcessTokenWithSIDs(policy.CapabilitySIDs)
+	if err != nil {
+		return false, err
+	}
+	var stderr bytes.Buffer
+	code, err, keepUse := runAtomicJobProcess(ctx, cmd, token, nil, io.Discard, &stderr, releaseUse, true)
+	if err != nil || code != 0 {
+		return keepUse, errors.Join(err, fmt.Errorf("probe exit %d: %s", code, strings.TrimSpace(stderr.String())))
+	}
+	return keepUse, nil
 }
 
 func (r *runtime) Preflight(ctx context.Context, opts sandbox.PreflightOptions) error {
@@ -145,6 +211,22 @@ func (r *runtime) Refresh(ctx context.Context) error {
 	return err
 }
 
+func (r *runtime) RecoverPending(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	manifest, err := r.readManifest()
+	if err == nil && manifest.Version == workspaceManifestVersion && manifest.Phase == manifestPhasePrepared {
+		r.startBackgroundRefresh(ctx, sandbox.CommandRequest{
+			Dir:         r.cfg.CWD,
+			Constraints: r.Describe().DefaultConstraints,
+		})
+	}
+}
+
 func (r *runtime) startBackgroundRefresh(ctx context.Context, req sandbox.CommandRequest) {
 	// Explicit roots are complete at foreground admission. They have no shared
 	// cache to refresh, and their owner may remove them immediately after Close.
@@ -155,15 +237,19 @@ func (r *runtime) startBackgroundRefresh(ctx context.Context, req sandbox.Comman
 	if !started {
 		return
 	}
-	releaseUse, err := r.beginRuntimeUse()
-	if err != nil {
-		r.finishRefresh(err)
-		return
-	}
 	go func() {
 		refreshCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		err := r.refreshForRequest(refreshCtx, req)
+		if err := refreshCtx.Err(); err != nil {
+			r.finishRefresh(err)
+			return
+		}
+		releaseUse, err := r.beginRuntimeUse()
+		if err != nil {
+			r.finishRefresh(err)
+			return
+		}
+		err = r.refreshForRequest(refreshCtx, req)
 		releaseUse()
 		r.finishRefresh(err)
 	}()
@@ -185,7 +271,14 @@ func (r *runtime) refreshForRequest(ctx context.Context, req sandbox.CommandRequ
 	}
 	aclErr := func() error {
 		defer r.stateCoordinator.aclMu.Unlock()
-		return r.refreshACLStateLocked(ctx, policy)
+		if err := r.refreshACLStateLocked(ctx, policy); err != nil {
+			if ctx.Err() == nil {
+				r.recordWorkspaceSetupError(err)
+			}
+			return err
+		}
+		r.clearWorkspaceSetupError()
+		return nil
 	}()
 	cacheErr := r.cleanupSandboxCaches(ctx, policy.SandboxEnvRoot)
 	return errors.Join(aclErr, cacheErr)

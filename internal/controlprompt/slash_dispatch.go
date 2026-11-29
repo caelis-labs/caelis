@@ -9,7 +9,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/display"
-	controlstatus "github.com/caelis-labs/caelis/control/status"
 )
 
 func (r router) dispatchSlash(ctx context.Context, cmd, args string, argsStart int, fullText string, req Request) (Result, error) {
@@ -28,7 +27,7 @@ func (r router) dispatchSlash(ctx context.Context, cmd, args string, argsStart i
 	case "status":
 		return r.dispatchStatus(ctx, args)
 	case "doctor":
-		return r.dispatchDoctor(ctx, args)
+		return r.dispatchDoctor(ctx, args, req.Progress)
 	case "model":
 		return r.dispatchModel(ctx, args)
 	case "compact":
@@ -116,31 +115,19 @@ func (r router) dispatchStatus(ctx context.Context, args string) (Result, error)
 	return result, nil
 }
 
-func (r router) dispatchDoctor(ctx context.Context, args string) (Result, error) {
+func (r router) dispatchDoctor(ctx context.Context, args string, progress func(string)) (Result, error) {
 	if strings.TrimSpace(args) != "" {
 		return r.noticeResult("usage: /doctor"), nil
 	}
-	status, err := r.service.Status(ctx)
+	report, err := r.service.Doctor(ctx, progress)
 	if err != nil {
-		return Result{}, FriendlyCommandError("doctor", err)
+		return Result{}, fmt.Errorf("doctor: %w", err)
 	}
 	result := Result{Handled: true, SuppressTurnDivider: true}
-	setup := controlstatus.SandboxSetupViewFromStatus(status)
-	if setup.RepairRequired {
-		result.Events = append(result.Events, notice("Windows sandbox repair started. Approve the UAC prompt if shown."))
-		repairedStatus, err := r.service.RepairSandbox(ctx)
-		if err != nil {
-			return Result{}, FriendlyCommandError("doctor", err)
-		}
-		status = repairedStatus
-		setup = controlstatus.SandboxSetupViewFromStatus(status)
-		if setup.AnyRequired {
-			result.Events = append(result.Events, notice("Windows sandbox repair still needs attention. Run /doctor for details."))
-		} else {
-			result.Events = append(result.Events, notice("Windows sandbox repair complete."))
-		}
+	if report.Repair != nil {
+		result.Events = append(result.Events, notice(report.Repair.Detail))
 	}
-	doctor := NewDoctorSlashResult(status)
+	doctor := NewDoctorSlashResult(report.Status)
 	result.SlashResult = &doctor
 	return result, nil
 }

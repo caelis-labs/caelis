@@ -111,7 +111,7 @@ func darwinInstallHint() string {
 }
 
 func windowsInstallHint() string {
-	return "Windows sandboxing uses a current-user restricted token and workspace ACLs; ACL state is repaired lazily before sandboxed commands run, and `caelis sandbox reset`/`caelis sandbox clean` can remove local sandbox state."
+	return "Windows sandboxing uses a current-user restricted token and workspace ACLs; ACL recovery runs without elevation when possible. Use `caelis doctor` or `/doctor` to repair the current workspace when elevation is required."
 }
 
 func genericInstallHint(goos string) string {

@@ -74,7 +74,7 @@ func TestDispatchDoctorReturnsStructuredFinalSnapshot(t *testing.T) {
 		ModelStatus:   controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
 		SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "seatbelt"},
 	}}
-	result, err := (router{service: svc}).dispatchDoctor(context.Background(), "")
+	result, err := (router{service: svc}).dispatchDoctor(context.Background(), "", nil)
 	if err != nil {
 		t.Fatalf("dispatchDoctor() error = %v", err)
 	}
@@ -914,14 +914,8 @@ func (s *fakeService) DeleteModel(_ context.Context, model string) error {
 	s.deletedModel = model
 	return nil
 }
-func (s *fakeService) SetSandboxBackend(context.Context, string) (controlstatus.StatusSnapshot, error) {
-	return s.status, nil
-}
-func (s *fakeService) PrepareSandbox(context.Context) (controlstatus.StatusSnapshot, error) {
-	return s.status, nil
-}
-func (s *fakeService) RepairSandbox(context.Context) (controlstatus.StatusSnapshot, error) {
-	return s.status, nil
+func (s *fakeService) Doctor(context.Context, func(string)) (DoctorResult, error) {
+	return DoctorResult{Status: s.status}, nil
 }
 func (s *fakeService) ListAgents(context.Context, int) ([]AgentCandidate, error) {
 	return s.agents, nil

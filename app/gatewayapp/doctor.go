@@ -153,7 +153,10 @@ func (s *runtimeComposition) doctorForWorkspace(ctx context.Context, workspace s
 		}
 	}
 
-	sandbox := s.SandboxStatusForWorkspace(workspace)
+	sandbox, err := s.doctorSandboxStatus(workspace)
+	if err != nil {
+		return DoctorReport{}, err
+	}
 	report.SandboxRequestedBackend = strings.TrimSpace(sandbox.RequestedBackend)
 	report.SandboxResolvedBackend = strings.TrimSpace(sandbox.ResolvedBackend)
 	report.SandboxRoute = strings.TrimSpace(sandbox.Route)

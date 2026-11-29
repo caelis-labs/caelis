@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
 
@@ -77,6 +78,9 @@ type DeleteModelsRequest struct {
 type SandboxRequest struct {
 	WriteBase
 	Backend string `json:"backend,omitempty"`
+	// RepairWorkspace selects a workspace for this Host-scoped operation.
+	RepairSessionID string                `json:"repair_session_id,omitempty"`
+	RepairWorkspace *session.WorkspaceRef `json:"repair_workspace,omitempty"`
 }
 
 // WorkspaceTrustRequest persists one explicit trust decision for a canonical

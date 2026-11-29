@@ -51,6 +51,22 @@ type ACEReceipt struct {
 	OwnerSID           string       `json:"owner_sid"`
 	DACLControl        uint16       `json:"dacl_control"`
 	AppliedDACLControl uint16       `json:"applied_dacl_control"`
+
+	// NonInheritingFile binds an inheritable journal entry to its flag-free
+	// ACE on a regular file. The journal entry keeps its policy identity.
+	NonInheritingFile bool `json:"non_inheriting_file,omitempty"`
+	// For a projected deny, BaselineDACLSHA256 includes the inherited grant
+	// and InheritedParent records the observed baseline before it appears.
+	InheritedParent *inheritanceSource `json:"inherited_parent,omitempty"`
+	// PriorOwnedDeny is evidence for a borrowed deny and grants no removal rights.
+	PriorOwnedDeny *ACEReceipt `json:"prior_owned_deny,omitempty"`
+}
+
+type inheritanceSource struct {
+	FileIdentity        FileIdentity `json:"file_identity"`
+	OwnerSID            string       `json:"owner_sid"`
+	DACLSHA256          string       `json:"dacl_sha256"`
+	ObservedChildSHA256 string       `json:"observed_child_sha256"`
 }
 
 // OwnershipAmbiguousError means an owned write-ahead receipt was still marked

@@ -105,6 +105,9 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 			return appserver.CommandResult{}, errorcode.New(errorcode.Unsupported, "explicit input source requires a configured Session")
 		}
 	}
+	if req, ok := request.(appserver.SandboxRequest); ok && action == appserver.ActionSandboxRepair {
+		return s.executeSandboxDoctor(ctx, principal, req)
+	}
 	if isHostConfigurationCommandRequest(request) {
 		return s.executeConfigurationCommand(ctx, action, request)
 	}

@@ -35,8 +35,8 @@ func (s *Server) focusedRoutes() {
 		s.mux.HandleFunc("POST "+apiPrefix+"/configuration/"+path, s.configurationHandler(action))
 	}
 	for path, action := range map[string]string{
-		"sandbox-backend": "sandbox-backend", "sandbox-prepare": "sandbox-prepare", "sandbox-repair": "sandbox-repair",
-		"sandbox-reset": "sandbox-reset", "sandbox-refresh": "sandbox-refresh",
+		"sandbox-backend": "sandbox-backend", "sandbox-prepare": "sandbox-prepare",
+		"sandbox-repair-target": "sandbox-repair-target", "sandbox-reset": "sandbox-reset", "sandbox-refresh": "sandbox-refresh",
 	} {
 		s.mux.HandleFunc("POST "+apiPrefix+"/configuration/"+path, s.configurationHandler(action))
 	}
@@ -276,7 +276,12 @@ func (s *Server) configurationHandler(action string) http.HandlerFunc {
 			case "sandbox-prepare":
 				result, err := s.config.Services.Configuration.PrepareSandbox(r.Context(), principal, req)
 				writeCommandResult(w, result, err)
-			case "sandbox-repair":
+			case "sandbox-repair-target":
+				hasTarget := req.RepairSessionID != "" || req.RepairWorkspace != nil
+				if !hasTarget {
+					writeError(w, http.StatusBadRequest, "sandbox repair target does not match route")
+					return
+				}
 				result, err := s.config.Services.Configuration.RepairSandbox(r.Context(), principal, req)
 				writeCommandResult(w, result, err)
 			case "sandbox-reset":

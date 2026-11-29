@@ -203,10 +203,12 @@ type runtime struct {
 	closeErr          error
 
 	runtimeRefresh
-	setupMu                 sync.RWMutex
-	mu                      sync.RWMutex
-	sessions                map[string]*windowsSession
-	lastWorkspaceSetupError string
+	setupMu                      sync.RWMutex
+	mu                           sync.RWMutex
+	sessions                     map[string]*windowsSession
+	lastWorkspaceSetupError      string
+	lastWorkspaceSetupErrorAt    time.Time
+	workspaceSetupNeedsElevation bool
 }
 
 func (r *runtime) Describe() sandbox.Descriptor {

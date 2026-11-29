@@ -101,12 +101,6 @@ type ModelService interface {
 	DeleteModel(context.Context, string) error
 }
 
-type SandboxService interface {
-	SetSandboxBackend(context.Context, string) (controlstatus.StatusSnapshot, error)
-	PrepareSandbox(context.Context) (controlstatus.StatusSnapshot, error)
-	RepairSandbox(context.Context) (controlstatus.StatusSnapshot, error)
-}
-
 type AgentService interface {
 	ListAgents(context.Context, int) ([]AgentCandidate, error)
 	AgentStatus(context.Context) (AgentStatusSnapshot, error)
@@ -150,7 +144,7 @@ type RouterService interface {
 	ListSessions(context.Context, int) ([]ResumeCandidate, error)
 	Compact(context.Context) (CompactResult, error)
 	UseModel(context.Context, string, string, bool) (controlstatus.StatusSnapshot, error)
-	RepairSandbox(context.Context) (controlstatus.StatusSnapshot, error)
+	Doctor(context.Context, func(string)) (DoctorResult, error)
 	AgentStatus(context.Context) (AgentStatusSnapshot, error)
 	StartAgentRun(context.Context, string, string, []Attachment) (AgentRunResult, error)
 	ContinueAgentRun(context.Context, string, string, []Attachment) (AgentRunResult, error)

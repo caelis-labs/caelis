@@ -448,6 +448,7 @@ func sandboxLifecycleCommand(action Action, revision uint64) func(*CommandServic
 		case ActionSandboxPrepare:
 			return service.PrepareSandbox(context.Background(), principal, req)
 		case ActionSandboxRepair:
+			req.RepairSessionID = "session-1"
 			return service.RepairSandbox(context.Background(), principal, req)
 		case ActionSandboxReset:
 			return service.ResetSandbox(context.Background(), principal, req)

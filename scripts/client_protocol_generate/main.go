@@ -114,7 +114,7 @@ func validateSpec(spec openAPISpec) error {
 		"ResolveApprovalRequest", "CommandResult", "ServerInfo", "HostStatus", "SessionState", "StatusSnapshot", "Envelope",
 		"UIPreferences", "SubagentInputRequest", "SubagentInputStatusRequest", "SubagentInputStatus", "SubagentInputStatuses", "TaskDescriptor", "TaskList", "TaskDirectorySnapshot", "TaskEventBatch", "StartParticipantRequest", "PromptParticipantRequest", "CancelParticipantRequest",
 		"SessionModeRequest", "SessionModelRequest", "SessionControllerModeRequest", "SessionPresentationModeRequest",
-		"SessionPresentationConfigRequest", "ConnectModelRequest", "UseModelRequest", "DeleteModelRequest", "SandboxRequest", "WorkspaceTrustRequest",
+		"SessionPresentationConfigRequest", "ConnectModelRequest", "UseModelRequest", "DeleteModelRequest", "SandboxRequest", "SandboxRepairTargetRequest", "SandboxRepairVerification", "WorkspaceTrustRequest",
 		"ModelAuthenticationSnapshot", "ModelAuthenticationInput",
 		"AgentRequest", "HandoffAgentRequest", "ConnectACPRequest", "DisconnectACPRequest", "DisconnectCandidatesSnapshot",
 		"BindAgentBindingRequest", "ResetAgentBindingRequest", "CreateAgentRoleRequest", "DeleteAgentRoleRequest", "AgentBindingSetRequest",

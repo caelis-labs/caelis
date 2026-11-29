@@ -8,6 +8,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
+	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/google/uuid"
 )
 
@@ -18,6 +19,14 @@ func (a *SessionClientAdapter) Status(ctx context.Context) (controlstatus.Status
 		return controlstatus.StatusSnapshot{}, errors.New("app/gatewayapp/controladapter: status client is unavailable")
 	}
 	return a.sessionStatus(ctx, true)
+}
+
+// Doctor keeps the selected Session or workspace fixed throughout repair and verification.
+func (a *SessionClientAdapter) Doctor(ctx context.Context, progress func(string)) (controlprompt.DoctorResult, error) {
+	a.sessionMu.RLock()
+	target := appserver.StatusRequest{SessionID: a.sessionID, WorkspaceKey: a.workspace.Key, CWD: a.workspace.CWD, Surface: a.surface}
+	a.sessionMu.RUnlock()
+	return controlprompt.RunDoctor(ctx, a.statusClient, a.configClient, target, progress)
 }
 
 // LightweightStatus avoids expensive diagnostics for prompt-bar refreshes.

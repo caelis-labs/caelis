@@ -28,7 +28,8 @@ func TestWindowsWorkspaceWriteSandboxE2E(t *testing.T) {
 	rt, err := New(sandbox.Config{
 		CWD:              workspace,
 		StateDir:         stateRoot,
-		ReadOnlySubpaths: []string{"readonly"},
+		WritableRoots:    []string{workspace},
+		ReadOnlySubpaths: []string{".git", ".codex", ".agents", "readonly"},
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -73,16 +74,18 @@ func TestWindowsWorkspaceWriteSandboxE2E(t *testing.T) {
 		t.Fatalf("workspace stdout = %q", result.Stdout)
 	}
 
-	tempTarget := filepath.Join(os.TempDir(), "caelis-windows-sandbox-e2e-denied.txt")
-	_ = os.Remove(tempTarget)
+	tempTarget := filepath.Join(t.TempDir(), "caelis-windows-sandbox-e2e-denied.txt")
 	result, err = run("$ErrorActionPreference='Stop'; Set-Content -LiteralPath '" + escapePowerShellSingleQuote(tempTarget) + "' -Value denied")
 	if err == nil || result.ExitCode == 0 {
 		t.Fatalf("outside temp write unexpectedly succeeded: result=%+v", result)
 	}
 
 	if home, homeErr := os.UserHomeDir(); homeErr == nil && strings.TrimSpace(home) != "" {
-		homeTarget := filepath.Join(home, "caelis-windows-sandbox-e2e-denied.txt")
-		_ = os.Remove(homeTarget)
+		name, err := newID(".caelis-windows-sandbox-e2e")
+		if err != nil {
+			t.Fatal(err)
+		}
+		homeTarget := filepath.Join(home, name)
 		result, err = run("$ErrorActionPreference='Stop'; Set-Content -LiteralPath '" + escapePowerShellSingleQuote(homeTarget) + "' -Value denied")
 		if err == nil || result.ExitCode == 0 {
 			_ = os.Remove(homeTarget)

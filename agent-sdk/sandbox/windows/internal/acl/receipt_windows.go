@@ -44,12 +44,14 @@ type aclHeader struct {
 }
 
 type managedObject struct {
-	path   string
-	handle windows.Handle
+	path      string
+	handle    windows.Handle
+	directory bool
 }
 
 type daclSnapshot struct {
 	identity    FileIdentity
+	directory   bool
 	ownerSID    string
 	daclControl uint16
 	revision    byte
@@ -70,12 +72,14 @@ func PrepareExactFileDACLEntry(path string, entry Entry) (ACEReceipt, error) {
 	if err != nil {
 		return ACEReceipt{}, err
 	}
-	raw, err := exactACE(entry)
+	fileInheritance := entry.Inherit && !object.directory
+	raw, err := exactACEForObject(entry, fileInheritance)
 	if err != nil {
 		return ACEReceipt{}, err
 	}
 	baseline := countExactACE(before.aces, raw)
 	receipt := newACEReceipt(object.path, before, raw, baseline, baseline == 0, expectedPostWriteDACLControl(before.daclControl))
+	receipt.NonInheritingFile = fileInheritance
 	return receipt, nil
 }
 
@@ -93,14 +97,17 @@ func AdoptExistingExactFileDACLEntry(path string, entry Entry) (ACEReceipt, erro
 	if err != nil {
 		return ACEReceipt{}, err
 	}
-	raw, err := exactACE(entry)
+	fileInheritance := entry.Inherit && !object.directory
+	raw, err := exactACEForObject(entry, fileInheritance)
 	if err != nil {
 		return ACEReceipt{}, err
 	}
 	if count := countExactACE(before.aces, raw); count != 1 {
 		return ACEReceipt{}, fmt.Errorf("acl: trusted exact ACE adoption count on %s = %d, want 1", object.path, count)
 	}
-	return newACEReceipt(object.path, before, raw, 0, true, before.daclControl), nil
+	receipt := newACEReceipt(object.path, before, raw, 0, true, before.daclControl)
+	receipt.NonInheritingFile = fileInheritance
+	return receipt, nil
 }
 
 // ExactFileDACLEntryCount returns the number of byte-identical explicit basic
@@ -115,7 +122,7 @@ func ExactFileDACLEntryCount(path string, entry Entry) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	raw, err := exactACE(entry)
+	raw, err := exactACEForObject(entry, entry.Inherit && !object.directory)
 	if err != nil {
 		return 0, err
 	}
@@ -128,7 +135,9 @@ func ValidateACEReceiptEntry(receipt ACEReceipt, entry Entry) error {
 	if err := validateACEReceipt(receipt); err != nil {
 		return err
 	}
-	raw, err := exactACE(entry)
+	// Accept the transitional marker with an inheritable Entry so the Host
+	// can rewrite it into the v2-compatible, non-inheriting Entry on disk.
+	raw, err := exactACEForObject(entry, receipt.NonInheritingFile)
 	if err != nil {
 		return err
 	}
@@ -160,13 +169,10 @@ func EnsureFileDACLReceipt(path string, receipt ACEReceipt) error {
 	}
 	count := countExactACE(current.aces, receipt.RawACE)
 	if !receipt.Owned {
-		if err := verifyReceiptControl(receipt.Path, receipt.DACLControl, current); err != nil {
-			return err
-		}
-		if count != receipt.BaselineExactCount {
-			return fmt.Errorf("acl: borrowed exact ACE count on %s = %d, want %d", object.path, count, receipt.BaselineExactCount)
-		}
-		return nil
+		return verifyReceiptSnapshot(receipt, current)
+	}
+	if !current.directory && receipt.RawACE[1] != 0 {
+		return fmt.Errorf("acl: inheritable receipt for file %s requires journal recovery", object.path)
 	}
 	if count == 1 {
 		if err := verifyReceiptControl(receipt.Path, receipt.AppliedDACLControl, current); err != nil {
@@ -183,15 +189,15 @@ func EnsureFileDACLReceipt(path string, receipt ACEReceipt) error {
 	if err := verifyReceiptControl(receipt.Path, receipt.DACLControl, current); err != nil {
 		return err
 	}
-	if daclSnapshotSHA256(current) != receipt.BaselineDACLSHA256 {
+	if !matchesReceiptBaseline(current, receipt) {
 		return fmt.Errorf("acl: DACL baseline changed for receipt path %s", receipt.Path)
 	}
-	object.close()
+	// Keep the read handle alive until the writable handle is acquired.
 	writable, err := openManagedObject(path, true)
 	if err != nil {
 		return err
 	}
-	object = writable
+	defer writable.close()
 
 	// Windows has no compare-and-swap operation for a DACL. Re-read the whole
 	// descriptor immediately before SetSecurityInfo and build from that fresh
@@ -221,10 +227,14 @@ func EnsureFileDACLReceipt(path string, receipt ACEReceipt) error {
 	if err := verifyReceiptControl(receipt.Path, receipt.DACLControl, fresh); err != nil {
 		return err
 	}
-	if daclSnapshotSHA256(fresh) != receipt.BaselineDACLSHA256 {
+	if !matchesReceiptBaseline(fresh, receipt) {
 		return fmt.Errorf("acl: DACL baseline changed for receipt path %s", receipt.Path)
 	}
 
+	expected, err := expectedReceiptPostimage(writable, fresh, receipt)
+	if err != nil {
+		return err
+	}
 	nextACEs := insertCanonicalACE(fresh.aces, receipt.RawACE)
 	if err := writeDACL(writable, fresh.revision, nextACEs); err != nil {
 		return err
@@ -236,8 +246,8 @@ func EnsureFileDACLReceipt(path string, receipt ACEReceipt) error {
 	if err := verifyPostWriteObject(fresh, after, receipt.AppliedDACLControl); err != nil {
 		return fmt.Errorf("acl: verify exact ACE write on %s: %w", object.path, err)
 	}
-	if !equalACESequence(after.aces, nextACEs) {
-		return fmt.Errorf("acl: verify exact ACE write on %s: DACL changed unexpectedly", object.path)
+	if !equalACESequence(after.aces, expected.aces) {
+		return fmt.Errorf("acl: verify exact ACE write on %s: DACL changed unexpectedly (ACE count %d, want %d; exact managed count %d)", object.path, len(after.aces), len(expected.aces), countExactACE(after.aces, receipt.RawACE))
 	}
 	if daclSnapshotSHA256(after) != receipt.AppliedDACLSHA256 {
 		return fmt.Errorf("acl: verify exact ACE write on %s: postimage fingerprint changed unexpectedly", object.path)
@@ -279,6 +289,24 @@ func VerifyFileDACLReceipt(path string, receipt ACEReceipt) error {
 		return err
 	}
 	return verifyReceiptSnapshot(receipt, current)
+}
+
+// VerifyFileReceiptTarget checks the live identity and owner of a regular
+// file before its journal entry is matched to an older inheritance key.
+func VerifyFileReceiptTarget(path string, receipt ACEReceipt) error {
+	object, err := openManagedObject(path, false)
+	if err != nil {
+		return err
+	}
+	defer object.close()
+	if object.directory {
+		return fmt.Errorf("acl: expected a regular file at %s", object.path)
+	}
+	current, err := readDACL(object)
+	if err != nil {
+		return err
+	}
+	return verifyReceiptIdentity(receipt, current)
 }
 
 // ProbeFileDACLWriteAccess verifies that the current token can open path for
@@ -326,7 +354,7 @@ func RemoveFileDACLReceipt(path string, receipt ACEReceipt) (bool, error) {
 		return false, err
 	}
 	if count == 0 {
-		return false, nil
+		return false, verifyRemovedFileDeny(receipt, before)
 	}
 	if count != 1 {
 		return false, fmt.Errorf("acl: owned exact ACE count on %s = %d, want 1; refusing ambiguous removal", receipt.Path, count)
@@ -351,7 +379,7 @@ func RemoveFileDACLReceipt(path string, receipt ACEReceipt) (bool, error) {
 	}
 	count = countExactACE(fresh.aces, receipt.RawACE)
 	if count == 0 {
-		return false, nil
+		return false, verifyRemovedFileDeny(receipt, fresh)
 	}
 	if count != 1 {
 		return false, fmt.Errorf("acl: owned exact ACE count on %s = %d, want 1; refusing ambiguous removal", object.path, count)
@@ -403,6 +431,7 @@ func openManagedObject(path string, write bool) (managedObject, error) {
 	if _, err := fileIdentity(handle); err != nil {
 		return fail(fmt.Errorf("acl: identify %s: %w", normalized, err))
 	}
+	object.directory = info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
 	return object, nil
 }
 
@@ -563,6 +592,7 @@ func readDACL(object managedObject) (daclSnapshot, error) {
 	runtime.KeepAlive(sd)
 	return daclSnapshot{
 		identity:    identity,
+		directory:   object.directory,
 		ownerSID:    owner.String(),
 		daclControl: uint16(control & daclControlMask),
 		revision:    revision,
@@ -588,6 +618,13 @@ func writeDACL(object managedObject, revision byte, aces [][]byte) error {
 	}
 	runtime.KeepAlive(dacl)
 	return nil
+}
+
+func exactACEForObject(entry Entry, nonInheritingFile bool) ([]byte, error) {
+	if nonInheritingFile {
+		entry.Inherit = false
+	}
+	return exactACE(entry)
 }
 
 func exactACE(entry Entry) ([]byte, error) {
@@ -812,6 +849,14 @@ func validateACEReceipt(receipt ACEReceipt) error {
 	if !receipt.Owned && receipt.BaselineExactCount == 0 {
 		return fmt.Errorf("acl: borrowed exact ACE receipt has no baseline occurrence")
 	}
+	if receipt.NonInheritingFile && (receipt.RawACE[1] != 0 || receipt.InheritedParent != nil) {
+		return fmt.Errorf("acl: file receipt contains inheritance flags or projected inheritance")
+	}
+	if receipt.InheritedParent != nil || receipt.PriorOwnedDeny != nil {
+		if err := validateInheritanceReceipt(receipt); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -869,15 +914,33 @@ func verifyReceiptSnapshot(receipt ACEReceipt, current daclSnapshot) error {
 	if count != want {
 		return fmt.Errorf("acl: exact ACE count = %d, want %d", count, want)
 	}
+	if receipt.PriorOwnedDeny != nil {
+		// The fingerprints establish provenance during adoption. Later edits
+		// may coexist with the external deny while it still precedes grants.
+		for _, ace := range current.aces {
+			if bytes.Equal(ace, receipt.RawACE) {
+				return nil
+			}
+			if ace[1]&windows.INHERITED_ACE != 0 || !isDenyACEType(ace[0]) {
+				return fmt.Errorf("acl: preserved historical deny is no longer ordered before grants or inheritance on %s", receipt.Path)
+			}
+		}
+	}
 	return nil
 }
+
+// ErrReceiptOwnerChanged means the file identity still matches but the owner changed.
+var ErrReceiptOwnerChanged = errors.New("acl: owner changed")
 
 func verifyReceiptIdentity(receipt ACEReceipt, current daclSnapshot) error {
 	if current.identity != receipt.FileIdentity {
 		return fmt.Errorf("acl: file identity changed for receipt path %s", receipt.Path)
 	}
+	if receipt.NonInheritingFile && current.directory {
+		return fmt.Errorf("acl: non-inheriting file receipt points to a directory at %s", receipt.Path)
+	}
 	if !strings.EqualFold(current.ownerSID, receipt.OwnerSID) {
-		return fmt.Errorf("acl: owner changed for receipt path %s", receipt.Path)
+		return fmt.Errorf("%w for receipt path %s", ErrReceiptOwnerChanged, receipt.Path)
 	}
 	return nil
 }

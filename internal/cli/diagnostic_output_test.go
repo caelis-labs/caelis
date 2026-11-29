@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/app/gatewayapp"
+	"github.com/caelis-labs/caelis/control/appserver"
 )
 
 func TestDoctorStartupFailureIncludesReadOnlyStorageDiagnostics(t *testing.T) {
@@ -96,7 +97,7 @@ func TestDoctorRemoteStatusDoesNotInspectLocalStore(t *testing.T) {
 	client.status.Session.StoreDir = filepath.Join(t.TempDir(), "remote-store")
 	client.status.Diagnostics.Warnings = []string{"host warning"}
 	var out bytes.Buffer
-	if err := runDoctor(context.Background(), client, "remote-session", nil, outputJSON, &out); err != nil {
+	if err := runDoctor(context.Background(), appserver.AppServerClients{Status: client}, appserver.StatusRequest{SessionID: "remote-session"}, nil, outputJSON, &out, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var result doctorResult
