@@ -54,8 +54,11 @@ func TestApplicationWorkspaceToolSetsAssembleIndependently(t *testing.T) {
 		fileSource bool
 	}{
 		{"empty", []sessionprofile.ToolSet{}, nil, []string{"js_exec", "Task", "Skill"}, false},
-		{"native", []sessionprofile.ToolSet{sessionprofile.ToolSetNative}, []string{"RunCommand", "js_exec"}, []string{"RunCommand", "js_exec", "Task", "Skill"}, true},
-		{"resources", []sessionprofile.ToolSet{sessionprofile.ToolSetResources}, []string{"RunCommand", "js_exec"}, []string{"ReadResource", "PublishArtifact", "js_exec", "Task", "Skill"}, false},
+		{"fs", []sessionprofile.ToolSet{sessionprofile.ToolSetFS}, []string{"RunCommand", "js_exec", "Read"}, []string{"Read", "js_exec", "Task", "Skill"}, true},
+		{"fs without file source", []sessionprofile.ToolSet{sessionprofile.ToolSetFS}, []string{"Read"}, []string{"Read", "js_exec", "Task", "Skill"}, false},
+		{"shell", []sessionprofile.ToolSet{sessionprofile.ToolSetShell}, []string{"RunCommand", "js_exec", "Read"}, []string{"RunCommand", "js_exec", "Task", "Skill"}, false},
+		{"artifacts", []sessionprofile.ToolSet{sessionprofile.ToolSetArtifacts}, []string{"RunCommand", "js_exec"}, []string{"ReadResource", "PublishArtifact", "js_exec", "Task", "Skill"}, false},
+		{"web and planning with legacy filter", []sessionprofile.ToolSet{sessionprofile.ToolSetWeb, sessionprofile.ToolSetPlanning}, []string{}, []string{"js_exec", "Task", "Skill", "WebSearch", "WebFetch", "Plan"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := sessionprofile.Profile{Execution: "workspace-write", ToolSets: tc.sets, NativeTools: tc.native}

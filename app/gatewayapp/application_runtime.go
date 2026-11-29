@@ -20,6 +20,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
+	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/names"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
@@ -373,6 +374,10 @@ func applicationPolicyRegistry(profile sessionprofile.Profile) (policy.Registry,
 		}
 		if native != nil {
 			return native.DecideTool(ctx, input)
+		}
+		switch input.Tool.Name {
+		case names.WebFetch, names.WebSearch, names.Plan:
+			return policy.Decision{Action: policy.ActionAllow}, nil
 		}
 		return policy.Decision{Action: policy.ActionDeny, Reason: "tool is unavailable in tools-only execution"}, nil
 	}})

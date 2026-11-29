@@ -272,7 +272,7 @@ const MetadataScriptCompletion = "code_mode_script_completion"
 // Runtime appends partial catalog hints separately.
 const Guidance = `Call known tools directly, including schemas from Skills. Search for unknown tools or arguments. Await dependent operations; express independent work concurrently. Runtime schedules execution. Submit js_exec scripts sequentially. After yield, observe the original Task to completion before the next script, or use reset:true to abort the old script. Task controls work independently of the VM.`
 
-const description = `Set code, file or reset:true. Top-level await works. Use return to select output (default null), e.g. return (await Read(args)).data.content. Use tools.call(name,args) as a fallback.
+const description = `Top-level await works. Use return to select output (default null), e.g. return (await Read(args)).data.content. Use tools.call(name,args) as a fallback.
 Top-level bindings persist and can be redeclared in later scripts. Scope and const rules apply within a script. runtime.sha256(input) hashes a UTF-8 string, unsigned byte view or integer byte array (up to 1 MiB) to lowercase hex.
 
 Success returns a Body. result.data is schema-checked structured output (undefined if absent, null if JSON null). result.text joins only text blocks with newlines. Return the original Body to preserve raw JSON, or select fields and original result.media references. Copies cannot attach media. Numbers may round. Omit undefined and stringify BigInt.
@@ -290,17 +290,23 @@ type Tool struct {
 	Limits   Limits
 }
 
-// Definition declares mutually exclusive inline source, file source and reset operations.
+// Definition declares inline source and reset, plus file source when a filesystem is available.
 func (t *Tool) Definition() tool.Definition {
-	return tool.Definition{Name: t.Name, Metadata: map[string]any{metadataKind: ToolKind}, Description: description, InputSchema: map[string]any{
-		"type": "object", "additionalProperties": false,
-		"properties": map[string]any{
-			"code":          map[string]any{"type": "string", "minLength": 1, "description": "Async JavaScript function body."},
-			"file":          map[string]any{"type": "string", "minLength": 1, "description": "JavaScript source file path relative to the working directory."},
-			"reset":         map[string]any{"type": "boolean", "const": true, "description": "Clear bindings and interrupt any active script without undoing its effects."},
-			"yield_time_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 60000, "default": 10000, "description": "Foreground wait in milliseconds, not an execution timeout. After yield, use Task outside the VM with the original script handle, not a child command handle."},
-		},
-		"oneOf": []any{map[string]any{"required": []string{"code"}}, map[string]any{"required": []string{"file"}}, map[string]any{"required": []string{"reset"}}},
+	properties := map[string]any{
+		"code":          map[string]any{"type": "string", "minLength": 1, "description": "Async JavaScript function body."},
+		"reset":         map[string]any{"type": "boolean", "const": true, "description": "Clear bindings and interrupt any active script without undoing its effects."},
+		"yield_time_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 60000, "default": 10000, "description": "Foreground wait in milliseconds, not an execution timeout. After yield, use Task outside the VM with the original script handle, not a child command handle."},
+	}
+	sources := []any{map[string]any{"required": []string{"code"}}}
+	sourceDescription := "Set code or reset:true. "
+	if t.Sandbox != nil {
+		properties["file"] = map[string]any{"type": "string", "minLength": 1, "description": "JavaScript source file path relative to the working directory."}
+		sources = append(sources, map[string]any{"required": []string{"file"}})
+		sourceDescription = "Set code, file or reset:true. "
+	}
+	sources = append(sources, map[string]any{"required": []string{"reset"}})
+	return tool.Definition{Name: t.Name, Metadata: map[string]any{metadataKind: ToolKind}, Description: sourceDescription + description, InputSchema: map[string]any{
+		"type": "object", "additionalProperties": false, "properties": properties, "oneOf": sources,
 	}}
 }
 

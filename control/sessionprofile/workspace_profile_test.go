@@ -38,9 +38,14 @@ func TestApplicationWorkspaceAndPermissionsProfileValidation(t *testing.T) {
 		{"duplicate native tool", func(p *Profile) { p.NativeTools = []string{"Write", "Write"} }},
 		{"unknown tool set", func(p *Profile) { p.ToolSets = []ToolSet{"future"} }},
 		{"duplicate tool set", func(p *Profile) { p.ToolSets = []ToolSet{ToolSetCollaboration, ToolSetCollaboration} }},
-		{"resource set without execution", func(p *Profile) {
-			p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetResources}
+		{"fs without workspace", func(p *Profile) { p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetFS} }},
+		{"shell without workspace", func(p *Profile) { p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetShell} }},
+		{"artifacts without workspace", func(p *Profile) {
+			p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetArtifacts}
 		}},
+		{"obsolete native group", func(p *Profile) { p.ToolSets = []ToolSet{"native"} }},
+		{"obsolete resources group", func(p *Profile) { p.ToolSets = []ToolSet{"resources"} }},
+		{"implicit minimal group", func(p *Profile) { p.ToolSets = []ToolSet{"minimal"} }},
 		{"unsupported read only policy", func(p *Profile) { p.Permissions.Mode = "read-only" }},
 		{"native tools without execution", func(p *Profile) { p.Execution = "tools-only" }},
 	} {
@@ -60,16 +65,17 @@ func TestApplicationWorkspaceAndPermissionsProfileValidation(t *testing.T) {
 }
 
 func TestProfileToolSetPresenceAndDefaults(t *testing.T) {
-	sets := []ToolSet{ToolSetNative, ToolSetResources, ToolSetCollaboration}
+	sets := []ToolSet{ToolSetFS, ToolSetShell, ToolSetWeb, ToolSetPlanning, ToolSetArtifacts, ToolSetCollaboration}
 	for _, tc := range []struct {
 		mode string
 		raw  string
-		want [3]bool
+		want [6]bool
 	}{
-		{"workspace-write", `{}`, [3]bool{true, true, true}},
-		{"tools-only", `{}`, [3]bool{false, false, true}},
-		{"workspace-write", `{"tool_sets":[]}`, [3]bool{false, false, false}},
-		{"workspace-write", `{"tool_sets":["resources"]}`, [3]bool{false, true, false}},
+		{"workspace-write", `{}`, [6]bool{true, true, false, false, true, true}},
+		{"tools-only", `{}`, [6]bool{false, false, false, false, false, true}},
+		{"workspace-write", `{"tool_sets":[]}`, [6]bool{}},
+		{"workspace-write", `{"tool_sets":["fs","web","shell","artifacts"]}`, [6]bool{true, true, true, false, true, false}},
+		{"tools-only", `{"tool_sets":["web","planning"]}`, [6]bool{false, false, true, true, false, false}},
 	} {
 		p := Profile{Version: "v1", Model: "configured", ToolsVersion: "v1", Execution: tc.mode}
 		var selection Profile

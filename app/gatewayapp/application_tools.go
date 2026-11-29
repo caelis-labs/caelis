@@ -4,8 +4,10 @@ import (
 	"context"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
+	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/plan"
 	skilltool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/skill"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
+	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/web"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode/gojaexec"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -16,14 +18,14 @@ import (
 func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprofile.Profile, capabilities *applicationCapabilities) ([]tool.Tool, string, error) {
 	store := r.composition.authorities.sessionProfiles
 	var tools []tool.Tool
-	if profile.HasToolSet(sessionprofile.ToolSetNative) {
-		native, err := newApplicationNativeTools(r.execution, profile.NativeTools)
+	if selected := profile.WorkspaceToolSelection(); len(selected) != 0 {
+		native, err := newApplicationNativeTools(r.execution, selected)
 		if err != nil {
 			return nil, "", err
 		}
 		tools = append(tools, native...)
 	}
-	if profile.HasToolSet(sessionprofile.ToolSetResources) {
+	if profile.HasToolSet(sessionprofile.ToolSetArtifacts) {
 		for _, resource := range newApplicationResourceTools(store, r.binding, r.composition.workspace.CWD) {
 			tools = append(tools, applicationBoundResourceTool{Tool: resource, runtime: r.execution})
 		}
@@ -48,6 +50,16 @@ func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprof
 	tools = append(tools, applicationLeasedTool{
 		Tool: skilltool.New(skilltool.Config{ResolveCatalog: r.liveSkillCatalog}), store: store, scope: r.binding.Scope,
 	})
+	if profile.HasToolSet(sessionprofile.ToolSetWeb) {
+		fetch, err := web.NewFetch(web.FetchConfig{})
+		if err != nil {
+			return nil, "", err
+		}
+		tools = append(tools, web.NewSearch(), fetch)
+	}
+	if profile.HasToolSet(sessionprofile.ToolSetPlanning) {
+		tools = append(tools, plan.New())
+	}
 	var guidance string
 	if profile.HasToolSet(sessionprofile.ToolSetCollaboration) {
 		children := r.composition.applicationChildren

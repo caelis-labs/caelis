@@ -299,7 +299,7 @@ func (r *Runtime) runAttempt(
 			observeSequence(normalized)
 			sink.publishEvent(normalized)
 			if update := planResults.Take(normalized); update != nil {
-				planEvent, err := r.commitPlan(ctx, ref, turnID, normalized, *update)
+				planEvent, err := r.commitPlan(ctx, ref, turnID, normalized.Scope.Controller, normalized.IdempotencyKey, *update)
 				if err != nil {
 					return inputPersisted, err
 				}

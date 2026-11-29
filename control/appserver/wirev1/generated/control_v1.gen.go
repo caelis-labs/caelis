@@ -1869,8 +1869,11 @@ type SessionProfile struct {
 type SessionProfileToolSet string
 
 const (
-	SessionProfileToolSetNative        SessionProfileToolSet = "native"
-	SessionProfileToolSetResources     SessionProfileToolSet = "resources"
+	SessionProfileToolSetFs            SessionProfileToolSet = "fs"
+	SessionProfileToolSetShell         SessionProfileToolSet = "shell"
+	SessionProfileToolSetWeb           SessionProfileToolSet = "web"
+	SessionProfileToolSetPlanning      SessionProfileToolSet = "planning"
+	SessionProfileToolSetArtifacts     SessionProfileToolSet = "artifacts"
 	SessionProfileToolSetCollaboration SessionProfileToolSet = "collaboration"
 )
 
