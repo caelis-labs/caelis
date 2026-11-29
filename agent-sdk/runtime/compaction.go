@@ -3,9 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"reflect"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -23,20 +24,12 @@ type CompactionConfig struct {
 	DefaultContextWindowTokens  int
 	ReserveOutputTokens         int
 	SafetyMarginTokens          int
-	SegmentTokenBudget          int
-	MaxSegmentDepth             int
 	EstimatedPromptPrefixTokens int
 }
 
 func normalizeCompactionConfig(cfg CompactionConfig) CompactionConfig {
 	if cfg.DefaultContextWindowTokens <= 0 {
 		cfg.DefaultContextWindowTokens = 200000
-	}
-	if cfg.SegmentTokenBudget <= 0 {
-		cfg.SegmentTokenBudget = 24000
-	}
-	if cfg.MaxSegmentDepth <= 0 {
-		cfg.MaxSegmentDepth = 8
 	}
 	if cfg.EstimatedPromptPrefixTokens < 0 {
 		cfg.EstimatedPromptPrefixTokens = 0
@@ -45,12 +38,11 @@ func normalizeCompactionConfig(cfg CompactionConfig) CompactionConfig {
 }
 
 type codexStyleCompactor struct {
-	cfg         CompactionConfig
-	diagnostics *slog.Logger
+	cfg CompactionConfig
 }
 
-func newCodexStyleCompactor(cfg CompactionConfig, diagnostics *slog.Logger) compact.Engine {
-	return &codexStyleCompactor{cfg: normalizeCompactionConfig(cfg), diagnostics: diagnostics}
+func newCodexStyleCompactor(cfg CompactionConfig) compact.Engine {
+	return &codexStyleCompactor{cfg: normalizeCompactionConfig(cfg)}
 }
 
 func (c *codexStyleCompactor) Prepare(ctx context.Context, req compact.Request) (compact.Result, error) {
@@ -67,7 +59,7 @@ func (c *codexStyleCompactor) Prepare(ctx context.Context, req compact.Request) 
 	if !decision.ShouldCompact {
 		return result, nil
 	}
-	compacted, err := c.compact(ctx, req, decision.Reason)
+	compacted, err := c.compact(ctx, req, decision.Reason, false)
 	if err != nil {
 		return result, err
 	}
@@ -93,7 +85,7 @@ func (c *codexStyleCompactor) Force(ctx context.Context, req compact.Request, tr
 	if trigger == "" {
 		trigger = "manual"
 	}
-	return c.compact(ctx, req, trigger)
+	return c.compact(ctx, req, trigger, false)
 }
 
 func (c *codexStyleCompactor) CompactOnOverflow(ctx context.Context, req compact.Request, cause error) (compact.Result, error) {
@@ -107,7 +99,7 @@ func (c *codexStyleCompactor) CompactOnOverflow(ctx context.Context, req compact
 	if !model.IsContextOverflow(cause) {
 		return compact.Result{}, cause
 	}
-	return c.compact(ctx, req, "overflow_recovery")
+	return c.compact(ctx, req, "overflow_recovery", true)
 }
 
 func (c *codexStyleCompactor) decide(usage compact.UsageSnapshot, req compact.Request) compact.TriggerDecision {
@@ -120,14 +112,16 @@ func (c *codexStyleCompactor) decide(usage compact.UsageSnapshot, req compact.Re
 	return evaluateWatermark(usage, c.cfg)
 }
 
-func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, trigger string) (compact.Result, error) {
+func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, trigger string, recovering bool) (compact.Result, error) {
 	if err := req.ValidateCoverage(); err != nil {
 		return compact.Result{}, err
 	}
-	baseEvent, baseData, _ := compact.LatestCompactEvent(req.Events)
-	baseText := stripRuntimeContinuity(eventTextForCompaction(baseEvent))
+	_, baseData, _ := compact.LatestCompactEvent(req.Events)
 	delta := compact.EventsAfterLatestCompact(req.Events)
 	if len(delta) == 0 {
+		if recovering {
+			return compact.Result{}, noCompactionPrefix("no uncovered history before the current input")
+		}
 		promptEvents := compact.PromptEventsFromLatestCompact(req.Events)
 		return compact.Result{
 			PromptEvents: promptEvents,
@@ -135,52 +129,83 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		}, nil
 	}
 
-	notifyCompactionStarted(ctx)
-	generator := "model_markdown"
-	compactText := ""
-	var err error
-	if req.InContextRequest != nil {
-		compactText, err = modelCompactMarkdownInContext(ctx, req.Model, req.InContextRequest)
-		if err == nil {
-			generator = "model_context"
-		} else if ctx.Err() != nil {
-			return compact.Result{}, ctx.Err()
-		} else if req.RequireInContext || (req.Coverage != nil && req.Coverage.RequireInContext) {
-			return compact.Result{}, err
-		} else if isCompactionTerminalError(err) {
-			return compact.Result{}, err
-		} else if model.IsRetryableLLMError(err) {
-			// Provider recovery belongs to the existing request retry owner. A
-			// returned failure must not restart its budget via another prompt.
-			return compact.Result{}, err
-		} else {
-			c.logFallback(ctx, "in_context", "independent", classifyCompactionFailure(err))
-		}
-	}
-	if compactText == "" {
-		compactText, err = c.generateCompactMarkdown(ctx, req.Model, baseText, delta, req.ServiceTier)
+	if req.InContextRequest == nil && req.Assemble != nil {
+		frozen, err := req.Assemble()
 		if err != nil {
-			if ctx.Err() != nil {
-				return compact.Result{}, ctx.Err()
-			}
 			return compact.Result{}, err
 		}
+		req.InContextRequest = frozen
 	}
-	compactText = appendRuntimeContinuity(compactText, req.RuntimeAppendix)
-	if strings.TrimSpace(compactText) == "" {
-		return compact.Result{}, errors.New("agent-sdk/runtime: compaction produced no checkpoint")
+	if req.InContextRequest == nil {
+		return compact.Result{}, errors.New("agent-sdk/runtime: assembled model context is required for compaction")
+	}
+	ctx = runtimeinput.WithManagedProvenance(ctx)
+	source := req
+	partial := recovering
+	if req.Coverage == nil && !partial {
+		cuts, err := compactionCuts(delta)
+		if err != nil {
+			return compact.Result{}, err
+		}
+		partial = len(cuts) == 0 || cuts[len(cuts)-1] < len(delta)
+	}
+	var compactText string
+	var previousPrefix []model.Message
+	if req.Session.SessionID != "" {
+		ctx = model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{SessionAffinity: req.Session.SessionID})
+	}
+	limit := 0
+	for attempt := 0; ; attempt++ {
+		if req.Coverage == nil && (partial || limit > 0) {
+			var err error
+			source, err = c.selectCompactionPrefix(ctx, req, recovering, limit)
+			if err != nil {
+				return compact.Result{}, err
+			}
+		}
+		if len(source.InContextRequest.Messages) == 0 {
+			return compact.Result{PromptEvents: compact.PromptEventsFromLatestCompact(req.Events)}, nil
+		}
+		if reflect.DeepEqual(previousPrefix, source.InContextRequest.Messages) {
+			return compact.Result{}, noCompactionPrefix("smaller coverage would resend the same model prefix")
+		}
+		previousPrefix = source.InContextRequest.Messages
+		if attempt == 0 {
+			notifyCompactionStarted(ctx)
+		}
+		text, err := modelCompactMarkdownInContext(ctx, req.Model, source.InContextRequest)
+		if err == nil {
+			compactText = text
+			break
+		}
+		// An underestimated synchronous prefix can be reduced. A bound
+		// background candidate is indivisible and its original error wins.
+		if ctx.Err() != nil || !model.IsContextOverflow(err) || isCompactionOutputError(err) || req.Coverage != nil || attempt == 3 {
+			return compact.Result{}, err
+		}
+		limit = len(compact.EventsAfterLatestCompact(source.Events))
+	}
+	covered := compact.EventsAfterLatestCompact(source.Events)
+	if req.Coverage == nil && (partial || limit > 0) {
+		before := 0
+		for _, message := range source.InContextRequest.Messages {
+			before += estimateMessageTokens(message)
+		}
+		if estimateTextTokens(compactText) >= before {
+			return compact.Result{}, noCompactionPrefix("checkpoint did not reduce covered context")
+		}
 	}
 	data := session.CheckpointData{
 		Revision:             baseData.Revision + 1,
 		ContractVersion:      compact.CompactContractVersion,
-		SummarizedThroughID:  lastEventID(delta),
-		SummarizedThroughSeq: session.LastEventSeq(delta),
-		Generator:            generator,
+		SummarizedThroughID:  lastEventID(covered),
+		SummarizedThroughSeq: session.LastEventSeq(covered),
+		Generator:            "model_context",
 		Trigger:              strings.TrimSpace(trigger),
-		SourceEventCount:     len(delta),
+		SourceEventCount:     len(covered),
 	}
 	compactEvent := buildCompactEvent(req.Session, compactText, data)
-	promptEvents := compact.PromptEventsFromLatestCompact([]*session.Event{compactEvent})
+	promptEvents := compact.PromptEventsFromLatestCompact(append([]*session.Event{compactEvent}, delta[len(covered):]...))
 	usage := c.snapshotUsage(req, promptEventsWithPending(promptEvents, req.PendingEvents))
 	data.TotalTokens = usage.TotalTokens
 	data.ContextWindowTokens = usage.ContextWindowTokens
@@ -195,33 +220,6 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		PromptEvents: promptEvents,
 		Usage:        usage,
 	}, nil
-}
-
-func (c *codexStyleCompactor) logFallback(ctx context.Context, from, to, reason string) {
-	if c == nil || c.diagnostics == nil {
-		return
-	}
-	c.diagnostics.WarnContext(ctx, "context compaction fallback",
-		slog.String("component", "context_compaction"),
-		slog.String("from", strings.TrimSpace(from)),
-		slog.String("to", strings.TrimSpace(to)),
-		slog.String("reason", strings.TrimSpace(reason)),
-	)
-}
-
-func classifyCompactionFailure(err error) string {
-	switch {
-	case err == nil:
-		return "unknown"
-	case model.IsContextOverflow(err):
-		return "context_overflow"
-	case errors.Is(err, errCompactionToolRequest):
-		return "tool_request"
-	case errors.Is(err, errCompactionUnusableOutput):
-		return "unusable_output"
-	default:
-		return "model_request"
-	}
 }
 
 func (c *codexStyleCompactor) snapshotUsage(req compact.Request, promptEvents []*session.Event) compact.UsageSnapshot {

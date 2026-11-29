@@ -128,61 +128,32 @@ func TestCompactionTerminalErrorsDoNotRetryOrFallback(t *testing.T) {
 		{"refusal", model.FinishReasonRefusal, errCompactionRefused},
 		{"reported_unknown", model.FinishReasonUnknown, errCompactionIncomplete},
 	} {
-		for _, path := range []string{"independent", "in_context", "salvage"} {
-			t.Run(tt.name+"/"+path, func(t *testing.T) {
-				llm := &compactionTerminalModel{responses: []*model.Response{compactionTerminalResponse(tt.reason)}}
-				req := compact.Request{Model: llm, Events: []*session.Event{userTextEvent("preserve all original evidence"), assistantEvent("evidence is still unverified")}}
-				wantAttempts := 1
-				if path == "in_context" {
-					req.InContextRequest = &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "original context")}}
-				}
-				if path == "salvage" {
-					short := compactionTerminalResponse(model.FinishReasonStop)
-					short.Message = model.NewTextMessage(model.RoleAssistant, "# Heading")
-					llm.responses = append([]*model.Response{short}, llm.responses...)
-					wantAttempts = 2
-				}
-				compactor := newCodexStyleCompactor(CompactionConfig{}, nil).(compact.ForceEngine)
-				result, err := compactor.Force(t.Context(), req, "manual")
-				if !errors.Is(err, tt.want) || result.Compacted || result.CompactEvent != nil {
-					t.Errorf("compacted=%v has_checkpoint=%v error=%v, want %v", result.Compacted, result.CompactEvent != nil, err, tt.want)
-				}
-				if len(llm.requests) != wantAttempts {
-					t.Errorf("attempts=%d, want %d without retry, fallback or segmentation", len(llm.requests), wantAttempts)
-				}
-			})
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			llm := &compactionTerminalModel{responses: []*model.Response{compactionTerminalResponse(tt.reason)}}
+			req := coverageRequest(t, &coverageModel{})
+			req.Model = llm
+			compactor := newCodexStyleCompactor(CompactionConfig{}).(compact.ForceEngine)
+			result, err := compactor.Force(t.Context(), req, "manual")
+			if !errors.Is(err, tt.want) || result.Compacted || result.CompactEvent != nil || len(llm.requests) != 1 {
+				t.Fatalf("calls=%d result=%+v error=%v, want %v", len(llm.requests), result, err, tt.want)
+			}
+		})
 	}
 }
 
-func TestCompactionRejectsShortRawMarkdown(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{"independent", "in_context", "salvage"} {
-		t.Run(path, func(t *testing.T) {
-			response := compactionTerminalResponse(model.FinishReasonStop)
-			response.Message = model.NewTextMessage(model.RoleAssistant, "# Heading")
-			llm := &compactionTerminalModel{responses: []*model.Response{response}}
-			var text string
-			var err error
-			switch path {
-			case "independent":
-				text, err = modelCompactMarkdown(t.Context(), llm, "", []*session.Event{userTextEvent("retain the original evidence")}, "")
-			case "in_context":
-				text, err = modelCompactMarkdownInContext(t.Context(), llm, &model.Request{})
-			case "salvage":
-				text, err = salvageCompactMarkdown(t.Context(), llm, "original evidence", "", "")
-			}
-			if err == nil || text != "" {
-				t.Errorf("short body accepted: text=%q error=%v", text, err)
-			}
-			if path != "in_context" {
-				for _, req := range llm.requests {
-					if !req.DisableTools {
-						t.Error("summary generation must disable tools, including salvage")
-					}
-				}
-			}
-		})
+func TestCompactionRejectsSummaryWithoutBody(t *testing.T) {
+	for _, output := range []string{
+		"# Heading",
+		"CONTEXT CHECKPOINT",
+		"CONTEXT CHECKPOINT\n\n<caelis_background version=\"1\">\n{\"plan\":[\"fixture\"]}\n</caelis_background>",
+	} {
+		response := compactionTerminalResponse(model.FinishReasonStop)
+		response.Message = model.NewTextMessage(model.RoleAssistant, output)
+		llm := &compactionTerminalModel{responses: []*model.Response{response}}
+		text, err := modelCompactMarkdownInContext(t.Context(), llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain evidence")}})
+		if !errors.Is(err, errCompactionUnusableOutput) || text != "" || len(llm.requests) != 1 || !llm.requests[0].DisableTools {
+			t.Fatalf("calls=%d text=%q error=%v", len(llm.requests), text, err)
+		}
 	}
 }
 
@@ -359,9 +330,9 @@ func TestCompactionProviderTerminalNeverRetriesOrFallsBack(t *testing.T) {
 						admissions++
 						return nil
 					})
-					c := newCodexStyleCompactor(CompactionConfig{Enabled: true}, nil).(compact.ForceEngine)
+					c := newCodexStyleCompactor(CompactionConfig{Enabled: true}).(compact.ForceEngine)
 					result, err := c.Force(ctx, compact.Request{Model: llm, Events: []*session.Event{userTextEvent("retain original source")}, InContextRequest: &model.Request{Stream: stream, Messages: []model.Message{model.NewTextMessage(model.RoleUser, "source")}}}, "manual")
-					if !isCompactionTerminalError(err) || result.Compacted || calls != 1 || admissions != 1 || receipts != 1 {
+					if !isCompactionOutputError(err) && !errors.Is(err, errCompactionIncomplete) && !errors.Is(err, errCompactionTruncated) && !errors.Is(err, errCompactionFiltered) && !errors.Is(err, errCompactionRefused) || result.Compacted || calls != 1 || admissions != 1 || receipts != 1 {
 						t.Fatalf("terminal=%v compacted=%v HTTP=%d admissions=%d receipts=%d", err, result.Compacted, calls, admissions, receipts)
 					}
 				})
@@ -470,8 +441,8 @@ func TestCompactionForegroundOfflineWaitingHasNoTotalDeadline(t *testing.T) {
 		inner := &recoveringSummaryModel{}
 		llm := model.WithRetry(inner, model.RetryConfig{})
 		started := time.Now()
-		c := newCodexStyleCompactor(CompactionConfig{Enabled: true}, nil).(compact.ForceEngine)
-		result, err := c.Force(r.compactionRequestContext(t.Context()), compact.Request{Model: llm, Events: []*session.Event{userTextEvent("retain original source")}}, "fixture")
+		c := newCodexStyleCompactor(CompactionConfig{Enabled: true}).(compact.ForceEngine)
+		result, err := c.Force(r.compactionRequestContext(t.Context()), compact.Request{Model: llm, Events: []*session.Event{userTextEvent("retain original source")}, InContextRequest: &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain original source")}}}, "fixture")
 		if err != nil || !result.Compacted || inner.calls != 31 || time.Since(started) <= 600*time.Second {
 			t.Fatalf("calls=%d elapsed=%s compacted=%t err=%v", inner.calls, time.Since(started), result.Compacted, err)
 		}
@@ -517,6 +488,8 @@ func TestCompactionPreparedImageSource(t *testing.T) {
 			background := receiveSnapshotValue(t, h.llm.background)
 			want := model.CloneRequest(next.request)
 			want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+			want.DisableTools = true
+			want.Output = nil
 			if !reflect.DeepEqual(background, want) {
 				t.Fatal("summary changed prepared foreground prefix")
 			}

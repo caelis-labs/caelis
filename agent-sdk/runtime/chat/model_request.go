@@ -1,7 +1,11 @@
 package chat
 
 import (
+	"context"
+	"slices"
+
 	agent "github.com/caelis-labs/caelis/agent-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
 func (a *Agent) refreshModelRequest(ctx agent.Context) error {
@@ -36,4 +40,61 @@ func (a *Agent) refreshModelRequest(ctx agent.Context) error {
 	next.summaryID = a.summaryID
 	*a = *next
 	return nil
+}
+
+// AssembleCompactionRequest samples the same Chat prefix as a normal request,
+// without admitting a Turn, invoking hooks, or persisting session instructions.
+// The caller owns release and uses validate only around checkpoint commit.
+func (a *Agent) AssembleCompactionRequest(ctx agent.Context) (model.LLM, *model.Request, func(context.Context) (func(), error), func(), error) {
+	capture := *a
+	if err := capture.refreshModelRequest(ctx); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	messages, err := messagesFromContextChecked(ctx)
+	if err == nil {
+		if events := ctx.Events(); events.Len() > 0 {
+			capture.summaryID = promptSummaryID(events.At(0))
+		}
+		request := capture.modelRequest(messages, newToolVisibility(capture.tools))
+		if _, err = capture.addSessionInstructions(ctx, request); err == nil {
+			return capture.model, request, capture.validateModelRequest, capture.releaseModelRequest, nil
+		}
+	}
+	if capture.releaseModelRequest != nil {
+		capture.releaseModelRequest()
+	}
+	return nil, nil, nil, nil, err
+}
+
+func (a *Agent) modelRequest(messages []model.Message, visibility toolVisibility) *model.Request {
+	stream := a.request.StreamEnabled(false)
+	request := &model.Request{
+		Messages:    messages,
+		Tools:       visibility.modelSpecs(),
+		Reasoning:   a.reasoning,
+		Output:      a.request.OutputSpec(),
+		ServiceTier: a.request.ServiceTier,
+		Stream:      stream,
+	}
+	if a.resolveModelRequest != nil {
+		request.Instructions = model.CloneParts(a.instructions)
+	} else if a.systemPrompt != "" {
+		request.Instructions = []model.Part{model.NewTextPart(a.systemPrompt)}
+	} else {
+		request.Instructions = []model.Part{}
+	}
+	request.BaseInstructionCount = len(request.Instructions)
+	return request
+}
+
+func (a *Agent) addSessionInstructions(ctx agent.Context, request *model.Request) (func(context.Context) error, error) {
+	if a.resolveSessionInstructions == nil {
+		return nil, nil
+	}
+	instructions, persist, err := a.resolveSessionInstructions(ctx, a.summaryID)
+	if err == nil && instructions != "" {
+		request.Instructions = slices.Insert(request.Instructions, request.BaseInstructionCount, model.NewTextPart(instructions))
+		request.BaseInstructionCount++
+	}
+	return persist, err
 }

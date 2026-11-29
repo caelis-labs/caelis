@@ -142,7 +142,8 @@ func TestActiveInputBatchPersistenceFailureAndRoundTrip(t *testing.T) {
 						t.Fatalf("reopened correlation = %q, want %q", session.EventMessageID(event), inputs[i].MessageID)
 					}
 					message, _ := session.ModelMessageOf(event)
-					rebuilt = append(rebuilt, message)
+					projected, _ := chat.InputMessage(runtimeinput.WithManagedProvenance(ctx), event)
+					rebuilt = append(rebuilt, projected)
 					parts = append(parts, model.ContentPartsFromParts(message.Parts)...)
 				}
 				if path == "kernel" {

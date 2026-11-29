@@ -172,10 +172,9 @@ type EventToolContent struct {
 	Meta       map[string]any        `json:"_meta,omitempty"`
 }
 
-// EventCompactionContext carries typed provenance needed only when Runtime
-// summarizes a model-visible event. UserEvidence contains Control-projected
-// text from actual main-Session user events; the surrounding event may still
-// be a system-managed chatbot input authored by Control.
+// EventCompactionContext records typed provenance for the model context shared
+// with built-in Runtime compaction. UserEvidence contains Control-projected
+// text from actual main-Session user events carried by a system-managed input.
 type EventCompactionContext struct {
 	UserEvidence []string `json:"user_evidence,omitempty"`
 }

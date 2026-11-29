@@ -32,18 +32,7 @@ func (s *runtimeComposition) compactSession(ctx context.Context, ref session.Ses
 	if err != nil {
 		return sdkruntime.CompactResult{}, err
 	}
-	spec := resolved.RunRequest.AgentSpec
-	request.Model, request.ServiceTier = spec.Model, spec.Request.ServiceTier
-	if spec.ResolveModelRequest != nil {
-		snapshot, err := spec.ResolveModelRequest(ctx)
-		if err != nil {
-			return sdkruntime.CompactResult{}, err
-		}
-		if snapshot.Release != nil {
-			defer snapshot.Release()
-		}
-		request.Model, request.ServiceTier, request.Validate = snapshot.Model, snapshot.Request.ServiceTier, snapshot.Validate
-	}
+	request.AgentSpec = resolved.RunRequest.AgentSpec
 	var compacted sdkruntime.CompactResult
 	err = s.withPlaced(ctx, ref, func(runCtx context.Context, engine *sdkruntime.Runtime) error {
 		var compactErr error

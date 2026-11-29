@@ -20,24 +20,26 @@ type compactionRequestSnapshot struct {
 	authority *modelRequestAuthority
 	release   func()
 
-	model      model.LLM
-	request    *model.Request
-	throughSeq uint64
-	updatedAt  time.Time
+	model     model.LLM
+	request   *model.Request
+	updatedAt time.Time
 }
 
 const maxCompactionRequestSnapshots = 4
 
-func (r *Runtime) rememberCompactionRequest(ref session.SessionRef, llm model.LLM, req *model.Request, throughSeq uint64) {
+func (r *Runtime) rememberCompactionRequest(ref session.SessionRef, llm model.LLM, req *model.Request) {
 	if r == nil || llm == nil || req == nil {
 		return
 	}
 	r.compactionRequestMu.Lock()
 	key := compactionSessionKey(ref)
 	oldRelease := r.compactionRequests[key].release
+	// Both views start at the same immutable dispatch. Completion replaces
+	// request with a separate snapshot that also includes the final answer.
+	frozen := model.CloneRequest(req)
 	r.compactionRequests[key] = compactionRequestSnapshot{
-		dispatch: model.CloneRequest(req),
-		model:    llm, request: model.CloneRequest(req), throughSeq: throughSeq, updatedAt: r.now(),
+		dispatch: frozen,
+		model:    llm, request: frozen, updatedAt: r.now(),
 	}
 	releases := r.trimCompactionRequestsLocked()
 	r.compactionRequestMu.Unlock()
@@ -49,7 +51,7 @@ func (r *Runtime) rememberCompactionRequest(ref session.SessionRef, llm model.LL
 	}
 }
 
-func (r *Runtime) completeCompactionRequest(ref session.SessionRef, llm model.LLM, req *model.Request, final *model.Response, throughSeq uint64) {
+func (r *Runtime) completeCompactionRequest(ref session.SessionRef, llm model.LLM, req *model.Request, final *model.Response) {
 	if final == nil || len(final.Message.ToolCalls()) > 0 || strings.TrimSpace(final.Message.TextContent()) == "" {
 		return
 	}
@@ -58,7 +60,7 @@ func (r *Runtime) completeCompactionRequest(ref session.SessionRef, llm model.LL
 	r.compactionRequestMu.Lock()
 	key := compactionSessionKey(ref)
 	snapshot := r.compactionRequests[key]
-	snapshot.model, snapshot.request, snapshot.throughSeq, snapshot.updatedAt = llm, completed, throughSeq, r.now()
+	snapshot.model, snapshot.request, snapshot.updatedAt = llm, completed, r.now()
 	snapshot.final = model.CloneMessage(final.Message)
 	snapshot.completed = final.Status != model.ResponseStatusFailed && final.Status != model.ResponseStatusCancelled && (final.FinishReason == model.FinishReasonStop || (!final.FinishReasonReported && final.FinishReason == model.FinishReasonUnknown))
 	r.compactionRequests[key] = snapshot
@@ -67,40 +69,6 @@ func (r *Runtime) completeCompactionRequest(ref session.SessionRef, llm model.LL
 	for _, release := range releases {
 		release()
 	}
-}
-
-func (r *Runtime) inContextRequest(ref session.SessionRef, llm model.LLM, events []*session.Event, serviceTier model.ServiceTier) *model.Request {
-	if r == nil || llm == nil {
-		return nil
-	}
-	r.compactionRequestMu.RLock()
-	snapshot, ok := r.compactionRequests[compactionSessionKey(ref)]
-	r.compactionRequestMu.RUnlock()
-	if !ok || snapshot.request == nil || !sameCompactionModel(snapshot.model, llm) {
-		return nil
-	}
-	if snapshot.throughSeq != session.LastEventSeq(mainInvocationEvents(events)) {
-		return nil
-	}
-	request := model.CloneRequest(snapshot.request)
-	request.ServiceTier = serviceTier
-	return request
-}
-
-func (r *Runtime) advanceCompactionRequest(ref session.SessionRef, throughSeq uint64) {
-	if r == nil || throughSeq == 0 {
-		return
-	}
-	key := compactionSessionKey(ref)
-	r.compactionRequestMu.Lock()
-	defer r.compactionRequestMu.Unlock()
-	snapshot, ok := r.compactionRequests[key]
-	if !ok {
-		return
-	}
-	snapshot.throughSeq = max(snapshot.throughSeq, throughSeq)
-	snapshot.updatedAt = r.now()
-	r.compactionRequests[key] = snapshot
 }
 
 func (r *Runtime) trimCompactionRequestsLocked() []func() {
@@ -160,27 +128,6 @@ func compactionModelIdentity(llm model.LLM) (string, string) {
 	return session.StableInvocationIdentity(provider, strings.TrimSpace(llm.Name()))
 }
 
-func (r *Runtime) runtimeCompactionAppendix(ctx context.Context, ref session.SessionRef, state map[string]any) (string, error) {
-	payload := runtimeContinuityPayload{Plan: activePlanContinuity(state)}
-	entries, err := r.tasks.activeSubagentSessionEntries(ctx, ref)
-	if err != nil {
-		return "", err
-	}
-	payload.ActiveSubagentHandle = activeSubagentContinuity(entries)
-	return marshalRuntimeContinuity(payload)
-}
-
-func activePlanContinuity(state map[string]any) map[string]any {
-	if state == nil {
-		return nil
-	}
-	planState, ok := state["plan"].(map[string]any)
-	if !ok || len(planState) == 0 {
-		return nil
-	}
-	return session.CloneState(planState)
-}
-
 func (tm *taskRuntime) activeSubagentSessionEntries(ctx context.Context, ref session.SessionRef) ([]*taskapi.Entry, error) {
 	ref = session.NormalizeSessionRef(ref)
 	listed, err := tm.listSessionEntries(ctx, ref)
@@ -227,21 +174,6 @@ func (tm *taskRuntime) activeSubagentSessionEntries(ctx context.Context, ref ses
 
 func compactionSessionRefMatches(left, right session.SessionRef) bool {
 	return session.NormalizeSessionRef(left) == session.NormalizeSessionRef(right)
-}
-
-func activeSubagentContinuity(entries []*taskapi.Entry) []string {
-	handles := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry == nil || entry.Kind != taskapi.KindSubagent {
-			continue
-		}
-		handle := taskapi.NormalizeHandle(entry.Handle)
-		if handle == "" {
-			continue
-		}
-		handles = append(handles, handle)
-	}
-	return handles
 }
 
 // DiscardIdleCompactionSource releases only idle eligibility for this source;

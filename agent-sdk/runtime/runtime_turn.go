@@ -10,7 +10,9 @@ import (
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
@@ -99,6 +101,7 @@ func (r *Runtime) runWithOverflowRecovery(
 	}
 	currentTurnInputs := session.CloneEvents(pendingInputs)
 	var toolFactOrdinal uint64
+	var overflowRecoveries int
 	// Share the durable tool-step counter across overflow retries so a reused
 	// provider-local call ID cannot collide with a prior successful execution.
 	toolStepSequence := &atomic.Uint64{}
@@ -115,7 +118,21 @@ func (r *Runtime) runWithOverflowRecovery(
 			r.publishCompactCompletion(sink, adopted.checkpoint)
 			continue
 		}
+		var compactFailure *compactionFailureError
+		if errors.As(err, &compactFailure) {
+			return err
+		}
 		if recovery, ok := compactionRecoveryFromError(err); ok {
+			if recovery.kind == compactionRecoveryKindOverflow {
+				const maxOverflowRecoveries = 8
+				overflowRecoveries++
+				if overflowRecoveries > maxOverflowRecoveries {
+					if recovery.decision.Release != nil {
+						recovery.decision.Release()
+					}
+					return noCompactionPrefix("overflow recovery limit reached")
+				}
+			}
 			if err := asyncScope(ctx).beforeRecovery(); err != nil {
 				if recovery.decision.Release != nil {
 					recovery.decision.Release()
@@ -132,6 +149,9 @@ func (r *Runtime) runWithOverflowRecovery(
 			}
 			if !progress.madeDurableProgress() {
 				return recovery.noProgressError(err)
+			}
+			if recovery.kind == compactionRecoveryKindOverflow {
+				ctx = context.WithValue(ctx, overflowReplayKey{}, currentTurnInputs)
 			}
 			continue
 		}
@@ -151,6 +171,9 @@ func (r *Runtime) runAttempt(
 	toolFactOrdinal *uint64,
 	toolStepSequence *atomic.Uint64,
 ) (bool, error) {
+	if _, builtin := r.compactor.(*codexStyleCompactor); builtin {
+		ctx = runtimeinput.WithManagedProvenance(ctx)
+	}
 	invocation, err := r.prepareInvocationContext(ctx, ref, turnID, req, pendingInputs, sink)
 	if err != nil {
 		var compactErr *compactionFailureError
@@ -166,23 +189,10 @@ func (r *Runtime) runAttempt(
 	if r.compaction.Async.Enabled || r.compaction.Idle.Enabled || len(r.hooks.ModelPrepare) > 0 {
 		ctx, source = requestmeta.WithTracker(ctx, invocation.SourceEvents)
 	}
-	var throughSeq, visibleCount uint64
-	observeSequence := func(event *session.Event) {
-		if !session.IsMainInvocationVisibleEvent(event) {
-			return
-		}
-		visibleCount++
-		seq := event.Seq
-		if seq == 0 {
-			// Match the sequence fallback for legacy, unnumbered events.
-			seq = visibleCount
-		}
-		throughSeq = max(throughSeq, seq)
-	}
 	// Publish the confirmed checkpoint before appending pending input. The
 	// companion notice still follows the user echo.
 	if invocation.LiveCompact != nil {
-		observeSequence(invocation.LiveCompact)
+
 		sink.publishEvent(invocation.LiveCompact)
 	}
 	persistedInputs, appendErr := r.appendInputEvents(ctx, ref, pendingInputs)
@@ -192,7 +202,7 @@ func (r *Runtime) runAttempt(
 	source.Append(persistedInputs...)
 	inputPersisted := len(persistedInputs) > 0
 	for _, persisted := range persistedInputs {
-		observeSequence(persisted)
+
 		invocation.PromptEvents = append(invocation.PromptEvents, session.CloneEvent(persisted))
 		model.PrewarmImages(ctx, persisted.Message)
 		sink.publishEvent(persisted)
@@ -224,7 +234,7 @@ func (r *Runtime) runAttempt(
 			}
 			source.Append(events...)
 			for _, e := range events {
-				observeSequence(e)
+
 				sink.publishEvent(e)
 			}
 			return compact.PromptEventsFromLatestCompact(source.Events()), nil
@@ -244,9 +254,11 @@ func (r *Runtime) runAttempt(
 			source.Append(persisted...)
 			messages := make([]model.Message, 0, len(persisted))
 			for _, event := range persisted {
-				observeSequence(event)
+
 				sink.publishEvent(event)
-				messages = append(messages, *event.Message)
+				if message, ok := chat.InputMessage(ctx, event); ok {
+					messages = append(messages, message)
+				}
 			}
 			return messages, nil
 		}}
@@ -296,14 +308,15 @@ func (r *Runtime) runAttempt(
 				}
 			}
 			source.Append(normalized)
-			observeSequence(normalized)
+
 			sink.publishEvent(normalized)
 			if update := planResults.Take(normalized); update != nil {
 				planEvent, err := r.commitPlan(ctx, ref, turnID, normalized.Scope.Controller, normalized.IdempotencyKey, *update)
 				if err != nil {
 					return inputPersisted, err
 				}
-				observeSequence(planEvent)
+
+				source.Append(planEvent)
 				sink.publishEvent(planEvent)
 			}
 		}
@@ -314,7 +327,6 @@ func (r *Runtime) runAttempt(
 	if err := ctx.Err(); err != nil {
 		return inputPersisted, err
 	}
-	r.advanceCompactionRequest(ref, throughSeq)
 	return inputPersisted, nil
 }
 

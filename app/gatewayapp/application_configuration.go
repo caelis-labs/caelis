@@ -89,40 +89,16 @@ func (r *applicationTurnResolver) resolveProfileModel(ctx context.Context, profi
 	return lookup.ResolveModelConfig(ctx, configured, r.composition.activeRuntime.ContextWindow)
 }
 
-// ResolveCompaction selects the application's desired model without fabricating
-// a user/background Turn source. Compaction
-// remains the ordinary fenced Runtime operation and cannot dispatch tools.
+// ResolveCompaction assembles the application's model context without admitting a Turn.
 func (r *applicationTurnResolver) ResolveCompaction(ctx context.Context, ref session.SessionRef) (kernel.ResolvedTurn, error) {
 	if ref.SessionID != r.binding.SessionID {
 		return kernel.ResolvedTurn{}, appserver.ErrUnauthorized
 	}
-	store := r.composition.authorities.sessionProfiles
-	if err := store.CheckActive(ctx, r.binding.Scope); err != nil {
-		return kernel.ResolvedTurn{}, err
-	}
-	configuration, err := store.Configuration(ctx, r.binding.Scope, r.binding.SessionID)
+	spec, err := r.applicationAgentSpec(ctx, ref)
 	if err != nil {
 		return kernel.ResolvedTurn{}, err
 	}
-	resolved, err := r.resolveProfileModel(ctx, configuration.Profile)
-	if err != nil {
-		return kernel.ResolvedTurn{}, err
-	}
-	return kernel.ResolvedTurn{RunRequest: agent.RunRequest{AgentSpec: agent.AgentSpec{Model: resolved.Model,
-		Request: agent.ModelRequestOptions{ServiceTier: model.ServiceTier(configuration.Profile.ServiceTier)},
-		ResolveModelRequest: func(ctx context.Context) (agent.ModelRequestSnapshot, error) {
-			capabilities, err := r.capabilitiesFor(ctx, configuration)
-			if err != nil {
-				return agent.ModelRequestSnapshot{}, err
-			}
-			return agent.ModelRequestSnapshot{Model: resolved.Model, DeferredTools: capabilities.source,
-				Request: agent.ModelRequestOptions{ServiceTier: model.ServiceTier(configuration.Profile.ServiceTier)},
-				Validate: func(ctx context.Context) (func(), error) {
-					return store.ValidateConfiguration(ctx, r.binding.Scope, r.binding.SessionID, configuration.Revision)
-				},
-			}, nil
-		},
-	}}}, nil
+	return kernel.ResolvedTurn{RunRequest: agent.RunRequest{AgentSpec: spec}}, nil
 }
 
 // applicationModelImageInput observes canonical model declarations even when a

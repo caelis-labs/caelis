@@ -198,7 +198,6 @@ func coverageRequest(t *testing.T, llm *coverageModel) compact.Request {
 			model.NewTextMessage(model.RoleUser, "preserve the objective"),
 			model.NewTextMessage(model.RoleAssistant, "continue validation"),
 		}},
-		RequireInContext: true,
 	}
 	bindCoverage(t, &req)
 	return req
@@ -222,8 +221,7 @@ func TestCompactionCoverageRejectsInvalidBeforeGeneration(t *testing.T) {
 			mutate func(*compact.Request)
 		}{
 			{"missing_request", func(r *compact.Request) { r.InContextRequest = nil }},
-			{"missing_coverage", func(r *compact.Request) { r.Coverage = nil }},
-			{"empty_missing_coverage", func(r *compact.Request) { r.Events = nil; r.Coverage = nil }},
+
 			{"empty_missing_request", func(r *compact.Request) { r.Events = nil; bindCoverage(t, r); r.InContextRequest = nil }},
 			{"source_hash", func(r *compact.Request) { r.Events[0].Message = coverageMessage(model.RoleUser, "mutated source") }},
 			{"frozen_hash", func(r *compact.Request) {
@@ -234,11 +232,6 @@ func TestCompactionCoverageRejectsInvalidBeforeGeneration(t *testing.T) {
 			{"id", func(r *compact.Request) { r.Coverage.SummarizedThroughID = "wrong" }},
 			{"seq", func(r *compact.Request) { r.Coverage.SummarizedThroughSeq-- }},
 			{"summarized_after_source", func(r *compact.Request) { r.Coverage.SummarizedThroughSeq = r.Coverage.SourceThroughSeq + 1 }},
-			{"coverage_requires_request", func(r *compact.Request) {
-				r.RequireInContext = false
-				r.Coverage.RequireInContext = true
-				r.InContextRequest = nil
-			}},
 		} {
 			t.Run(path+"/"+tt.name, func(t *testing.T) {
 				llm := &coverageModel{}
@@ -250,7 +243,7 @@ func TestCompactionCoverageRejectsInvalidBeforeGeneration(t *testing.T) {
 				if path == "force" {
 					result, err = compactor.Force(t.Context(), req, "test")
 				} else {
-					result, err = compactor.compact(t.Context(), req, "test")
+					result, err = compactor.compact(t.Context(), req, "test", false)
 				}
 				var coverageErr *compact.CoverageError
 				if !errors.As(err, &coverageErr) {
@@ -294,9 +287,9 @@ func TestCompactionCoverageAllowsCheckpointAfterRawTail(t *testing.T) {
 
 func TestCompactionRequireInContextNeverFallsBack(t *testing.T) {
 	t.Parallel()
-	for _, requirement := range []string{"request", "coverage"} {
+	{
 		for _, failure := range []string{"empty", "tools", "length", "error"} {
-			t.Run(requirement+"/"+failure, func(t *testing.T) {
+			t.Run(failure, func(t *testing.T) {
 				llm := &coverageModel{response: &model.Response{TurnComplete: true}}
 				switch failure {
 				case "tools":
@@ -308,10 +301,6 @@ func TestCompactionRequireInContextNeverFallsBack(t *testing.T) {
 					llm.err = errors.New("generation failed")
 				}
 				req := coverageRequest(t, llm)
-				if requirement == "coverage" {
-					req.RequireInContext = false
-					req.Coverage.RequireInContext = true
-				}
 				compactor := &codexStyleCompactor{cfg: normalizeCompactionConfig(CompactionConfig{})}
 				result, err := compactor.Force(t.Context(), req, "test")
 				if err == nil || llm.calls != 1 || result.Compacted || result.CompactEvent != nil {
@@ -319,18 +308,6 @@ func TestCompactionRequireInContextNeverFallsBack(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestCompactionRequireInContextOptionalRetainsFallback(t *testing.T) {
-	t.Parallel()
-	llm := &coverageModel{err: errors.New("in-context generation failed")}
-	req := coverageRequest(t, llm)
-	req.RequireInContext, req.Coverage = false, nil
-	compactor := &codexStyleCompactor{cfg: normalizeCompactionConfig(CompactionConfig{})}
-	result, err := compactor.Force(t.Context(), req, "test")
-	if err != nil || !result.Compacted || llm.calls != 2 {
-		t.Fatalf("calls=%d result=%+v error=%v", llm.calls, result, err)
 	}
 }
 

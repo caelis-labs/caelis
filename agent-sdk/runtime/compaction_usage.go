@@ -84,32 +84,6 @@ func snapshotUsageWithResolvedWindowDetailsUsing(
 	}, providerSnapshot, hasProviderSnapshot
 }
 
-func splitEventsByTokenBudget(events []*session.Event, budget int) [][]*session.Event {
-	if budget <= 0 {
-		budget = 24000
-	}
-	chunks := make([][]*session.Event, 0, 4)
-	current := make([]*session.Event, 0, 8)
-	currentTokens := 0
-	for _, ev := range events {
-		if ev == nil {
-			continue
-		}
-		tokens := estimatePromptEventTokens(ev)
-		if len(current) > 0 && currentTokens+tokens > budget {
-			chunks = append(chunks, current)
-			current = make([]*session.Event, 0, 8)
-			currentTokens = 0
-		}
-		current = append(current, session.CloneEvent(ev))
-		currentTokens += tokens
-	}
-	if len(current) > 0 {
-		chunks = append(chunks, current)
-	}
-	return chunks
-}
-
 type providerTokenSnapshot struct {
 	BaselineTokens          int
 	DeltaStartIndex         int

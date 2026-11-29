@@ -41,7 +41,7 @@ func (r *Runtime) adoptCompactionCandidate(ctx context.Context, l *autoCompactGa
 		data.Revision != baseData.Revision+1 || data.SourceEventCount != len(delta) || data.SourceEventCount != job.coverage.SourceEventCount ||
 		data.SummarizedThroughSeq != job.coverage.SummarizedThroughSeq || data.SummarizedThroughID != lastEventID(delta) ||
 		data.SummarizedThroughID != job.coverage.SummarizedThroughID ||
-		strings.TrimSpace(stripRuntimeContinuity(job.result.CompactText)) == "" {
+		strings.TrimSpace(job.result.CompactText) == "" {
 		return nil, nil
 	}
 	// A grant-bound idle writer never queues behind existing foreground work.
@@ -63,12 +63,7 @@ func (r *Runtime) adoptCompactionCandidate(ctx context.Context, l *autoCompactGa
 		}
 		ctx = context.WithValue(ctx, checkpointValidationKey{}, a.validate)
 	}
-	appendix, err := r.runtimeCompactionAppendix(ctx, l.sessionRef, loaded.State)
-	if err != nil {
-		return nil, err
-	}
-	text := appendRuntimeContinuity(job.result.CompactText, appendix)
-	event := buildCompactEvent(loaded.Session, text, data)
+	event := buildCompactEvent(loaded.Session, job.result.CompactText, data)
 	event.ID, event.IdempotencyKey = job.id, job.id
 	current := mainInvocationEvents(loaded.Events)
 	projected := compact.PromptEventsFromLatestCompact(append(session.CloneEvents(current), event))

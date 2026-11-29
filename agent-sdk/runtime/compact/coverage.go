@@ -22,9 +22,6 @@ type Coverage struct {
 	// provider request. Request-local source metadata is excluded from JSON.
 	SourcePrefixHash  string
 	FrozenRequestHash string
-	// RequireInContext preserves strict generation policy across handoff.
-	// Either this flag or Request.RequireInContext enforces the requirement.
-	RequireInContext bool
 }
 
 // CoverageError reports an invalid or incomplete compaction source binding.
@@ -42,15 +39,12 @@ func (*CoverageError) Retryable() bool { return false }
 // ValidateCoverage verifies strict in-context source bindings before generation,
 // including requests whose source contains no compactable events.
 func (req Request) ValidateCoverage() error {
-	if !req.RequireInContext && (req.Coverage == nil || !req.Coverage.RequireInContext) {
+	if req.Coverage == nil {
 		return nil
 	}
 	invalid := func(reason string) error { return &CoverageError{Reason: reason} }
 	if req.InContextRequest == nil {
 		return invalid("in-context request is required")
-	}
-	if req.Coverage == nil {
-		return invalid("coverage is required")
 	}
 	coverage := req.Coverage
 	sourceHash, err := requestmeta.Fingerprint(req.Events)

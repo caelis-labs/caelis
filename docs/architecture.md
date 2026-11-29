@@ -186,6 +186,16 @@ This capture does not dispatch or retry the original tool action. Explicit provi
 revocation exception: Control removes the profile from live placement and repairs
 affected Session bindings so later work cannot resolve a deleted endpoint.
 
+Runtime compaction sends ordinary model messages and a final instruction with
+tools disabled. Manual compaction rebuilds that prefix from the Session and
+current model assembly. Async and idle compaction keep the exact dispatched
+prefix and commit only against verified source coverage. Overflow recovery
+covers the largest complete prefix that fits the compaction budget. Each new
+checkpoint is followed by its uncovered history, including the current Turn's
+input and settled tool results, when assembling the next request. Session
+events and task stores retain their existing ownership. Collaboration tools
+discover and observe child threads.
+
 Core Memory is retired. Host startup and Session activation do not open its
 database, provision credentials, select bindings, register `Remember`/`Recall`,
 or schedule Memory jobs. The [compatibility boundary](control-client-schema.md#retired-core-memory)

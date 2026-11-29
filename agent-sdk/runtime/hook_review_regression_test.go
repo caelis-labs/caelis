@@ -483,6 +483,7 @@ func TestHooksContextEditRecoveryUsesCurrentProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			appendTestEvent(t, store, active.SessionRef, userTextEvent("history before the active input"))
 			count := 0
 			h := hook.Set{ModelPrepare: []hook.ModelPrepare{{Name: "edit", Apply: func(_ context.Context, e hook.PrepareContext, p hook.ModelPreparation) (hook.ModelPreparation, error) {
 				count++

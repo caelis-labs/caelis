@@ -935,7 +935,7 @@ type contextProbeModel struct {
 }
 
 func isRuntimeCompactionRequest(req *model.Request) bool {
-	if strings.Contains(requestInstructionsText(req), "CONTEXT COMPACTION SUMMARY") {
+	if strings.Contains(requestInstructionsText(req), "Internal compaction.") {
 		return true
 	}
 	texts := requestMessageTexts(req)
@@ -1142,10 +1142,8 @@ func (m *overflowRecoveryModel) Generate(_ context.Context, req *model.Request) 
 	if isRuntimeCompactionRequest(req) {
 		m.compactionCalls++
 		compactionInput := strings.Join(requestMessageTexts(req), "\n")
-		if !requestHasToolResult(req, "ECHO") && (!strings.Contains(compactionInput, `"source":"tool_result"`) ||
-			!strings.Contains(compactionInput, "tool: ECHO") ||
-			!strings.Contains(compactionInput, "value: pong")) {
-			m.t.Fatalf("compaction input missing tool result continuity: %q", compactionInput)
+		if requestHasToolResult(req, "ECHO") || !strings.Contains(compactionInput, "prior evidence") {
+			m.t.Fatalf("compaction must cover older evidence and leave original tool result in tail: %q", compactionInput)
 		}
 		body := `CONTEXT CHECKPOINT
 
@@ -1170,13 +1168,8 @@ Next action: resume from the compact checkpoint and return the final answer
 			}, nil)
 		}
 	}
-	if requestHasToolResult(req, "ECHO") {
-		return func(yield func(*model.StreamEvent, error) bool) {
-			yield(nil, &model.ContextOverflowError{Cause: errors.New("prompt is too long after tool loop")})
-		}
-	}
 	for _, text := range requestMessageTexts(req) {
-		if strings.Contains(text, "CONTEXT CHECKPOINT") && strings.Contains(strings.ToLower(text), "echo tool result completed") {
+		if strings.Contains(text, "CONTEXT CHECKPOINT") && requestHasToolResult(req, "ECHO") {
 			m.sawCheckpointOnRetry = true
 			return func(yield func(*model.StreamEvent, error) bool) {
 				yield(&model.StreamEvent{
@@ -1189,6 +1182,11 @@ Next action: resume from the compact checkpoint and return the final answer
 					},
 				}, nil)
 			}
+		}
+	}
+	if requestHasToolResult(req, "ECHO") {
+		return func(yield func(*model.StreamEvent, error) bool) {
+			yield(nil, &model.ContextOverflowError{Cause: errors.New("prompt is too long after tool loop")})
 		}
 	}
 	if m.calls != 1 {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"slices"
 	"strings"
 	"sync"
 
@@ -317,23 +316,7 @@ func (a *Agent) collectCanonicalModelStep(
 			return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
 		}
 		*visibility = newToolVisibility(a.tools)
-		stream := a.request.StreamEnabled(false)
-		request := &model.Request{
-			Messages:    *messages,
-			Tools:       visibility.modelSpecs(),
-			Reasoning:   a.reasoning,
-			Output:      a.request.OutputSpec(),
-			ServiceTier: a.request.ServiceTier,
-			Stream:      stream,
-		}
-		if a.resolveModelRequest != nil {
-			request.Instructions = model.CloneParts(a.instructions)
-		} else if a.systemPrompt != "" {
-			request.Instructions = []model.Part{model.NewTextPart(a.systemPrompt)}
-		} else {
-			request.Instructions = []model.Part{}
-		}
-		request.BaseInstructionCount = len(request.Instructions)
+		request := a.modelRequest(*messages, *visibility)
 		if invalidAttempts > 0 {
 			// The rejected envelope never entered Session or tool dispatch.
 			// Give this regeneration feedback without replaying malformed input.
@@ -355,16 +338,12 @@ func (a *Agent) collectCanonicalModelStep(
 		}
 		request = prepared
 		var persistInstructions func(context.Context) error
-		if cached == nil && a.resolveSessionInstructions != nil {
-			instructions, persist, err := a.resolveSessionInstructions(ctx, a.summaryID)
+		if cached == nil {
+			var err error
+			persistInstructions, err = a.addSessionInstructions(ctx, request)
 			if err != nil {
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
 			}
-			if instructions != "" {
-				request.Instructions = slices.Insert(request.Instructions, request.BaseInstructionCount, model.NewTextPart(instructions))
-				request.BaseInstructionCount++
-			}
-			persistInstructions = persist
 		}
 		bindRequestSource(ctx, request)
 		modelCtx := model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{
@@ -438,7 +417,7 @@ func (a *Agent) collectCanonicalModelStep(
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, false, nil
 			}
 		}
-		for _, event := range invalidToolCallWarningEvents(final.Message, err, !stream) {
+		for _, event := range invalidToolCallWarningEvents(final.Message, err, !request.Stream) {
 			if yield != nil && !yield(event) {
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, false, nil
 			}
