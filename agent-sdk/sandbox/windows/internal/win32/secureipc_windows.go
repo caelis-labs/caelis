@@ -37,7 +37,7 @@ func OpenStableDirectory(path, ownerSID string) (*StableDirectory, error) {
 		return nil, fmt.Errorf("win32: canonical local directory is required")
 	}
 	path = filepath.Clean(path)
-	path, err = longDOSPath(path)
+	path, err = LongDOSPath(path)
 	if err != nil {
 		return nil, fmt.Errorf("win32: resolve stable directory path %s: %w", path, err)
 	}
@@ -53,7 +53,7 @@ func OpenStableDirectory(path, ownerSID string) (*StableDirectory, error) {
 	if err := rejectSecureReparse(handle, path); err != nil {
 		return fail(err)
 	}
-	finalPath, err := finalDOSPath(handle)
+	finalPath, err := FinalDOSPath(handle)
 	if err != nil {
 		return fail(fmt.Errorf("win32: resolve stable directory final path %s: %w", path, err))
 	}
@@ -245,7 +245,8 @@ func secureOwnerSID(handle windows.Handle) (string, error) {
 	return owner.String(), nil
 }
 
-func finalDOSPath(handle windows.Handle) (string, error) {
+// FinalDOSPath returns the normalized DOS path of an open handle.
+func FinalDOSPath(handle windows.Handle) (string, error) {
 	buffer := make([]uint16, 512)
 	for {
 		// Zero selects FILE_NAME_NORMALIZED | VOLUME_NAME_DOS. x/sys/windows
@@ -263,7 +264,8 @@ func finalDOSPath(handle windows.Handle) (string, error) {
 	}
 }
 
-func longDOSPath(path string) (string, error) {
+// LongDOSPath expands an existing path to its long DOS spelling.
+func LongDOSPath(path string) (string, error) {
 	pathPtr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return "", err

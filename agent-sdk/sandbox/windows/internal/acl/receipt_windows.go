@@ -15,6 +15,8 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/win32"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -430,6 +432,10 @@ func openManagedObject(path string, write bool) (managedObject, error) {
 	}
 	if _, err := fileIdentity(handle); err != nil {
 		return fail(fmt.Errorf("acl: identify %s: %w", normalized, err))
+	}
+	object.path, err = win32.FinalDOSPath(handle)
+	if err != nil {
+		return fail(fmt.Errorf("acl: resolve exact DACL target %s: %w", normalized, err))
 	}
 	object.directory = info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
 	return object, nil
