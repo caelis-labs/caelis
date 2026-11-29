@@ -10,7 +10,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
-	"github.com/caelis-labs/caelis/control/workspacetrust"
 	"github.com/caelis-labs/caelis/internal/sandboxrouter"
 )
 
@@ -26,9 +25,8 @@ type sandboxLifecycleSnapshot struct {
 }
 
 type sandboxLifecycleCommand struct {
-	action    sandboxLifecycleAction
-	refresh   bool
-	workspace *session.WorkspaceRef
+	action  sandboxLifecycleAction
+	refresh bool
 }
 
 // runSandboxLifecycleCommand fixes the canonical revision before selecting a
@@ -51,7 +49,7 @@ func (s *controlCommandBackend) runSandboxLifecycleCommand(
 	if err != nil {
 		return SandboxStatus{}, doc.ConfigurationRevision, false, err
 	}
-	target, err := s.selectSandboxLifecycleTarget(doc, command.workspace)
+	target, err := s.selectSandboxLifecycleTarget(doc, nil)
 	if err != nil {
 		return SandboxStatus{}, doc.ConfigurationRevision, false, err
 	}
@@ -100,13 +98,11 @@ func (s *controlCommandBackend) selectSandboxLifecycleTarget(doc AppConfig, requ
 		if err != nil {
 			return sandbox.LifecycleTarget{}, err
 		}
-		if !sameWorkspaceCWD(workspace.CWD, snapshot.workspaceCWD) {
-			if workspacetrust.Lookup(doc.WorkspaceTrust, workspace.CWD) != workspacetrust.Trusted {
-				return sandbox.LifecycleTarget{}, errorcode.New(errorcode.PermissionDenied, "gatewayapp: sandbox repair requires a trusted workspace")
-			}
-			snapshot.workspaceCWD = workspace.CWD
-			snapshot.exec = nil // The running sandbox belongs to the Host startup workspace.
+		if !s.canRepairSandboxWorkspace(doc, workspace) {
+			return sandbox.LifecycleTarget{}, errorcode.New(errorcode.PermissionDenied, "gatewayapp: sandbox repair requires a trusted workspace")
 		}
+		snapshot.workspaceCWD = workspace.CWD
+		snapshot.exec = nil // Explicit workspace addresses use the current Host configuration.
 	}
 	override := s.composition.runtimeProcessSnapshot().sandboxOverride
 	config := mergeSandboxConfig(doc.Sandbox, override)
@@ -160,10 +156,6 @@ func (s *controlCommandBackend) sandboxLifecycleStatus(target sandbox.LifecycleT
 
 func prepareSandboxRuntime(ctx context.Context, runtime sandbox.Runtime) error {
 	return sandbox.PrepareRuntime(ctx, runtime)
-}
-
-func repairSandboxRuntime(ctx context.Context, runtime sandbox.Runtime) error {
-	return sandbox.RepairRuntime(ctx, runtime)
 }
 
 func resetSandboxRuntime(ctx context.Context, runtime sandbox.Runtime) error {

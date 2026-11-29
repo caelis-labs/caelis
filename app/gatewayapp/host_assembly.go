@@ -188,6 +188,7 @@ func activateHostRuntime(stack *Stack, assembly hostControlAssembly) error {
 		_ = mailboxes.Close()
 		return err
 	}
+	stack.composition.recoverPendingSandbox()
 	stack.composition.authorities.hostedChildInput = inputRouter.route
 	assemblyDeps, err := newSessionRuntimeAssemblyDeps(stack)
 	if err != nil {

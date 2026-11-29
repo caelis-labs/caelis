@@ -119,3 +119,18 @@ func TestCacheMeasurementPresenceAndWriteBreakdown(t *testing.T) {
 		t.Fatal("explicit zero cache write discarded")
 	}
 }
+
+func TestWindowsSandboxRecoveryWarning(t *testing.T) {
+	for _, tc := range []struct {
+		elevation bool
+		message   string
+	}{
+		{false, "Automatic repair pending for current workspace ACLs"},
+		{true, "Run /doctor to repair current workspace ACLs"},
+	} {
+		view := controlstatus.SandboxSetupView{IsWindows: true, RecoveryRequiresElevation: tc.elevation}
+		if got := sandboxSetupWarning(view, "current workspace ACLs"); got != tc.message {
+			t.Errorf("elevation %t: warning = %q, want %q", tc.elevation, got, tc.message)
+		}
+	}
+}

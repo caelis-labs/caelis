@@ -4,7 +4,6 @@ package windows
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,7 +197,7 @@ func (r *runtime) activateReceiptPolicyTransactionLocked(ctx context.Context, po
 			}
 			continue
 		}
-		if err := r.ensurePendingReceipt(ctx, &target, managed, ledger); err != nil {
+		if err := r.ensurePendingReceipt(&target, managed, ledger); err != nil {
 			return fmt.Errorf("impl/sandbox/windows: apply exact ACL receipt to %s: %w", managed.Path, err)
 		}
 		if err := acl.VerifyFileDACLReceipt(managed.Path, managed.Receipt); err != nil {
@@ -252,7 +251,7 @@ func (r *runtime) finishPreparedReceiptManifest(ctx context.Context, manifest *w
 			}
 			continue
 		}
-		if err := r.ensurePendingReceipt(ctx, manifest, managed, ledger); err != nil {
+		if err := r.ensurePendingReceipt(manifest, managed, ledger); err != nil {
 			return err
 		}
 		managed.Applied = true
@@ -269,9 +268,7 @@ func (r *runtime) finishPreparedReceiptManifest(ctx context.Context, manifest *w
 	return r.persistManifest(*manifest)
 }
 
-type preserveHistoricalDenyKey struct{}
-
-func (r *runtime) ensurePendingReceipt(ctx context.Context, manifest *workspaceManifest, managed *manifestReceipt, ledger *hostReceiptLedger) error {
+func (r *runtime) ensurePendingReceipt(manifest *workspaceManifest, managed *manifestReceipt, ledger *hostReceiptLedger) error {
 	if managed.Receipt.Owned && managed.Entry.Mode == acl.Deny && managed.Entry.Rights == acl.Write && managed.Entry.Inherit {
 		parentEntry := acl.Entry{Principal: managed.Entry.Principal, Mode: acl.Grant, Rights: acl.Modify, Inherit: true}
 		var parentGrant *acl.ACEReceipt
@@ -279,8 +276,7 @@ func (r *runtime) ensurePendingReceipt(ctx context.Context, manifest *workspaceM
 		if index >= 0 && ledger.Effects[index].Applied && len(ledger.Effects[index].References) != 0 {
 			parentGrant = &ledger.Effects[index].Receipt
 		}
-		preserve, _ := ctx.Value(preserveHistoricalDenyKey{}).(bool)
-		fresh, err := acl.ReconcilePreparedDeny(managed.Path, managed.Receipt, parentGrant, preserve)
+		fresh, err := acl.ReconcilePreparedDeny(managed.Path, managed.Receipt, parentGrant)
 		if err != nil {
 			return err
 		}
@@ -319,18 +315,6 @@ func (r *runtime) replacePendingReceipt(manifest *workspaceManifest, managed *ma
 	if index < 0 || ledger.Effects[index].Applied || !sameACEReceipt(ledger.Effects[index].Receipt, managed.Receipt) ||
 		!containsExactString(ledger.Effects[index].References, hostReceiptReferenceForManifest(r.manifestPath())) {
 		return fmt.Errorf("impl/sandbox/windows: canonical pending ACL receipt changed for %s", managed.Path)
-	}
-	if fresh.PriorOwnedDeny != nil {
-		// Preserve the decision even if an older Host rewrites the shared
-		// ledger using only the original v2 receipt fields.
-		data, err := json.MarshalIndent(fresh, "", "  ")
-		if err != nil {
-			return err
-		}
-		name := fmt.Sprintf("external_write_deny_%x.json", sha256.Sum256(data))
-		if err := persistHostReceiptJSON(filepath.Join(r.hostReceiptAuthorityRoot, name), data, replaceHostReceiptFile); err != nil {
-			return fmt.Errorf("impl/sandbox/windows: preserve historical deny decision for %s: %w", managed.Path, err)
-		}
 	}
 	// An interrupted manifest update reads the replacement from the Host ledger.
 	entry := storedReceiptEntry(managed.Entry, fresh)
@@ -986,6 +970,13 @@ func (r *runtime) readHostReceiptLedger() (hostReceiptLedger, error) {
 		if effect.Path == "" || durablePathKey(effect.Path) != durablePathKey(effect.Receipt.Path) {
 			return hostReceiptLedger{}, fmt.Errorf("impl/sandbox/windows: Host ACL receipt ledger effect has mismatched path")
 		}
+		if effect.Entry.Mode == acl.Deny && effect.Entry.Rights == acl.Write {
+			recovered, err := r.readReceiptRecoveryEvidence(effect.Receipt)
+			if err != nil {
+				return hostReceiptLedger{}, err
+			}
+			effect.Receipt = recovered
+		}
 		if err := acl.ValidateACEReceiptEntry(effect.Receipt, effect.Entry); err != nil {
 			return hostReceiptLedger{}, fmt.Errorf("impl/sandbox/windows: Host ACL receipt ledger effect for %s is invalid: %w", effect.Path, err)
 		}
@@ -1064,6 +1055,11 @@ func isRetryableWindowsReplaceError(err error) bool {
 
 func (r *runtime) persistHostReceiptLedgerWithReplace(ledger hostReceiptLedger, replace func(string, string) error) error {
 	ledger.Version = hostReceiptLedgerVersion
+	for _, effect := range ledger.Effects {
+		if err := r.persistReceiptRecoveryEvidence(effect.Receipt, replace); err != nil {
+			return err
+		}
+	}
 	data, err := json.MarshalIndent(ledger, "", "  ")
 	if err != nil {
 		return err

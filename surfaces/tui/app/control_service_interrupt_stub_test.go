@@ -87,17 +87,8 @@ func (*interruptBridgeStub) DeleteModels(context.Context, []string) ([]string, e
 func (*interruptBridgeStub) DisconnectACPAgents(context.Context, []string) ([]string, error) {
 	return nil, nil
 }
-func (*interruptBridgeStub) SetSandboxBackend(context.Context, string) (controlstatus.StatusSnapshot, error) {
-	return controlstatus.StatusSnapshot{}, nil
-}
-func (*interruptBridgeStub) PrepareSandbox(context.Context) (controlstatus.StatusSnapshot, error) {
-	return controlstatus.StatusSnapshot{}, nil
-}
 func (*interruptBridgeStub) Doctor(context.Context, func(string)) (controlprompt.DoctorResult, error) {
 	return controlprompt.DoctorResult{}, nil
-}
-func (*interruptBridgeStub) RepairSandbox(context.Context) (controlstatus.StatusSnapshot, error) {
-	return controlstatus.StatusSnapshot{}, nil
 }
 func (*interruptBridgeStub) ListAgents(context.Context, int) ([]controlprompt.AgentCandidate, error) {
 	return nil, nil

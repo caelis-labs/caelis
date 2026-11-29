@@ -46,7 +46,7 @@ func TestLinkedWorktreeFileDenyRecoversUnwrittenLegacyReceipt(t *testing.T) {
 	if err := EnsureFileDACLReceipt(path, prior); err == nil || !strings.Contains(err.Error(), "requires journal recovery") {
 		t.Fatalf("applied inheritable legacy receipt directly: %v", err)
 	}
-	normalized, err := ReconcilePreparedDeny(path, prior, nil, false)
+	normalized, err := ReconcilePreparedDeny(path, prior, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,10 +64,7 @@ func TestLinkedWorktreeFileDenyPreservesAmbiguousLegacyReceipt(t *testing.T) {
 	}
 	live := readTestSnapshot(t, path)
 	var ambiguous *OwnershipAmbiguousError
-	if _, err := ReconcilePreparedDeny(path, prior, nil, false); !errors.As(err, &ambiguous) || !strings.Contains(err.Error(), "external ownership") {
-		t.Fatalf("ordinary recovery = %v, want external ownership decision", err)
-	}
-	borrowed, err := ReconcilePreparedDeny(path, prior, nil, true)
+	borrowed, err := ReconcilePreparedDeny(path, prior, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,15 +86,44 @@ func TestLinkedWorktreeFileDenyPreservesAmbiguousLegacyReceipt(t *testing.T) {
 
 	changed := prior
 	changed.AppliedDACLSHA256 = strings.Repeat("0", 64)
-	if _, err := ReconcilePreparedDeny(path, changed, nil, true); !errors.As(err, &ambiguous) {
+	if _, err := ReconcilePreparedDeny(path, changed, nil); !errors.As(err, &ambiguous) {
 		t.Fatalf("recovery of a different historical postimage = %v, want refusal", err)
 	}
 	unrelated := Entry{Principal: "S-1-5-21-9-8-7-6", Mode: Grant, Rights: ReadExecute}
 	if _, err := EnsureExactFileDACLEntry(path, unrelated); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReconcilePreparedDeny(path, prior, nil, true); !errors.As(err, &ambiguous) {
+	if _, err := ReconcilePreparedDeny(path, prior, nil); !errors.As(err, &ambiguous) {
 		t.Fatalf("recovery with unrelated DACL change = %v, want refusal", err)
+	}
+	if err := VerifyFileDACLReceipt(path, borrowed); err != nil {
+		t.Fatalf("unrelated edit broke verification of an already adopted deny: %v", err)
+	}
+}
+
+func TestLinkedWorktreeFileDenyRecoversWithNewlyInheritedParentGrant(t *testing.T) {
+	path, entry, baseline := linkedWorktreeDACLFixture(t)
+	grant, err := PrepareExactFileDACLEntry(filepath.Dir(path), Entry{
+		Principal: entry.Principal, Mode: Grant, Rights: Modify, Inherit: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical := baseline
+	historical.aces, _ = removeOneExactACE(baseline.aces, inheritedGrantForChild(grant.RawACE, false))
+	prior := legacyLinkedWorktreeDeny(t, path, entry, historical)
+	if _, err := EnsureExactFileDACLEntry(path, entry); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReconcilePreparedDeny(path, prior, nil); err == nil {
+		t.Fatal("newly inherited grant accepted without a parent receipt")
+	}
+	borrowed, err := ReconcilePreparedDeny(path, prior, &grant)
+	if err != nil || borrowed.Owned || borrowed.PriorOwnedDeny == nil {
+		t.Fatalf("recovered receipt: %+v, %v", borrowed, err)
+	}
+	if err := VerifyFileDACLReceipt(path, borrowed); err != nil {
+		t.Fatal(err)
 	}
 }
 

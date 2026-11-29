@@ -41,9 +41,9 @@ The Team picker uses that revision for saves and requires a Host that returns it
 
 The Control HTTP client sends an addressed sandbox repair to
 `/configuration/sandbox-repair-target` with exactly one of `repair_session_id` or
-`repair_workspace` (workspace key and CWD). A Host that lacks this route returns
-an error. The client never retries on the startup-workspace repair route,
-`/configuration/sandbox-repair`, which remains available for unaddressed repairs.
+`repair_workspace`. Older Hosts return 404 on this route. The successful repair
+receipt identifies the actual restricted-token verification scope and directory.
+The command does not fall back to the former unaddressed route.
 
 ## Shell execution
 

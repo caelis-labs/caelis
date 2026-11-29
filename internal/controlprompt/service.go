@@ -101,12 +101,6 @@ type ModelService interface {
 	DeleteModel(context.Context, string) error
 }
 
-type SandboxService interface {
-	SetSandboxBackend(context.Context, string) (controlstatus.StatusSnapshot, error)
-	PrepareSandbox(context.Context) (controlstatus.StatusSnapshot, error)
-	RepairSandbox(context.Context) (controlstatus.StatusSnapshot, error)
-}
-
 type AgentService interface {
 	ListAgents(context.Context, int) ([]AgentCandidate, error)
 	AgentStatus(context.Context) (AgentStatusSnapshot, error)

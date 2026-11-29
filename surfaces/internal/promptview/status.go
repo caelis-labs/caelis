@@ -318,10 +318,13 @@ func sandboxSetupWarning(view controlstatus.SandboxSetupView, target string) str
 	if !view.IsWindows {
 		return target + " repair is pending"
 	}
-	if view.SetupError != "" {
+	if view.RecoveryRequiresElevation {
 		return "Run /doctor to repair " + target
 	}
-	return "Run /doctor to repair " + target + " now, or retry a sandboxed command to repair lazily"
+	if view.SetupError != "" {
+		return "Automatic repair needs attention for " + target
+	}
+	return "Automatic repair pending for " + target
 }
 
 func compactStatusDetail(value string, maxRunes int) string {

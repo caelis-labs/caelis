@@ -105,6 +105,9 @@ func validateSandboxCommandRequest(action Action, req SandboxRequest) error {
 	if strings.TrimSpace(req.ExpectedControllerEpoch) != "" {
 		return errors.New("controlclient: Host sandbox mutation must not address a controller epoch")
 	}
+	if action == ActionSandboxRepair && req.RepairSessionID == "" && req.RepairWorkspace == nil {
+		return errors.New("controlclient: sandbox repair requires a Session or workspace address")
+	}
 	if req.RepairSessionID != "" && (strings.TrimSpace(req.RepairSessionID) == "" || req.RepairWorkspace != nil || action != ActionSandboxRepair) {
 		return errors.New("controlclient: repair_session_id requires a single sandbox repair target")
 	}

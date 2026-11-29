@@ -3,11 +3,12 @@
 package windows
 
 import (
-	"errors"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/acl"
@@ -30,12 +31,12 @@ func TestExplicitRepairSandboxProbe(t *testing.T) {
 			}
 			defer rt.Close()
 			r := rt.(*runtime)
-			if err := r.Repair(t.Context()); err != nil {
+			proof, err := r.RepairAndVerify(t.Context())
+			if err != nil {
 				t.Fatal(err)
 			}
-			check := r.Status().Setup.Checks[0]
-			if got := check.Details["repair_probe_scope"]; got != scope || check.Required {
-				t.Fatalf("workspace check = %+v, want probe scope %s", check, scope)
+			if proof.Scope != scope || proof.Path == "" || (scope == "workspace" && proof.Path != cwd) || r.Status().Setup.Required {
+				t.Fatalf("verified scope = %+v, want %s", proof, scope)
 			}
 			entries, err := os.ReadDir(cwd)
 			if err != nil || len(entries) != 0 {
@@ -54,7 +55,7 @@ func TestExplicitRepairSandboxProbe(t *testing.T) {
 	}
 }
 
-func TestExplicitRepairPreservesCanonicalHistoricalDeny(t *testing.T) {
+func TestBackgroundRecoveryPreservesCanonicalHistoricalDeny(t *testing.T) {
 	cwd := t.TempDir()
 	protected := filepath.Join(cwd, ".codex")
 	nested := filepath.Join(protected, "nested")
@@ -101,12 +102,16 @@ func TestExplicitRepairPreservesCanonicalHistoricalDeny(t *testing.T) {
 	if err := r.persistManifest(manifest); err != nil {
 		t.Fatal(err)
 	}
-	var ambiguous *acl.OwnershipAmbiguousError
-	if err := r.Prepare(t.Context()); !errors.As(err, &ambiguous) {
-		t.Fatalf("Prepare = %v, want historical ownership conflict", err)
-	}
-	if err := r.Repair(t.Context()); err != nil {
-		t.Fatal(err)
+	r.RecoverPending(t.Context())
+	r.refreshMu.RLock()
+	done := r.refreshDone
+	r.refreshMu.RUnlock()
+	select {
+	case <-done:
+	case <-t.Context().Done():
+		t.Fatal("background recovery did not finish")
+	case <-time.After(15 * time.Second):
+		t.Fatal("background recovery timed out")
 	}
 	durable, err := r.readManifest()
 	if err != nil {
@@ -128,12 +133,22 @@ func TestExplicitRepairPreservesCanonicalHistoricalDeny(t *testing.T) {
 	if index < 0 || !ledger.Effects[index].Applied || !sameACEReceipt(ledger.Effects[index].Receipt, managed.Receipt) {
 		t.Fatal("the shared Host ledger did not commit the same borrowed receipt")
 	}
-	decisions, err := filepath.Glob(filepath.Join(r.hostReceiptAuthorityRoot, "external_write_deny_*.json"))
-	if err != nil || len(decisions) != 1 {
-		t.Fatalf("durable historical deny decision = %v, %v", decisions, err)
+	for i := range ledger.Effects {
+		ledger.Effects[i].Receipt = v2Receipt(ledger.Effects[i].Receipt)
+	}
+	// An older Host serializes runtime usage together with the v2 receipts.
+	data, err := json.Marshal(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.hostReceiptLedgerPath(), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RepairAndVerify(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	check := r.Status().Setup.Checks[0]
-	if check.Required || check.Details["repair_probe_scope"] != "workspace" || check.Details["historical_denies_preserved"] != protected {
+	if check.Required || check.Details["historical_denies_preserved"] != protected {
 		t.Fatalf("unexpected repair diagnostics: %+v", check)
 	}
 	for _, path := range []string{protected, nested} {

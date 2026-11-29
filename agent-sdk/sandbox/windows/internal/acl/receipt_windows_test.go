@@ -138,7 +138,7 @@ func TestPreparedDenyPredictsMissingInheritedParentGrant(t *testing.T) {
 		nested: readTestSnapshot(t, nested),
 		file:   readTestSnapshot(t, file),
 	}
-	projected, err := ReconcilePreparedDeny(protected, historical, &parentGrant, false)
+	projected, err := ReconcilePreparedDeny(protected, historical, &parentGrant)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestPreparedDenyPredictsMissingInheritedParentGrant(t *testing.T) {
 		t.Fatal("actual and durable ordered postimages differ")
 	}
 	for _, path := range []string{nested, file} {
-		deny := inheritedDirectoryGrant(durable.RawACE)
+		deny := inheritedGrantForChild(durable.RawACE, true)
 		if path == file {
 			deny[1] = windows.INHERITED_ACE
 		}
@@ -192,7 +192,7 @@ func TestPreparedDenyPredictsMissingInheritedParentGrant(t *testing.T) {
 		t.Fatalf("remove projected deny = %t, %v", removed, err)
 	}
 	after := readTestSnapshot(t, protected)
-	remaining, ok := removeOneExactACE(after.aces, inheritedDirectoryGrant(parentGrant.RawACE))
+	remaining, ok := removeOneExactACE(after.aces, inheritedGrantForChild(parentGrant.RawACE, true))
 	if !ok || !equalACESequence(remaining, before.aces) {
 		t.Fatal("deny removal did not retain the original ACEs and the inherited grant")
 	}
@@ -201,7 +201,7 @@ func TestPreparedDenyPredictsMissingInheritedParentGrant(t *testing.T) {
 		if err := verifyPostWriteObject(baseline, current, baseline.daclControl); err != nil {
 			t.Fatalf("descendant metadata changed on %s: %v", path, err)
 		}
-		grant := inheritedDirectoryGrant(parentGrant.RawACE)
+		grant := inheritedGrantForChild(parentGrant.RawACE, true)
 		if path == file {
 			grant[1] = windows.INHERITED_ACE
 		}
@@ -236,10 +236,7 @@ func TestHistoricalDenyRequiresExplicitPreservationAndRemainsBorrowed(t *testing
 		t.Fatal("fixture must reproduce the historical readback mismatch")
 	}
 	var conflict *OwnershipAmbiguousError
-	if _, err := ReconcilePreparedDeny(protected, historical, &parentGrant, false); !errors.As(err, &conflict) || !strings.Contains(err.Error(), "explicit repair") {
-		t.Fatalf("ordinary recovery error = %v, want ownership decision", err)
-	}
-	borrowed, err := ReconcilePreparedDeny(protected, historical, &parentGrant, true)
+	borrowed, err := ReconcilePreparedDeny(protected, historical, &parentGrant)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +256,7 @@ func TestHistoricalDenyRequiresExplicitPreservationAndRemainsBorrowed(t *testing
 	if _, err := EnsureExactFileDACLEntry(protected, unrelated); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReconcilePreparedDeny(protected, historical, &parentGrant, true); !errors.As(err, &conflict) {
+	if _, err := ReconcilePreparedDeny(protected, historical, &parentGrant); !errors.As(err, &conflict) {
 		t.Fatalf("recovery with another ACE change = %v, want ownership ambiguity", err)
 	}
 }
@@ -301,7 +298,7 @@ func staleInheritedDenyFixture(t *testing.T) (string, string, ACEReceipt, ACERec
 		t.Fatal(err)
 	}
 	before := readTestSnapshot(t, protected)
-	if before.daclControl&windows.SE_DACL_PROTECTED != 0 || countExactACE(before.aces, inheritedDirectoryGrant(parentGrant.RawACE)) != 0 {
+	if before.daclControl&windows.SE_DACL_PROTECTED != 0 || countExactACE(before.aces, inheritedGrantForChild(parentGrant.RawACE, true)) != 0 {
 		t.Fatal("fixture requires an unprotected child still missing the parent grant")
 	}
 	deny := Entry{Principal: testCapabilitySID, Mode: Deny, Rights: Write, Inherit: true}

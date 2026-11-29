@@ -914,8 +914,17 @@ func verifyReceiptSnapshot(receipt ACEReceipt, current daclSnapshot) error {
 	if count != want {
 		return fmt.Errorf("acl: exact ACE count = %d, want %d", count, want)
 	}
-	if receipt.PriorOwnedDeny != nil && daclSnapshotSHA256(current) != receipt.AppliedDACLSHA256 {
-		return fmt.Errorf("acl: DACL of preserved historical deny changed for %s", receipt.Path)
+	if receipt.PriorOwnedDeny != nil {
+		// The fingerprints establish provenance during adoption. Later edits
+		// may coexist with the external deny while it still precedes grants.
+		for _, ace := range current.aces {
+			if bytes.Equal(ace, receipt.RawACE) {
+				return nil
+			}
+			if ace[1]&windows.INHERITED_ACE != 0 || !isDenyACEType(ace[0]) {
+				return fmt.Errorf("acl: preserved historical deny is no longer ordered before grants or inheritance on %s", receipt.Path)
+			}
+		}
 	}
 	return nil
 }

@@ -58,16 +58,12 @@ type runResult struct {
 	PromptTokens  int                    `json:"prompt_tokens,omitempty"`
 }
 
-type sandboxCommandFunc func(context.Context, gatewayapp.Config, productClientOptions, outputFormat, io.Writer) error
 type controlServerFunc func(context.Context, controlserver.Dependencies, controlserver.Config) error
 type productClientOpener func(context.Context, gatewayapp.Config, productClientOptions) (*productClients, error)
 type builtInChildControlBinder func(*gatewayapp.Stack, string, string)
 
 var (
 	newLocalStack                                     = gatewayapp.NewLocalStack
-	runSandboxSetupCommand  sandboxCommandFunc        = runSandboxSetupFromConfig
-	runSandboxFixCommand    sandboxCommandFunc        = runSandboxFixFromConfig
-	runSandboxResetCommand  sandboxCommandFunc        = runSandboxResetFromConfig
 	runControlServerCommand controlServerFunc         = controlserver.ListenAndServe
 	bindBuiltInChildControl builtInChildControlBinder = (*gatewayapp.Stack).SetBuiltInChildControl
 )
@@ -171,18 +167,8 @@ func runWithProductClientOpener(
 		}
 		args = args[2:]
 	}
-	sandboxSubcommand := ""
-	if len(args) > 0 && strings.EqualFold(strings.TrimSpace(args[0]), "sandbox") {
-		if len(args) < 2 {
-			return fmt.Errorf("unknown sandbox subcommand: %s", strings.Join(args[1:], " "))
-		}
-		switch subcommand := strings.ToLower(strings.TrimSpace(args[1])); subcommand {
-		case "setup", "fix", "reset", "clean":
-			sandboxSubcommand = subcommand
-		default:
-			return fmt.Errorf("unknown sandbox subcommand: %s", strings.Join(args[1:], " "))
-		}
-		args = args[2:]
+	if len(args) != 0 && strings.EqualFold(strings.TrimSpace(args[0]), "sandbox") {
+		return errors.New("cli: use caelis doctor for Windows sandbox repair")
 	}
 	fs := flag.NewFlagSet("caelis", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -256,7 +242,6 @@ func runWithProductClientOpener(
 		!controlServerSubcommand &&
 		!doctorSubcommand &&
 		serviceSubcommand == "" &&
-		sandboxSubcommand == "" &&
 		!*forceInteractive &&
 		(strings.TrimSpace(*prompt) != "" || stdin != nil && !readerIsTTY(stdin))
 	if headlessCandidate {
@@ -314,7 +299,7 @@ func runWithProductClientOpener(
 	if err != nil {
 		return err
 	}
-	interactiveLaunch := !acpSubcommand && !controlServerSubcommand && !doctorSubcommand && serviceSubcommand == "" && sandboxSubcommand == "" && !headlessMode
+	interactiveLaunch := !acpSubcommand && !controlServerSubcommand && !doctorSubcommand && serviceSubcommand == "" && !headlessMode
 	if cfg.DangerouslySkipPermissions && !interactiveLaunch {
 		_, _ = fmt.Fprintln(stderr, dangerouslySkipPermissionsWarning)
 	}
@@ -372,20 +357,6 @@ func runWithProductClientOpener(
 			appserver.CapabilitySubagentWorkspace,
 			appserver.CapabilityWorkspaceTrust,
 			appserver.CapabilityWorkspaceTrustPreflight,
-		}
-	}
-	if sandboxSubcommand != "" {
-		outFmt, err := parseOutputFormat(*format)
-		if err != nil {
-			return err
-		}
-		switch sandboxSubcommand {
-		case "setup":
-			return runSandboxSetupCommand(ctx, cfg, clientOptions, outFmt, stdout)
-		case "fix":
-			return runSandboxFixCommand(ctx, cfg, clientOptions, outFmt, stdout)
-		case "reset", "clean":
-			return runSandboxResetCommand(ctx, cfg, clientOptions, outFmt, stdout)
 		}
 	}
 	if *pruneAttachmentsBefore != "" || *applyAttachmentPrune {
@@ -814,101 +785,6 @@ func runDoctor(ctx context.Context, clients appserver.AppServerClients, target a
 		result.Warnings = append(result.Warnings, err.Error())
 	}
 	return errors.Join(err, writeDoctorResult(stdout, format, result))
-}
-
-func runSandboxSetupFromConfig(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, format outputFormat, stdout io.Writer) error {
-	return withCLIAppServer(ctx, cfg, options, func(clients appserver.AppServerClients) error {
-		return runSandboxSetup(ctx, clients.Configuration, clients.Status, format, stdout)
-	})
-}
-
-func runSandboxSetup(ctx context.Context, client appserver.ConfigurationClient, statusClient appserver.StatusClient, format outputFormat, stdout io.Writer) error {
-	if client == nil {
-		return errors.New("cli: configuration client is unavailable")
-	}
-	return runSandboxMutation(ctx, statusClient, client.PrepareSandbox, nil, format, stdout)
-}
-
-func runSandboxFixFromConfig(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, format outputFormat, stdout io.Writer) error {
-	return withCLIAppServer(ctx, cfg, options, func(clients appserver.AppServerClients) error {
-		return runSandboxFix(ctx, clients.Configuration, clients.Status, session.WorkspaceRef{Key: cfg.WorkspaceKey, CWD: cfg.WorkspaceCWD}, format, stdout)
-	})
-}
-
-func runSandboxFix(ctx context.Context, client appserver.ConfigurationClient, statusClient appserver.StatusClient, workspace session.WorkspaceRef, format outputFormat, stdout io.Writer) error {
-	if client == nil {
-		return errors.New("cli: configuration client is unavailable")
-	}
-	return runSandboxMutation(ctx, statusClient, client.RepairSandbox, &workspace, format, stdout)
-}
-
-func runSandboxResetFromConfig(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, format outputFormat, stdout io.Writer) error {
-	return withCLIAppServer(ctx, cfg, options, func(clients appserver.AppServerClients) error {
-		return runSandboxReset(ctx, clients.Configuration, clients.Status, format, stdout)
-	})
-}
-
-func runSandboxReset(ctx context.Context, client appserver.ConfigurationClient, statusClient appserver.StatusClient, format outputFormat, stdout io.Writer) error {
-	if client == nil {
-		return errors.New("cli: configuration client is unavailable")
-	}
-	return runSandboxMutation(ctx, statusClient, client.ResetSandbox, nil, format, stdout)
-}
-
-func runSandboxMutation(
-	ctx context.Context,
-	statusClient appserver.StatusClient,
-	mutate func(context.Context, appserver.SandboxRequest) (appserver.CommandResult, error),
-	workspace *session.WorkspaceRef,
-	format outputFormat,
-	stdout io.Writer,
-) error {
-	if statusClient == nil {
-		return errors.New("cli: status client is unavailable")
-	}
-	request := appserver.StatusRequest{Surface: "cli", IncludeDiagnostics: true}
-	if workspace != nil {
-		request.WorkspaceKey, request.CWD = workspace.Key, workspace.CWD
-	}
-	before, err := statusClient.SessionStatus(ctx, request)
-	if err != nil {
-		return fmt.Errorf("cli: read Host configuration revision: %w", err)
-	}
-	expectedRevision := before.Configuration.Revision
-	result, operationErr := mutate(ctx, appserver.SandboxRequest{RepairWorkspace: workspace, WriteBase: appserver.WriteBase{
-		OperationID:      "cli-sandbox-" + uuid.NewString(),
-		ExpectedRevision: &expectedRevision,
-	}})
-	if operationErr == nil && result.Outcome != appserver.OutcomeCommitted {
-		operationErr = fmt.Errorf("cli: sandbox operation outcome is %q: %s", result.Outcome, strings.TrimSpace(result.Detail))
-	}
-	if result.Outcome == appserver.OutcomeAccepted {
-		return &appserver.CommandReceiptError{Receipt: result, Err: operationErr}
-	}
-	status, statusErr := statusClient.SessionStatus(ctx, request)
-	if statusErr != nil {
-		return &appserver.CommandReceiptError{Receipt: result, Err: errors.Join(operationErr, statusErr)}
-	}
-	writeErr := writeSandboxStatusResult(stdout, format, sandboxStatusResultFromStatus(status.SandboxStatus))
-	resultErr := errors.Join(operationErr, writeErr)
-	if resultErr == nil {
-		return nil
-	}
-	return &appserver.CommandReceiptError{Receipt: result, Err: resultErr}
-}
-
-func withCLIAppServer(ctx context.Context, cfg gatewayapp.Config, options productClientOptions, action func(appserver.AppServerClients) error) (runErr error) {
-	product, err := openProductClients(ctx, cfg, options)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		runErr = errors.Join(runErr, product.Close())
-	}()
-	if action == nil {
-		return errors.New("cli: AppServer action is required")
-	}
-	return action(product.Clients)
 }
 
 func runInteractive(ctx context.Context, product *productClients, sessionID string, displayModelText string, options tuiOptions, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {

@@ -209,6 +209,7 @@ func (s *CommandService) execute(ctx context.Context, principal Principal, actio
 		failed.Target = result.Target
 		failed.ParticipantID = result.ParticipantID
 		failed.Resource = result.Resource
+		failed.SandboxRepair = result.SandboxRepair
 		failed.Revision = result.Revision
 		return failed, coded
 	}

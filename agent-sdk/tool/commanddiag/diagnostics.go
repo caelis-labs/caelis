@@ -17,7 +17,7 @@ const (
 	hintWindowsGitCredential     = "Git credential helpers can fail under the Windows restricted-token sandbox. " + hintEscalationOnce
 	hintGoPrivateDependency      = "Go private dependency resolution can hit Windows sandbox TLS or credential-helper limits. " + hintEscalationOnce
 	hintSandboxCacheDenied       = "A sandboxed tool could not write its cache path. Clean/reset the sandbox cache if corrupt. " + hintEscalationOnce
-	hintWindowsSandboxACLDenied  = "Windows sandbox ACL preparation failed for a required foreground path. Run `/doctor` or `caelis sandbox fix` when convenient. " + hintEscalationOnce
+	hintWindowsSandboxACLDenied  = "Windows sandbox ACL preparation failed for a required foreground path. Run `/doctor` or `caelis doctor` to repair the workspace. " + hintEscalationOnce
 )
 
 type Input struct {

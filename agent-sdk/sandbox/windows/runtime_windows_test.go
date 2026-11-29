@@ -612,7 +612,7 @@ func TestStatusReportsLastWorkspaceSetupError(t *testing.T) {
 	defer rt.Close()
 	windowsRT := rt.(*runtime)
 
-	windowsRT.recordWorkspaceSetupError(errors.New("acl: write D:\\xue\\code\\cmpctl DACL: Access is denied."))
+	windowsRT.recordWorkspaceSetupError(&acl.DACLWriteAccessError{Path: `D:\xue\code\cmpctl`, Err: xwindows.ERROR_ACCESS_DENIED})
 	status := rt.Status()
 	if !status.Setup.Required {
 		t.Fatalf("Setup.Required = false, want explicit repair required")
@@ -624,7 +624,7 @@ func TestStatusReportsLastWorkspaceSetupError(t *testing.T) {
 	if !check.Required || check.Current {
 		t.Fatalf("workspace check = %+v, want required and not current", check)
 	}
-	for _, want := range []string{"acl: write", "Access is denied", "caelis sandbox fix"} {
+	for _, want := range []string{"DACL write access", xwindows.ERROR_ACCESS_DENIED.Error(), "caelis doctor"} {
 		if !strings.Contains(status.Setup.Error+check.Error+check.Details["manual_fix_hint"], want) {
 			t.Fatalf("workspace setup status = %+v, want %q", status.Setup, want)
 		}
@@ -2711,7 +2711,7 @@ func TestEnsureForRequestReturnsManifestWriteError(t *testing.T) {
 	if err == nil {
 		t.Fatal("ensureForRequest() error = nil, want manifest write error")
 	}
-	if setupErr, _ := windowsRT.workspaceSetupError(); setupErr == "" {
+	if setupErr, _, _ := windowsRT.workspaceSetupError(); setupErr == "" {
 		t.Fatal("workspaceSetupError() = empty, want recorded manifest write error")
 	}
 }

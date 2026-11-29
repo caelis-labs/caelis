@@ -74,7 +74,7 @@ func TestRepairSandboxFallsBackToPrepare(t *testing.T) {
 	}
 	stack := sandboxLifecycleTestStack(runtime, "windows")
 
-	if _, err := stack.runSandboxLifecycle(context.Background(), repairSandboxRuntime); err != nil {
+	if _, err := stack.runSandboxLifecycle(context.Background(), sandbox.RepairRuntime); err != nil {
 		t.Fatalf("RepairSandbox() error = %v", err)
 	}
 	if runtime.prepareCalls != 1 {
@@ -90,7 +90,7 @@ func TestRepairSandboxPrefersRepair(t *testing.T) {
 	}
 	stack := sandboxLifecycleTestStack(runtime, "windows")
 
-	if _, err := stack.runSandboxLifecycle(context.Background(), repairSandboxRuntime); err != nil {
+	if _, err := stack.runSandboxLifecycle(context.Background(), sandbox.RepairRuntime); err != nil {
 		t.Fatalf("RepairSandbox() error = %v", err)
 	}
 	if runtime.repairCalls != 1 {
@@ -353,7 +353,6 @@ func TestSandboxRefreshNilDiagnosticsDoesNotPanic(t *testing.T) {
 
 func TestSandboxExplicitLifecycleFailuresStayErrorsWithoutRefreshLog(t *testing.T) {
 	prepareErr := errors.New("prepare failed")
-	repairErr := errors.New("repair failed")
 	resetErr := errors.New("reset failed")
 	tests := []struct {
 		name    string
@@ -369,17 +368,6 @@ func TestSandboxExplicitLifecycleFailuresStayErrorsWithoutRefreshLog(t *testing.
 				prepareErr:                  prepareErr,
 			},
 			wantErr: prepareErr,
-		},
-		{
-			name:   "repair",
-			action: appserver.ActionSandboxRepair,
-			runtime: &sandboxLifecycleRepairRuntime{
-				sandboxLifecyclePrepareRuntime: &sandboxLifecyclePrepareRuntime{
-					sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
-				},
-				repairErr: repairErr,
-			},
-			wantErr: repairErr,
 		},
 		{
 			name:   "reset",
@@ -527,6 +515,11 @@ type sandboxLifecycleRepairRuntime struct {
 	*sandboxLifecyclePrepareRuntime
 	repairCalls int
 	repairErr   error
+	path        string
+}
+
+func (r *sandboxLifecycleRepairRuntime) RepairAndVerify(ctx context.Context) (sandbox.RepairVerification, error) {
+	return sandbox.RepairVerification{Scope: "workspace", Path: r.path}, r.Repair(ctx)
 }
 
 func (r *sandboxLifecycleRepairRuntime) Repair(context.Context) error {
@@ -591,7 +584,10 @@ func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
 		if current != nil || !sameWorkspaceCWD(cfg.CWD, workspace.CWD) || !slices.Contains(cfg.WritableRoots, workspace.CWD) || slices.Contains(cfg.WritableRoots, stack.composition.workspace.CWD) {
 			t.Fatalf("incorrect repair target: %#v, current=%T", cfg, current)
 		}
-		return sandbox.LifecycleTarget{Config: cfg, Runtime: &sandboxLifecyclePrepareRuntime{sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows)}}, nil
+		return sandbox.LifecycleTarget{Config: cfg, Runtime: &sandboxLifecycleRepairRuntime{
+			sandboxLifecyclePrepareRuntime: &sandboxLifecyclePrepareRuntime{sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows)},
+			path:                           workspace.CWD,
+		}}, nil
 	}
 	repair := func(op string, principal appserver.Principal, request appserver.SandboxRequest) error {
 		t.Helper()
@@ -600,7 +596,10 @@ func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.WriteBase = appserver.WriteBase{OperationID: op, ExpectedRevision: &revision}
-		_, err = stack.ConfigurationCommands().RepairSandbox(ctx, principal, request)
+		result, err := stack.ConfigurationCommands().RepairSandbox(ctx, principal, request)
+		if err == nil && (result.SandboxRepair == nil || result.SandboxRepair.Path != workspace.CWD || result.SandboxRepair.Scope != "workspace") {
+			t.Fatalf("missing verified workspace in receipt: %+v", result)
+		}
 		return err
 	}
 	if err := repair("unknown-workspace", owner, appserver.SandboxRequest{RepairWorkspace: &workspace}); err == nil {
@@ -623,13 +622,33 @@ func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("constructed %d runtimes before authorization", calls)
 	}
-	for op, req := range map[string]appserver.SandboxRequest{"workspace-repair": {RepairWorkspace: &workspace}, "session-repair": {RepairSessionID: id}} {
-		if err := repair(op, owner, req); err != nil {
-			t.Fatalf("%s: %v", op, err)
-		}
+	if err := repair("workspace-repair", owner, appserver.SandboxRequest{RepairWorkspace: &workspace}); err != nil {
+		t.Fatal(err)
 	}
-	if calls != 2 {
-		t.Fatalf("constructed %d addressed repair runtimes, want 2", calls)
+	doc.Sandbox.RequestedType = "host"
+	if err := stack.composition.authorities.store.Save(doc); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := stack.sessionRuntimes.activateSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := &sandboxLifecycleRepairRuntime{
+		sandboxLifecyclePrepareRuntime: &sandboxLifecyclePrepareRuntime{sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows)},
+		path:                           workspace.CWD,
+	}
+	loaded.instance.mu.Lock()
+	previous := loaded.instance.exec
+	loaded.instance.exec = pinned
+	loaded.instance.mu.Unlock()
+	if previous != nil {
+		t.Cleanup(func() { _ = previous.Close() })
+	}
+	if err := repair("session-repair", owner, appserver.SandboxRequest{RepairSessionID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || pinned.repairCalls != 1 || pinned.closeCalls != 0 {
+		t.Fatalf("workspace factory=%d, pinned repairs=%d, closes=%d", calls, pinned.repairCalls, pinned.closeCalls)
 	}
 }
 

@@ -77,12 +77,17 @@ func (r *runtime) prepareUsingCoordinator(ctx context.Context) (workspacePolicy,
 }
 
 func (r *runtime) Repair(ctx context.Context) error {
+	_, err := r.RepairAndVerify(ctx)
+	return err
+}
+
+func (r *runtime) RepairAndVerify(ctx context.Context) (sandbox.RepairVerification, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	releaseUse, err := r.beginRuntimeUse()
 	if err != nil {
-		return fmt.Errorf("impl/sandbox/windows: repair sandbox: %w", err)
+		return sandbox.RepairVerification{}, fmt.Errorf("impl/sandbox/windows: repair sandbox: %w", err)
 	}
 	keepUse := false
 	defer func() {
@@ -90,26 +95,23 @@ func (r *runtime) Repair(ctx context.Context) error {
 			releaseUse()
 		}
 	}()
-	// An explicit repair can preserve a fingerprint-verified historical deny
-	// as a borrowed restriction when its creator cannot be established.
-	ctx = context.WithValue(ctx, preserveHistoricalDenyKey{}, true)
 	policy, err := r.prepareUsingCoordinator(ctx)
 	if requiresElevatedACLRepair(err) {
-		if err := r.runElevatedRepair(ctx); err != nil {
-			r.recordWorkspaceSetupError(err)
-			return err
+		if repairErr := r.runElevatedRepair(ctx); repairErr != nil {
+			r.recordWorkspaceSetupError(errors.Join(err, repairErr))
+			return sandbox.RepairVerification{}, repairErr
 		}
 		policy, err = r.prepareUsingCoordinator(ctx)
 	}
 	if err != nil {
-		return err
+		return sandbox.RepairVerification{}, err
 	}
 	dir, scope := repairProbeDirectory(policy.CommandDir, policy.SandboxEnvRoot, policy.WriteRoots, policy.DenyWritePaths)
 	keepUse, err = verifyRepairProbe(ctx, policy, dir, releaseUse)
 	if err != nil {
-		return fmt.Errorf("impl/sandbox/windows: ACL repair succeeded but sandbox %s create/read/delete verification failed in %q: %w", scope, dir, err)
+		return sandbox.RepairVerification{}, fmt.Errorf("impl/sandbox/windows: ACL repair succeeded but sandbox %s create/read/delete verification failed in %q: %w", scope, dir, err)
 	}
-	return nil
+	return sandbox.RepairVerification{Scope: scope, Path: dir}, nil
 }
 
 func repairProbeDirectory(cwd, envRoot string, writeRoots, denyWrite []string) (string, string) {
@@ -209,6 +211,22 @@ func (r *runtime) Refresh(ctx context.Context) error {
 	return err
 }
 
+func (r *runtime) RecoverPending(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	manifest, err := r.readManifest()
+	if err == nil && manifest.Version == workspaceManifestVersion && manifest.Phase == manifestPhasePrepared {
+		r.startBackgroundRefresh(ctx, sandbox.CommandRequest{
+			Dir:         r.cfg.CWD,
+			Constraints: r.Describe().DefaultConstraints,
+		})
+	}
+}
+
 func (r *runtime) startBackgroundRefresh(ctx context.Context, req sandbox.CommandRequest) {
 	// Explicit roots are complete at foreground admission. They have no shared
 	// cache to refresh, and their owner may remove them immediately after Close.
@@ -219,15 +237,19 @@ func (r *runtime) startBackgroundRefresh(ctx context.Context, req sandbox.Comman
 	if !started {
 		return
 	}
-	releaseUse, err := r.beginRuntimeUse()
-	if err != nil {
-		r.finishRefresh(err)
-		return
-	}
 	go func() {
 		refreshCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		err := r.refreshForRequest(refreshCtx, req)
+		if err := refreshCtx.Err(); err != nil {
+			r.finishRefresh(err)
+			return
+		}
+		releaseUse, err := r.beginRuntimeUse()
+		if err != nil {
+			r.finishRefresh(err)
+			return
+		}
+		err = r.refreshForRequest(refreshCtx, req)
 		releaseUse()
 		r.finishRefresh(err)
 	}()
@@ -249,7 +271,14 @@ func (r *runtime) refreshForRequest(ctx context.Context, req sandbox.CommandRequ
 	}
 	aclErr := func() error {
 		defer r.stateCoordinator.aclMu.Unlock()
-		return r.refreshACLStateLocked(ctx, policy)
+		if err := r.refreshACLStateLocked(ctx, policy); err != nil {
+			if ctx.Err() == nil {
+				r.recordWorkspaceSetupError(err)
+			}
+			return err
+		}
+		r.clearWorkspaceSetupError()
+		return nil
 	}()
 	cacheErr := r.cleanupSandboxCaches(ctx, policy.SandboxEnvRoot)
 	return errors.Join(aclErr, cacheErr)

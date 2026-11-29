@@ -363,6 +363,7 @@ func (r *sessionRuntimeRegistry) activateSessionTracked(
 		_ = instance.closeWorkspaceResources()
 		return nil, active, false, err
 	}
+	instance.recoverPendingSandbox()
 	return runtime, active, true, nil
 }
 

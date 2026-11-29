@@ -18,8 +18,8 @@ const inheritDirectory = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_
 // normalization on a file or a verified inherited grant on a directory.
 // For directories, parentGrant is the applied parent grant from the Host
 // ledger, if available. The caller must persist any replacement before use.
-// preserve permits explicit repair to retain a historical deny as borrowed.
-func ReconcilePreparedDeny(path string, receipt ACEReceipt, parentGrant *ACEReceipt, preserve bool) (ACEReceipt, error) {
+// Recovery retains a fingerprint-verified existing deny as borrowed when its owner is unproven.
+func ReconcilePreparedDeny(path string, receipt ACEReceipt, parentGrant *ACEReceipt) (ACEReceipt, error) {
 	if err := validateACEReceipt(receipt); err != nil {
 		return ACEReceipt{}, err
 	}
@@ -42,7 +42,7 @@ func ReconcilePreparedDeny(path string, receipt ACEReceipt, parentGrant *ACERece
 		return ACEReceipt{}, err
 	}
 	if !object.directory {
-		return reconcileFileDeny(object.path, current, receipt, preserve)
+		return reconcileFileDeny(object.path, current, receipt, parentGrant)
 	}
 	count := countExactACE(current.aces, receipt.RawACE)
 	if count == 1 && daclSnapshotSHA256(current) == receipt.AppliedDACLSHA256 {
@@ -66,7 +66,7 @@ func ReconcilePreparedDeny(path string, receipt ACEReceipt, parentGrant *ACERece
 		if err := verifyReceiptControl(receipt.Path, receipt.DACLControl, current); err != nil {
 			return ACEReceipt{}, err
 		}
-		projected, err := projectDirectoryGrant(current, parent, grant)
+		projected, err := projectParentGrant(current, parent, grant)
 		if err != nil {
 			return ACEReceipt{}, fmt.Errorf("acl: predict inherited parent grant on %s: %w", path, err)
 		}
@@ -115,9 +115,6 @@ func ReconcilePreparedDeny(path string, receipt ACEReceipt, parentGrant *ACERece
 	if daclSnapshotSHA256(oldBaseline) != receipt.BaselineDACLSHA256 || !equalACESequence(spliceReceiptACE(oldBaseline, receipt).aces, oldApplied.aces) {
 		return ACEReceipt{}, &OwnershipAmbiguousError{Path: path}
 	}
-	if !preserve {
-		return ACEReceipt{}, fmt.Errorf("acl: %w; historical baseline and postimage match after accounting for one inherited parent grant; explicit repair can retain the deny under external ownership", &OwnershipAmbiguousError{Path: path})
-	}
 	borrowed := newACEReceipt(object.path, current, receipt.RawACE, 1, false, current.daclControl)
 	borrowed.PriorOwnedDeny = &receipt
 	return borrowed, nil
@@ -147,20 +144,23 @@ func parentGrantForDeny(deny []byte) []byte {
 	return grant
 }
 
-func inheritedDirectoryGrant(grant []byte) []byte {
+func inheritedGrantForChild(grant []byte, directory bool) []byte {
 	inherited := bytes.Clone(grant)
+	if !directory {
+		inherited[1] = 0
+	}
 	inherited[1] |= windows.INHERITED_ACE
 	return inherited
 }
 
-// projectDirectoryGrant accepts the simple NTFS inheritance form where raw
+// projectParentGrant accepts the simple NTFS inheritance form where raw
 // basic ACEs on the parent project one-to-one. Every existing child ACE must
 // survive in order. A single new inherited occurrence may come from grant.
-func projectDirectoryGrant(child, parent daclSnapshot, grant []byte) (daclSnapshot, error) {
+func projectParentGrant(child, parent daclSnapshot, grant []byte) (daclSnapshot, error) {
 	if child.daclControl&windows.SE_DACL_PROTECTED != 0 || countExactACE(parent.aces, grant) != 1 {
 		return daclSnapshot{}, fmt.Errorf("unprotected child and unique parent grant required")
 	}
-	inheritedGrant := inheritedDirectoryGrant(grant)
+	inheritedGrant := inheritedGrantForChild(grant, child.directory)
 	grantCount := countExactACE(child.aces, inheritedGrant)
 	if grantCount == 1 {
 		return child, nil
@@ -179,18 +179,35 @@ func projectDirectoryGrant(child, parent daclSnapshot, grant []byte) (daclSnapsh
 	// The direct parent and child can already share the complete inherited
 	// suffix, including Windows' mappable or inherit-only ACEs. If grant is
 	// the parent's only explicit propagating ACE, it goes before that suffix.
-	if parentInherited, ok := soleExplicitInheritedGrant(parent.aces, grant); ok && equalACESequence(child.aces[firstInherited:], parentInherited) {
-		child.aces = append(append(projected, inheritedGrant), parentInherited...)
-		return child, nil
+	if child.directory {
+		if parentInherited, ok := soleExplicitInheritedGrant(parent.aces, grant); ok && equalACESequence(child.aces[firstInherited:], parentInherited) {
+			child.aces = append(append(projected, inheritedGrant), parentInherited...)
+			return child, nil
+		}
+	} else if parentInherited, ok := soleExplicitInheritedGrant(parent.aces, grant); ok {
+		var simpleFileSuffix [][]byte
+		for _, ace := range parentInherited {
+			if ace[1]&windows.OBJECT_INHERIT_ACE != 0 {
+				simpleFileSuffix = append(simpleFileSuffix, inheritedGrantForChild(ace, false))
+			}
+		}
+		if equalACESequence(child.aces[firstInherited:], simpleFileSuffix) {
+			child.aces = append(append(projected, inheritedGrant), simpleFileSuffix...)
+			return child, nil
+		}
+	}
+	inheritFlags := byte(inheritDirectory)
+	if !child.directory {
+		inheritFlags = windows.OBJECT_INHERIT_ACE
 	}
 	for _, ace := range parent.aces {
-		if ace[1]&inheritDirectory == 0 {
+		if ace[1]&inheritFlags == 0 {
 			continue
 		}
 		if !simpleDirectoryInheritance(ace) {
 			return daclSnapshot{}, fmt.Errorf("parent contains an ACE with unsupported inheritance")
 		}
-		projected = append(projected, inheritedDirectoryGrant(ace))
+		projected = append(projected, inheritedGrantForChild(ace, child.directory))
 	}
 	if countExactACE(projected, inheritedGrant) != 1 {
 		return daclSnapshot{}, fmt.Errorf("projected parent grant is not unique")
@@ -227,13 +244,13 @@ func simpleDirectoryInheritance(ace []byte) bool {
 }
 
 func previousInheritanceSnapshot(current, parent daclSnapshot, grant []byte) (daclSnapshot, bool) {
-	inherited := inheritedDirectoryGrant(grant)
+	inherited := inheritedGrantForChild(grant, current.directory)
 	if countExactACE(current.aces, inherited) != 1 {
 		return daclSnapshot{}, false
 	}
 	previous := current
 	previous.aces, _ = removeOneExactACE(current.aces, inherited)
-	projected, err := projectDirectoryGrant(previous, parent, grant)
+	projected, err := projectParentGrant(previous, parent, grant)
 	return previous, err == nil && equalACESequence(projected.aces, current.aces)
 }
 
@@ -291,7 +308,7 @@ func expectedReceiptPostimage(object managedObject, before daclSnapshot, receipt
 		if parent.identity != source.FileIdentity || parent.ownerSID != source.OwnerSID || daclSnapshotSHA256(parent) != source.DACLSHA256 {
 			return daclSnapshot{}, fmt.Errorf("acl: parent DACL changed for receipt path %s", object.path)
 		}
-		expected, err = projectDirectoryGrant(before, parent, parentGrantForDeny(receipt.RawACE))
+		expected, err = projectParentGrant(before, parent, parentGrantForDeny(receipt.RawACE))
 		if err != nil {
 			return daclSnapshot{}, fmt.Errorf("acl: predict inherited parent grant on %s: %w", object.path, err)
 		}

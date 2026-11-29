@@ -26,7 +26,7 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		Scope:    sandbox.SetupScopeWorkspace,
 		Required: false,
 	}
-	lastErr, lastErrAt := r.workspaceSetupError()
+	lastErr, lastErrAt, needsElevation := r.workspaceSetupError()
 	defer func() {
 		// A different runtime can complete the repair for this workspace.
 		if lastErr == "" || (check.Current && check.UpdatedAt.After(lastErrAt)) {
@@ -39,7 +39,10 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		if check.Details == nil {
 			check.Details = map[string]string{}
 		}
-		check.Details["manual_fix_hint"] = "run `/doctor` in TUI or `caelis sandbox fix`"
+		if needsElevation {
+			check.Details["recovery_requires_elevation"] = "true"
+			check.Details["manual_fix_hint"] = "run `/doctor` in TUI or `caelis doctor`"
+		}
 	}()
 	manifest, manifestErr := r.readManifest()
 	if manifestErr == nil && manifest.Version == workspaceManifestVersion && manifest.Phase == manifestPhasePrepared {
@@ -82,12 +85,6 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		return check
 	}
 	check.Current = manifestFresh(manifest, policy)
-	if check.Current {
-		// Scope describes the current policy. Only a successful Repair proves
-		// that the probe ran there.
-		_, scope := repairProbeDirectory(policy.CommandDir, policy.SandboxEnvRoot, policy.WriteRoots, policy.DenyWritePaths)
-		check.Details["repair_probe_scope"] = scope
-	}
 	var externalDenies []string
 	for _, managed := range manifest.ManagedReceipts {
 		if managed.Applied && managed.Receipt.PriorOwnedDeny != nil {
@@ -113,6 +110,7 @@ func (r *runtime) recordWorkspaceSetupError(err error) {
 	defer r.setupMu.Unlock()
 	r.lastWorkspaceSetupError = strings.TrimSpace(err.Error())
 	r.lastWorkspaceSetupErrorAt = time.Now().UTC()
+	r.workspaceSetupNeedsElevation = requiresElevatedACLRepair(err)
 }
 
 func (r *runtime) clearWorkspaceSetupError() {
@@ -123,15 +121,16 @@ func (r *runtime) clearWorkspaceSetupError() {
 	defer r.setupMu.Unlock()
 	r.lastWorkspaceSetupError = ""
 	r.lastWorkspaceSetupErrorAt = time.Time{}
+	r.workspaceSetupNeedsElevation = false
 }
 
-func (r *runtime) workspaceSetupError() (string, time.Time) {
+func (r *runtime) workspaceSetupError() (string, time.Time, bool) {
 	if r == nil {
-		return "", time.Time{}
+		return "", time.Time{}, false
 	}
 	r.setupMu.RLock()
 	defer r.setupMu.RUnlock()
-	return r.lastWorkspaceSetupError, r.lastWorkspaceSetupErrorAt
+	return r.lastWorkspaceSetupError, r.lastWorkspaceSetupErrorAt, r.workspaceSetupNeedsElevation
 }
 
 func (r *runtime) workspaceCleanupPaths() []string {

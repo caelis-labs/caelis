@@ -1084,28 +1084,6 @@ func cliTestStoreDir(t *testing.T) string {
 	return dir
 }
 
-func useFakeSandboxCommandsForCLITest(t *testing.T) {
-	t.Helper()
-	oldSetup := runSandboxSetupCommand
-	oldFix := runSandboxFixCommand
-	oldReset := runSandboxResetCommand
-	fake := func(_ context.Context, _ gatewayapp.Config, _ productClientOptions, format outputFormat, stdout io.Writer) error {
-		return writeSandboxStatusResult(stdout, format, sandboxStatusResult{
-			RequestedBackend: "host",
-			ResolvedBackend:  "host",
-			Route:            "host",
-		})
-	}
-	runSandboxSetupCommand = fake
-	runSandboxFixCommand = fake
-	runSandboxResetCommand = fake
-	t.Cleanup(func() {
-		runSandboxSetupCommand = oldSetup
-		runSandboxFixCommand = oldFix
-		runSandboxResetCommand = oldReset
-	})
-}
-
 type cliStatusClientProbe struct {
 	request  appserver.StatusRequest
 	status   controlstatus.StatusSnapshot
@@ -1142,11 +1120,6 @@ type cliConfigurationClientProbe struct {
 	err          error
 }
 
-func (c *cliConfigurationClientProbe) PrepareSandbox(_ context.Context, request appserver.SandboxRequest) (appserver.CommandResult, error) {
-	c.action, c.request = "prepare", request
-	return c.result, c.err
-}
-
 func (c *cliConfigurationClientProbe) RepairSandbox(_ context.Context, request appserver.SandboxRequest) (appserver.CommandResult, error) {
 	if c.beforeRepair != nil {
 		c.beforeRepair()
@@ -1154,15 +1127,6 @@ func (c *cliConfigurationClientProbe) RepairSandbox(_ context.Context, request a
 	c.action, c.request = "repair", request
 	return c.result, c.err
 }
-
-func (c *cliConfigurationClientProbe) ResetSandbox(_ context.Context, request appserver.SandboxRequest) (appserver.CommandResult, error) {
-	c.action, c.request = "reset", request
-	return c.result, c.err
-}
-
-type cliErrorWriter struct{ err error }
-
-func (w cliErrorWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestRunDoctorUsesDiagnosticStatusClient(t *testing.T) {
 	client := &cliStatusClientProbe{status: controlstatus.StatusSnapshot{
@@ -1189,22 +1153,40 @@ func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
 	for _, tc := range []struct {
 		name, sessionID, scope string
 		observeErr             error
+		repairErr              error
 	}{
-		{name: "workspace", scope: "workspace"}, {name: "selected-session", sessionID: "selected", scope: "scratch"}, {name: "final-diagnostics-error", observeErr: errors.New("diagnostics offline")},
+		{name: "workspace", scope: "workspace"},
+		{name: "selected-session", sessionID: "selected", scope: "scratch"},
+		{name: "final-diagnostics-error", scope: "scratch", observeErr: errors.New("diagnostics offline")},
+		{name: "cleanup-error", scope: "scratch", repairErr: errors.New("repair cleanup failed")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "windows"}}
 			before.Configuration.Revision = 7
 			before.SandboxStatus.Setup.Checks = []controlstatus.SandboxSetupCheck{{Name: "workspace", Root: cwd, Current: false, Required: false}}
 			after := before
-			details := map[string]string{"repair_probe_scope": tc.scope}
+			details := map[string]string{}
 			const preservedDeny = cwd + `\.codex`
 			if tc.scope == "workspace" {
 				details["historical_denies_preserved"] = preservedDeny
 			}
 			after.SandboxStatus.Setup.Checks = []controlstatus.SandboxSetupCheck{{Name: "workspace", Root: cwd, Details: details}}
 			status := &cliStatusClientProbe{statuses: []controlstatus.StatusSnapshot{before, after}, errors: []error{nil, tc.observeErr}}
-			config := &cliConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeCommitted}}
+			proofPath := cwd
+			if tc.scope == "scratch" {
+				proofPath = cwd + `\scratch`
+			}
+			config := &cliConfigurationClientProbe{result: appserver.CommandResult{
+				Outcome: appserver.OutcomeCommitted, SandboxRepair: &sandbox.RepairVerification{Scope: tc.scope, Path: proofPath},
+			}}
+			wantOutcome := appserver.OutcomeCommitted
+			wantStatusCalls := 2
+			if tc.repairErr != nil {
+				wantOutcome = appserver.OutcomeUnknown
+				wantStatusCalls = 1
+				config.result.Outcome = wantOutcome
+				config.err = tc.repairErr
+			}
 			var out, progress bytes.Buffer
 			config.beforeRepair = func() {
 				if !strings.Contains(progress.String(), cwd) || !strings.Contains(progress.String(), "UAC") {
@@ -1213,10 +1195,14 @@ func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
 			}
 			target := appserver.StatusRequest{WorkspaceKey: "project", CWD: cwd, SessionID: tc.sessionID}
 			err := runDoctor(t.Context(), appserver.AppServerClients{Status: status, Configuration: config}, target, []doctorRepairResult{{Code: "prior", Status: "repaired"}}, outputJSON, &out, &progress)
-			if !errors.Is(err, tc.observeErr) {
-				t.Fatalf("error = %v, want %v", err, tc.observeErr)
+			wantErr := tc.observeErr
+			if wantErr == nil {
+				wantErr = tc.repairErr
 			}
-			if status.calls != 2 || config.action != "repair" || *config.request.ExpectedRevision != 7 || config.request.RepairSessionID != tc.sessionID {
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("error = %v, want %v", err, wantErr)
+			}
+			if status.calls != wantStatusCalls || config.action != "repair" || *config.request.ExpectedRevision != 7 || config.request.RepairSessionID != tc.sessionID {
 				t.Fatalf("calls=%d, mutation=%+v", status.calls, config.request)
 			}
 			if tc.sessionID != "" {
@@ -1230,8 +1216,11 @@ func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 				t.Fatal(err)
 			}
-			if report.SandboxRepair == nil || report.SandboxRepair.Outcome != "committed" || report.SandboxRepair.ProbeScope != tc.scope || len(report.Repairs) != 1 || report.Repairs[0].Code != "prior" {
+			if report.SandboxRepair == nil || report.SandboxRepair.Outcome != string(wantOutcome) || report.SandboxRepair.ProbeScope != tc.scope || report.SandboxRepair.ProbePath != proofPath || len(report.Repairs) != 1 || report.Repairs[0].Code != "prior" {
 				t.Fatalf("incomplete report: %s", out.String())
+			}
+			if !strings.Contains(report.SandboxRepair.Detail, proofPath) {
+				t.Fatalf("text detail lacks probe path: %s", out.String())
 			}
 			if tc.observeErr != nil && !strings.Contains(out.String(), tc.observeErr.Error()) {
 				t.Fatalf("missing observation error: %s", out.String())
@@ -1323,189 +1312,6 @@ func TestDoctorResultPreservesLegacySandboxDiagnostics(t *testing.T) {
 	}
 	if empty := doctorResultFromStatus(controlstatus.StatusSnapshot{}); empty.SandboxSetup != nil {
 		t.Fatalf("empty sandbox setup = %#v, want omitted", empty.SandboxSetup)
-	}
-	sandboxResult := sandboxStatusResultFromStatus(status.SandboxStatus)
-	if sandboxResult.SetupVersion != 7 || sandboxResult.SetupRunnerHash != "1234567890abcdef" ||
-		sandboxResult.SetupReadRoots != 5 || !sandboxResult.GlobalSetupRequired || !sandboxResult.WorkspaceSetupCurrent ||
-		sandboxResult.WorkspaceSetupPolicyHash != "fedcba0987654321" || !sandboxResult.WorkspaceSetupUpdatedAt.Equal(updatedAt) {
-		t.Fatalf("sandbox command diagnostics = %#v", sandboxResult)
-	}
-	raw, err := json.Marshal(sandboxResult)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire map[string]any
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{
-		"SetupVersion", "SetupRunnerHash", "SetupPolicyHash", "SetupOfflineUser", "SetupReadRoots",
-		"GlobalSetupRequired", "WorkspaceSetupCurrent", "WorkspaceSetupPolicyHash", "WorkspaceSetupUpdatedAt",
-	} {
-		if _, ok := wire[field]; !ok {
-			t.Fatalf("sandbox command JSON missing legacy field %q: %s", field, raw)
-		}
-	}
-}
-
-func runSandboxFixForTest(ctx context.Context, c appserver.ConfigurationClient, s appserver.StatusClient, f outputFormat, w io.Writer) error {
-	return runSandboxFix(ctx, c, s, session.WorkspaceRef{Key: "project", CWD: "/project"}, f, w)
-}
-
-func TestSandboxCommandsUseConfigurationClient(t *testing.T) {
-	tests := []struct {
-		name   string
-		action string
-		run    func(context.Context, appserver.ConfigurationClient, appserver.StatusClient, outputFormat, io.Writer) error
-	}{
-		{name: "setup", action: "prepare", run: runSandboxSetup},
-		{name: "fix", action: "repair", run: runSandboxFixForTest},
-		{name: "reset", action: "reset", run: runSandboxReset},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			status := controlstatus.StatusSnapshot{
-				Configuration: controlstatus.StatusConfiguration{Revision: 17},
-				SandboxStatus: controlstatus.StatusSandbox{RequestedBackend: "host", ResolvedBackend: "host", Route: "host"},
-			}
-			client := &cliConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeCommitted}}
-			statusClient := &cliStatusClientProbe{status: status}
-			var out bytes.Buffer
-			if err := tt.run(context.Background(), client, statusClient, outputText, &out); err != nil {
-				t.Fatal(err)
-			}
-			if client.action != tt.action || client.request.SessionID != "" ||
-				client.request.OperationID == "" || client.request.ExpectedRevision == nil || *client.request.ExpectedRevision != 17 {
-				t.Fatalf("sandbox client call = action %q request %#v", client.action, client.request)
-			}
-			if tt.action == "repair" && (client.request.RepairWorkspace == nil || client.request.RepairWorkspace.Key != "project" || client.request.RepairWorkspace.CWD != "/project" || statusClient.request.CWD != "/project") {
-				t.Fatalf("repair and status addressed different workspaces: %#v %#v", client.request, statusClient.request)
-			}
-			if statusClient.calls != 2 {
-				t.Fatalf("sandbox status calls = %d, want precondition and observation", statusClient.calls)
-			}
-			if !strings.Contains(out.String(), "sandbox_resolved_backend: host") {
-				t.Fatalf("sandbox output = %q", out.String())
-			}
-		})
-	}
-}
-
-func TestSandboxCommandDoesNotObserveAcceptedReceiptAsCommitted(t *testing.T) {
-	client := &cliConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeAccepted}}
-	statusClient := &cliStatusClientProbe{status: controlstatus.StatusSnapshot{
-		Configuration: controlstatus.StatusConfiguration{Revision: 18},
-		SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "host"},
-	}}
-	var out bytes.Buffer
-	err := runSandboxSetup(context.Background(), client, statusClient, outputText, &out)
-	var receiptErr *appserver.CommandReceiptError
-	if !errors.As(err, &receiptErr) || receiptErr.Receipt.Outcome != appserver.OutcomeAccepted {
-		t.Fatalf("accepted receipt error = %#v, %v", receiptErr, err)
-	}
-	if statusClient.calls != 1 || out.Len() != 0 {
-		t.Fatalf("accepted receipt status calls/output = %d/%q, want precondition only", statusClient.calls, out.String())
-	}
-}
-
-func TestSandboxCommandReadsCanonicalStatusAfterOperationFailure(t *testing.T) {
-	tests := []struct {
-		name   string
-		action string
-		run    func(context.Context, appserver.ConfigurationClient, appserver.StatusClient, outputFormat, io.Writer) error
-	}{
-		{name: "setup", action: "prepare", run: runSandboxSetup},
-		{name: "fix", action: "repair", run: runSandboxFixForTest},
-		{name: "reset", action: "reset", run: runSandboxReset},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			operationErr := errors.New("sandbox operation failed")
-			client := &cliConfigurationClientProbe{
-				result: appserver.CommandResult{Outcome: appserver.OutcomeUnknown}, err: operationErr,
-			}
-			statusClient := &cliStatusClientProbe{statuses: []controlstatus.StatusSnapshot{
-				{Configuration: controlstatus.StatusConfiguration{Revision: 19}},
-				{Configuration: controlstatus.StatusConfiguration{Revision: 19}, SandboxStatus: controlstatus.StatusSandbox{
-					RequestedBackend: "bwrap", ResolvedBackend: "host", Route: "host", FallbackReason: "bwrap unavailable",
-				}},
-			}}
-			var out bytes.Buffer
-			err := tt.run(context.Background(), client, statusClient, outputText, &out)
-			var receiptErr *appserver.CommandReceiptError
-			if !errors.Is(err, operationErr) || !errors.As(err, &receiptErr) || receiptErr.Receipt.Outcome != appserver.OutcomeUnknown {
-				t.Fatalf("sandbox %s error = %v, want operation error", tt.name, err)
-			}
-			if client.action != tt.action {
-				t.Fatalf("sandbox %s action = %q, want %q", tt.name, client.action, tt.action)
-			}
-			if statusClient.calls != 2 || statusClient.request.SessionID != "" || statusClient.request.Surface != "cli" || !statusClient.request.IncludeDiagnostics {
-				t.Fatalf("sandbox failure status request = %#v calls=%d", statusClient.request, statusClient.calls)
-			}
-			if !strings.Contains(out.String(), "sandbox_requested_backend: bwrap") || !strings.Contains(out.String(), "sandbox_resolved_backend: host") {
-				t.Fatalf("sandbox failure status = %q", out.String())
-			}
-		})
-	}
-}
-
-func TestSandboxCommandFailurePreservesStatusAndWriteErrors(t *testing.T) {
-	operationErr := errors.New("sandbox setup failed")
-	statusErr := errors.New("status unavailable")
-	client := &cliConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeUnknown}, err: operationErr}
-	statusClient := &cliStatusClientProbe{
-		statuses: []controlstatus.StatusSnapshot{{Configuration: controlstatus.StatusConfiguration{Revision: 23}}, {}},
-		errors:   []error{nil, statusErr},
-	}
-	var out bytes.Buffer
-	err := runSandboxSetup(context.Background(), client, statusClient, outputText, &out)
-	if !errors.Is(err, operationErr) || !errors.Is(err, statusErr) {
-		t.Fatalf("status read failure = %v, want operation and status errors", err)
-	}
-	if out.Len() != 0 {
-		t.Fatalf("status read failure wrote misleading output %q", out.String())
-	}
-
-	writeErr := errors.New("output unavailable")
-	statusClient = &cliStatusClientProbe{status: controlstatus.StatusSnapshot{
-		Configuration: controlstatus.StatusConfiguration{Revision: 23},
-		SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "host"},
-	}}
-	err = runSandboxSetup(context.Background(), client, statusClient, outputText, cliErrorWriter{err: writeErr})
-	if !errors.Is(err, operationErr) || !errors.Is(err, writeErr) {
-		t.Fatalf("status write failure = %v, want operation and write errors", err)
-	}
-}
-
-func TestWithCLIAppServerClosesHostAfterAction(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cfg := gatewayapp.Config{
-		AppName: "caelis-test", UserID: "local-user", StoreDir: filepath.Join(root, "store"),
-		WorkspaceKey: "workspace", WorkspaceCWD: workspace,
-		SkillDirs: []string{}, Sandbox: gatewayapp.SandboxConfig{RequestedType: "host"},
-	}
-	actionErr := errors.New("forced action failure")
-	err := withCLIAppServer(context.Background(), cfg, productClientOptions{
-		Mode: productClientModeEmbedded, EmbeddedControlEndpoint: roundTripEmbeddedControlFactory(t),
-	}, func(clients appserver.AppServerClients) error {
-		if err := clients.Validate(); err != nil {
-			t.Fatal(err)
-		}
-		return actionErr
-	})
-	if !errors.Is(err, actionErr) {
-		t.Fatalf("withCLIAppServer() error = %v, want action error", err)
-	}
-	reopened, err := gatewayapptest.NewStack(cfg)
-	if err != nil {
-		t.Fatalf("reopen Host after CLI action: %v", err)
-	}
-	if err := reopened.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1649,116 +1455,13 @@ func seedCLIModel(t *testing.T, storeDir string, model gatewayapp.ModelConfig) s
 	return profileID
 }
 
-func TestRunSandboxSetupSubcommandTextOutput(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	useFakeSandboxCommandsForCLITest(t)
-	var out bytes.Buffer
-	var errBuf bytes.Buffer
-	err := run(context.Background(), []string{
-		"sandbox",
-		"setup",
-		"--embedded",
-		"-store-dir", cliTestStoreDir(t),
-	}, strings.NewReader(""), &out, &errBuf)
-	if err != nil {
-		t.Fatalf("run(sandbox setup) error = %v; stderr=%q", err, errBuf.String())
-	}
-	text := out.String()
-	for _, want := range []string{
-		"sandbox_requested_backend: host",
-		"sandbox_resolved_backend: host",
-		"sandbox_route: host",
-		"sandbox_setup_required: false",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("sandbox setup text = %q, want %q", text, want)
+func TestRetiredSandboxCommandsDirectUsersToDoctor(t *testing.T) {
+	for _, command := range []string{"setup", "fix", "reset", "clean"} {
+		err := run(context.Background(), []string{"sandbox", command}, strings.NewReader(""), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "caelis doctor") {
+			t.Fatalf("retired sandbox %s: %v", command, err)
 		}
 	}
 }
 
-func TestRunSandboxSetupSubcommandJSONOutput(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	useFakeSandboxCommandsForCLITest(t)
-	var out bytes.Buffer
-	var errBuf bytes.Buffer
-	err := run(context.Background(), []string{
-		"sandbox",
-		"setup",
-		"--embedded",
-		"-format", "json",
-		"-store-dir", cliTestStoreDir(t),
-	}, strings.NewReader(""), &out, &errBuf)
-	if err != nil {
-		t.Fatalf("run(sandbox setup json) error = %v; stderr=%q", err, errBuf.String())
-	}
-	var report map[string]any
-	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-		t.Fatalf("sandbox setup json decode error = %v", err)
-	}
-	if got := report["ResolvedBackend"]; got != "host" {
-		t.Fatalf("ResolvedBackend = %#v, want host", got)
-	}
-	if got := report["Route"]; got != "host" {
-		t.Fatalf("Route = %#v, want host", got)
-	}
-}
-
-func TestRunSandboxFixSubcommandTextOutput(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	useFakeSandboxCommandsForCLITest(t)
-	var out bytes.Buffer
-	var errBuf bytes.Buffer
-	err := run(context.Background(), []string{
-		"sandbox",
-		"fix",
-		"--embedded",
-		"-store-dir", cliTestStoreDir(t),
-	}, strings.NewReader(""), &out, &errBuf)
-	if err != nil {
-		t.Fatalf("run(sandbox fix) error = %v; stderr=%q", err, errBuf.String())
-	}
-	if !strings.Contains(out.String(), "sandbox_requested_backend: host") {
-		t.Fatalf("sandbox fix output = %q, want requested host backend", out.String())
-	}
-}
-
-func TestRunSandboxResetSubcommandTextOutput(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	useFakeSandboxCommandsForCLITest(t)
-	var out bytes.Buffer
-	var errBuf bytes.Buffer
-	err := run(context.Background(), []string{
-		"sandbox",
-		"reset",
-		"--embedded",
-		"-store-dir", cliTestStoreDir(t),
-	}, strings.NewReader(""), &out, &errBuf)
-	if err != nil {
-		t.Fatalf("run(sandbox reset) error = %v; stderr=%q", err, errBuf.String())
-	}
-	if !strings.Contains(out.String(), "sandbox_requested_backend: host") {
-		t.Fatalf("sandbox reset output = %q, want requested host backend", out.String())
-	}
-}
-
-func TestRunSandboxCleanSubcommandAliasesReset(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	useFakeSandboxCommandsForCLITest(t)
-	var out bytes.Buffer
-	var errBuf bytes.Buffer
-	err := run(context.Background(), []string{
-		"sandbox",
-		"clean",
-		"--embedded",
-		"-store-dir", cliTestStoreDir(t),
-	}, strings.NewReader(""), &out, &errBuf)
-	if err != nil {
-		t.Fatalf("run(sandbox clean) error = %v; stderr=%q", err, errBuf.String())
-	}
-	if !strings.Contains(out.String(), "sandbox_requested_backend: host") {
-		t.Fatalf("sandbox clean output = %q, want requested host backend", out.String())
-	}
-}
-
-// CLI entry points share the isolated Host constructor throughout the test process.
 func init() { newLocalStack = gatewayapptest.NewStack }

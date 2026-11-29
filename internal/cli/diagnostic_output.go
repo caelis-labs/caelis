@@ -137,43 +137,6 @@ func annotateStartupStorageDiagnostics(diagnostics *gatewayapp.StoreDiagnostics,
 	}
 }
 
-// sandboxStatusResult mirrors the established CamelCase sandbox command JSON
-// shape while deriving every field from Control's normalized status model.
-type sandboxStatusResult struct {
-	RequestedBackend         string
-	ResolvedBackend          string
-	Route                    string
-	FallbackReason           string
-	InstallHint              string
-	Setup                    controlstatus.SandboxSetupStatus
-	SetupRequired            bool
-	SetupError               string
-	SetupVersion             int
-	SetupMarkerCurrent       bool
-	SetupMarkerReason        string
-	SetupRunnerHash          string
-	SetupPolicyHash          string
-	SetupOfflineUser         string
-	SetupOnlineUser          string
-	SetupOwnerUser           string
-	SetupReadRoots           int
-	SetupWriteRoots          int
-	SetupDenyRead            int
-	SetupDenyWrite           int
-	SecuritySummary          string
-	FullAccessMode           bool
-	GlobalSetupCurrent       bool
-	GlobalSetupRequired      bool
-	GlobalSetupReason        string
-	WorkspaceSetupCurrent    bool
-	WorkspaceSetupRequired   bool
-	WorkspaceSetupReason     string
-	WorkspaceSetupRoot       string
-	WorkspaceSetupWriteRoots int
-	WorkspaceSetupPolicyHash string
-	WorkspaceSetupUpdatedAt  time.Time
-}
-
 type sandboxSetupDiagnostics struct {
 	setup               controlstatus.SandboxSetupStatus
 	present             bool
@@ -469,76 +432,6 @@ func formatDoctorTime(value time.Time) string {
 		return "-"
 	}
 	return value.UTC().Format(time.RFC3339)
-}
-
-func writeSandboxStatusResult(w io.Writer, format outputFormat, result sandboxStatusResult) error {
-	switch format {
-	case outputJSON:
-		enc := json.NewEncoder(w)
-		enc.SetEscapeHTML(false)
-		return enc.Encode(result)
-	default:
-		_, err := fmt.Fprintln(w, formatSandboxStatus(result))
-		return err
-	}
-}
-
-func sandboxStatusResultFromStatus(status controlstatus.StatusSandbox) sandboxStatusResult {
-	setup := sandboxSetupDiagnosticsFromStatus(status.Setup)
-	return sandboxStatusResult{
-		RequestedBackend:         strings.TrimSpace(status.RequestedBackend),
-		ResolvedBackend:          strings.TrimSpace(status.ResolvedBackend),
-		Route:                    strings.TrimSpace(status.Route),
-		FallbackReason:           strings.TrimSpace(status.FallbackReason),
-		InstallHint:              strings.TrimSpace(status.InstallHint),
-		Setup:                    setup.setup,
-		SetupRequired:            setup.required,
-		SetupError:               setup.err,
-		SetupVersion:             setup.version,
-		SetupMarkerCurrent:       setup.markerCurrent,
-		SetupMarkerReason:        setup.markerReason,
-		SetupRunnerHash:          setup.runnerHash,
-		SetupPolicyHash:          setup.policyHash,
-		SetupOfflineUser:         setup.offlineUser,
-		SetupOnlineUser:          setup.onlineUser,
-		SetupOwnerUser:           setup.ownerUser,
-		SetupReadRoots:           setup.readRoots,
-		SetupWriteRoots:          setup.writeRoots,
-		SetupDenyRead:            setup.denyRead,
-		SetupDenyWrite:           setup.denyWrite,
-		SecuritySummary:          strings.TrimSpace(status.SecuritySummary),
-		FullAccessMode:           status.FullAccessMode,
-		GlobalSetupCurrent:       setup.globalCurrent,
-		GlobalSetupRequired:      setup.globalRequired,
-		GlobalSetupReason:        setup.globalReason,
-		WorkspaceSetupCurrent:    setup.workspaceCurrent,
-		WorkspaceSetupRequired:   setup.workspaceRequired,
-		WorkspaceSetupReason:     setup.workspaceReason,
-		WorkspaceSetupRoot:       setup.workspaceRoot,
-		WorkspaceSetupWriteRoots: setup.workspaceWriteRoots,
-		WorkspaceSetupPolicyHash: setup.workspacePolicyHash,
-		WorkspaceSetupUpdatedAt:  setup.workspaceUpdatedAt,
-	}
-}
-
-func formatSandboxStatus(status sandboxStatusResult) string {
-	globalSetup, _ := status.Setup.Check("global")
-	setupRequired := status.Setup.Required || status.SetupRequired
-	setupError := firstNonEmptyString(status.Setup.Error, globalSetup.Error, status.SetupError)
-	setupMarkerCurrent := globalSetup.Current || status.SetupMarkerCurrent
-	setupMarkerReason := firstNonEmptyString(globalSetup.Reason, status.SetupMarkerReason)
-	lines := []string{
-		fmt.Sprintf("sandbox_requested_backend: %s", firstNonEmptyString(strings.TrimSpace(status.RequestedBackend), "-")),
-		fmt.Sprintf("sandbox_resolved_backend: %s", firstNonEmptyString(strings.TrimSpace(status.ResolvedBackend), "-")),
-		fmt.Sprintf("sandbox_route: %s", firstNonEmptyString(strings.TrimSpace(status.Route), "-")),
-		fmt.Sprintf("sandbox_full_access_mode: %t", status.FullAccessMode),
-		fmt.Sprintf("sandbox_security_summary: %s", firstNonEmptyString(strings.TrimSpace(status.SecuritySummary), "-")),
-		fmt.Sprintf("sandbox_setup_required: %t", setupRequired),
-		fmt.Sprintf("sandbox_setup_error: %s", firstNonEmptyString(strings.TrimSpace(setupError), "-")),
-		fmt.Sprintf("sandbox_setup_marker_current: %t", setupMarkerCurrent),
-		fmt.Sprintf("sandbox_setup_marker_reason: %s", firstNonEmptyString(strings.TrimSpace(setupMarkerReason), "-")),
-	}
-	return strings.Join(lines, "\n")
 }
 
 func firstNonEmptyString(values ...string) string {

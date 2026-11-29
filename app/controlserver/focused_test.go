@@ -35,7 +35,6 @@ func TestSandboxRepairRouteCompatibility(t *testing.T) {
 		req  appserver.SandboxRequest
 		path string
 	}{
-		{"startup", appserver.SandboxRequest{}, startup},
 		{"session", appserver.SandboxRequest{RepairSessionID: "selected-session"}, addressed},
 		{"workspace", appserver.SandboxRequest{RepairWorkspace: &session.WorkspaceRef{Key: "selected", CWD: "/work/selected"}}, addressed},
 	} {
@@ -79,8 +78,13 @@ func TestSandboxRepairRouteCompatibility(t *testing.T) {
 			})
 		}
 	}
-	for _, tc := range []struct{ path, body string }{
-		{addressed, "{}"}, {addressed, `{"repair_workspace":null}`}, {startup, `{"repair_session_id":"selected-session"}`},
+	for _, tc := range []struct {
+		path, body string
+		status     int
+	}{
+		{addressed, "{}", http.StatusBadRequest},
+		{addressed, `{"repair_workspace":null}`, http.StatusBadRequest},
+		{startup, `{"repair_session_id":"selected-session"}`, http.StatusNotFound},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Authorization", "Bearer test-token")
@@ -90,7 +94,7 @@ func TestSandboxRepairRouteCompatibility(t *testing.T) {
 		resp := httptest.NewRecorder()
 		configuration.repair = appserver.SandboxRequest{}
 		server.ServeHTTP(resp, req)
-		if resp.Code != http.StatusBadRequest || configuration.repair.OperationID != "" {
+		if resp.Code != tc.status || configuration.repair.OperationID != "" {
 			t.Fatalf("%s %s = %d, request = %#v", tc.path, tc.body, resp.Code, configuration.repair)
 		}
 	}

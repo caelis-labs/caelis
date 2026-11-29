@@ -92,7 +92,6 @@ func runTUI(
 		Experimental: clients.Experimental, ExperimentalInitialize: clients.Sessions.Initialize,
 		TaskStreams: clients.Tasks,
 		OnStart: func() {
-			startTUISandboxRefresh(programCtx, typedDriver)
 			startTUIUpdateCheck(programCtx, storeDir, sender)
 		},
 		OnUpdateRequested: func() {
@@ -115,28 +114,6 @@ func runTUI(
 		return runUpdate(ctx, storeDir, false, stdout, stderr)
 	}
 	return nil
-}
-
-type tuiSandboxRefresher interface {
-	RefreshSandbox(context.Context) error
-}
-
-func startTUISandboxRefresh(ctx context.Context, service tuiSandboxRefresher) {
-	if service == nil {
-		return
-	}
-	go runTUISandboxRefresh(ctx, service)
-}
-
-// runTUISandboxRefresh is best-effort Host maintenance. Failures stay in Host
-// diagnostics; this path must not emit a TUI hint or write stdout/stderr.
-func runTUISandboxRefresh(ctx context.Context, service tuiSandboxRefresher) {
-	if service == nil {
-		return
-	}
-	refreshCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	_ = service.RefreshSandbox(refreshCtx)
 }
 
 func startTUIUpdateCheck(ctx context.Context, storeDir string, sender *tuiapp.ProgramSender) {

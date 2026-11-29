@@ -89,7 +89,7 @@ func (s *runtimeComposition) SandboxStatusForWorkspace(workspace session.Workspa
 // a Session exists. Lightweight status reads avoid constructing a runtime.
 func (s *runtimeComposition) doctorSandboxStatus(workspace session.WorkspaceRef) (SandboxStatus, error) {
 	status := s.SandboxStatusForWorkspace(workspace)
-	if runtime.GOOS != "windows" || sameWorkspaceCWD(workspace.CWD, s.workspace.CWD) || workspace.CWD == "" {
+	if runtime.GOOS != "windows" || s.activation != nil || workspace.CWD == "" || (sameWorkspaceCWD(workspace.CWD, s.workspace.CWD) && !setupStatusEmpty(status.Setup)) {
 		return status, nil
 	}
 	backend := sandbox.CanonicalBackend(sandbox.Backend(status.RequestedBackend))
