@@ -25,6 +25,9 @@ func ValidateProfile(p Profile) error {
 	if p.Execution != "tools-only" && p.Execution != "workspace-write" {
 		return fmt.Errorf("%w: execution must be tools-only or workspace-write", ErrInvalid)
 	}
+	if err := p.validateToolSets(); err != nil {
+		return err
+	}
 	if p.ExecutionConfig != nil && p.Execution != "workspace-write" {
 		return fmt.Errorf("%w: execution_config requires native workspace-write execution", ErrInvalid)
 	}

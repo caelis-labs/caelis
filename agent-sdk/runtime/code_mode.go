@@ -466,7 +466,28 @@ func (h *codeModeHost) fail(err error) {
 }
 
 func (h *codeModeHost) appendToolFact(ctx context.Context, call tool.Call, result *tool.Result, callErr error, target codeModeTarget) (*session.Event, error) {
-	return h.owner.runtime.appendToolFact(ctx, h.owner.ref, tool.InvocationFromContext(h.ctx).TurnID, call, result, callErr, toolFactTarget{definition: target.definition, source: target.tool})
+	r := h.owner.runtime
+	turnID := tool.InvocationFromContext(h.ctx).TurnID
+	receipt, err := r.appendToolFact(ctx, h.owner.ref, turnID, call, result, callErr, toolFactTarget{definition: target.definition, source: target.tool})
+	if err != nil || callErr != nil || result == nil {
+		return receipt, err
+	}
+	update := toolbinding.Observed(ctx).PlanUpdate
+	if update == nil {
+		return receipt, nil
+	}
+	// Plan state follows the trusted dispatch observation and its durable
+	// receipt, even if the script later returns a different JSON value.
+	settle, cancel := toolbinding.ResultSettlementContext(ctx)
+	defer cancel()
+	event, err := r.commitPlan(settle, h.owner.ref, turnID, defaultControllerRef(h.owner.active), receipt.IdempotencyKey, *update)
+	if err != nil {
+		return receipt, err
+	}
+	if publish, ok := ctx.Value(nestedToolEventSinkKey{}).(func(*session.Event)); ok {
+		publish(event)
+	}
+	return receipt, nil
 }
 
 // Only the ToolResult owner publishes this result after durable persistence

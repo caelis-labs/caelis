@@ -42,7 +42,9 @@ type Profile struct {
 	ToolsVersion string           `json:"tools_version"`
 	Tools        []ToolDefinition `json:"tools,omitempty"`
 	NativeTools  []string         `json:"native_tools,omitempty"`
-	MCPServers   []MCPServer      `json:"mcp_servers,omitempty"`
+	// ToolSets selects the model's optional tool sets. Nil uses the execution defaults.
+	ToolSets   []ToolSet   `json:"tool_sets,omitempty"`
+	MCPServers []MCPServer `json:"mcp_servers,omitempty"`
 	// SkillDirs adds Skill roots and directories of Skills to default discovery.
 	SkillDirs []string `json:"skill_dirs,omitempty"`
 	// SkillRoots carries legacy exact roots for existing profiles and clients.
@@ -63,13 +65,17 @@ type Profile struct {
 
 // MarshalJSON keeps the original creation-profile field order and omission
 // exactly when new selectors are absent. Permanent creation operation digests
-// use these bytes. A nonnil empty native_tools is emitted as [] (not omitted):
-// omission selects defaults while [] clears the native tool set.
+// use these bytes. Empty native_tools and tool_sets are emitted as [] so an
+// explicit empty selection survives storage and readback.
 func (p Profile) MarshalJSON() ([]byte, error) {
 	type alias Profile
 	var native *[]string
 	if p.NativeTools != nil {
 		native = &p.NativeTools
+	}
+	var toolSets *[]ToolSet
+	if p.ToolSets != nil {
+		toolSets = &p.ToolSets
 	}
 	var workspace *Workspace
 	if p.Workspace.CWD != "" || len(p.Workspace.Access) != 0 {
@@ -84,15 +90,20 @@ func (p Profile) MarshalJSON() ([]byte, error) {
 		NativeTools *[]string    `json:"native_tools,omitempty"`
 		Workspace   *Workspace   `json:"workspace,omitempty"`
 		Permissions *Permissions `json:"permissions,omitempty"`
-	}{alias: alias(p), NativeTools: native, Workspace: workspace, Permissions: permissions})
+		ToolSets    *[]ToolSet   `json:"tool_sets,omitempty"`
+	}{alias: alias(p), NativeTools: native, Workspace: workspace, Permissions: permissions, ToolSets: toolSets})
 }
 
-// UnmarshalJSON rejects native_tools:null: treating it as absence would grant
-// the default native tool set rather than the explicit empty selection.
+// UnmarshalJSON rejects null selections, which would otherwise enable defaults.
 func (p *Profile) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil || fields == nil || string(fields["native_tools"]) == "null" || string(fields["mcp_servers"]) == "null" || string(fields["skill_dirs"]) == "null" || string(fields["skill_roots"]) == "null" || string(fields["plugins"]) == "null" {
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
 		return ErrInvalid
+	}
+	for _, field := range []string{"native_tools", "tool_sets", "mcp_servers", "skill_dirs", "skill_roots", "plugins"} {
+		if string(fields[field]) == "null" {
+			return ErrInvalid
+		}
 	}
 	type alias Profile
 	var value alias
@@ -185,6 +196,7 @@ type ConfigurationPatch struct {
 	ToolsVersion    *string           `json:"tools_version,omitempty"`
 	Tools           *[]ToolDefinition `json:"tools,omitempty"`
 	NativeTools     *[]string         `json:"native_tools,omitempty"`
+	ToolSets        *[]ToolSet        `json:"tool_sets,omitempty"`
 	MCPServers      *[]MCPServer      `json:"mcp_servers,omitempty"`
 	SkillDirs       *[]string         `json:"skill_dirs,omitempty"`
 	// SkillRoots carries legacy exact-root updates. New requests use SkillDirs.
@@ -200,7 +212,7 @@ func (p *ConfigurationPatch) UnmarshalJSON(data []byte) error {
 	}
 	for key, value := range fields {
 		switch key {
-		case "instructions", "model", "reasoning_effort", "service_tier", "tools_version", "tools", "native_tools", "mcp_servers", "skill_dirs", "skill_roots", "plugins":
+		case "instructions", "model", "reasoning_effort", "service_tier", "tools_version", "tools", "native_tools", "tool_sets", "mcp_servers", "skill_dirs", "skill_roots", "plugins":
 		default:
 			return ErrInvalid
 		}

@@ -35,6 +35,7 @@ Explicit profiles require `session-profiles-v1`. Optional functions advertise
 `session-atomic-capabilities-v1`.
 `session-profile-control-v1` and `session-profile-children-v1` identify the
 implemented profile-aware observation, native control and child paths.
+`session-profile-tool-sets-v1` identifies support for the `tool_sets` selector.
 Require the capability consumed by a feature before using it.
 
 Paths below are relative to `/api/control/v1`:
@@ -147,17 +148,58 @@ execution route; MCP and external effects still pass the relevant approval check
 are creation-bound. Canonical directories are checked at activation
 and before effects; redirection cannot expand a bound directory.
 
-Omitted native tool selection uses the default native catalog. Explicit `[]`
-selects none. Core validates the selected native tool names. Native command/file
-execution uses the SDK Runtime lifecycle; closing that Runtime rejects delayed
-launches, filesystem effects and interactive input. No independent client lease
-can revive it. See [Execution Configuration](execution-configuration.md) for
-shell/environment behavior.
+`tool_sets` selects optional sets of model tools. Omission on creation
+preserves the existing defaults. `tools-only` enables `collaboration` and
+`workspace-write` enables `fs`, `shell`, `artifacts`, and `collaboration`.
+An empty array selects only the implicit minimal tools, and a nonempty array
+adds exactly the named sets. Core rejects unknown sets, duplicates, and null.
+
+| Set | Model tools | Execution |
+| --- | --- | --- |
+| `fs` | `Read`, `ViewImage`, `Write`, `Patch`, `Glob`, `Grep`, and workspace file sources for `js_exec` | `workspace-write` |
+| `shell` | `RunCommand` | `workspace-write` |
+| `web` | `WebFetch` and `WebSearch` | Both |
+| `planning` | `Plan` | Both |
+| `artifacts` | `ReadResource` and `PublishArtifact` | `workspace-write` |
+| `collaboration` | Participant discovery, reading, messaging, waiting, and `StartThread` for the root Session | Both |
+
+`native_tools` retains its existing allowlist and filters the selected `fs`
+and `shell` members. Omission retains all members, and `[]` filters all of
+them out. Core retains the filter across changes to `tool_sets`. File-backed
+`js_exec` requires `fs` and inclusion of `js_exec` in that filter. Inline
+`js_exec`, `Task`, and `Skill` form the implicit minimal tools. `Task`
+continues to control previously admitted work.
+
+`WebSearch` uses native search from the model selected for the Turn. A model
+or endpoint without native search returns an unavailable result. `WebFetch`
+uses the SDK public URL policy. Direct and scripted `Plan` calls update the
+same Turn plan, which clears when the Turn finishes.
+
+A future Bot profile can select workspace files, web, shell, and artifacts
+with this profile fragment:
+
+```json
+{"tool_sets":["fs","web","shell","artifacts"]}
+```
+
+This selection omits the Core collaboration tools and instructions.
+MCP and Skill sources keep their own selection and discovery rules. Code Mode
+uses the same optional tools offered to the model, alongside its MCP catalog.
+Collaboration guidance follows the assembled collaboration tools. Control
+clients use their existing participant and resource APIs independently of the
+model tool sets. All tools use their existing approval and sandbox policy.
+
+Native command/file execution uses the SDK Runtime lifecycle. Closing that
+Runtime rejects delayed launches, filesystem effects and interactive input.
+No independent client lease can revive it.
+See [Execution Configuration](execution-configuration.md) for shell and
+environment behavior.
 
 `POST .../configuration` requires `expected_configuration_revision` and `patch`.
-Instructions, model, effort, tier, native tools, MCP
-servers and Skill selections can change. Omitted fields preserve values, explicit
-empty values clear supported selections, and null is rejected. Workspace,
+Instructions, model, effort, tier, tool sets, native tools, MCP servers and
+Skill selections can change. Omitted fields preserve values and null is rejected.
+A supplied `tool_sets` array replaces the stored selection. Use an empty array
+to clear optional sets. Workspace,
 execution and permissions cannot be changed through a patch. The legacy reviewer
 field is retained as immutable creation evidence and cannot be patched.
 

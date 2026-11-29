@@ -154,6 +154,7 @@ type atomicCapabilityProvider struct {
 	started  chan struct{}
 	hold     <-chan struct{}
 	scripts  map[string]string
+	calls    map[string]struct{ name, args string }
 }
 
 func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -208,6 +209,13 @@ func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response,
 		}
 	}
 	name, args, fixtureScript := "", "", ""
+	var fixtureCall struct{ name, args string }
+	for input, call := range p.calls {
+		if strings.Contains(latestUser, input) {
+			fixtureCall = call
+			break
+		}
+	}
 	for input, script := range p.scripts {
 		if strings.Contains(latestUser, input) {
 			fixtureScript = script
@@ -224,6 +232,8 @@ func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response,
 	case latestTool == "tool_search" && strings.Contains(latestUser, "UTIL"):
 		name, args = "utilities__lookup", `{}`
 	case latestTool != "":
+	case fixtureCall.name != "":
+		name, args = fixtureCall.name, fixtureCall.args
 	case fixtureScript != "":
 		name, args = "js_exec", gatewayapp.CodeModeFixtureArgs(fixtureScript)
 	case strings.Contains(latestUser, "HEALTHY_SKILL"):

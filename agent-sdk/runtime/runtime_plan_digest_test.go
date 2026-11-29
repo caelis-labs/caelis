@@ -44,14 +44,14 @@ func TestPlanCompoundDigestIncludesPersistedExplanation(t *testing.T) {
 				Entries:     []plan.Entry{{Content: "Inspect", Status: plan.StatusCompleted}},
 				Explanation: "explanation one",
 			}
-			if _, err := core.commitPlan(t.Context(), active.SessionRef, "turn-plan", result, update); err != nil {
+			if _, err := core.commitPlan(t.Context(), active.SessionRef, "turn-plan", result.Scope.Controller, result.IdempotencyKey, update); err != nil {
 				t.Fatalf("commitPlan(first) = %v", err)
 			}
-			if _, err := core.commitPlan(t.Context(), active.SessionRef, "turn-plan", result, update); err != nil {
+			if _, err := core.commitPlan(t.Context(), active.SessionRef, "turn-plan", result.Scope.Controller, result.IdempotencyKey, update); err != nil {
 				t.Fatalf("commitPlan(idempotent retry) = %v", err)
 			}
 			update.Explanation = "different explanation"
-			_, err = core.commitPlan(t.Context(), active.SessionRef, "turn-plan", result, update)
+			_, err = core.commitPlan(t.Context(), active.SessionRef, "turn-plan", result.Scope.Controller, result.IdempotencyKey, update)
 			var conflict *session.EventConflictError
 			if !errors.As(err, &conflict) {
 				t.Fatalf("commitPlan(changed explanation) = %v; want EventConflictError", err)

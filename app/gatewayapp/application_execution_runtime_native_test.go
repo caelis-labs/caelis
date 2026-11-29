@@ -158,7 +158,7 @@ func TestApplicationNativeToolEffects(t *testing.T) {
 	if err := store.PutBinding(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	tools, err := newApplicationNativeTools(runtime, store, binding, cwd, nil)
+	tools, err := newApplicationNativeTools(runtime, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

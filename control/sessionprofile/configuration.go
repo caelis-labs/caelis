@@ -88,6 +88,12 @@ func applyConfigurationPatch(p Profile, patch ConfigurationPatch) (Profile, erro
 		}
 		p.NativeTools = *patch.NativeTools
 	}
+	if patch.ToolSets != nil {
+		if *patch.ToolSets == nil {
+			return Profile{}, ErrInvalid
+		}
+		p.ToolSets = *patch.ToolSets
+	}
 	if patch.MCPServers != nil {
 		if *patch.MCPServers == nil {
 			return Profile{}, ErrInvalid

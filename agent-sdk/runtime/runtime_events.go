@@ -161,7 +161,8 @@ func (r *Runtime) commitPlan(
 	ctx context.Context,
 	ref session.SessionRef,
 	turnID string,
-	event *session.Event,
+	controller session.ControllerRef,
+	receiptKey string,
 	update plan.Args,
 ) (*session.Event, error) {
 	planEvent := &session.Event{
@@ -176,11 +177,11 @@ func (r *Runtime) commitPlan(
 		Text:        update.Explanation,
 	}
 	normalized := normalizeEvent(session.Session{}, turnID, planEvent)
-	normalized.Scope.Controller = event.Scope.Controller
-	if event.IdempotencyKey == "" {
+	normalized.Scope.Controller = controller
+	if receiptKey == "" {
 		return nil, errors.New("agent-sdk/runtime: plan result requires a stable tool identity")
 	}
-	normalized.IdempotencyKey = "plan-state:" + event.IdempotencyKey
+	normalized.IdempotencyKey = "plan-state:" + receiptKey
 	batch, ok := r.sessions.(session.EventBatchStateService)
 	if !ok {
 		return nil, fmt.Errorf("agent-sdk/runtime: session service must support atomic plan event/state commit")
