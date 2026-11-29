@@ -51,8 +51,8 @@ type RunRequest struct {
 	// InputActor identifies who authored Input. Agent communication requires a
 	// trusted source identity; ordinary conversation defaults to the real user.
 	InputActor session.ActorRef `json:"-"`
-	// InputCompaction preserves typed provenance if Runtime later summarizes the
-	// input. It does not alter the provider-visible message.
+	// InputCompaction records trusted user evidence for model context shared
+	// with built-in Runtime compaction.
 	InputCompaction   *session.EventCompactionContext `json:"-"`
 	Request           ModelRequestOptions             `json:"request,omitempty"`
 	ApprovalRequester approval.Requester              `json:"-"`

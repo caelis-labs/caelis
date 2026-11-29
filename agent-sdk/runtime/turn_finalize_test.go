@@ -84,7 +84,7 @@ func TestTurnPlanFileReopenReconcilesBeforeInputAndContinuity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := state["plan"]; ok || activePlanContinuity(state) != nil {
+			if _, ok := state["plan"]; ok {
 				t.Fatalf("orphan remains: %+v", state)
 			}
 			// The model/continuity snapshot is captured after cleanup, before this Turn.

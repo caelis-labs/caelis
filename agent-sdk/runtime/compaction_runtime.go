@@ -36,30 +36,28 @@ func (r *Runtime) prepareInvocationContext(
 	if state == nil {
 		state = map[string]any{}
 	}
-	if req.AgentSpec.ResolveModelRequest != nil {
-		// Dynamic model and prefix selection happens at the request boundary.
-		// Its ordinary watermark gate owns proactive compaction; a stale Turn
-		// bootstrap must not compact history before that snapshot is resolved.
+	_, rebuildingOverflow := ctx.Value(overflowReplayKey{}).([]*session.Event)
+	if req.AgentSpec.ResolveModelRequest != nil || rebuildingOverflow {
+		// Resolve dynamic configuration and measure rebuilt overflow context at
+		// the request boundary, with the protected current input already present.
 		return invocationContext{
 			PromptEvents: compact.PromptEventsFromLatestCompact(events),
 			SourceEvents: events,
 			State:        state,
 		}, nil
 	}
-	appendix, err := r.runtimeCompactionAppendix(ctx, ref, state)
-	if err != nil {
-		return invocationContext{}, err
-	}
 	records := &compactionInvocations{}
 	compactCtx := records.context(r.withCompactActivity(r.compactionRequestContext(ctx), loaded.Session, turnID, sink))
 	result, err := r.compactor.Prepare(compactCtx, compact.Request{
-		Session:          loaded.Session,
-		Events:           events,
-		PendingEvents:    pendingEventsForCompaction(pendingInputs),
-		Model:            req.AgentSpec.Model,
-		ServiceTier:      req.AgentSpec.Request.ServiceTier,
-		InContextRequest: r.inContextRequest(ref, req.AgentSpec.Model, events, req.AgentSpec.Request.ServiceTier),
-		RuntimeAppendix:  appendix,
+		Session: loaded.Session, Events: events, PendingEvents: pendingEventsForCompaction(pendingInputs),
+		Model: req.AgentSpec.Model, ServiceTier: req.AgentSpec.Request.ServiceTier,
+		Assemble: func() (*model.Request, error) {
+			_, request, _, release, err := r.assembleCompactionRequest(compactCtx, loaded, req, turnID)
+			if release != nil {
+				defer release()
+			}
+			return request, err
+		},
 	})
 	err = errors.Join(err, r.persistCompactionInvocations(ctx, &loaded.Session, turnID, records))
 	if err != nil {
@@ -93,6 +91,8 @@ type invocationContext struct {
 }
 
 type CompactRequest struct {
+	// AgentSpec supplies the ordinary Chat assembly for a manual checkpoint.
+	AgentSpec agent.AgentSpec
 	// Validate holds the caller snapshot authority through the checkpoint append.
 	// It must not admit requests or hold guards during summary generation.
 	Validate   func(context.Context) (func(), error)
@@ -136,10 +136,6 @@ func (r *Runtime) Compact(ctx context.Context, req CompactRequest) (CompactResul
 		return CompactResult{Session: activeSession}, err
 	}
 	events := mainInvocationEvents(loaded.Events)
-	appendix, err := r.runtimeCompactionAppendix(ctx, ref, loaded.State)
-	if err != nil {
-		return CompactResult{}, err
-	}
 	forceCompactor, ok := r.compactor.(compact.ForceEngine)
 	if !ok {
 		return CompactResult{}, errors.New("agent-sdk/runtime: compactor does not support forced compaction")
@@ -148,18 +144,34 @@ func (r *Runtime) Compact(ctx context.Context, req CompactRequest) (CompactResul
 	scope.sessionRef = ref
 	records := &compactionInvocations{}
 	compactCtx := records.context(withLifecycleScope(r.compactionRequestContext(ctx), scope))
+	modelRequest := compact.Request{Session: activeSession, Events: events, Model: req.Model, ServiceTier: req.ServiceTier}
+	if _, builtin := r.compactor.(*codexStyleCompactor); builtin && len(compact.EventsAfterLatestCompact(events)) != 0 {
+		reader, _ := r.sessions.(model.AttachmentReader)
+		writer, _ := r.sessions.(model.AttachmentWriter)
+		compactCtx = model.WithImageAttachments(compactCtx, ref.SessionID, reader, writer, r.imageCache)
+		spec := req.AgentSpec
+		if spec.Model == nil {
+			spec.Model = req.Model
+			spec.Request.ServiceTier = req.ServiceTier
+		}
+		llm, request, validate, release, err := r.assembleCompactionRequest(compactCtx, loaded, agent.RunRequest{AgentSpec: spec}, "")
+		if err != nil {
+			return CompactResult{Session: activeSession}, err
+		}
+		if release != nil {
+			defer release()
+		}
+		if validate != nil && req.Validate == nil {
+			compactCtx = context.WithValue(compactCtx, checkpointValidationKey{}, validate)
+		}
+		modelRequest.Model, modelRequest.InContextRequest = llm, request
+		modelRequest.ServiceTier = request.ServiceTier
+	}
 	var result compact.Result
 	var persisted *session.Event
 	err = r.traceOperation(compactCtx, r.lifecycleEvent(compactCtx, agent.LifecycleCompact, "", ""), func(callCtx context.Context) error {
 		var compactErr error
-		result, compactErr = forceCompactor.Force(callCtx, compact.Request{
-			Session:          activeSession,
-			Events:           events,
-			Model:            req.Model,
-			ServiceTier:      req.ServiceTier,
-			InContextRequest: r.inContextRequest(ref, req.Model, events, req.ServiceTier),
-			RuntimeAppendix:  appendix,
-		}, req.Trigger)
+		result, compactErr = forceCompactor.Force(callCtx, modelRequest, req.Trigger)
 		compactErr = errors.Join(compactErr, r.persistCompactionInvocations(callCtx, &activeSession, "", records))
 		if compactErr != nil || !result.Compacted {
 			return compactErr
@@ -198,64 +210,62 @@ func (r *Runtime) compactAfterOverflow(
 	ref session.SessionRef,
 	turnID string,
 	req agent.RunRequest,
+	decision autoCompactDecision,
 	currentTurnInputs []*session.Event,
 	cause error,
 	sink *runner,
 ) (compactionProgress, bool, error) {
 	return r.compactAndNotify(ctx, ref, turnID, sink, func(compactCtx context.Context, current session.Session, events []*session.Event, state map[string]any) (compact.Result, error) {
 		sourceEvents, pendingEvents := overflowCompactionEvents(events, currentTurnInputs)
-		appendix, err := r.runtimeCompactionAppendix(compactCtx, ref, state)
-		if err != nil {
-			return compact.Result{}, err
+		llm, request := decision.Model, decision.Request
+		if llm == nil {
+			llm = req.AgentSpec.Model
 		}
-		var inContext *model.Request
-		if len(pendingEvents) == 0 {
-			inContext = r.inContextRequest(ref, req.AgentSpec.Model, sourceEvents, req.AgentSpec.Request.ServiceTier)
+		tier := req.AgentSpec.Request.ServiceTier
+		if request != nil {
+			tier = request.ServiceTier
+		}
+		if _, builtin := r.compactor.(*codexStyleCompactor); builtin && request == nil {
+			var release func()
+			var err error
+			llm, request, _, release, err = r.assembleCompactionRequest(compactCtx, session.LoadedSession{Session: current, Events: events, State: state}, req, turnID)
+			if release != nil {
+				defer release()
+			}
+			if err != nil {
+				return compact.Result{}, err
+			}
 		}
 		return r.compactor.CompactOnOverflow(compactCtx, compact.Request{
-			Session:          current,
-			Events:           sourceEvents,
-			PendingEvents:    pendingEvents,
-			Model:            req.AgentSpec.Model,
-			ServiceTier:      req.AgentSpec.Request.ServiceTier,
-			InContextRequest: inContext,
-			RuntimeAppendix:  appendix,
+			Session: current, Events: sourceEvents, PendingEvents: pendingEvents,
+			Model: llm, ServiceTier: tier, InContextRequest: request,
 		}, cause)
 	})
 }
 
 func overflowCompactionEvents(events []*session.Event, currentTurnInputs []*session.Event) ([]*session.Event, []*session.Event) {
 	if len(currentTurnInputs) == 0 {
-		return session.CloneEvents(events), nil
+		return events, nil
 	}
-	first := currentTurnInputs[0]
-	for index, event := range events {
-		if !overflowInputMatches(event, first) {
-			continue
-		}
-		last := index
-		for offset, want := range currentTurnInputs[1:] {
-			next := index + 1 + offset
-			if next < len(events) && overflowInputMatches(events[next], want) {
-				last = next
-				continue
+	delta := compact.EventsAfterLatestCompact(events)
+	for index, event := range delta {
+		if overflowInputMatches(event, currentTurnInputs[0]) {
+			// Checkpoints may be physically appended after their uncovered tail.
+			// Keep the existing overlay and replay the current Turn verbatim.
+			source := delta[:index]
+			if base, _, ok := compact.LatestCompactEvent(events); ok {
+				source = append([]*session.Event{base}, source...)
 			}
-			break
+			return source, delta[index:]
 		}
-		for _, later := range events[last+1:] {
-			if session.EventTypeOf(later) == session.EventTypeToolResult {
-				// A post-tool overflow must checkpoint the complete durable Turn,
-				// including the accepted Tool call and result. Keeping only the
-				// User input would lose progress and invite a repeated side effect.
-				return session.CloneEvents(events), nil
-			}
-		}
-		// Without a completed Tool effect, preserve the current input exactly.
-		// This is required for approval and other system-managed prompts that
-		// must not be replaced by a model-authored summary.
-		return session.CloneEvents(events[:index]), session.CloneEvents(currentTurnInputs)
 	}
-	return session.CloneEvents(events), session.CloneEvents(currentTurnInputs)
+	// A preceding checkpoint can already cover this Turn's input.
+	for _, event := range events {
+		if overflowInputMatches(event, currentTurnInputs[0]) {
+			return events, nil
+		}
+	}
+	return events, currentTurnInputs
 }
 
 func overflowInputMatches(event, want *session.Event) bool {
@@ -285,10 +295,6 @@ func (r *Runtime) compactAfterModelRequestWatermark(
 		trigger = "model_request_context_watermark"
 	}
 	return r.compactAndNotify(ctx, ref, turnID, sink, func(compactCtx context.Context, current session.Session, events []*session.Event, state map[string]any) (compact.Result, error) {
-		appendix, err := r.runtimeCompactionAppendix(compactCtx, ref, state)
-		if err != nil {
-			return compact.Result{}, err
-		}
 		inContext := model.CloneRequest(decision.Request)
 		serviceTier := model.ServiceTier("")
 		if inContext != nil {
@@ -300,7 +306,6 @@ func (r *Runtime) compactAfterModelRequestWatermark(
 			Model:            decision.Model,
 			ServiceTier:      serviceTier,
 			InContextRequest: inContext,
-			RuntimeAppendix:  appendix,
 		}, trigger)
 	})
 }
@@ -325,7 +330,7 @@ func (r *Runtime) compactAndNotify(
 		return compactionProgress{}, false, err
 	}
 	activeSession := loaded.Session
-	events := loaded.Events
+	events := mainInvocationEvents(loaded.Events)
 	var result compact.Result
 	records := &compactionInvocations{}
 	compactCtx := records.context(r.withCompactActivity(r.compactionRequestContext(ctx), activeSession, turnID, sink))

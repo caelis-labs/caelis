@@ -93,7 +93,7 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 					var projected []*session.Event
 					projected, err = editor.CommitContextEdit(e.LogicalRequestID, h.Name, *next.ContextEdit, a.validateModelRequest)
 					if err == nil {
-						next.Request.Messages, err = messagesFromEventsChecked(ctx.Session(), projected)
+						next.Request.Messages, err = ProjectMessages(ctx, ctx.Session(), projected)
 						req.Messages = model.CloneMessages(next.Request.Messages)
 						if err == nil {
 							a.summaryID = ""

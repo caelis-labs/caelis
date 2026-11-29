@@ -133,7 +133,11 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 			return
 		}
 		if hard {
-			yield(nil, l.compactionRequired(decision, nil))
+			var cause error
+			if decision.Kind == compactionRecoveryKindOverflow {
+				cause = &model.ContextOverflowError{Cause: errors.New("rebuilt context remains above the compaction watermark")}
+			}
+			yield(nil, l.compactionRequired(decision, cause))
 			return
 		}
 		// A new assembly invalidates old completed eligibility even if admission fails.
@@ -141,11 +145,7 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 		dispatched := req
 		ctx = model.WithInvocationStart(ctx, func(attempt context.Context, in model.Invocation, prepared *model.Request) error {
 			dispatched = model.CloneRequest(prepared)
-			through := decision.SourceThroughSeq
-			if prepared.Source != nil {
-				through = prepared.Source.SourceThroughSeq
-			}
-			l.runtime.rememberCompactionRequest(l.sessionRef, l.inner, prepared, through)
+			l.runtime.rememberCompactionRequest(l.sessionRef, l.inner, prepared)
 			l.runtime.bindIdleCompactionAttempt(l.sessionRef, in, l.requestAuthority, lifecycleScopeFromContext(attempt).turnID)
 			_, err := l.asyncCompactionBoundary(attempt, prepared, false, true)
 			return err
@@ -183,7 +183,7 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 			}
 		}
 		if !failed && final != nil {
-			l.runtime.completeCompactionRequest(l.sessionRef, l.inner, dispatched, final, decision.SourceThroughSeq)
+			l.runtime.completeCompactionRequest(l.sessionRef, l.inner, dispatched, final)
 		}
 	}
 }
@@ -244,6 +244,12 @@ func (r *Runtime) autoCompactDecisionBeforeModelRequest(
 		Model:            llm,
 		SourceThroughSeq: view.sourceThroughSeq,
 	}
+	if view.overflowReplay {
+		decision.Kind = compactionRecoveryKindOverflow
+		decision.Reason = "model_request_context_overflow"
+		decision.Request = model.CloneRequest(req)
+		return decision, nil
+	}
 	if !view.eligible {
 		return decision, nil
 	}
@@ -292,6 +298,7 @@ func (r *Runtime) autoCompactDecisionAfterModelRequestFailure(
 type autoCompactModelRequestView struct {
 	usage            compact.UsageSnapshot
 	sourceThroughSeq uint64
+	overflowReplay   bool
 	eligible         bool
 }
 
@@ -318,10 +325,17 @@ func (r *Runtime) autoCompactModelRequestView(
 		return autoCompactModelRequestView{sourceThroughSeq: session.LastEventSeq(events)}, true, nil
 	}
 	usage, prefixChanged := usageForModelRequest(events, llm, req, r.compaction)
+	replay := false
+	inputs, recovering := ctx.Value(overflowReplayKey{}).([]*session.Event)
+	if recovering && estimateModelRequestTokens(req) > compactionBudget(llm, r.compaction) {
+		source, _ := overflowCompactionEvents(events, inputs)
+		replay = len(compact.EventsAfterLatestCompact(source)) > 0
+	}
 	return autoCompactModelRequestView{
+		overflowReplay:   replay,
 		usage:            usage,
 		sourceThroughSeq: session.LastEventSeq(events),
-		eligible:         usage.EffectiveInputBudget > 0 && (prefixChanged || autoCompactGateHasModelProgress(delta)),
+		eligible:         !recovering && usage.EffectiveInputBudget > 0 && (prefixChanged || autoCompactGateHasModelProgress(delta)),
 	}, true, nil
 }
 

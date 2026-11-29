@@ -192,19 +192,27 @@ func (g *Gateway) Resolver() *AssemblyResolver {
 	return r
 }
 
-// ResolveCompaction resolves only the model selection needed by canonical
+// ResolveCompaction resolves the model assembly needed by canonical
 // compaction. A source-bound resolver may implement this separately so a
 // Control operation never fabricates a work-bearing Turn source.
 func (g *Gateway) ResolveCompaction(ctx context.Context, ref session.SessionRef) (ResolvedTurn, error) {
 	if g == nil || g.resolver == nil {
 		return ResolvedTurn{}, fmt.Errorf("gateway: turn resolver is unavailable")
 	}
+	var resolved ResolvedTurn
+	var err error
 	if resolver, ok := g.resolver.(interface {
 		ResolveCompaction(context.Context, session.SessionRef) (ResolvedTurn, error)
 	}); ok {
-		return resolver.ResolveCompaction(ctx, ref)
+		resolved, err = resolver.ResolveCompaction(ctx, ref)
+	} else {
+		resolved, err = g.resolver.ResolveTurn(ctx, TurnIntent{SessionRef: ref})
 	}
-	return g.resolver.ResolveTurn(ctx, TurnIntent{SessionRef: ref})
+	if err != nil {
+		return ResolvedTurn{}, err
+	}
+	resolved.RunRequest.Request = resolved.RunRequest.Request.WithDefaults(g.requestOptions(BeginTurnRequest{SessionRef: ref}))
+	return resolved, nil
 }
 
 func (g *Gateway) Interrupt(ctx context.Context, req InterruptRequest) error {

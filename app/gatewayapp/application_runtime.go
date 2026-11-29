@@ -253,37 +253,45 @@ func (r *applicationTurnResolver) ResolveTurn(ctx context.Context, intent kernel
 	if !ok || sessionprofile.ValidateSource(source) != nil {
 		return kernel.ResolvedTurn{}, fmt.Errorf("gatewayapp: application Turn is missing trusted source admission")
 	}
-	snapshot, err := r.resolveModelRequest(ctx)
+	spec, err := r.applicationAgentSpec(ctx, intent.SessionRef)
 	if err != nil {
 		return kernel.ResolvedTurn{}, err
-	}
-	if snapshot.Release != nil {
-		defer snapshot.Release()
-	}
-	metadata := map[string]any{}
-	hints, err := codeModeHintsForSession(ctx, r.composition.sessions, intent.SessionRef, snapshot.DeferredTools)
-	if err != nil {
-		return kernel.ResolvedTurn{}, err
-	}
-	metadata[codemode.MetadataSelectedTools] = hints
-	if r.execution != nil {
-		writable, access, err := applicationWorkspaceAccess(r.binding.Profile.Workspace.Access, r.composition.workspace.CWD)
-		if err != nil {
-			return kernel.ResolvedTurn{}, err
-		}
-		metadata[policy.MetadataWritableRoots] = writable
-		metadata[policy.MetadataExtraReadRoots] = access
 	}
 	return kernel.ResolvedTurn{RunRequest: agent.RunRequest{
 		SessionRef: intent.SessionRef, InputKind: intent.InputKind, Input: intent.Input,
 		DisplayInput: strings.TrimSpace(intent.DisplayInput), ContentParts: append([]model.ContentPart(nil), intent.ContentParts...),
 		Inputs: agent.CloneAgentCommunicationInputs(intent.Inputs), InputActor: session.CloneActorRef(intent.InputActor),
-		AgentSpec: agent.AgentSpec{Name: "application", Model: snapshot.Model, Tools: snapshot.Tools, Metadata: metadata,
-			ResolveSessionInstructions: sessionSkillInstructions(r.composition.sessions, intent.SessionRef, r.liveSkillCatalog),
-			ResolveModelRequest: func(ctx context.Context) (agent.ModelRequestSnapshot, error) {
-				return r.resolveModelRequest(ctx)
-			}},
+		AgentSpec: spec,
 	}}, nil
+}
+
+func (r *applicationTurnResolver) applicationAgentSpec(ctx context.Context, ref session.SessionRef) (agent.AgentSpec, error) {
+	snapshot, err := r.resolveModelRequest(ctx)
+	if err != nil {
+		return agent.AgentSpec{}, err
+	}
+	if snapshot.Release != nil {
+		defer snapshot.Release()
+	}
+	metadata := map[string]any{}
+	hints, err := codeModeHintsForSession(ctx, r.composition.sessions, ref, snapshot.DeferredTools)
+	if err != nil {
+		return agent.AgentSpec{}, err
+	}
+	metadata[codemode.MetadataSelectedTools] = hints
+	if r.execution != nil {
+		writable, access, err := applicationWorkspaceAccess(r.binding.Profile.Workspace.Access, r.composition.workspace.CWD)
+		if err != nil {
+			return agent.AgentSpec{}, err
+		}
+		metadata[policy.MetadataWritableRoots] = writable
+		metadata[policy.MetadataExtraReadRoots] = access
+	}
+	return agent.AgentSpec{
+		Name: "application", Model: snapshot.Model, Tools: snapshot.Tools, Metadata: metadata,
+		ResolveSessionInstructions: sessionSkillInstructions(r.composition.sessions, ref, r.liveSkillCatalog),
+		ResolveModelRequest:        r.resolveModelRequest,
+	}, nil
 }
 
 func (r *applicationTurnResolver) resolveModelRequest(ctx context.Context) (agent.ModelRequestSnapshot, error) {

@@ -34,20 +34,15 @@ type Request struct {
 	Events        []*session.Event
 	PendingEvents []*session.Event
 	Model         model.LLM
-	// ServiceTier applies the selected provider service level when compaction
-	// must issue a fresh model request.
+	// ServiceTier records the selected service level for custom engines.
 	ServiceTier model.ServiceTier
-	// InContextRequest is an exact, already assembled model request whose prefix
-	// may still be hot at the provider. The compactor clones it before use.
+	// InContextRequest is the assembled model context for Events.
 	InContextRequest *model.Request
-	// Coverage binds the frozen request to the source prefix and summarized delta.
+	// Assemble lazily supplies the same context for synchronous watermark checks.
+	// A bound background request always uses InContextRequest directly.
+	Assemble func() (*model.Request, error)
+	// Coverage binds a background request to the durable source and frozen request.
 	Coverage *Coverage
-	// RequireInContext rejects missing source bindings and forbids independent
-	// generation if the frozen in-context request fails.
-	RequireInContext bool
-	// RuntimeAppendix is deterministic continuity owned by Runtime rather than
-	// inferred by the summarizing model.
-	RuntimeAppendix string
 }
 
 type Result struct {

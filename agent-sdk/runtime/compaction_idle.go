@@ -218,7 +218,7 @@ func (r *Runtime) PrepareIdleCompaction(ctx context.Context, ref session.Session
 	release = authority.drop
 	snapshot.model = fresh.Model
 	snapshot.authority = authority
-	job := &asyncCompactJob{id: r.nextID("idle-compact", nil), source: loaded, frozen: frozen, llm: snapshot.model, epoch: snapshot.authority.epoch, requestHash: requestHash, coverage: compact.Coverage{SourceThroughSeq: final.Seq, SummarizedThroughSeq: session.LastEventSeq(delta), SummarizedThroughID: lastEventID(delta), SourceEventCount: len(delta), SourcePrefixHash: sourceHash, FrozenRequestHash: frozenHash, RequireInContext: true}}
+	job := &asyncCompactJob{id: r.nextID("idle-compact", nil), source: loaded, frozen: frozen, llm: snapshot.model, epoch: snapshot.authority.epoch, requestHash: requestHash, coverage: compact.Coverage{SourceThroughSeq: final.Seq, SummarizedThroughSeq: session.LastEventSeq(delta), SummarizedThroughID: lastEventID(delta), SourceEventCount: len(delta), SourcePrefixHash: sourceHash, FrozenRequestHash: frozenHash}}
 	out := &IdleCompactionJob{runtime: r, candidate: job, authority: snapshot.authority, release: release, startedAt: snapshot.startedAt, preparedAt: r.now(), turnID: snapshot.turnID, sourceStamp: stamp}
 	if !out.Fresh() {
 		return nil, nil
@@ -314,7 +314,7 @@ func (j *IdleCompactionJob) Run(ctx context.Context, window session.IdleCompacti
 		}
 	})
 	c := j.candidate
-	c.result, c.err = j.runtime.compactor.(compact.ForceEngine).Force(generation, compact.Request{Session: c.source.Session, Events: session.CloneEvents(c.source.Events), Model: c.llm, ServiceTier: c.frozen.ServiceTier, InContextRequest: c.frozen, Coverage: &c.coverage, RequireInContext: true}, "idle_candidate")
+	c.result, c.err = j.runtime.compactor.(compact.ForceEngine).Force(generation, compact.Request{Session: c.source.Session, Events: session.CloneEvents(c.source.Events), Model: c.llm, ServiceTier: c.frozen.ServiceTier, InContextRequest: c.frozen, Coverage: &c.coverage}, "idle_candidate")
 	cleanup, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	accountingErr := j.FlushAccounting(cleanup)
 	cancelCleanup()

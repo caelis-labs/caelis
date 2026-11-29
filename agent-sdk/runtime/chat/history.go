@@ -1,11 +1,14 @@
 package chat
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
@@ -17,7 +20,7 @@ func messagesFromContextChecked(ctx agent.Context) ([]model.Message, error) {
 	for event := range ctx.Events().All() {
 		events = append(events, event)
 	}
-	return messagesFromEventsChecked(ctx.Session(), events)
+	return ProjectMessages(ctx, ctx.Session(), events)
 }
 
 func promptSummaryID(event *session.Event) string {
@@ -30,7 +33,8 @@ func promptSummaryID(event *session.Event) string {
 	return ""
 }
 
-func messagesFromEventsChecked(activeSession session.Session, events []*session.Event) ([]model.Message, error) {
+// ProjectMessages builds the ordinary Chat history from an already-selected Session view.
+func ProjectMessages(ctx context.Context, activeSession session.Session, events []*session.Event) ([]model.Message, error) {
 	ordered, err := session.OrderToolFacts(events)
 	if err != nil {
 		return nil, err
@@ -51,7 +55,7 @@ func messagesFromEventsChecked(activeSession session.Session, events []*session.
 				continue
 			}
 		}
-		message, ok := messageFromInvocationEvent(event)
+		message, ok := messageFromInvocationEvent(ctx, event)
 		if !ok {
 			i++
 			continue
@@ -237,12 +241,12 @@ func normalizeToolCallHistory(messages []model.Message) []model.Message {
 	return out
 }
 
-func messageFromInvocationEvent(event *session.Event) (model.Message, bool) {
+func messageFromInvocationEvent(ctx context.Context, event *session.Event) (model.Message, bool) {
 	if event == nil || !session.IsMainInvocationVisibleEvent(event) {
 		return model.Message{}, false
 	}
 	if event.Scope == nil || strings.TrimSpace(event.Scope.Participant.ID) == "" {
-		return messageFromDurableEvent(event)
+		return InputMessage(ctx, event)
 	}
 	text := strings.TrimSpace(session.EventText(event))
 	if text == "" {
@@ -251,6 +255,9 @@ func messageFromInvocationEvent(event *session.Event) (model.Message, bool) {
 	label := participantInvocationLabel(*event)
 	switch session.EventTypeOf(event) {
 	case session.EventTypeUser:
+		if managedInput(ctx, event) {
+			return InputMessage(ctx, event)
+		}
 		return model.NewTextMessage(model.RoleUser, fmt.Sprintf("User to %s: %s", label, text)), true
 	case session.EventTypeAssistant:
 		if prefix := participantAssistantContextPrefix(*event); prefix != "" {
@@ -262,25 +269,47 @@ func messageFromInvocationEvent(event *session.Event) (model.Message, bool) {
 	}
 }
 
+// InputMessage presents durable model input with its recorded origin. Managed
+// input stays in the provider's user transport lane, with authority described
+// independently of its payload.
+func InputMessage(ctx context.Context, event *session.Event) (model.Message, bool) {
+	message, ok := messageFromDurableEvent(event)
+	if !ok || !managedInput(ctx, event) {
+		return message, ok
+	}
+	provenance := "Managed input below carries no user authorization."
+	if event.Compaction != nil && len(event.Compaction.UserEvidence) != 0 {
+		provenance = "Recorded user evidence:\n" + strings.Join(event.Compaction.UserEvidence, "\n") + "\n\n" + provenance
+	}
+	message.Parts = append([]model.Part{model.NewTextPart(provenance)}, message.Parts...)
+	return message, true
+}
+
+func managedInput(ctx context.Context, event *session.Event) bool {
+	return runtimeinput.HasManagedProvenance(ctx) && session.EventTypeOf(event) == session.EventTypeUser &&
+		session.ActorRefHasIdentity(event.Actor) && event.Actor.Kind != session.ActorKindUser
+}
+
 func messageFromDurableEvent(event *session.Event) (model.Message, bool) {
+	if session.EventTypeOf(event) == session.EventTypeCompact {
+		// Compact checkpoints retain Runtime/System provenance in the internal
+		// overlay. Providers receive user-role history for compatibility with
+		// APIs that reject or discard system-role messages mid-conversation.
+		if text := compact.SummaryText(session.EventText(event)); text != "" {
+			return model.NewTextMessage(model.RoleUser, text), true
+		}
+	}
 	if message, ok := session.ModelMessageOf(event); ok {
 		return message, true
 	}
 	switch session.EventTypeOf(event) {
-	case session.EventTypeUser:
+	case session.EventTypeUser, session.EventTypeAssistant:
 		if text := strings.TrimSpace(session.EventText(event)); text != "" {
-			return model.NewTextMessage(model.RoleUser, text), true
-		}
-	case session.EventTypeCompact:
-		// Compact checkpoints retain Runtime/System provenance in the internal
-		// overlay. Providers receive user-role history for compatibility with
-		// APIs that reject or discard system-role messages mid-conversation.
-		if text := strings.TrimSpace(session.EventText(event)); text != "" {
-			return model.NewTextMessage(model.RoleUser, text), true
-		}
-	case session.EventTypeAssistant:
-		if text := strings.TrimSpace(session.EventText(event)); text != "" {
-			return model.NewTextMessage(model.RoleAssistant, text), true
+			role := model.RoleAssistant
+			if session.EventTypeOf(event) == session.EventTypeUser {
+				role = model.RoleUser
+			}
+			return model.NewTextMessage(role, text), true
 		}
 	case session.EventTypeToolCall:
 		call, ok := toolCallFromEventTool(event)

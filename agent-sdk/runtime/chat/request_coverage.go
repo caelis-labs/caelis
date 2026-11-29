@@ -20,7 +20,7 @@ func bindRequestSource(ctx agent.Context, req *model.Request) {
 	events := tracker.Events()
 	// Use the same normalized projection as request history, including origins.
 	// The fingerprint below still binds the complete observed source events.
-	projected, err := messagesFromEventsChecked(ctx.Session(), compact.PromptEventsFromLatestCompact(events))
+	projected, err := ProjectMessages(ctx, ctx.Session(), compact.PromptEventsFromLatestCompact(events))
 	if err != nil || !reflect.DeepEqual(req.Messages, projected) {
 		return
 	}

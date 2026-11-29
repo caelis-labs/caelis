@@ -118,6 +118,7 @@ func TestRuntimeProviderOverflowRecoversAfterCommittedTool(t *testing.T) {
 		for _, inBand := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/in-band=%v", api, inBand), func(t *testing.T) {
 				store, active := newTestSessionService(t, "provider-overflow")
+				appendTestEvent(t, store, active.SessionRef, userTextEvent(strings.Repeat("older durable evidence; ", 160)))
 				var calls, effects atomic.Int32
 				client := &http.Client{Transport: compactionTerminalTransport(func(req *http.Request) (*http.Response, error) {
 					request, err := io.ReadAll(req.Body)
@@ -135,11 +136,11 @@ func TestRuntimeProviderOverflowRecoversAfterCommittedTool(t *testing.T) {
 						}
 						return providerRecoveryOverflow(req, api, inBand), nil
 					case 3:
-						compaction := strings.Contains(body, "CONTEXT COMPACTION SUMMARY") || strings.Contains(body, inContextCompactionPrompt)
-						if !compaction || !strings.Contains(body, receipt) {
-							return nil, fmt.Errorf("recovery compaction missing prior effect: %s", body)
+						compaction := strings.Contains(body, inContextCompactionPrompt)
+						if !compaction || strings.Contains(body, receipt) || !strings.Contains(body, "older durable evidence") {
+							return nil, fmt.Errorf("recovery compaction did not isolate prior history: %s", body)
 						}
-						return providerRecoverySuccess(req, api, stream, false, asyncFixtureSummary+" The tool completed with a "+receipt+"."), nil
+						return providerRecoverySuccess(req, api, stream, false, asyncFixtureSummary), nil
 					case 4:
 						if !strings.Contains(body, "CONTEXT CHECKPOINT") || !strings.Contains(body, receipt) {
 							return nil, fmt.Errorf("recovered request missing checkpoint or effect: %s", body)

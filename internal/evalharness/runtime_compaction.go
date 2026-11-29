@@ -100,7 +100,6 @@ func RunContextCompaction(ctx context.Context, outcome ContextCompactionOutcome)
 			DefaultContextWindowTokens: 64,
 			ReserveOutputTokens:        16,
 			SafetyMarginTokens:         8,
-			SegmentTokenBudget:         80,
 		},
 	})
 	if err != nil {

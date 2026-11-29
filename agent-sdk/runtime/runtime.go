@@ -183,7 +183,7 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	r.compactor = cfg.Compactor
 	if r.compactor == nil {
-		r.compactor = newCodexStyleCompactor(r.compaction, r.diagnostics)
+		r.compactor = newCodexStyleCompactor(r.compaction)
 	}
 	r.tasks = newTaskRuntime(r, cfg.TaskStore, cfg.TaskActivityChanged)
 	r.tasks.taskCommitted = cfg.TaskCommitted

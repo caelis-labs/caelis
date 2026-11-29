@@ -209,7 +209,6 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 		SourceThroughSeq:     req.Source.SourceThroughSeq,
 		SummarizedThroughSeq: session.LastEventSeq(delta), SummarizedThroughID: lastEventID(delta),
 		SourceEventCount: len(delta), SourcePrefixHash: prefix, FrozenRequestHash: frozenHash,
-		RequireInContext: true,
 	}
 	loaded.Events = session.CloneEvents(events)
 	timeout := r.compaction.Async.GenerationTimeout
@@ -241,7 +240,7 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 		job.result, job.err = r.compactor.(compact.ForceEngine).Force(generationCtx, compact.Request{
 			Session: loaded.Session, Events: session.CloneEvents(job.source.Events),
 			Model: l.inner, ServiceTier: job.frozen.ServiceTier,
-			InContextRequest: job.frozen, Coverage: &job.coverage, RequireInContext: true,
+			InContextRequest: job.frozen, Coverage: &job.coverage,
 		}, "async_candidate")
 		active := loaded.Session
 		job.receiptErr = r.persistCompactionInvocations(jobCtx, &active, lifecycleScopeFromContext(s.ctx).turnID, records)

@@ -153,7 +153,6 @@ func repeatedCompactionConfig() CompactionConfig {
 		DefaultContextWindowTokens: 256,
 		ReserveOutputTokens:        32,
 		SafetyMarginTokens:         16,
-		SegmentTokenBudget:         80,
 	}
 }
 
