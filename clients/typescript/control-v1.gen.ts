@@ -1659,6 +1659,7 @@ export interface SessionConfigurationPatch {
   service_tier?: string;
   skill_dirs?: Array<string>;
   skill_roots?: Array<string>;
+  tool_sets?: Array<SessionProfileToolSet>;
   tools?: Array<SessionToolDefinition>;
   tools_version?: string;
   [key: string]: JSONValue;
@@ -1879,12 +1880,15 @@ export interface SessionProfile {
   service_tier?: string;
   skill_dirs?: Array<string>;
   skill_roots?: Array<string>;
+  tool_sets?: Array<SessionProfileToolSet>;
   tools?: Array<SessionToolDefinition>;
   tools_version: string;
   version: string;
   workspace?: SessionWorkspace;
   [key: string]: JSONValue;
 }
+
+export type SessionProfileToolSet = "native" | "resources" | "collaboration";
 
 export interface SessionReadReceipt {
   through_seq: Uint64Decimal;

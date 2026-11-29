@@ -1660,6 +1660,7 @@ type SessionConfigurationPatch struct {
 	ServiceTier     *string                 `json:"service_tier,omitempty"`
 	SkillDirs       []string                `json:"skill_dirs,omitzero"`
 	SkillRoots      []string                `json:"skill_roots,omitzero"`
+	ToolSets        []SessionProfileToolSet `json:"tool_sets,omitzero"`
 	Tools           []SessionToolDefinition `json:"tools,omitzero"`
 	ToolsVersion    *string                 `json:"tools_version,omitempty"`
 }
@@ -1858,11 +1859,20 @@ type SessionProfile struct {
 	ServiceTier     *string                 `json:"service_tier,omitempty"`
 	SkillDirs       []string                `json:"skill_dirs,omitempty"`
 	SkillRoots      []string                `json:"skill_roots,omitempty"`
+	ToolSets        []SessionProfileToolSet `json:"tool_sets,omitzero"`
 	Tools           []SessionToolDefinition `json:"tools,omitempty"`
 	ToolsVersion    string                  `json:"tools_version"`
 	Version         string                  `json:"version"`
 	Workspace       *SessionWorkspace       `json:"workspace,omitempty"`
 }
+
+type SessionProfileToolSet string
+
+const (
+	SessionProfileToolSetNative        SessionProfileToolSet = "native"
+	SessionProfileToolSetResources     SessionProfileToolSet = "resources"
+	SessionProfileToolSetCollaboration SessionProfileToolSet = "collaboration"
+)
 
 type SessionReadReceipt struct {
 	ThroughSeq Uint64Decimal `json:"through_seq"`

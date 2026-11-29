@@ -9,6 +9,7 @@ import (
 func TestApplicationProfileJSONRejectsUnknownAndNullNativeAuthority(t *testing.T) {
 	for _, raw := range []string{
 		`{"native_tools":null}`,
+		`{"tool_sets":null}`,
 		`{"unexpected":"ignored"}`,
 		`{"workspace":{"cwd":"/tmp","unexpected":true}}`,
 		`{"permissions":{"mode":"workspace-write","unexpected":true}}`,
@@ -35,6 +36,11 @@ func TestApplicationWorkspaceAndPermissionsProfileValidation(t *testing.T) {
 		{"unknown access mode", func(p *Profile) { p.Workspace.Access[0].Mode = "all" }},
 		{"unknown native tool", func(p *Profile) { p.NativeTools = []string{"CustomExecutor"} }},
 		{"duplicate native tool", func(p *Profile) { p.NativeTools = []string{"Write", "Write"} }},
+		{"unknown tool set", func(p *Profile) { p.ToolSets = []ToolSet{"future"} }},
+		{"duplicate tool set", func(p *Profile) { p.ToolSets = []ToolSet{ToolSetCollaboration, ToolSetCollaboration} }},
+		{"resource set without execution", func(p *Profile) {
+			p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetResources}
+		}},
 		{"unsupported read only policy", func(p *Profile) { p.Permissions.Mode = "read-only" }},
 		{"native tools without execution", func(p *Profile) { p.Execution = "tools-only" }},
 	} {
@@ -50,5 +56,46 @@ func TestApplicationWorkspaceAndPermissionsProfileValidation(t *testing.T) {
 	profile.Permissions.Mode = "danger-full-access"
 	if err := ValidateProfile(profile); err != nil {
 		t.Fatalf("explicit exceptional mode rejected: %v", err)
+	}
+}
+
+func TestProfileToolSetPresenceAndDefaults(t *testing.T) {
+	sets := []ToolSet{ToolSetNative, ToolSetResources, ToolSetCollaboration}
+	for _, tc := range []struct {
+		mode string
+		raw  string
+		want [3]bool
+	}{
+		{"workspace-write", `{}`, [3]bool{true, true, true}},
+		{"tools-only", `{}`, [3]bool{false, false, true}},
+		{"workspace-write", `{"tool_sets":[]}`, [3]bool{false, false, false}},
+		{"workspace-write", `{"tool_sets":["resources"]}`, [3]bool{false, true, false}},
+	} {
+		p := Profile{Version: "v1", Model: "configured", ToolsVersion: "v1", Execution: tc.mode}
+		var selection Profile
+		if err := json.Unmarshal([]byte(tc.raw), &selection); err != nil {
+			t.Fatal(err)
+		}
+		p.ToolSets = selection.ToolSets
+		if err := ValidateNewProfile(p); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var roundTrip Profile
+		if err := json.Unmarshal(raw, &roundTrip); err != nil || (roundTrip.ToolSets == nil) != (p.ToolSets == nil) {
+			t.Fatalf("tool sets changed presence in %s: %+v, %v", raw, roundTrip.ToolSets, err)
+		}
+		for i, set := range sets {
+			if roundTrip.HasToolSet(set) != tc.want[i] {
+				t.Errorf("%s %s, set %q, want %t", tc.mode, tc.raw, set, tc.want[i])
+			}
+		}
+	}
+	var patch ConfigurationPatch
+	if err := json.Unmarshal([]byte(`{"tool_sets":null}`), &patch); err == nil {
+		t.Fatal("null patch accepted")
 	}
 }

@@ -34,7 +34,7 @@ func (s *SessionProfileService) Capabilities() []string {
 		out = append(out, sessionprofile.CapabilityGuardianReview, sessionprofile.CapabilityRuntimeAgentTeam)
 	}
 	if s.config.ValidateProfile != nil {
-		out = append(out, sessionprofile.CapabilityHotConfiguration)
+		out = append(out, sessionprofile.CapabilityHotConfiguration, sessionprofile.CapabilityToolSets)
 		if s.config.MCPStatus != nil {
 			out = append(out, sessionprofile.CapabilityAtomicCapabilities)
 			if s.config.NativePlugins {

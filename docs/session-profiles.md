@@ -35,6 +35,7 @@ Explicit profiles require `session-profiles-v1`. Optional functions advertise
 `session-atomic-capabilities-v1`.
 `session-profile-control-v1` and `session-profile-children-v1` identify the
 implemented profile-aware observation, native control and child paths.
+`session-profile-tool-sets-v1` identifies support for the `tool_sets` selector.
 Require the capability consumed by a feature before using it.
 
 Paths below are relative to `/api/control/v1`:
@@ -147,17 +148,40 @@ execution route; MCP and external effects still pass the relevant approval check
 are creation-bound. Canonical directories are checked at activation
 and before effects; redirection cannot expand a bound directory.
 
-Omitted native tool selection uses the default native catalog. Explicit `[]`
-selects none. Core validates the selected native tool names. Native command/file
-execution uses the SDK Runtime lifecycle; closing that Runtime rejects delayed
-launches, filesystem effects and interactive input. No independent client lease
-can revive it. See [Execution Configuration](execution-configuration.md) for
-shell/environment behavior.
+`tool_sets` selects optional sets of model tools. On creation, omission enables
+the execution defaults. `tools-only` defaults to `collaboration`, and
+`workspace-write` defaults to all three sets. An empty array selects no optional
+sets. A nonempty array selects exactly the named sets. Core rejects unknown
+sets, duplicates, and null.
+
+| Set | Model tools | Execution |
+| --- | --- | --- |
+| `native` | SDK workspace tools selected by `native_tools` | `workspace-write` |
+| `resources` | `ReadResource` and `PublishArtifact` | `workspace-write` |
+| `collaboration` | Participant discovery, reading, messaging, waiting, and `StartThread` for the root Session | Both |
+
+`native_tools` filters the `native` set. Omission selects the default native
+catalog, and `[]` selects no native declarations. Core retains the filter when
+the set is deselected. `Task`, inline `js_exec`, and `Skill` are available with
+every selection. `Task` continues to control previously admitted work.
+File-backed `js_exec` requires the native `js_exec` declaration.
+MCP and Skill sources keep their own selection and discovery rules. Code Mode
+uses the same optional tools offered to the model, alongside its MCP catalog.
+Collaboration guidance follows the assembled collaboration tools. Control
+clients use their existing participant and resource APIs independently of the
+model tool sets. All tools use their existing approval and sandbox policy.
+
+Native command/file execution uses the SDK Runtime lifecycle. Closing that
+Runtime rejects delayed launches, filesystem effects and interactive input.
+No independent client lease can revive it.
+See [Execution Configuration](execution-configuration.md) for shell and
+environment behavior.
 
 `POST .../configuration` requires `expected_configuration_revision` and `patch`.
-Instructions, model, effort, tier, native tools, MCP
-servers and Skill selections can change. Omitted fields preserve values, explicit
-empty values clear supported selections, and null is rejected. Workspace,
+Instructions, model, effort, tier, tool sets, native tools, MCP servers and
+Skill selections can change. Omitted fields preserve values and null is rejected.
+A supplied `tool_sets` array replaces the stored selection. Use an empty array
+to clear optional sets. Workspace,
 execution and permissions cannot be changed through a patch. The legacy reviewer
 field is retained as immutable creation evidence and cannot be patched.
 

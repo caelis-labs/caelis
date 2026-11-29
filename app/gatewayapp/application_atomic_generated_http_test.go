@@ -91,6 +91,7 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 		Version: "generated-wire/1", Instructions: "Use the selected abilities.", Model: "custom/gpt-4.1",
 		ToolsVersion: "generated-wire-tools/1", Execution: "tools-only",
 		NativeTools: []string{}, McpServers: services, SkillDirs: dirs, SkillRoots: roots,
+		ToolSets: []generated.SessionProfileToolSet{generated.SessionProfileToolSetCollaboration},
 	}
 	createID := "generated-wire-create"
 	create := generated.CreateSessionRequest{OperationId: &createID, Profile: &profile}
@@ -104,15 +105,18 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 		t.Fatalf("generated creation = %+v", created)
 	}
 	sessionPath := "/sessions/" + url.PathEscape(*created.SessionId)
-	checkProfile := func(got generated.SessionProfile) {
+	checkProfile := func(got generated.SessionProfile, toolSets []generated.SessionProfileToolSet) {
 		t.Helper()
 		if len(got.McpServers) != 1 || got.McpServers[0].Name != "documents" || !slices.Equal(got.SkillDirs, dirs) || !slices.Equal(got.SkillRoots, roots) || got.NativeTools == nil || len(got.NativeTools) != 0 {
 			t.Fatalf("generated profile lost selections: %+v", got)
 		}
+		if (got.ToolSets == nil) != (toolSets == nil) || !slices.Equal(got.ToolSets, toolSets) {
+			t.Fatalf("generated profile lost tool sets: %+v", got.ToolSets)
+		}
 	}
 	var binding generated.SessionBinding
 	send(http.MethodGet, sessionPath+"/profile", "", nil, &binding)
-	checkProfile(binding.Profile)
+	checkProfile(binding.Profile, profile.ToolSets)
 	var configuration generated.SessionConfiguration
 	send(http.MethodGet, sessionPath+"/configuration", "", nil, &configuration)
 	if configuration.Revision != "1" {
@@ -121,7 +125,7 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 	if configuration.Profile == nil {
 		t.Fatal("explicit configuration lost profile")
 	}
-	checkProfile(*configuration.Profile)
+	checkProfile(*configuration.Profile, profile.ToolSets)
 	checkStatus := func(revision string, wantSelections bool) {
 		t.Helper()
 		var status generated.SessionMCPStatus
@@ -151,13 +155,14 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 		Patch: generated.SessionConfigurationPatch{
 			McpServers: []generated.SessionMCPServer{}, SkillDirs: []string{}, SkillRoots: []string{},
 			NativeTools: []string{}, Tools: []generated.SessionToolDefinition{},
+			ToolSets: []generated.SessionProfileToolSet{},
 		},
 	}
 	clearJSON, err := json.Marshal(clear)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"mcp_servers", "skill_dirs", "skill_roots", "native_tools", "tools"} {
+	for _, field := range []string{"mcp_servers", "skill_dirs", "skill_roots", "native_tools", "tools", "tool_sets"} {
 		if !strings.Contains(string(clearJSON), `"`+field+`":[]`) {
 			t.Fatalf("generated CAS omitted explicit %s clear: %s", field, clearJSON)
 		}
@@ -170,6 +175,9 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 	cleared := clearedResult.Configuration
 	if cleared.Revision != "2" || len(cleared.Profile.McpServers)+len(cleared.Profile.SkillDirs)+len(cleared.Profile.SkillRoots) != 0 {
 		t.Fatalf("generated CAS did not clear abilities: %+v", cleared)
+	}
+	if cleared.Profile.ToolSets == nil || len(cleared.Profile.ToolSets) != 0 {
+		t.Fatalf("generated CAS lost explicit empty tool sets: %+v", cleared.Profile)
 	}
 	checkStatus("2", false)
 
@@ -190,9 +198,9 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 	if restored.Profile == nil {
 		t.Fatal("explicit configuration lost profile")
 	}
-	checkProfile(*restored.Profile)
+	checkProfile(*restored.Profile, []generated.SessionProfileToolSet{})
 	checkStatus("3", true)
 	// A configuration update never rewrites the immutable creation binding.
 	send(http.MethodGet, sessionPath+"/profile", "", nil, &binding)
-	checkProfile(binding.Profile)
+	checkProfile(binding.Profile, profile.ToolSets)
 }

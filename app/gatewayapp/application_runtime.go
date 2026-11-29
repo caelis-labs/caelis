@@ -20,10 +20,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
-	skilltool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/skill"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
-	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode/gojaexec"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 	"github.com/caelis-labs/caelis/control/experimental"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
@@ -130,7 +128,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	estimateTools, guidance, err := resolver.tools(ctx, configuration.Profile.NativeTools, estimateCapabilities)
+	estimateTools, guidance, err := resolver.tools(ctx, configuration.Profile, estimateCapabilities)
 	if err != nil {
 		return nil, err
 	}
@@ -246,46 +244,6 @@ type applicationTurnResolver struct {
 	capabilitiesClosed bool
 }
 
-func (r *applicationTurnResolver) tools(ctx context.Context, nativeTools []string, capabilities *applicationCapabilities) ([]tool.Tool, string, error) {
-	var tools []tool.Tool
-	if r.binding.Profile.Execution == "workspace-write" {
-		native, err := newApplicationNativeTools(r.execution, r.composition.authorities.sessionProfiles, r.binding, r.composition.workspace.CWD, nativeTools)
-		if err != nil {
-			return nil, "", err
-		}
-		tools = append(tools, native...)
-	}
-	var hasCodeMode, hasTask bool
-	for _, native := range tools {
-		switch native.Definition().Name {
-		case codemode.ToolName:
-			hasCodeMode = true
-		case tasktool.ToolName:
-			hasTask = true
-		}
-	}
-	if !hasCodeMode {
-		tools = append(tools, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}})
-	}
-	if !hasTask {
-		tools = append(tools, tasktool.New())
-	}
-	tools = append(tools,
-		applicationLeasedTool{Tool: skilltool.New(skilltool.Config{ResolveCatalog: r.liveSkillCatalog}), store: r.composition.authorities.sessionProfiles, scope: r.binding.Scope},
-	)
-	children := r.composition.applicationChildren
-	collaborationTools, err := children.tools(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	guidance := r.composition.collaborationInstructions(ctx, children.active, collaborationTools)
-	tools = append(tools, collaborationTools...)
-	if mcpSource, ok := capabilities.source.(applicationMCPSource); ok {
-		tools = append(tools, mcpSource.PrefixTools()...)
-	}
-	return tools, guidance, nil
-}
-
 func (r *applicationTurnResolver) ResolveTurn(ctx context.Context, intent kernel.TurnIntent) (kernel.ResolvedTurn, error) {
 	if strings.TrimSpace(intent.ModelHint) != "" || strings.TrimSpace(intent.ModeName) != "" {
 		return kernel.ResolvedTurn{}, fmt.Errorf("gatewayapp: application model changes use configuration updates; permissions are creation-bound")
@@ -337,7 +295,7 @@ func (r *applicationTurnResolver) resolveModelRequest(ctx context.Context) (agen
 	if err != nil {
 		return agent.ModelRequestSnapshot{}, err
 	}
-	tools, guidance, err := r.tools(ctx, configuration.Profile.NativeTools, capabilities)
+	tools, guidance, err := r.tools(ctx, configuration.Profile, capabilities)
 	if err != nil {
 		return agent.ModelRequestSnapshot{}, err
 	}
