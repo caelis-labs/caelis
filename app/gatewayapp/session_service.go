@@ -33,6 +33,7 @@ func (s *runtimeComposition) compactSession(ctx context.Context, ref session.Ses
 		return sdkruntime.CompactResult{}, err
 	}
 	request.AgentSpec = resolved.RunRequest.AgentSpec
+	request.AgentSpec.Request = resolved.RunRequest.Request.WithDefaults(request.AgentSpec.Request)
 	var compacted sdkruntime.CompactResult
 	err = s.withPlaced(ctx, ref, func(runCtx context.Context, engine *sdkruntime.Runtime) error {
 		var compactErr error
