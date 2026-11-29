@@ -1,12 +1,9 @@
 /*
-Package applicationv3 contains the Store v1/v2 startup import and the bounded
-schema-3 to schema-4 format fence for native configuration adjuncts.
+Package applicationv3 owns startup upgrades from Store schemas 1 through 4.
 
 The caller must hold the Store's exclusive Host ownership and stop all producers
-before Run. A successful transaction raises app_schema to 4, which intentionally
-prevents older Hosts from reopening the upgraded Store. Binary rollback
-therefore cannot imply Store downgrade; an upgrade coordinator must inspect the
-format before attempting to restart an older Host.
+before Run. A successful transaction advances app_schema to the current version.
+Older Hosts refuse to open the upgraded Store.
 
 Original native Session, child, callback, provider-call, resource, grant and
 source identities survive. The old credential/connection and Worker-grant owners
@@ -23,14 +20,11 @@ permission to retry. Where a historical command ledger supplies a result, it is
 merged only after checking the original wrapped request digest and exact receipt.
 Permanent receipts remain permanent in the common ledger.
 
-The schema-3 transition changes no retained profile or receipt bytes; its marker
-prevents old writers from interpreting native configuration as an execution
-Profile or ignoring an explicit empty plugin override.
+The schema 3 and 4 upgrades change only the format marker. Session profiles,
+desired configurations, and operation receipts retain their original bytes.
 
-Removal boundary: after the minimum accepted on-disk Store format is v4, delete
-this entire package and its startup branches. Reject older formats with an
-explicit upgrade/export requirement. Keep the small app_schema downgrade refusal
-marker while old binaries can still be pointed at the Store. Archive disposal is
-an independent explicit data-retention decision and never a runtime dependency.
+Remove the historical import when the minimum supported Store format reaches
+schema 3. Keep the app_schema format check while older binaries can open the same
+Store path. Archive disposal requires a separate retention decision.
 */
 package applicationv3

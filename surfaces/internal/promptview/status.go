@@ -311,6 +311,11 @@ func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
 	if status.Runtime.ActiveJobs > 0 || status.Runtime.Running {
 		lines = append(lines, fmt.Sprintf("  info active jobs: %d", status.Runtime.ActiveJobs))
 	}
+	for _, warning := range status.Diagnostics.Warnings {
+		if detail := compactStatusDetail(warning, 180); detail != "" {
+			lines = append(lines, "  warn "+detail)
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 

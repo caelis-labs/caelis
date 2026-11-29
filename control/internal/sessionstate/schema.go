@@ -8,10 +8,9 @@ import (
 )
 
 // Version is the principal-owned Session adjunct Store format.
-// Version 4 adds ordinary native configuration adjuncts. Older writers must
-// reject the Store rather than interpret a native selector as an explicit
-// execution Profile or ignore an explicit empty plugin selection.
-const Version = 4
+// Version 5 permits explicit Profile tool-set selections in durable records.
+// Older Hosts cannot read those records or honor the selected tools.
+const Version = 5
 
 // SchemaDatabase permits schema creation in the startup migration transaction.
 type SchemaDatabase interface {

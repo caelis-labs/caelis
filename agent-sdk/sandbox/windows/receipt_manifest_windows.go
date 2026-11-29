@@ -318,6 +318,9 @@ func (r *runtime) replacePendingReceipt(manifest *workspaceManifest, managed *ma
 	}
 	// An interrupted manifest update reads the replacement from the Host ledger.
 	entry := storedReceiptEntry(managed.Entry, fresh)
+	if err := r.persistReceiptRecoveryEvidence(fresh); err != nil {
+		return err
+	}
 	ledger.Effects[index].Entry = entry
 	ledger.Effects[index].Receipt = fresh
 	if err := r.persistHostReceiptLedger(*ledger); err != nil {
@@ -970,13 +973,6 @@ func (r *runtime) readHostReceiptLedger() (hostReceiptLedger, error) {
 		if effect.Path == "" || durablePathKey(effect.Path) != durablePathKey(effect.Receipt.Path) {
 			return hostReceiptLedger{}, fmt.Errorf("impl/sandbox/windows: Host ACL receipt ledger effect has mismatched path")
 		}
-		if effect.Entry.Mode == acl.Deny && effect.Entry.Rights == acl.Write {
-			recovered, err := r.readReceiptRecoveryEvidence(effect.Receipt)
-			if err != nil {
-				return hostReceiptLedger{}, err
-			}
-			effect.Receipt = recovered
-		}
 		if err := acl.ValidateACEReceiptEntry(effect.Receipt, effect.Entry); err != nil {
 			return hostReceiptLedger{}, fmt.Errorf("impl/sandbox/windows: Host ACL receipt ledger effect for %s is invalid: %w", effect.Path, err)
 		}
@@ -1055,11 +1051,6 @@ func isRetryableWindowsReplaceError(err error) bool {
 
 func (r *runtime) persistHostReceiptLedgerWithReplace(ledger hostReceiptLedger, replace func(string, string) error) error {
 	ledger.Version = hostReceiptLedgerVersion
-	for _, effect := range ledger.Effects {
-		if err := r.persistReceiptRecoveryEvidence(effect.Receipt, replace); err != nil {
-			return err
-		}
-	}
 	data, err := json.MarshalIndent(ledger, "", "  ")
 	if err != nil {
 		return err
@@ -1112,7 +1103,10 @@ func (r *runtime) hostReceiptForEffect(ledger *hostReceiptLedger, effect receipt
 		return manifestReceipt{}, err
 	}
 	if index := hostReceiptIndex(*ledger, effect.Path, effect.Entry); index >= 0 {
-		record := ledger.Effects[index]
+		record := &ledger.Effects[index]
+		if err := r.recoverHostReceipt(record); err != nil {
+			return manifestReceipt{}, err
+		}
 		if record.Entry.Inherit != effect.Entry.Inherit {
 			if err := acl.VerifyFileReceiptTarget(effect.Path, record.Receipt); err != nil {
 				return manifestReceipt{}, err
@@ -1121,7 +1115,7 @@ func (r *runtime) hostReceiptForEffect(ledger *hostReceiptLedger, effect receipt
 		if len(record.References) > 0 || (!record.Applied && record.Entry.Inherit && regularFileWriteDeny(record.Path, record.Entry)) {
 			return manifestReceipt{Path: effect.Path, Entry: record.Entry, Receipt: record.Receipt, Applied: record.Applied}, nil
 		}
-		if err := settleUnreferencedHostReceipt(record); err != nil {
+		if err := settleUnreferencedHostReceipt(*record); err != nil {
 			return manifestReceipt{}, err
 		}
 		ledger.Effects = append(ledger.Effects[:index], ledger.Effects[index+1:]...)
@@ -1149,6 +1143,9 @@ func (r *runtime) registerHostReceipt(ledger *hostReceiptLedger, managed *manife
 	index := hostReceiptIndex(*ledger, managed.Path, managed.Entry)
 	ledgerChanged := false
 	if index < 0 {
+		if err := r.persistReceiptRecoveryEvidence(managed.Receipt); err != nil {
+			return false, err
+		}
 		ledger.Effects = append(ledger.Effects, hostReceiptEffect{
 			Path:    managed.Path,
 			Entry:   managed.Entry,
@@ -1158,7 +1155,10 @@ func (r *runtime) registerHostReceipt(ledger *hostReceiptLedger, managed *manife
 		index = len(ledger.Effects) - 1
 		ledgerChanged = true
 	} else {
-		record := ledger.Effects[index]
+		record := &ledger.Effects[index]
+		if err := r.recoverHostReceipt(record); err != nil {
+			return false, err
+		}
 		if managed.Entry.Inherit != record.Entry.Inherit {
 			if err := verifyFileDenyAlias(managed.Path, managed.Receipt, record.Receipt); err != nil {
 				return false, err
@@ -1203,13 +1203,21 @@ func (r *runtime) releaseHostReceipt(ledger *hostReceiptLedger, managed manifest
 	}
 	managed.Entry = storedReceiptEntry(managed.Entry, managed.Receipt)
 	index := hostReceiptIndex(*ledger, managed.Path, managed.Entry)
-	if index >= 0 && managed.Entry.Inherit != ledger.Effects[index].Entry.Inherit {
-		if err := verifyFileDenyAlias(managed.Path, managed.Receipt, ledger.Effects[index].Receipt); err != nil {
+	if index >= 0 {
+		record := &ledger.Effects[index]
+		if err := r.recoverHostReceipt(record); err != nil {
 			return err
 		}
-	}
-	if index < 0 {
+		if managed.Entry.Inherit != record.Entry.Inherit {
+			if err := verifyFileDenyAlias(managed.Path, managed.Receipt, record.Receipt); err != nil {
+				return err
+			}
+		}
+	} else {
 		// Adopt pre-ledger exact provenance before changing its reference count.
+		if err := r.persistReceiptRecoveryEvidence(managed.Receipt); err != nil {
+			return err
+		}
 		ledger.Effects = append(ledger.Effects, hostReceiptEffect{
 			Path:       managed.Path,
 			Entry:      managed.Entry,

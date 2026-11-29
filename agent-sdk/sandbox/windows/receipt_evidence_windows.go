@@ -38,9 +38,6 @@ func hasReceiptRecoveryEvidence(receipt acl.ACEReceipt) bool {
 }
 
 func (r *runtime) readReceiptRecoveryEvidence(receipt acl.ACEReceipt) (acl.ACEReceipt, error) {
-	if hasReceiptRecoveryEvidence(receipt) {
-		return receipt, nil
-	}
 	path, err := r.receiptRecoveryEvidencePath(receipt)
 	if err != nil {
 		return acl.ACEReceipt{}, err
@@ -62,7 +59,26 @@ func (r *runtime) readReceiptRecoveryEvidence(receipt acl.ACEReceipt) (acl.ACERe
 	return recovered, nil
 }
 
-func (r *runtime) persistReceiptRecoveryEvidence(receipt acl.ACEReceipt, replace func(string, string) error) error {
+// recoverHostReceipt restores fields only when the selected effect needs them.
+// Runtime lease bookkeeping can use the ledger as written by either Host.
+func (r *runtime) recoverHostReceipt(effect *hostReceiptEffect) error {
+	if effect.Entry.Mode != acl.Deny || effect.Entry.Rights != acl.Write || hasReceiptRecoveryEvidence(effect.Receipt) {
+		return nil
+	}
+	recovered, err := r.readReceiptRecoveryEvidence(effect.Receipt)
+	if err != nil {
+		return err
+	}
+	if hasReceiptRecoveryEvidence(recovered) {
+		if err := acl.ValidateACEReceiptEntry(recovered, effect.Entry); err != nil {
+			return fmt.Errorf("impl/sandbox/windows: recovery evidence for %s is invalid: %w", effect.Path, err)
+		}
+		effect.Receipt = recovered
+	}
+	return nil
+}
+
+func (r *runtime) persistReceiptRecoveryEvidence(receipt acl.ACEReceipt) error {
 	if !hasReceiptRecoveryEvidence(receipt) {
 		return nil
 	}
@@ -84,5 +100,5 @@ func (r *runtime) persistReceiptRecoveryEvidence(receipt acl.ACEReceipt, replace
 	if err != nil {
 		return err
 	}
-	return persistHostReceiptJSON(path, data, replace)
+	return persistHostReceiptJSON(path, data, replaceHostReceiptFile)
 }

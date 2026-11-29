@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -197,26 +198,36 @@ func TestMigrationRollbackOnCorruptionAndFutureVersion(t *testing.T) {
 	}
 }
 
-func TestNativeConfigurationFormatFencePreservesSchema3Bytes(t *testing.T) {
-	db, _ := legacy(t)
-	if err := applicationv3.Run(t.Context(), db, importedAt); err != nil {
-		t.Fatal(err)
-	}
-	var before []byte
-	if err := db.QueryRow(`SELECT body FROM session_profiles LIMIT 1`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	exec(t, db, `UPDATE app_schema SET version=3`)
-	if err := applicationv3.Run(t.Context(), db, importedAt); err != nil {
-		t.Fatal(err)
-	}
-	var after []byte
-	var version int
-	if err := db.QueryRow(`SELECT body FROM session_profiles LIMIT 1`).Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRow(`SELECT version FROM app_schema`).Scan(&version); err != nil || version != 4 || string(before) != string(after) {
-		t.Fatal("native format fence rewrote retained profile", version, err)
+func TestConfigurationFormatFencePreservesRetainedBytes(t *testing.T) {
+	for _, version := range []int{3, 4} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			db, _ := legacy(t)
+			if err := applicationv3.Run(t.Context(), db, importedAt); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := func() [2]string {
+				t.Helper()
+				var profiles, configurations string
+				if err := db.QueryRow(`SELECT
+ (SELECT group_concat(hex(body)) FROM (SELECT body FROM session_profiles ORDER BY session)),
+ (SELECT group_concat(hex(body)) FROM (SELECT body FROM session_configurations ORDER BY session, revision))`).Scan(&profiles, &configurations); err != nil {
+					t.Fatal(err)
+				}
+				return [2]string{profiles, configurations}
+			}
+			before := snapshot()
+			exec(t, db, `UPDATE app_schema SET version=?`, version)
+			if err := applicationv3.Run(t.Context(), db, importedAt); err != nil {
+				t.Fatal(err)
+			}
+			var upgraded int
+			if err := db.QueryRow(`SELECT version FROM app_schema`).Scan(&upgraded); err != nil || upgraded != 5 {
+				t.Fatalf("upgraded Store version = %d, %v, want 5", upgraded, err)
+			}
+			if got := snapshot(); got != before {
+				t.Fatal("format fence rewrote retained Profiles or configurations")
+			}
+		})
 	}
 }
 
@@ -256,7 +267,7 @@ func TestMigrationCancellationAndFreshStore(t *testing.T) {
 		t.Fatal(e)
 	}
 	var version int
-	if e = fresh.QueryRow(`SELECT version FROM app_schema`).Scan(&version); e != nil || version != 4 {
+	if e = fresh.QueryRow(`SELECT version FROM app_schema`).Scan(&version); e != nil || version != 5 {
 		t.Fatalf("new Store version: %d %v", version, e)
 	}
 }

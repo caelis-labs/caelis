@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
@@ -134,8 +135,16 @@ func (c *Client) SetSandboxBackend(ctx context.Context, req appserver.SandboxReq
 func (c *Client) PrepareSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
 	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-prepare", req.WriteBase, req)
 }
-func (c *Client) RepairSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) { // Never retry against the old route, which repairs the Host startup directory.
-	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-repair-target", req.WriteBase, req)
+func (c *Client) RepairSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
+	result, err := c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-repair-target", req.WriteBase, req)
+	var remote *RemoteError
+	// Older Hosts return a bare router 404. A current Host reports a missing
+	// target as a structured Control error.
+	if result.Outcome == "" && errors.As(err, &remote) && remote.StatusCode == http.StatusNotFound &&
+		remote.Code == "" && remote.Kind == "" && remote.Detail == "" {
+		err = errorcode.Wrap(errorcode.Unsupported, "Host does not support addressed sandbox repair", err)
+	}
+	return result, err
 }
 func (c *Client) ResetSandbox(ctx context.Context, req appserver.SandboxRequest) (appserver.CommandResult, error) {
 	return c.doCommand(ctx, http.MethodPost, "/configuration/sandbox-reset", req.WriteBase, req)
