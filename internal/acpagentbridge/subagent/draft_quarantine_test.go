@@ -8,20 +8,17 @@ import (
 	"testing"
 	"time"
 
-	acp "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
-	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/acptest/draftpeer"
 )
 
 func TestDraftChildAcceptedReceiptFailureQuarantinesOriginalTaskAndApproval(t *testing.T) {
-	for _, failure := range []string{"missing-echo", "missing-activity", "idle-wait-timeout"} {
+	for _, failure := range []string{"missing-echo", "idle-wait-timeout"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -51,13 +48,9 @@ func TestDraftChildAcceptedReceiptFailureQuarantinesOriginalTaskAndApproval(t *t
 						return v2.PromptResponse{}, err
 					}
 				}
-				meta := acpdraft.ActivityMeta(activity)
-				if second && failure == "missing-activity" {
-					meta = nil
-				}
-				return v2.PromptResponse{MessageId: v2.MessageId(message), Meta: meta}, nil
+				return v2.PromptResponse{MessageId: v2.MessageId(message)}, nil
 			}
-			registry, err := NewRegistry([]AgentConfig{{Name: "helper", HostedAdapterID: "fixture", ACPDraftSchema: acpdraft.SchemaTag}})
+			registry, err := NewRegistry([]AgentConfig{{Name: "helper", HostedAdapterID: "fixture"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -138,173 +131,5 @@ func TestDraftChildAcceptedReceiptFailureQuarantinesOriginalTaskAndApproval(t *t
 				t.Fatalf("unknown followup was retried: prompts=%d opens=%d", peer.Prompts.Load(), peer.Opens.Load())
 			}
 		})
-	}
-}
-
-func TestDraftChildSteeringTimeoutPreservesOutputAndExplicitNextMessage(t *testing.T) {
-	for _, failure := range []string{"missing-echo", "late-receipt"} {
-		t.Run(failure, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			peer := &draftpeer.Peer{SessionID: "child-remote"}
-			ready := make(chan string, 1)
-			release := make(chan struct{})
-			lateReturned := make(chan struct{})
-			peer.OnPrompt = func(ctx context.Context, req v2.PromptRequest, activity, message string) (v2.PromptResponse, error) {
-				switch peer.Prompts.Load() {
-				case 1:
-					if err := peer.State(ctx, req.SessionId, activity, "running", ""); err != nil {
-						return v2.PromptResponse{}, err
-					}
-					if err := peer.Echo(ctx, req.SessionId, message, "initial input"); err != nil {
-						return v2.PromptResponse{}, err
-					}
-					ready <- activity
-				case 2:
-					if failure == "late-receipt" {
-						<-release
-						defer close(lateReturned)
-						if err := peer.Echo(ctx, req.SessionId, message, "ambiguous input"); err != nil {
-							return v2.PromptResponse{}, err
-						}
-					}
-				default:
-					if err := peer.Echo(ctx, req.SessionId, message, "explicit next message"); err != nil {
-						return v2.PromptResponse{}, err
-					}
-				}
-				return v2.PromptResponse{MessageId: v2.MessageId(message), Meta: acpdraft.ActivityMeta(activity)}, nil
-			}
-			registry, err := NewRegistry([]AgentConfig{{Name: "helper", HostedAdapterID: "fixture", ACPDraftSchema: acpdraft.SchemaTag}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			runner, err := NewRunner(RunnerConfig{Registry: registry, EndpointResolver: peer})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = runner.Quiesce(context.Background()) })
-			events := make(chan childInputTestEvent, 64)
-			spawn := childInputSpawnContext(t, "original-task", events)
-			anchor, _, err := runner.Spawn(ctx, spawn, taskapi.DelegationRequest{Agent: "helper", Prompt: "initial input"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			activity := <-ready
-			run, err := runner.lookup(anchor)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := run.client.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
-				t.Fatal(err)
-			}
-			steerCtx, cancelSteer := context.WithTimeout(ctx, 50*time.Millisecond)
-			_, _, err = submitChildInputTest(runner, events, steerCtx, agent.ChildInputRequest{Target: run.slot.target, Source: session.ActorRef{Kind: session.ActorKindController, ID: "sender"}, Input: "ambiguous input"})
-			cancelSteer()
-			if !errorcode.Is(err, errorcode.UnknownOutcome) {
-				t.Fatalf("input outcome = %v", err)
-			}
-			run.mu.RLock()
-			running, state := run.running, run.state
-			run.mu.RUnlock()
-			if !running || state != taskapi.StateRunning || run.slot.activityCheckpoint().outputQuarantined {
-				t.Fatalf("message timeout escaped to Activity: running=%v state=%s", running, state)
-			}
-			if failure == "late-receipt" {
-				close(release)
-				<-lateReturned
-			}
-			// The next send is an explicit decision, never an automatic replay.
-			next, _, err := submitChildInputTest(runner, events, ctx, agent.ChildInputRequest{Target: run.slot.target, Source: session.ActorRef{Kind: session.ActorKindController, ID: "sender"}, Input: "explicit next message"})
-			if err != nil || next.StartedActivity {
-				t.Fatalf("next message = %+v, %v", next, err)
-			}
-			if err := peer.Update(ctx, v2.SessionId(anchor.SessionID), map[string]any{"sessionUpdate": "agent_message", "messageId": "later-output", "content": []any{map[string]any{"type": "text", "text": "continued original Activity"}}}); err != nil {
-				t.Fatal(err)
-			}
-			if err := peer.State(ctx, v2.SessionId(anchor.SessionID), activity, "idle", "end_turn"); err != nil {
-				t.Fatal(err)
-			}
-			terminal := waitChildActivityTerminalFor(t, ctx, events, spawn.ActivityID)
-			if terminal.Result == nil || terminal.Result.State != taskapi.StateCompleted || terminal.Result.Result != "continued original Activity" {
-				t.Fatalf("original completion = %+v", terminal.Result)
-			}
-			if peer.Prompts.Load() != 3 || peer.Opens.Load() != 1 || peer.Cancels.Load() != 0 {
-				t.Fatalf("unexpected retry/reconnect/cancel: %d/%d/%d", peer.Prompts.Load(), peer.Opens.Load(), peer.Cancels.Load())
-			}
-		})
-	}
-}
-
-func TestDraftChildTerminalReleasesSteeringWithoutEchoOrInputDeadline(t *testing.T) {
-	ctx := t.Context()
-	peer := &draftpeer.Peer{SessionID: "child-remote"}
-	ready, steering := make(chan string, 1), make(chan struct{})
-	peer.OnPrompt = func(ctx context.Context, req v2.PromptRequest, activity, message string) (v2.PromptResponse, error) {
-		if peer.Prompts.Load() == 1 {
-			if err := peer.State(ctx, req.SessionId, activity, "running", ""); err != nil {
-				return v2.PromptResponse{}, err
-			}
-			if err := peer.Echo(ctx, req.SessionId, message, "initial input"); err != nil {
-				return v2.PromptResponse{}, err
-			}
-			ready <- activity
-		} else {
-			close(steering)
-		}
-		return v2.PromptResponse{MessageId: v2.MessageId(message), Meta: acpdraft.ActivityMeta(activity)}, nil
-	}
-	registry, err := NewRegistry([]AgentConfig{{Name: "helper", HostedAdapterID: "fixture", ACPDraftSchema: acpdraft.SchemaTag}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := NewRunner(RunnerConfig{Registry: registry, EndpointResolver: peer})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = runner.Quiesce(context.Background()) }()
-	events := make(chan childInputTestEvent, 64)
-	spawn := childInputSpawnContext(t, "original-task", events)
-	anchor, _, err := runner.Spawn(ctx, spawn, taskapi.DelegationRequest{Agent: "helper", Prompt: "initial input"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	activity := <-ready
-	run, err := runner.lookup(anchor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := run.client.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	sent := make(chan error, 1)
-	go func() {
-		_, _, err := submitChildInputTest(runner, events, ctx, agent.ChildInputRequest{Target: run.slot.target, Source: session.ActorRef{Kind: session.ActorKindController, ID: "sender"}, Input: "missing echo"})
-		sent <- err
-	}()
-	<-steering
-	if err := peer.Update(ctx, v2.SessionId(anchor.SessionID), map[string]any{"sessionUpdate": "agent_message", "messageId": "final", "content": []any{map[string]any{"type": "text", "text": "original completed"}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := peer.State(ctx, v2.SessionId(anchor.SessionID), activity, "idle", "end_turn"); err != nil {
-		t.Fatal(err)
-	}
-	// Only this assertion has a deadline; the production input wait does not.
-	assertion, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	terminal := waitChildActivityTerminalFor(t, assertion, events, spawn.ActivityID)
-	if terminal.Result == nil || terminal.Result.State != taskapi.StateCompleted || terminal.Result.Result != "original completed" {
-		t.Fatalf("terminal = %+v", terminal.Result)
-	}
-	select {
-	case err := <-sent:
-		if !errorcode.Is(err, errorcode.UnknownOutcome) {
-			t.Fatalf("message outcome = %v", err)
-		}
-	case <-assertion.Done():
-		t.Fatal("steering still waits after Activity completion")
-	}
-	if peer.Cancels.Load() != 0 || peer.Prompts.Load() != 2 {
-		t.Fatalf("cancel/replay = %d/%d", peer.Cancels.Load(), peer.Prompts.Load())
 	}
 }

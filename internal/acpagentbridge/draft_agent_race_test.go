@@ -10,7 +10,7 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
@@ -19,7 +19,6 @@ import (
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -185,7 +184,7 @@ func TestDraftProductionOutboundKeepsApprovalTerminalReasonAndNextPrompt(t *test
 			agent.BindDraftCallbacks(server)
 			permissions := make(chan v2.RequestPermissionRequest, 1)
 			reply := make(chan struct{})
-			outbound, err := client.NewStreamClient(clientPipe, clientPipe, client.Config{ACPDraftSchema: acpdraft.SchemaTag, OnDraftPermissionRequest: func(ctx context.Context, request v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error) {
+			outbound, err := client.NewStreamClient(clientPipe, clientPipe, client.Config{OnDraftPermissionRequest: func(ctx context.Context, request v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error) {
 				permissions <- request
 				select {
 				case <-reply:
@@ -310,7 +309,7 @@ func connectDraftProductionOutbound(t *testing.T, ctx context.Context, f *draftN
 		t.Fatal(err)
 	}
 	agent.BindDraftCallbacks(server)
-	cfg.ACPDraftSchema = acpdraft.SchemaTag
+
 	outbound, err := client.NewStreamClient(clientPipe, clientPipe, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -883,7 +882,7 @@ func TestDraftCancelAdmittedTurnCannotEraseInsertedReceiptWhileEchoIsPublishing(
 	close(release)
 	select {
 	case result := <-completed:
-		if result.err != nil || string(result.receipt.MessageId) != canonicalID || acpdraft.ActivityID(result.receipt.Meta) != input.target.TurnID {
+		if result.err != nil || string(result.receipt.MessageId) != canonicalID || len(result.receipt.Meta) != 0 {
 			t.Fatalf("canonical cancelled input receipt=%#v, native=%q/%q", result, canonicalID, input.target.TurnID)
 		}
 	case <-time.After(5 * time.Second):

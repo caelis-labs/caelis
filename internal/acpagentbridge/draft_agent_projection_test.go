@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -52,6 +52,29 @@ func TestDraftProjectionPreservesExplicitNarrativeAndToolReplacement(t *testing.
 		if _, ok := fields["replacement"]; ok {
 			t.Fatal("native narrative replacement extension leaked to standard v2")
 		}
+	}
+}
+
+func TestDraftProjectionRetiresPrivateMetadata(t *testing.T) {
+	native := eventstream.ContentChunk{
+		SessionUpdate: eventstream.UpdateUserMessage, MessageID: "canonical-input",
+		Content: eventstream.TextContent{Type: "text", Text: "input"},
+		Meta: map[string]any{
+			"caelis":             map[string]any{"agent_communication": "internal"},
+			"caelis/activity_id": "internal-turn",
+			"example.com/exact":  json.Number("9007199254740993"),
+		},
+	}
+	projected, err := draftEnvelopeUpdate(eventstream.Envelope{SessionID: "session", Update: native})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "caelis") || !strings.Contains(string(wire), `"example.com/exact":9007199254740993`) {
+		t.Fatalf("private or external metadata changed incorrectly: %s", wire)
 	}
 }
 
@@ -204,10 +227,10 @@ func TestDraftIndependentPermissionPublishesOnlyBoundedDisplayFacts(t *testing.T
 	if request.Subject != nil || request.Title != "Permission required" || len(request.Options) != 1 || request.Options[0].OptionId != "native-option" || strings.Contains(string(raw), secret) || strings.Contains(string(raw), "private-request") {
 		t.Fatalf("display=%s", raw)
 	}
-	var subject session.ApprovalSubject
-	if err = json.Unmarshal(request.Meta["caelis/approval_subject"], &subject); err != nil || subject.Operation.State != session.ApprovalFieldOpaque || len(subject.Grants) != 1 || subject.Grants[0].OptionID != "native-option" {
-		t.Fatalf("subject=%#v err=%v", subject, err)
+	if len(request.Meta) != 0 {
+		t.Fatalf("unexpected wire metadata: %v", request.Meta)
 	}
+
 }
 
 func TestDraftProjectionResetsReplacedMetadataBeforeSnapshot(t *testing.T) {

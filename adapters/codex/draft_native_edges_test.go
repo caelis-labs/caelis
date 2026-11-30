@@ -14,9 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/adapters/codex/internal/appserver"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func nativeEdgeProvider(t *testing.T, firstTool map[string]any, release ...<-chan struct{}) *httptest.Server {
@@ -72,7 +71,10 @@ func TestDraftInstalledNativeSignedExitCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	activity := acpdraft.ActivityID(receipt.Meta)
+	activity := nativeActiveTurn(t, backend, opened.SessionId)
+	if receipt.MessageId == "" {
+		t.Fatal("missing native insertion message")
+	}
 	// Native user-shell timeout uses the signed -1 sentinel. A zero timeout
 	// expires the fixture command before it can execute. The actual ACP Turn
 	// stays running behind the controlled model response until released below.
@@ -96,11 +98,11 @@ func TestDraftInstalledNativeSignedExitCompletion(t *testing.T) {
 	if terminal.Update.TerminalUpdate.ExitStatus.ExitCode != nil {
 		t.Fatalf("native -1 wrapped or invented an exit code: %+v", terminal.Update.TerminalUpdate)
 	}
-	assertDraftNoIdle(t, recorder, activity)
+	assertDraftNoIdle(t, recorder, string(opened.SessionId))
 	released.Do(func() { close(release) })
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, stop, id := draftState(update)
-		return state == "idle" && stop == "end_turn" && id == activity
+		return state == "idle" && stop == "end_turn" && id == string(update.SessionId)
 	})
 	if backend.route(string(opened.SessionId)) == nil {
 		t.Fatal("valid native signed exit dropped the route")
@@ -199,7 +201,10 @@ func TestDraftInstalledNativeProjectionFailureCancelsApprovalAndKeepsOtherTransp
 	case <-ctx.Done():
 		t.Fatal(context.Cause(ctx))
 	}
-	activity := acpdraft.ActivityID(receipt.Meta)
+	activity := nativeActiveTurn(t, backend, opened.SessionId)
+	if receipt.MessageId == "" {
+		t.Fatal("missing native insertion message")
+	}
 	params, _ := json.Marshal(map[string]any{"threadId": string(opened.SessionId), "turnId": activity, "item": map[string]any{"id": "injected-invalid-item", "type": "userMessage", "content": []any{map[string]any{"type": "future-native-content"}}}})
 	// Inject only the failing native notification into the production router.
 	// Native start/receipt, approval identity, cancellation and the second
@@ -229,7 +234,7 @@ func TestDraftInstalledNativeProjectionFailureCancelsApprovalAndKeepsOtherTransp
 			t.Fatalf("original native cleanup missing: interrupt=%v permission=%v: %v", interrupted, resolved, context.Cause(ctx))
 		}
 	}
-	assertDraftNoIdle(t, recorder, activity)
+	assertDraftNoIdle(t, recorder, string(opened.SessionId))
 	select {
 	case <-backend.Done():
 		t.Fatalf("shared native process was closed: %v", backend.Err())
@@ -241,7 +246,10 @@ func TestDraftInstalledNativeProjectionFailureCancelsApprovalAndKeepsOtherTransp
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherActivity := acpdraft.ActivityID(otherReceipt.Meta)
+	otherActivity := string(otherOpened.SessionId)
+	if otherReceipt.MessageId == "" {
+		t.Fatal("missing sibling insertion receipt")
+	}
 	otherRecorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, stop, id := draftState(update)
 		return state == "idle" && stop == "end_turn" && id == otherActivity

@@ -48,7 +48,7 @@ content starts a new segment. A new Activity clears the candidate but retains
 provider identities and aliases; a complete Session reset clears both. Purely
 anonymous generated segments do not accumulate in the Session identity history.
 
-The draft client's existing bounded Session materialization cache supplies a
+The v2 client's existing bounded Session materialization cache supplies a
 process-local `PreviouslyObserved` observation when it has already emitted content
 for an identity. New Turn and reconnected final-answer owners use that observation
 to recognize old display revisions before selecting their first answer. A
@@ -64,7 +64,7 @@ revisions remain visible without invalidating the current answer; new thoughts
 and their same-Activity continuations retain their barrier behavior. Activity and
 Session reset both clear this current-Activity set. Anonymous stable-v1 thoughts
 retain their original barrier behavior.
-Tools follow the same Activity boundary: the draft Session cache retains only
+Tools follow the same Activity boundary: the v2 Session cache retains only
 observed tool IDs, using the existing record and byte budgets with explicit
 exhaustion. Tool updates and associated terminal projections carry the private
 Session observation; the final owner tracks tools introduced in its current
@@ -108,7 +108,7 @@ canonical and recovery projections. A rendered patch is never complete new file
 contents. Legacy whole-file `path`/`oldText`/`newText` diffs keep their meaning.
 At a stable ACP v1 boundary, structured diffs become standard text containing
 the affected-file summary and supplied patch; public Control clients retain the
-structured fields. At the selected draft boundary, legacy whole-file diffs are
+structured fields. At the v2 boundary, legacy whole-file diffs are
 converted to affected-file changes and an actual rendered patch. Empty new text
 means a cleared file, and does not by itself prove deletion.
 
@@ -129,27 +129,17 @@ and HTTP clients receive the same contract.
 | App access | Ready MCP tool, workspace, declared effect and invocation/session/persistent configuration grant scopes |
 | Opaque | Legacy, remote or custom requests without owner-supplied facts |
 
-Negotiated draft permissions enter this same owner through a neutral private
-`PermissionContext`: original title, description, subject JSON and native RPC
-identity remain canonical review evidence. A command subject supplies only its
-defined command and work directory; an absent or unknown subject does not
-acquire a tool call, operation or grant. An actual tool call is retained only
-when the endpoint supplied it. Public requests may omit `toolCall` and instead
-carry bounded title/description and the common subject projection. Uninterpreted
-subject input is marked `opaque_input` and withheld from public raw and derived
-review text; private evidence and native option resolution remain intact. Draft
-schema selection stays at the negotiated endpoint boundary, outside this
-stable display contract.
-
-A built-in native child is identified by the Host's bound Agent configuration,
-never peer metadata. Its actual draft tool call has already passed the native
-owner's display redaction. For that endpoint only, matching bounded native
-display context preserves the tool-call arguments through the parent approval
-queue; missing or mismatched context keeps them opaque. Sensitive and explicitly
-opaque input remain withheld. Source and scope hints stay reported display facts,
-not canonical action or grant authority. The child's original permission options,
-RPC identity and Session-bound grant owner still determine resolution. External
-ACP endpoints retain the opaque-input rule even if they claim to be native.
+Standard v2 permission requests use the same approval owner through
+`PermissionContext`. It preserves original title, description, subject JSON
+and native RPC identity. A command subject supplies its defined command and
+work directory. An actual tool call is retained when the endpoint supplies it.
+Uninterpreted subject input stays opaque in public review text. The original
+options, Session binding and permission resolution remain authoritative.
+Control identifies built-in native children from the Host's bound Agent
+configuration. For an in-process application child, the scoped Session client
+provides the original pending approval to its parent. The bridge verifies the
+wire tool identity and offered options against that native record before
+using it for review.
 
 Every field states `known`, `unavailable`, `truncated` or `opaque`. Text is
 bounded at 512 Unicode code points, targets at 16 and grant facts at 32; omitted
@@ -391,7 +381,7 @@ tools, plans, and terminal bytes never become parent model context.
 
 A model attempt reset retires the matching provisional narrative while the
 child Turn stays active. The ACP bridge uses empty message replacements for
-narrative already published on a draft connection. The Spawn result projection
+narrative already published on a v2 connection. The Spawn result projection
 forgets the retired candidate and waits for the child Turn's terminal event.
 
 Agent communication is not Task input. `Task write` and Task cancel apply only

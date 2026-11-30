@@ -62,7 +62,10 @@ func TestDraftMessageObservationIsOwnedBySessionMaterialization(t *testing.T) {
 func TestDraftRepeatedReplayRetainsMessageObservation(t *testing.T) {
 	agent := &draftTestAgent{}
 	agent.resume = func(ctx context.Context, request v2.ResumeSessionRequest) (v2.ResumeSessionResponse, error) {
-		return v2.ResumeSessionResponse{}, agent.update(ctx, string(request.SessionId), map[string]any{"sessionUpdate": "agent_message", "messageId": "persisted-answer", "content": []any{map[string]any{"type": "text", "text": "persisted answer"}}})
+		if err := agent.update(ctx, string(request.SessionId), map[string]any{"sessionUpdate": "agent_message", "messageId": "persisted-answer", "content": []any{map[string]any{"type": "text", "text": "persisted answer"}}}); err != nil {
+			return v2.ResumeSessionResponse{}, err
+		}
+		return v2.ResumeSessionResponse{}, agent.finishReplay(ctx, request)
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {

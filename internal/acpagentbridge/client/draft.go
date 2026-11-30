@@ -10,25 +10,13 @@ import (
 	"sync"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
-
-type draftActivitySettlement struct {
-	reason   string
-	sequence uint64
-}
-
-func (s draftActivitySettlement) result() (PromptResponse, error) {
-	var err error
-	if s.reason == "error" {
-		err = &draftActivityError{}
-	}
-	return PromptResponse{StopReason: s.reason}, err
-}
 
 type draftClient struct {
 	client       *Client
+	peer         *v2.ClientSideConnection
+	capabilities *v2.SessionCapabilities
 	mu           sync.Mutex
 	sessions     map[string]*draftSession
 	loginMethods map[string]bool
@@ -37,25 +25,18 @@ type draftClient struct {
 }
 
 type draftSession struct {
-	activityID         string
-	active             bool
-	prompt             *draftPromptCall
-	receiptWaiters     int
-	replayEnd          func() error
-	messageSequence    uint64
-	userMessages       map[string]uint64
-	changed            chan struct{}
-	messages           map[string]*draftMessage
-	terminals          map[string]*draftTerminal
-	tools              map[string]*draftTool
-	narrativeKey       string
-	settledActivities  map[string]draftActivitySettlement
-	activitySequence   uint64
-	activeSequence     uint64
-	activityCacheBytes int
-	cost               json.RawMessage
-	costCacheBytes     int
-	cacheBytes         int
+	active         bool
+	stateKnown     bool
+	prompt         *draftPromptCall
+	replayEnd      func() error
+	replayComplete bool
+	messages       map[string]*draftMessage
+	terminals      map[string]*draftTerminal
+	tools          map[string]*draftTool
+	narrativeKey   string
+	cost           json.RawMessage
+	costCacheBytes int
+	cacheBytes     int
 }
 
 func newDraftClient(client *Client) *draftClient {
@@ -65,7 +46,7 @@ func newDraftClient(client *Client) *draftClient {
 func (d *draftClient) sessionLocked(id string) *draftSession {
 	s := d.sessions[id]
 	if s == nil {
-		s = &draftSession{userMessages: make(map[string]uint64), changed: make(chan struct{}), messages: make(map[string]*draftMessage), terminals: make(map[string]*draftTerminal), settledActivities: make(map[string]draftActivitySettlement)}
+		s = &draftSession{stateKnown: true, messages: make(map[string]*draftMessage), terminals: make(map[string]*draftTerminal)}
 		d.sessions[id] = s
 	}
 	return s
@@ -99,48 +80,47 @@ func (d *draftClient) failureCause() error {
 	return d.failure
 }
 
-func (d *draftClient) changedLocked(session *draftSession) {
-	close(session.changed)
-	session.changed = make(chan struct{})
-}
-
-func (d *draftClient) initialize(ctx context.Context) (InitializeResponse, error) {
-	info := v2.Implementation{Name: "caelis", Version: "development"}
-	if source := d.client.cfg.ClientInfo; source != nil {
-		info.Name, info.Title, info.Version = source.Name, source.Title, source.Version
+func (d *draftClient) initialize(response v2.InitializeResponse) (InitializeResponse, error) {
+	var caps AgentCapabilities
+	if capabilities := response.Capabilities.Session; capabilities != nil {
+		caps.LoadSession = true
+		caps.SessionCapabilities = map[string]json.RawMessage{"resume": json.RawMessage(`{}`), "list": json.RawMessage(`{}`), "close": json.RawMessage(`{}`)}
+		if prompt := capabilities.Prompt; prompt != nil {
+			caps.PromptCapabilities = acpsdk.PromptCapabilities{Image: prompt.Image != nil, Audio: prompt.Audio != nil, EmbeddedContext: prompt.EmbeddedContext != nil}
+		}
+		if mcp := capabilities.Mcp; mcp != nil {
+			caps.McpCapabilities.Http = mcp.Http != nil
+		}
 	}
-	capabilities := v2.ClientCapabilities{}
-	if d.client.cfg.TerminalAuth {
-		capabilities.Auth = &v2.ClientAuthCapabilities{Terminal: &v2.TerminalAuthCapabilities{}}
-	}
-	response, err := sendRequest[v2.InitializeResponse](d.client, ctx, v2.AgentMethodInitialize, v2.InitializeRequest{ProtocolVersion: 2, Info: info, Capabilities: capabilities, Meta: acpdraft.InitializeMeta()})
-	if err != nil {
-		return InitializeResponse{}, err
-	}
-	if err := response.Validate(); err != nil {
-		return InitializeResponse{}, err
-	}
-	if err := acpdraft.ValidatePeer(response); err != nil {
-		return InitializeResponse{}, err
-	}
-	caps := AgentCapabilities{LoadSession: true, SessionCapabilities: map[string]json.RawMessage{"resume": json.RawMessage(`{}`), "list": json.RawMessage(`{}`), "close": json.RawMessage(`{}`)}}
-	if prompt := response.Capabilities.Session.Prompt; prompt != nil {
-		caps.PromptCapabilities = acpsdk.PromptCapabilities{Image: prompt.Image != nil, Audio: prompt.Audio != nil, EmbeddedContext: prompt.EmbeddedContext != nil, Meta: cloneRawMessages(prompt.Meta)}
-	}
-	if mcp := response.Capabilities.Session.Mcp; mcp != nil {
-		caps.McpCapabilities = acpsdk.McpCapabilities{Http: mcp.Http != nil, Meta: cloneRawMessages(mcp.Meta)}
-	}
-	meta := cloneRawMessages(response.Meta)
-	// This is the existing Host-private capability view, not a v1 wire advertisement.
-	meta[SessionSteeringMetaKey] = json.RawMessage(`{"supported":true}`)
 	methods, loginMethods, err := draftAuthMethods(response.AuthMethods)
 	if err != nil {
 		return InitializeResponse{}, err
 	}
 	d.mu.Lock()
 	d.loginMethods = loginMethods
+	d.capabilities = response.Capabilities.Session
 	d.mu.Unlock()
-	return InitializeResponse{ProtocolVersion: 2, AgentCapabilities: caps, AgentInfo: &Implementation{Name: response.Info.Name, Version: response.Info.Version, Title: stringValue(response.Info.Title)}, AuthMethods: methods, Meta: meta}, nil
+	return InitializeResponse{ProtocolVersion: 2, AgentCapabilities: caps, AgentInfo: &Implementation{Name: response.Info.Name, Version: response.Info.Version, Title: stringValue(response.Info.Title)}, AuthMethods: methods}, nil
+}
+
+func (d *draftClient) requireSession() error {
+	if d.capabilities == nil {
+		return errors.New("acp v2: peer did not advertise Session methods")
+	}
+	return nil
+}
+
+func (d *draftClient) configuredMCPServers() ([]v2.McpServer, error) {
+	if err := d.requireSession(); err != nil {
+		return nil, err
+	}
+	capability := d.capabilities.Mcp
+	for _, server := range d.client.cfg.MCPServers {
+		if capability == nil || (server.Stdio != nil && capability.Stdio == nil) || (server.Http != nil && capability.Http == nil) {
+			return nil, errors.New("acp v2: peer did not advertise the configured MCP transport")
+		}
+	}
+	return draftMCPServers(d.client.cfg.MCPServers)
 }
 
 // draftAuthMethods supplies the existing Host-private authentication owner
@@ -225,16 +205,12 @@ func draftMCPServers(servers []acpsdk.McpServer) ([]v2.McpServer, error) {
 	return out, nil
 }
 
-func (d *draftClient) newSession(ctx context.Context, cwd string, meta map[string]any) (NewSessionResponse, error) {
-	rawMeta, err := rawMessagesFromValues(meta)
+func (d *draftClient) newSession(ctx context.Context, cwd string) (NewSessionResponse, error) {
+	mcp, err := d.configuredMCPServers()
 	if err != nil {
 		return NewSessionResponse{}, err
 	}
-	mcp, err := draftMCPServers(d.client.cfg.MCPServers)
-	if err != nil {
-		return NewSessionResponse{}, err
-	}
-	response, err := sendRequest[v2.NewSessionResponse](d.client, ctx, v2.AgentMethodSessionNew, v2.NewSessionRequest{Cwd: v2.AbsolutePath(cwd), McpServers: mcp, Meta: rawMeta})
+	response, err := d.peer.NewSession(ctx, v2.NewSessionRequest{Cwd: v2.AbsolutePath(cwd), McpServers: mcp})
 	if err != nil {
 		return NewSessionResponse{}, err
 	}
@@ -249,32 +225,24 @@ func (d *draftClient) newSession(ctx context.Context, cwd string, meta map[strin
 	return NewSessionResponse{SessionID: string(response.SessionId), ConfigOptions: draftConfigOptions(response.ConfigOptions)}, nil
 }
 
-func (d *draftClient) resumeRequest(sessionID, cwd string, meta map[string]any, replay bool) (v2.ResumeSessionRequest, error) {
-	rawMeta, err := rawMessagesFromValues(meta)
+func (d *draftClient) resumeRequest(sessionID, cwd string, replay bool) (v2.ResumeSessionRequest, error) {
+	mcp, err := d.configuredMCPServers()
 	if err != nil {
 		return v2.ResumeSessionRequest{}, err
 	}
-	mcp, err := draftMCPServers(d.client.cfg.MCPServers)
-	if err != nil {
-		return v2.ResumeSessionRequest{}, err
-	}
-	request := v2.ResumeSessionRequest{SessionId: v2.SessionId(sessionID), Cwd: v2.AbsolutePath(cwd), McpServers: mcp, Meta: rawMeta}
+	request := v2.ResumeSessionRequest{SessionId: v2.SessionId(sessionID), Cwd: v2.AbsolutePath(cwd), McpServers: mcp}
 	if replay {
-		var cursor v2.ReplayFrom
-		if err := json.Unmarshal([]byte(`{"type":"start"}`), &cursor); err != nil {
-			return request, err
-		}
-		request.ReplayFrom = &cursor
+		request.ReplayFrom = &v2.ReplayFrom{Start: &v2.ReplayFromStartInline{Type: "start"}}
 	}
 	return request, nil
 }
 
-func (d *draftClient) resumeSession(ctx context.Context, sessionID, cwd string, meta map[string]any) (ResumeSessionResponse, error) {
-	request, err := d.resumeRequest(sessionID, cwd, meta, false)
+func (d *draftClient) resumeSession(ctx context.Context, sessionID, cwd string) (ResumeSessionResponse, error) {
+	request, err := d.resumeRequest(sessionID, cwd, false)
 	if err != nil {
 		return ResumeSessionResponse{}, err
 	}
-	response, err := sendRequest[v2.ResumeSessionResponse](d.client, ctx, v2.AgentMethodSessionResume, request)
+	response, err := d.peer.ResumeSession(ctx, request)
 	if err != nil {
 		return ResumeSessionResponse{}, err
 	}
@@ -286,8 +254,8 @@ func (d *draftClient) resumeSession(ctx context.Context, sessionID, cwd string, 
 	return ResumeSessionResponse{ConfigOptions: draftConfigOptions(response.ConfigOptions)}, nil
 }
 
-func (d *draftClient) loadSession(ctx context.Context, sessionID, cwd string, meta map[string]any, replayEnd func(context.Context) error) (LoadSessionResponse, error) {
-	request, err := d.resumeRequest(sessionID, cwd, meta, true)
+func (d *draftClient) loadSession(ctx context.Context, sessionID, cwd string, replayEnd func(context.Context) error) (LoadSessionResponse, error) {
+	request, err := d.resumeRequest(sessionID, cwd, true)
 	if err != nil {
 		return LoadSessionResponse{}, err
 	}
@@ -308,13 +276,20 @@ func (d *draftClient) loadSession(ctx context.Context, sessionID, cwd string, me
 		return LoadSessionResponse{}, errors.New("acp draft: Session replay is already in progress")
 	}
 	session.replayEnd = end
+	session.replayComplete = false
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		session.replayEnd = nil
 		d.mu.Unlock()
 	}()
-	response, err := acpsdk.SendRequestWithResponseHook[v2.ResumeSessionResponse](d.client.conn, ctx, v2.AgentMethodSessionResume, request, func(context.Context, v2.ResumeSessionResponse) error {
+	response, err := d.peer.ResumeSessionWithResponseHook(ctx, request, func(context.Context, v2.ResumeSessionResponse) error {
+		d.mu.Lock()
+		complete := session.replayComplete
+		d.mu.Unlock()
+		if !complete {
+			return errors.New("acp v2: resume response arrived before replay_complete")
+		}
 		return end()
 	})
 	if err != nil {
@@ -329,11 +304,14 @@ func (d *draftClient) loadSession(ctx context.Context, sessionID, cwd string, me
 }
 
 func (d *draftClient) listSessions(ctx context.Context, request acpsdk.ListSessionsRequest) (acpsdk.ListSessionsResponse, error) {
+	if err := d.requireSession(); err != nil {
+		return acpsdk.ListSessionsResponse{}, err
+	}
 	converted, err := draftConvert[v2.ListSessionsRequest](request)
 	if err != nil {
 		return acpsdk.ListSessionsResponse{}, err
 	}
-	response, err := sendRequest[v2.ListSessionsResponse](d.client, ctx, v2.AgentMethodSessionList, converted)
+	response, err := d.peer.ListSessions(ctx, converted)
 	if err != nil {
 		return acpsdk.ListSessionsResponse{}, err
 	}
@@ -341,6 +319,9 @@ func (d *draftClient) listSessions(ctx context.Context, request acpsdk.ListSessi
 }
 
 func (d *draftClient) setConfig(ctx context.Context, sessionID, configID string, value any) (SetSessionConfigOptionResponse, error) {
+	if err := d.requireSession(); err != nil {
+		return SetSessionConfigOptionResponse{}, err
+	}
 	switch value.(type) {
 	case string, bool:
 	default:
@@ -355,7 +336,7 @@ func (d *draftClient) setConfig(ctx context.Context, sessionID, configID string,
 	if err != nil {
 		return SetSessionConfigOptionResponse{}, err
 	}
-	response, err := sendRequest[v2.SetSessionConfigOptionResponse](d.client, ctx, v2.AgentMethodSessionSetConfigOption, request)
+	response, err := d.peer.SetSessionConfigOption(ctx, request)
 	if err != nil {
 		return SetSessionConfigOptionResponse{}, err
 	}
@@ -398,33 +379,20 @@ func (d *draftClient) authenticate(ctx context.Context, methodID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = sendRequest[v2.LoginAuthResponse](d.client, ctx, v2.AgentMethodAuthLogin, request)
+	_, err = d.peer.LoginAuth(ctx, request)
 	return err
 }
 
-func (d *draftClient) handleRequest(ctx context.Context, method string, raw json.RawMessage) (any, *acpsdk.RequestError) {
-	if inbound, ok := acpsdk.InboundInfoFromContext(ctx); ok {
-		var id v2.RequestId
-		if json.Unmarshal(inbound.RequestID, &id) != nil {
-			return nil, acpsdk.NewInvalidRequest(map[string]any{"error": "ACP v2 requires a string or integer request ID"})
-		}
-	}
-	if method != v2.ClientMethodSessionRequestPermission {
-		return nil, acpsdk.NewMethodNotFound(method)
-	}
-	var request v2.RequestPermissionRequest
-	if err := json.Unmarshal(raw, &request); err != nil {
-		return nil, acpsdk.NewInvalidParams(map[string]any{"error": err.Error()})
-	}
-	if err := request.Validate(); err != nil {
-		return nil, acpsdk.NewInvalidParams(map[string]any{"error": err.Error()})
-	}
+func (d *draftClient) RequestPermission(ctx context.Context, request v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error) {
 	if d.client.cfg.OnDraftPermissionRequest == nil {
 		return v2.RequestPermissionResponse{Outcome: v2.RequestPermissionOutcome{Cancelled: &v2.RequestPermissionOutcomeCancelled{Outcome: "cancelled"}}}, nil
 	}
+	if stream := d.client.stream; stream != nil && stream.InspectApproval != nil {
+		ctx = context.WithValue(ctx, localApprovalReaderKey{}, stream.InspectApproval)
+	}
 	response, err := d.client.cfg.OnDraftPermissionRequest(ctx, request)
 	if err != nil {
-		return nil, acpsdk.NewInternalError(map[string]any{"error": err.Error()})
+		return v2.RequestPermissionResponse{}, acpsdk.NewInternalError(map[string]any{"error": err.Error()})
 	}
 	if response.Outcome.Selected != nil {
 		valid := false
@@ -435,11 +403,11 @@ func (d *draftClient) handleRequest(ctx context.Context, method string, raw json
 			}
 		}
 		if !valid {
-			return nil, acpsdk.NewInvalidParams(map[string]any{"error": "permission response did not select an original option"})
+			return v2.RequestPermissionResponse{}, acpsdk.NewInvalidParams(map[string]any{"error": "permission response did not select an original option"})
 		}
 	}
 	if err := response.Validate(); err != nil {
-		return nil, acpsdk.NewInvalidParams(map[string]any{"error": err.Error()})
+		return v2.RequestPermissionResponse{}, acpsdk.NewInvalidParams(map[string]any{"error": err.Error()})
 	}
 	return response, nil
 }
@@ -453,80 +421,19 @@ func (d *draftClient) fail(err error) {
 		if session.prompt != nil {
 			session.prompt.finishLocked(PromptResponse{}, err)
 		}
-		d.changedLocked(session)
 	}
 	d.mu.Unlock()
 	_ = d.client.conn.Close()
 }
 
-func (d *draftClient) observeState(sessionID string, fields map[string]json.RawMessage) error {
-	var state, reason string
-	_ = json.Unmarshal(fields["state"], &state)
-	_ = json.Unmarshal(fields["stopReason"], &reason)
-	var meta map[string]json.RawMessage
-	_ = json.Unmarshal(fields["_meta"], &meta)
-	activity := acpdraft.ActivityID(meta)
+func (d *draftClient) observeState(session *draftSession, state v2.StateUpdate) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	session := d.sessionLocked(sessionID)
-	if activity == "" {
-		if state == "idle" && session.activityID == "" && !session.active {
-			return nil
-		}
-		return errors.New("acp draft: Activity state has no owner identity")
+	session.narrativeKey = ""
+	wasActive := session.active
+	session.active = state.Running != nil || state.RequiresAction != nil
+	session.stateKnown = session.active || state.Idle != nil
+	if call := session.prompt; wasActive && state.Idle != nil && call != nil && session.replayEnd == nil {
+		call.settleObservedMessages(state.Idle.IdleStateUpdate)
 	}
-	switch state {
-	case "running", "requires_action":
-		if _, settled := session.settledActivities[activity]; settled {
-			return errors.New("acp draft: settled Activity identity was reused")
-		}
-		if session.active && session.activityID != activity {
-			return errors.New("acp draft: Activity changed without settlement")
-		}
-		if session.activityID != activity {
-			session.activitySequence++
-			session.activeSequence = session.activitySequence
-		}
-		if err := d.reserveCacheLocked(session, len(activity), session.activityCacheBytes); err != nil {
-			return err
-		}
-		session.activityCacheBytes = len(activity)
-		session.activityID, session.active = activity, true
-	case "idle":
-		if reason == "" {
-			return errors.New("acp draft: settled Activity has no completion reason")
-		}
-		if session.active && session.activityID != activity {
-			return errors.New("acp draft: unrelated Activity settlement")
-		}
-		if settlement, known := session.settledActivities[activity]; known {
-			if settlement.reason != reason {
-				return errors.New("acp draft: Activity settlement changed its reason")
-			}
-		} else {
-			if len(session.settledActivities) >= draftMaxSessionRecords {
-				return errors.New("acp draft: retained Activity identity limit exceeded")
-			}
-			if err := d.reserveCacheLocked(session, len(activity)+len(reason)+32, 0); err != nil {
-				return err
-			}
-			if session.activityID != activity {
-				session.activitySequence++
-				session.activeSequence = session.activitySequence
-			}
-			session.settledActivities[activity] = draftActivitySettlement{reason: reason, sequence: session.activeSequence}
-		}
-		if err := d.reserveCacheLocked(session, len(activity), session.activityCacheBytes); err != nil {
-			return err
-		}
-		session.activityCacheBytes = len(activity)
-		session.activityID, session.active = activity, false
-		if call := session.prompt; call != nil && call.activityID == activity {
-			call.finishLocked(session.settledActivities[activity].result())
-		}
-	default:
-		return fmt.Errorf("acp draft: unsupported foreground state %q", state)
-	}
-	d.changedLocked(session)
-	return nil
 }

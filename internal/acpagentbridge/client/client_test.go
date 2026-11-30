@@ -39,38 +39,46 @@ func TestInitializeUsesSDKClientCapabilities(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		scanner := bufio.NewScanner(peerSide)
-		if !scanner.Scan() {
-			errCh <- scanner.Err()
-			return
+		for range 2 {
+			if !scanner.Scan() {
+				errCh <- scanner.Err()
+				return
+			}
+			var request struct {
+				ID     json.RawMessage `json:"id"`
+				Params json.RawMessage `json:"params"`
+			}
+			if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
+				errCh <- err
+				return
+			}
+			var initialize acpsdk.InitializeRequest
+			if err := json.Unmarshal(request.Params, &initialize); err != nil {
+				errCh <- err
+				return
+			}
+			if initialize.ProtocolVersion == acpsdk.ProtocolVersionNumber {
+				requestCh <- initialize
+			}
+			response, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      request.ID,
+				"result": InitializeResponse{
+					ProtocolVersion: 1,
+					AuthMethods:     []json.RawMessage{},
+				},
+			})
+			if err != nil {
+				errCh <- err
+				return
+			}
+			_, err = peerSide.Write(append(response, '\n'))
+			if err != nil {
+				errCh <- err
+				return
+			}
 		}
-		var request struct {
-			ID     json.RawMessage `json:"id"`
-			Params json.RawMessage `json:"params"`
-		}
-		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
-			errCh <- err
-			return
-		}
-		var initialize acpsdk.InitializeRequest
-		if err := json.Unmarshal(request.Params, &initialize); err != nil {
-			errCh <- err
-			return
-		}
-		requestCh <- initialize
-		response, err := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      request.ID,
-			"result": InitializeResponse{
-				ProtocolVersion: 1,
-				AuthMethods:     []json.RawMessage{},
-			},
-		})
-		if err != nil {
-			errCh <- err
-			return
-		}
-		_, err = peerSide.Write(append(response, '\n'))
-		errCh <- err
+		errCh <- nil
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

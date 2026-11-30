@@ -11,7 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
 )
 
-func TestStartACPClientRejectsV2BeforeSessionEffect(t *testing.T) {
+func TestStartACPClientRejectsMalformedV2BeforeSessionEffect(t *testing.T) {
 	t.Parallel()
 	for _, resumeID := range []string{"", "existing-session"} {
 		t.Run("resume="+resumeID, func(t *testing.T) {
@@ -25,7 +25,7 @@ func TestStartACPClientRejectsV2BeforeSessionEffect(t *testing.T) {
 					t.Fatal("incompatible peer requested permission")
 					return client.RequestPermissionResponse{}, nil
 				})
-			if err == nil || !strings.Contains(err.Error(), "requires stable v1") || connection != nil || remoteID != "" {
+			if err == nil || !strings.Contains(err.Error(), "info is required") || connection != nil || remoteID != "" {
 				t.Fatalf("start incompatible peer = %v, %q, %v", connection, remoteID, err)
 			}
 			if _, err := os.Stat(marker); !os.IsNotExist(err) {

@@ -5,18 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -30,15 +29,15 @@ type DraftCallbacks interface {
 // DraftAgent projects the pinned asynchronous ACP protocol over the same
 // principal-bound Control clients as product v1. It never invokes v1 Prompt.
 type DraftAgent struct {
-	inner                *RuntimeAgent
-	ctx                  context.Context
-	cancel               context.CancelFunc
-	mu                   sync.Mutex
-	initialized          bool
-	idleCommandAdmission bool
-	callbacks            DraftCallbacks
-	ready                chan struct{}
-	sessions             map[string]*draftSession
+	inner                  *RuntimeAgent
+	authorizeManagedResume func(context.Context, string) error
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	mu                     sync.Mutex
+	initialized            bool
+	callbacks              DraftCallbacks
+	ready                  chan struct{}
+	sessions               map[string]*draftSession
 }
 
 type draftSession struct {
@@ -99,7 +98,7 @@ func NewGatewayDraftAgent(ctx context.Context, cfg GatewayAgentConfig) (*DraftAg
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	return &DraftAgent{inner: inner, ctx: ctx, cancel: cancel, ready: make(chan struct{}), sessions: make(map[string]*draftSession)}, nil
+	return &DraftAgent{inner: inner, authorizeManagedResume: cfg.AuthorizeManagedResume, ctx: ctx, cancel: cancel, ready: make(chan struct{}), sessions: make(map[string]*draftSession)}, nil
 }
 
 // BindDraftCallbacks binds the exact submitting connection before admission.
@@ -130,9 +129,6 @@ func (a *DraftAgent) Close() error {
 }
 
 func (a *DraftAgent) Initialize(ctx context.Context, req v2.InitializeRequest) (v2.InitializeResponse, error) {
-	if err := acpdraft.ValidateInitialize(req); err != nil {
-		return v2.InitializeResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
-	}
 	select {
 	case <-a.ready:
 	case <-ctx.Done():
@@ -145,17 +141,12 @@ func (a *DraftAgent) Initialize(ctx context.Context, req v2.InitializeRequest) (
 	if err != nil {
 		return v2.InitializeResponse{}, err
 	}
-	info, err := a.inner.sessionClient.Initialize(ctx)
-	if err != nil {
-		return v2.InitializeResponse{}, err
-	}
-	a.idleCommandAdmission = slices.Contains(info.Capabilities, appserver.CapabilityIdleCommandAdmission)
 	var prompt v2.PromptCapabilities
 	if caps.Image {
 		prompt.Image = &v2.PromptImageCapabilities{}
 	}
 	a.initialized = true
-	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: a.inner.agentInfo.Name, Title: a.inner.agentInfo.Title, Version: a.inner.agentInfo.Version}, Meta: acpdraft.InitializeMetaWithIdleOnly(a.idleCommandAdmission), Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{Prompt: &prompt}}}, nil
+	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: a.inner.agentInfo.Name, Title: a.inner.agentInfo.Title, Version: a.inner.agentInfo.Version}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{Prompt: &prompt}}}, nil
 }
 
 func (a *DraftAgent) admitted() error {
@@ -174,10 +165,10 @@ func (a *DraftAgent) NewSession(ctx context.Context, req v2.NewSessionRequest) (
 	if err := a.admitted(); err != nil {
 		return v2.NewSessionResponse{}, err
 	}
-	if len(req.AdditionalDirectories) != 0 || len(req.McpServers) != 0 {
-		return v2.NewSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "Session workspace roots and MCP selection are not advertised"})
+	if len(req.AdditionalDirectories) != 0 || len(req.McpServers) != 0 || req.SystemPrompt != nil {
+		return v2.NewSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "Session workspace roots, MCP selection and system prompt overrides are not advertised"})
 	}
-	created, err := a.inner.NewSession(ctx, acp.NewSessionRequest{Cwd: string(req.Cwd), Meta: req.Meta})
+	created, err := a.inner.NewSession(ctx, acp.NewSessionRequest{Cwd: string(req.Cwd)})
 	if err != nil {
 		return v2.NewSessionResponse{}, err
 	}
@@ -196,20 +187,28 @@ func (a *DraftAgent) ResumeSession(ctx context.Context, req v2.ResumeSessionRequ
 	if err := a.admitted(); err != nil {
 		return v2.ResumeSessionResponse{}, err
 	}
-	if len(req.AdditionalDirectories) != 0 || len(req.McpServers) != 0 {
-		return v2.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "Session workspace roots and MCP selection are not advertised"})
+	if len(req.AdditionalDirectories) != 0 || len(req.McpServers) != 0 || req.SystemPrompt != nil {
+		return v2.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "Session workspace roots, MCP selection and system prompt overrides are not advertised"})
 	}
 	if req.ReplayFrom != nil && req.ReplayFrom.Start == nil {
 		return v2.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "only replayFrom start is supported"})
 	}
-	state, err := a.inner.sessionClient.InspectSession(ctx, appserver.StateRequest{SessionID: string(req.SessionId)})
+	state, err := a.inner.session(ctx, string(req.SessionId))
 	if err != nil {
 		return v2.ResumeSessionResponse{}, err
 	}
 	if state.CWD != "" && canonicalACPWorkspacePath(state.CWD) != canonicalACPWorkspacePath(string(req.Cwd)) {
 		return v2.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "resume workspace differs from the native Session"})
 	}
-	response, err := a.inner.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(req.SessionId), Cwd: string(req.Cwd), Meta: req.Meta})
+	if sessionvisibility.IsSystemManagedSession(state) && !a.inner.ownsManagedSession(state.SessionID) {
+		if a.authorizeManagedResume == nil {
+			return v2.ResumeSessionResponse{}, session.ErrSessionNotFound
+		}
+		if err := a.authorizeManagedResume(ctx, state.SessionID); err != nil {
+			return v2.ResumeSessionResponse{}, err
+		}
+	}
+	response, err := a.inner.resumeAuthorizedSession(ctx, state)
 	if err != nil {
 		return v2.ResumeSessionResponse{}, err
 	}
@@ -326,18 +325,6 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 	if req.IdempotencyKey != nil {
 		return v2.PromptResponse{}, acp.NewInvalidParams(map[string]any{"error": "prompt idempotency keys are unsupported"})
 	}
-	guard, err := acpdraft.ParseActiveOnly(req.Meta)
-	if err != nil {
-		return v2.PromptResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
-	}
-	if guard != nil && guard.IdleOnly {
-		a.mu.Lock()
-		supported := a.idleCommandAdmission
-		a.mu.Unlock()
-		if !supported {
-			return v2.PromptResponse{}, errorcode.New(errorcode.Unsupported, "Control Host does not support idle-only admission")
-		}
-	}
 	input, contentParts, err := draftPromptContent(req)
 	if err != nil {
 		return v2.PromptResponse{}, err
@@ -366,15 +353,6 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 	if err != nil {
 		return v2.PromptResponse{}, err
 	}
-	if guard != nil {
-		if guard.IdleOnly {
-			if state.Run.Active {
-				return v2.PromptResponse{}, acpdraft.InactivePromptError()
-			}
-		} else if !steerableMainRun(state.Run) || state.Run.TurnID != guard.ActivityID {
-			return v2.PromptResponse{}, acpdraft.InactivePromptError()
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return v2.PromptResponse{}, err
 	}
@@ -393,11 +371,11 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 	}()
 	base := appserver.WriteBase{OperationID: operationID, SessionID: s.id, ExpectedControllerEpoch: state.Controller.EpochID}
 	var result appserver.CommandResult
-	if (guard == nil || guard.IdleOnly) && (!waiter.steer || strings.HasPrefix(strings.TrimSpace(input), "/")) {
-		result, err = a.routePrompt(ctx, s, state, input, contentParts, waiter, guard != nil && guard.IdleOnly)
+	if !waiter.steer || strings.HasPrefix(strings.TrimSpace(input), "/") {
+		result, err = a.routePrompt(ctx, s, state, input, contentParts, waiter)
 	} else if waiter.steer {
 		if !steerableMainRun(state.Run) {
-			return v2.PromptResponse{}, acpdraft.InactivePromptError()
+			return v2.PromptResponse{}, acp.NewInvalidRequest(map[string]any{"error": "foreground work no longer accepts input"})
 		}
 		s.mu.Lock()
 		waiter.target = draftRunTarget(state.Run)
@@ -410,9 +388,6 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		result, err = a.inner.sessionClient.Prompt(ctx, appserver.PromptRequest{WriteBase: base, Input: input, ContentParts: contentParts})
 	}
 	if mutationErr := appserver.CommandMutationError(result, err); mutationErr != nil {
-		if guard != nil && draftNoEffectOutcome(result, mutationErr) {
-			return v2.PromptResponse{}, acpdraft.InactivePromptError()
-		}
 		if result.Target.TurnID == "" || result.Outcome != appserver.OutcomeUnknown {
 			return v2.PromptResponse{}, mutationErr
 		}
@@ -441,15 +416,15 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		_ = a.cancelDraftTarget(cancelCtx, s.id, result.Target)
 	}
 	if commandID != "" {
-		return s.promptReceipt(waiter, commandID), nil
+		return v2.PromptResponse{MessageId: v2.MessageId(commandID)}, nil
 	}
 	select {
 	case messageID := <-waiter.message:
-		return s.promptReceipt(waiter, messageID), nil
+		return v2.PromptResponse{MessageId: v2.MessageId(messageID)}, nil
 	case insertionErr := <-waiter.failed:
 		select {
 		case messageID := <-waiter.message:
-			return s.promptReceipt(waiter, messageID), nil
+			return v2.PromptResponse{MessageId: v2.MessageId(messageID)}, nil
 		default:
 			return v2.PromptResponse{}, insertionErr
 		}
@@ -463,11 +438,11 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 			// proves when the pending input was never inserted.
 			select {
 			case messageID := <-waiter.message:
-				return s.promptReceipt(waiter, messageID), nil
+				return v2.PromptResponse{MessageId: v2.MessageId(messageID)}, nil
 			case insertionErr := <-waiter.failed:
 				select {
 				case messageID := <-waiter.message:
-					return s.promptReceipt(waiter, messageID), nil
+					return v2.PromptResponse{MessageId: v2.MessageId(messageID)}, nil
 				default:
 					return v2.PromptResponse{}, insertionErr
 				}
@@ -477,7 +452,7 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		}
 		select {
 		case messageID := <-waiter.message:
-			return s.promptReceipt(waiter, messageID), nil
+			return v2.PromptResponse{MessageId: v2.MessageId(messageID)}, nil
 		default:
 			return v2.PromptResponse{}, ctx.Err()
 		}
@@ -492,19 +467,7 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 	}
 }
 
-// A receipt identifies the Activity that owns this accepted input. Ambient
-// Session state can belong to another caller by the time this response arrives.
-func (s *draftSession) promptReceipt(waiter *draftReceipt, messageID string) v2.PromptResponse {
-	s.mu.Lock()
-	activityID := waiter.target.TurnID
-	if activityID == "" {
-		activityID = waiter.commandID
-	}
-	s.mu.Unlock()
-	return v2.PromptResponse{MessageId: v2.MessageId(messageID), Meta: acpdraft.ActivityMeta(activityID)}
-}
-
-func (a *DraftAgent) routePrompt(ctx context.Context, s *draftSession, state appserver.SessionState, input string, parts []model.ContentPart, waiter *draftReceipt, requireIdle bool) (appserver.CommandResult, error) {
+func (a *DraftAgent) routePrompt(ctx context.Context, s *draftSession, state appserver.SessionState, input string, parts []model.ContentPart, waiter *draftReceipt) (appserver.CommandResult, error) {
 	active, err := a.inner.targetSession(ctx, s.id)
 	if err != nil {
 		return appserver.CommandResult{}, err
@@ -520,15 +483,6 @@ func (a *DraftAgent) routePrompt(ctx context.Context, s *draftSession, state app
 	result, routeErr := router.Route(ctx, controlprompt.Request{
 		Submission: controlprompt.Submission{Text: input, Attachments: promptRouterAttachmentsFromContentParts(input, parts)},
 		BeforeCommand: func(ctx context.Context) error {
-			if requireIdle {
-				current, err := a.inner.sessionClient.InspectSession(ctx, appserver.StateRequest{SessionID: s.id, RequireIdle: true})
-				if errorcode.Is(err, errorcode.Conflict) || (err == nil && current.Run.Active) {
-					return appserver.NewOutcomeError(appserver.OutcomeConflicted, acpdraft.InactivePromptError())
-				}
-				if err != nil {
-					return err
-				}
-			}
 			id := newACPSessionOperationID("command")
 			if err := s.echoCommand(ctx, id, input); err != nil {
 				return err
@@ -617,30 +571,6 @@ func (a *DraftAgent) routePrompt(ctx context.Context, s *draftSession, state app
 		}
 	}
 	return appserver.CommandResult{OperationID: waiter.operationID, Outcome: appserver.OutcomeCommitted, SessionID: s.id, Target: target}, nil
-}
-
-func draftNoEffectOutcome(result appserver.CommandResult, err error) bool {
-	if result.Resource != nil || result.Target.TurnID != "" {
-		return false
-	}
-	outcome := result.Outcome
-	var classified *appserver.OutcomeError
-	_ = errors.As(err, &classified)
-	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		var receipt *appserver.CommandReceiptError
-		if errors.As(cause, &receipt) {
-			if receipt.Receipt.Resource != nil || receipt.Receipt.Target.TurnID != "" {
-				return false
-			}
-			if outcome == "" {
-				outcome = receipt.Receipt.Outcome
-			}
-		}
-	}
-	if outcome == "" && classified != nil {
-		outcome = classified.Outcome
-	}
-	return outcome == appserver.OutcomeConflicted || outcome == appserver.OutcomeRejected
 }
 
 func (a *DraftAgent) draftNotice(ctx context.Context, sessionID, text string) error {

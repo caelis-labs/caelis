@@ -9,14 +9,13 @@ import (
 	"strings"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/acppermission"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func draftPromptContent(req v2.PromptRequest) (string, []model.ContentPart, error) {
@@ -114,14 +113,6 @@ func draftEnvelopeUpdate(env eventstream.Envelope) (*v2.SessionUpdate, error) {
 			}
 		}
 		delete(object, "replacedFields")
-		var meta map[string]json.RawMessage
-		if json.Unmarshal(object["_meta"], &meta) == nil {
-			delete(meta, acpmeta.TerminalInfoKey)
-			delete(meta, acpmeta.TerminalOutputKey)
-			delete(meta, acpmeta.TerminalOutputDeltaKey)
-			delete(meta, acpmeta.TerminalExitKey)
-			object["_meta"] = draftRaw(meta)
-		}
 	case eventstream.UpdatePlan:
 		id := env.ScopeID
 		if id == "" {
@@ -155,6 +146,7 @@ func draftEnvelopeUpdate(env eventstream.Envelope) (*v2.SessionUpdate, error) {
 		// carries the same native selection through config_option_update.
 		return nil, nil
 	}
+	acpmeta.RemoveV2PrivateMeta(object)
 	return draftValidatedUpdate(object)
 }
 
@@ -282,24 +274,22 @@ func draftTerminalUpdates(env eventstream.Envelope) ([]v2.SessionUpdate, error) 
 	return append(updates, projected), nil
 }
 
-func draftStateUpdate(active, action bool, activityID, stopReason string) (v2.SessionUpdate, error) {
-	state := "idle"
-	if active {
-		state = "running"
+func draftStateUpdate(active, action bool, stopReason string) v2.SessionUpdate {
+	switch {
+	case action:
+		return v2.RequiresActionUpdate()
+	case active:
+		return v2.RunningUpdate()
+	case stopReason != "":
+		return v2.IdleUpdate(stopReason)
+	default:
+		return v2.SessionUpdate{StateUpdate: &v2.SessionStateUpdate{
+			SessionUpdate: "state_update",
+			StateUpdate: v2.StateUpdate{Idle: &v2.StateUpdateIdle{
+				State: "idle", IdleStateUpdate: v2.IdleStateUpdate{None: &v2.IdleStateUpdateNone{}},
+			}},
+		}}
 	}
-	if action {
-		state = "requires_action"
-	}
-	object := map[string]any{"sessionUpdate": "state_update", "state": state, "_meta": acpdraft.ActivityMeta(activityID)}
-	if state == "idle" {
-		if stopReason == "" {
-			stopReason = "none"
-		}
-		object["stopReason"] = stopReason
-	}
-	var result v2.SessionUpdate
-	err := draftJSONConvert(object, &result)
-	return result, err
 }
 
 func draftPermissionRequest(sessionID string, approval *session.ProtocolApproval) (v2.RequestPermissionRequest, error) {
@@ -310,9 +300,7 @@ func draftPermissionRequest(sessionID string, approval *session.ProtocolApproval
 	if err != nil {
 		return v2.RequestPermissionRequest{}, err
 	}
-	request := v2.RequestPermissionRequest{SessionId: v2.SessionId(sessionID), Title: firstNonEmptyNoticeMessageID(wire.Title, "Permission required"), Description: wire.Description, Meta: map[string]json.RawMessage{
-		"caelis/approval_subject": draftRaw(session.ApprovalDisplaySubjectOf(approval)),
-	}}
+	request := v2.RequestPermissionRequest{SessionId: v2.SessionId(sessionID), Title: firstNonEmptyNoticeMessageID(wire.Title, "Permission required"), Description: wire.Description}
 	if wire.ToolCall.ToolCallID != "" {
 		var fields map[string]json.RawMessage
 		if err := draftJSONConvert(wire.ToolCall, &fields); err != nil {
@@ -324,6 +312,7 @@ func draftPermissionRequest(sessionID string, approval *session.ProtocolApproval
 				return request, err
 			}
 		}
+		acpmeta.RemoveV2PrivateMeta(fields)
 		var tool v2.ToolCallUpdate
 		if err := draftJSONConvert(fields, &tool); err != nil {
 			return request, err

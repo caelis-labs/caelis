@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"strings"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
 )
 
@@ -32,9 +33,16 @@ type draftTerminal struct {
 	exitPresent   bool
 }
 
-func (d *draftClient) handleUpdate(raw json.RawMessage) {
-	// Read raw field presence so normalized updates retain explicit clears and
-	// the original extension payload independently of typed SDK recovery.
+func (d *draftClient) SessionUpdate(ctx context.Context, note v2.UpdateSessionNotification) error {
+	raw, ok := acpsdk.InboundParamsFromContext(ctx)
+	if !ok {
+		return errors.New("acp v2: update params are unavailable")
+	}
+	d.projectUpdate(raw, note.Update)
+	return nil
+}
+
+func (d *draftClient) projectUpdate(raw json.RawMessage, update v2.SessionUpdate) {
 	var envelope SessionNotification
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		d.fail(err)
@@ -45,34 +53,8 @@ func (d *draftClient) handleUpdate(raw json.RawMessage) {
 		d.fail(err)
 		return
 	}
-	// The pinned SDK SessionUpdate union probes required replacement lists
-	// before their leaf receiver can recover entries. This private ingress uses
-	// the SDK leaf receiver first for those variants; remove this ordering shim
-	// when the upstream union delegates recovery before its strict probes.
-	if err := recoverDraftReplacementLists(fields); err != nil {
-		d.fail(err)
-		return
-	}
-	candidate := envelope.Update
 	var kind string
 	_ = json.Unmarshal(fields["sessionUpdate"], &kind)
-	if kind == "available_commands_update" || kind == "config_option_update" || kind == "plan_update" {
-		var err error
-		candidate, err = json.Marshal(fields)
-		if err != nil {
-			d.fail(err)
-			return
-		}
-	}
-	var update v2.SessionUpdate
-	if err := json.Unmarshal(candidate, &update); err != nil {
-		d.fail(err)
-		return
-	}
-	if err := update.Validate(); err != nil {
-		d.fail(err)
-		return
-	}
 	// Consume the SDK's recovered standard fields while retaining unknown wire
 	// extensions. Raw presence alone must not turn a discarded malformed patch
 	// into a clear or an error in the materialization cache.
@@ -81,8 +63,9 @@ func (d *draftClient) handleUpdate(raw json.RawMessage) {
 		d.fail(err)
 		return
 	}
-	normalized := candidate
-	if changed {
+	privateMetaRemoved := acpmeta.RemoveV2PrivateMeta(fields)
+	normalized := envelope.Update
+	if changed || privateMetaRemoved {
 		normalized, err = json.Marshal(fields)
 		if err != nil {
 			d.fail(err)
@@ -99,6 +82,7 @@ func (d *draftClient) handleUpdate(raw json.RawMessage) {
 	if update.ReplayComplete != nil {
 		d.mu.Lock()
 		end := session.replayEnd
+		session.replayComplete = end != nil
 		session.narrativeKey = ""
 		d.mu.Unlock()
 		if end != nil {
@@ -108,13 +92,8 @@ func (d *draftClient) handleUpdate(raw json.RawMessage) {
 		}
 		return
 	}
-	if kind == "state_update" {
-		d.mu.Lock()
-		d.sessionLocked(envelope.SessionID).narrativeKey = ""
-		d.mu.Unlock()
-		if err := d.observeState(envelope.SessionID, fields); err != nil {
-			d.fail(err)
-		}
+	if update.StateUpdate != nil {
+		d.observeState(session, update.StateUpdate.StateUpdate)
 		return
 	}
 	updates, err := d.decodeUpdates(envelope.SessionID, kind, fields, normalized)
@@ -126,7 +105,7 @@ func (d *draftClient) handleUpdate(raw json.RawMessage) {
 		return
 	}
 	for _, update := range updates {
-		d.client.cfg.OnUpdate(UpdateEnvelope{SessionID: envelope.SessionID, Update: NormalizeInboundUpdate(update), Raw: append(json.RawMessage(nil), envelope.Update...)})
+		d.client.cfg.OnUpdate(UpdateEnvelope{SessionID: envelope.SessionID, Update: NormalizeInboundUpdate(update), Raw: append(json.RawMessage(nil), normalized...)})
 	}
 }
 
@@ -359,15 +338,8 @@ func (d *draftClient) decodeMessage(sessionID, kind string, fields map[string]js
 			return nil, err
 		}
 	}
-	if baseKind == "user_message" && newMessage {
-		session.messageSequence++
-	}
-	if baseKind == "user_message" && newMessage && (session.prompt != nil || session.receiptWaiters > 0) {
-		if len(session.userMessages) >= 4096 {
-			return nil, errors.New("acp draft: too many unsettled message receipts")
-		}
-		session.userMessages[messageID] = session.messageSequence
-		d.changedLocked(session)
+	if baseKind == "user_message" && newMessage && (session.replayEnd == nil || session.replayComplete) && session.prompt != nil {
+		session.prompt.observed[messageID] = nil
 	}
 	content, present := fields["content"]
 	if !present && (!metaPresent || !message.hasContent) {

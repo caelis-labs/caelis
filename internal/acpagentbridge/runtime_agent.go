@@ -489,10 +489,15 @@ func (a *RuntimeAgent) ResumeSession(ctx context.Context, req acpsdk.ResumeSessi
 	if err != nil {
 		return acpsdk.ResumeSessionResponse{}, err
 	}
-	managedSession := sessionvisibility.IsSystemManagedSession(activeSession)
 	if !a.authorizeManagedSessionReconnect(activeSession, acpRawMeta(req.Meta)) {
 		return acpsdk.ResumeSessionResponse{}, session.ErrSessionNotFound
 	}
+	return a.resumeAuthorizedSession(ctx, activeSession)
+}
+
+func (a *RuntimeAgent) resumeAuthorizedSession(ctx context.Context, activeSession session.Session) (acpsdk.ResumeSessionResponse, error) {
+	sessionID := activeSession.SessionID
+	managedSession := sessionvisibility.IsSystemManagedSession(activeSession)
 	claimManagedSession := managedSession && !a.ownsManagedSession(sessionID)
 	resp := acpsdk.ResumeSessionResponse{}
 	if a.presentationClient != nil {

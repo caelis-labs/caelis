@@ -18,7 +18,7 @@ func TestDraftChildNativeToolDisplayDoesNotTrustExternalMetadata(t *testing.T) {
 		builtin, sensitive, opaque, expose  bool
 		missingHint, wrongTool, independent bool
 	}{
-		{name: "native", builtin: true, expose: true},
+		{name: "native", builtin: true},
 		{name: "external native claims"},
 		{name: "native sensitive", builtin: true, sensitive: true},
 		{name: "native opaque", builtin: true, opaque: true},

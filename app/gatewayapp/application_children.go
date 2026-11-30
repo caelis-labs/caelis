@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
@@ -25,7 +24,6 @@ import (
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	bridge "github.com/caelis-labs/caelis/internal/acpagentbridge"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/endpoint"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
@@ -233,7 +231,7 @@ func (c *applicationChildren) agents(ctx context.Context) ([]assembly.AgentConfi
 			return nil, err
 		}
 		configured.ReasoningEffort = frozen.ReasoningEffort
-		out = append(out, assembly.AgentConfig{Name: handle, Description: "Application profile participant", HostedAdapterID: "application-profile", ACPDraftSchema: acpdraft.SchemaTag, BuiltinRuntime: true, PinnedModel: &configured})
+		out = append(out, assembly.AgentConfig{Name: handle, Description: "Application profile participant", HostedAdapterID: "application-profile", BuiltinRuntime: true, PinnedModel: &configured})
 	}
 	return out, nil
 }
@@ -262,7 +260,7 @@ func (c *applicationChildren) resolve(ctx context.Context, parent taskapi.SpawnC
 	}
 	configured.ReasoningEffort = frozen.ReasoningEffort
 	// Use an owned logical name rather than self's ambient CLI launch flags.
-	return assembly.AgentConfig{Name: "application-profile", Description: "Application profile child", HostedAdapterID: "application-profile", ACPDraftSchema: acpdraft.SchemaTag, BuiltinRuntime: true, PinnedModel: &configured,
+	return assembly.AgentConfig{Name: "application-profile", Description: "Application profile child", HostedAdapterID: "application-profile", BuiltinRuntime: true, PinnedModel: &configured,
 		SessionOptions: caelisModelSessionOptions(configured, frozen.ReasoningEffort, frozen.ServiceTier)}, nil
 }
 
@@ -362,7 +360,7 @@ func (c *applicationChildren) prepare(ctx context.Context, id string, cfg assemb
 }
 
 func (c *applicationChildren) ResolveACPProcess(ctx context.Context, req endpoint.Request) (endpoint.Process, error) {
-	if req.AdapterID != "application-profile" || req.ACPDraftSchema != acpdraft.SchemaTag || req.CWD != c.active.CWD {
+	if req.AdapterID != "application-profile" || req.CWD != c.active.CWD {
 		return endpoint.Process{}, appserver.ErrUnauthorized
 	}
 	source, err := c.source(ctx)
@@ -384,11 +382,11 @@ func (c *applicationChildren) ResolveACPProcess(ctx context.Context, req endpoin
 		if err != nil {
 			return endpoint.Stream{}, err
 		}
-		child := &applicationChildSessions{SessionClient: clients.Sessions, owner: c, source: source, sessionProfiles: sessionProfiles}
+		child := &applicationChildSessions{SessionClient: clients.Sessions, owner: c, source: source, taskID: req.TaskID, sessionProfiles: sessionProfiles}
 		clients.Sessions = child
 		clients.Presentation = applicationChildPresentation{PresentationClient: clients.Presentation, imageInput: req.ModelImageInput}
 		serverCtx, cancel := context.WithCancel(ctx)
-		agent, err := bridge.NewGatewayDraftAgent(serverCtx, bridge.GatewayAgentConfig{Clients: clients, SystemSessionClient: child, AppName: c.composition.authorities.appName, UserID: c.binding.PrincipalID, WorkspaceKey: c.active.WorkspaceKey, WorkspaceCWD: c.active.CWD,
+		agent, err := bridge.NewGatewayDraftAgent(serverCtx, bridge.GatewayAgentConfig{Clients: clients, SystemSessionClient: child, AuthorizeManagedResume: child.authorizeResume, AppName: c.composition.authorities.appName, UserID: c.binding.PrincipalID, WorkspaceKey: c.active.WorkspaceKey, WorkspaceCWD: c.active.CWD,
 			SlashResultFormatter: func(result controlprompt.SlashCommandResult) string {
 				raw, _ := json.Marshal(result)
 				return string(raw)
@@ -406,9 +404,9 @@ func (c *applicationChildren) ResolveACPProcess(ctx context.Context, req endpoin
 			defer close(done)
 			defer inReader.Close()
 			defer outWriter.Close()
-			serveErr = bridge.ServeDraftProductStreams(serverCtx, &applicationDraftChild{DraftAgent: agent, sessions: child}, inReader, outWriter)
+			serveErr = bridge.ServeDraftProductStreams(serverCtx, agent, inReader, outWriter)
 		}()
-		return endpoint.Stream{Input: inWriter, Output: outReader, Close: func() error { once.Do(func() { cancel(); _ = inWriter.Close(); _ = outReader.Close() }); return nil }, Wait: func(ctx context.Context) error {
+		return endpoint.Stream{InspectApproval: child.inspectApproval, Input: inWriter, Output: outReader, Close: func() error { once.Do(func() { cancel(); _ = inWriter.Close(); _ = outReader.Close() }); return nil }, Wait: func(ctx context.Context) error {
 			select {
 			case <-done:
 				if errors.Is(serveErr, context.Canceled) {
@@ -426,6 +424,7 @@ type applicationChildSessions struct {
 	appserver.SessionClient
 	owner           *applicationChildren
 	source          sessionprofile.Source
+	taskID          string
 	sessionProfiles *appserver.SessionProfileService
 }
 
@@ -445,7 +444,7 @@ func (s *applicationChildSessions) binding(ctx context.Context, id string) (sess
 	if err != nil {
 		return sessionprofile.Binding{}, err
 	}
-	if bound.Child == nil || bound.Child.ParentSessionID != s.owner.binding.SessionID {
+	if bound.Child == nil || bound.Child.ParentSessionID != s.owner.binding.SessionID || bound.Child.ParentTaskID != s.taskID {
 		return sessionprofile.Binding{}, appserver.ErrUnauthorized
 	}
 	return bound, nil
@@ -459,11 +458,7 @@ func (s *applicationChildSessions) CreateSession(ctx context.Context, req appser
 	if strings.TrimSpace(req.CWD) != c.active.CWD {
 		return appserver.CommandResult{}, appserver.ErrUnauthorized
 	}
-	parent, _ := req.Metadata[sessionvisibility.MetadataSystemManagedParent].(string)
-	task, _ := req.Metadata[sessionvisibility.MetadataSystemManagedTask].(string)
-	if parent != "" && parent != c.binding.SessionID {
-		return appserver.CommandResult{}, appserver.ErrUnauthorized
-	}
+	task := s.taskID
 	configuration, err := c.composition.authorities.sessionProfiles.Configuration(ctx, c.binding.Scope, c.binding.SessionID)
 	if err != nil {
 		return appserver.CommandResult{}, err
@@ -535,23 +530,23 @@ func (s *applicationChildSessions) Prompt(ctx context.Context, req appserver.Pro
 	return s.SessionClient.Prompt(ctx, req)
 }
 
-// The local channel fills only the factual native relation on reattachment.
-// The scoped Session client still checks the exact persisted parent binding.
-type applicationDraftChild struct {
-	*bridge.DraftAgent
-	sessions *applicationChildSessions
+func (s *applicationChildSessions) inspectApproval(ctx context.Context, id string) (*session.ProtocolApproval, error) {
+	state, err := s.InspectSession(ctx, appserver.StateRequest{SessionID: id})
+	if err != nil {
+		return nil, err
+	}
+	active := state.Approval.Active
+	if active == nil || active.Permission == nil {
+		return nil, errors.New("application child: original approval is no longer pending")
+	}
+	permission := session.CloneProtocolApproval(*active.Permission)
+	permission.Subject = session.CloneApprovalSubject(active.Subject)
+	return &permission, nil
 }
 
-func (a *applicationDraftChild) ResumeSession(ctx context.Context, req v2.ResumeSessionRequest) (v2.ResumeSessionResponse, error) {
-	bound, err := a.sessions.binding(ctx, string(req.SessionId))
-	if err != nil {
-		return v2.ResumeSessionResponse{}, err
-	}
-	if len(req.Meta) == 0 {
-		raw, _ := json.Marshal(map[string]any{"version": 1, "runtime": map[string]any{"session": map[string]any{"kind": "subagent", "parent_session_id": bound.Child.ParentSessionID, "task_id": bound.Child.ParentTaskID}}})
-		req.Meta = map[string]json.RawMessage{"caelis": raw}
-	}
-	return a.DraftAgent.ResumeSession(ctx, req)
+func (s *applicationChildSessions) authorizeResume(ctx context.Context, id string) error {
+	_, err := s.binding(ctx, id)
+	return err
 }
 
 var _ endpoint.Resolver = (*applicationChildren)(nil)

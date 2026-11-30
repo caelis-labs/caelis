@@ -10,9 +10,8 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/adapters/codex/internal/appserver"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.PromptResponse, error) {
@@ -21,13 +20,6 @@ func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.P
 	}
 	if request.IdempotencyKey != nil {
 		return v2.PromptResponse{}, acp.NewInvalidParams(map[string]any{"error": "prompt idempotency keys are unsupported"})
-	}
-	guard, err := acpdraft.ParseActiveOnly(request.Meta)
-	if err != nil {
-		return v2.PromptResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
-	}
-	if guard != nil && guard.IdleOnly {
-		return v2.PromptResponse{}, acp.NewInvalidParams(map[string]any{"error": "Codex app-server does not support atomic idle-only prompt admission"})
 	}
 	state, err := d.core.lookupSession(string(request.SessionId))
 	if err != nil {
@@ -68,9 +60,6 @@ func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.P
 	if loading {
 		return v2.PromptResponse{}, acp.NewInvalidRequest(map[string]any{"error": "Session setup is not complete"})
 	}
-	if guard != nil && (turnID == "" || turnID != guard.ActivityID) {
-		return v2.PromptResponse{}, acpdraft.InactivePromptError()
-	}
 	session := d.session(state.threadID)
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -97,17 +86,6 @@ func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.P
 		err = d.core.backend.rpc.Request(nativeCtx, "turn/steer", map[string]any{"threadId": state.threadID, "expectedTurnId": turnID, "input": input, "clientUserMessageId": pending.token}, &response)
 		if err == nil && strings.TrimSpace(response.TurnID) != turnID {
 			err = errors.New("codex adapter: steering acknowledgement does not identify the expected Turn; insertion outcome is unknown")
-		}
-		if err != nil && guard != nil {
-			state.mu.Lock()
-			active := state.activeTurnID
-			state.mu.Unlock()
-			// Only a native rejected RPC combined with a completed target proves that
-			// this guarded submission could not begin replacement work.
-			var rejection *appserver.Error
-			if errors.As(err, &rejection) && active != guard.ActivityID {
-				return v2.PromptResponse{}, acpdraft.InactivePromptError()
-			}
 		}
 	} else {
 		params := state.promptParams(d.core.cachedAccountType(), input)
@@ -144,14 +122,14 @@ func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.P
 		if blocked {
 			update = v2.RequiresActionUpdate()
 		}
-		err = d.sendStateUnlocked(state.threadID, turnID, update)
+		err = d.sendStateUnlocked(state.threadID, update)
 	}
 	session.pubMu.Unlock()
 	if err != nil {
 		return v2.PromptResponse{}, err
 	}
 	if cancelled || ctx.Err() != nil {
-		_ = d.core.interrupt(startCtx, state)
+		_ = d.interrupt(startCtx, state)
 	}
 	for {
 		session.mu.Lock()
@@ -160,7 +138,7 @@ func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.P
 		terminal = session.terminalTurn == turnID
 		session.mu.Unlock()
 		if inserted {
-			return v2.PromptResponse{MessageId: id, Meta: acpdraft.ActivityMeta(turnID)}, nil
+			return v2.PromptResponse{MessageId: id}, nil
 		}
 		if terminal {
 			return v2.PromptResponse{}, acp.NewInternalError(map[string]any{"error": "Codex Turn ended without an observed user-message insertion; outcome is unknown"})
@@ -177,10 +155,10 @@ func (d *draftAgent) Prompt(ctx context.Context, request v2.PromptRequest) (v2.P
 			session.mu.Lock()
 			session.cancelRequested = true
 			session.mu.Unlock()
-			_ = d.core.interrupt(startCtx, state)
+			_ = d.interrupt(startCtx, state)
 			return v2.PromptResponse{}, context.Cause(ctx)
 		case <-startCtx.Done():
-			_ = d.core.interrupt(startCtx, state)
+			_ = d.interrupt(startCtx, state)
 			state.route.closeAsync(errors.New("codex adapter: no user-message insertion fence before timeout"))
 			return v2.PromptResponse{}, errors.New("codex adapter: prompt insertion outcome is unknown after timeout")
 		}
@@ -219,7 +197,29 @@ func (d *draftAgent) Cancel(ctx context.Context, request v2.CancelSessionNotific
 		permission.cancel()
 	}
 	session.mu.Unlock()
-	return d.core.interrupt(ctx, state)
+	return d.interrupt(ctx, state)
+}
+
+// Cancellation paths share the original native Turn fence. An ambiguous
+// interrupt response cannot make that effect safe to repeat.
+func (d *draftAgent) interrupt(ctx context.Context, state *sessionState) error {
+	state.mu.Lock()
+	turn := state.activeTurnID
+	state.mu.Unlock()
+	if turn == "" || ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	session := d.session(state.threadID)
+	session.mu.Lock()
+	if session.interruptedTurn == turn {
+		session.mu.Unlock()
+		return nil
+	}
+	session.interruptedTurn = turn
+	session.mu.Unlock()
+	return d.core.backend.rpc.Request(ctx, "turn/interrupt", map[string]any{
+		"threadId": state.threadID, "turnId": turn,
+	}, nil)
 }
 
 func (d *draftAgent) publishNative(route *sessionRoute, notification appserver.Notification) (bool, error) {
@@ -268,7 +268,7 @@ func (d *draftAgent) publishNative(route *sessionRoute, notification appserver.N
 		if blocked {
 			update = v2.RequiresActionUpdate()
 		}
-		return true, d.sendStateUnlocked(route.state.threadID, id, update)
+		return true, d.sendStateUnlocked(route.state.threadID, update)
 	case "turn/completed":
 		id := strings.TrimSpace(params.Turn.ID)
 		if id == "" {
@@ -290,7 +290,7 @@ func (d *draftAgent) publishNative(route *sessionRoute, notification appserver.N
 			route.state.activeTurnID = ""
 		}
 		route.state.mu.Unlock()
-		err := d.sendStateUnlocked(route.state.threadID, id, draftTerminalState(params.Turn.Status, params.Turn.Error))
+		err := d.sendStateUnlocked(route.state.threadID, draftTerminalState(params.Turn.Status, params.Turn.Error))
 		if pending != nil {
 			select {
 			case pending.changed <- struct{}{}:
@@ -397,25 +397,9 @@ func (d *draftAgent) sendState(id, activity string, update v2.SessionUpdate) err
 			update = v2.RequiresActionUpdate()
 		}
 	}
-	return d.sendStateUnlocked(id, activity, update)
+	return d.sendStateUnlocked(id, update)
 }
-func (d *draftAgent) sendStateUnlocked(id, activity string, update v2.SessionUpdate) error {
-	raw, err := json.Marshal(update)
-	if err != nil {
-		return err
-	}
-	var fields map[string]any
-	if err = json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	fields["_meta"] = acpdraft.ActivityMeta(activity)
-	raw, err = json.Marshal(fields)
-	if err != nil {
-		return err
-	}
-	if err = json.Unmarshal(raw, &update); err != nil {
-		return err
-	}
+func (d *draftAgent) sendStateUnlocked(id string, update v2.SessionUpdate) error {
 	return d.connection.SessionUpdate(context.Background(), v2.UpdateSessionNotification{SessionId: v2.SessionId(id), Update: update})
 }
 

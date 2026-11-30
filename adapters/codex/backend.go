@@ -12,6 +12,7 @@ import (
 
 	acp "github.com/caelis-labs/acp-go-sdk"
 
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/adapters/codex/internal/appserver"
 )
 
@@ -100,16 +101,53 @@ func (b *Backend) ServeACP(ctx context.Context, options ConnectionOptions, input
 		backend: b, options: normalizeConnectionOptions(options),
 		sessions: make(map[string]*sessionState), connectionReady: make(chan struct{}),
 	}
-	connection, err := acp.NewAgentSideConnectionWithOptions(a, output, input, acp.ConnectionOptions{})
+	var experimental v2.Agent
+	if draftNativeCorrelationSupported(b.nativeUserAgent) {
+		experimental = &draftAgent{core: a, sessions: make(map[string]*draftSession)}
+	}
+	negotiated, err := v2.NegotiateAgentStdio(ctx, a, experimental, output, input, acp.ConnectionOptions{})
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	a.connection = connection
+	var connection interface {
+		Close() error
+		Wait(context.Context) error
+	}
+	if negotiated.V2 != nil {
+		draft := experimental.(*draftAgent)
+		draft.connection = negotiated.V2
+		a.draft = draft
+		a.connection = &draftBridge{agent: draft}
+		connection = negotiated.V2
+	} else {
+		a.connection = negotiated.V1
+		connection = negotiated.V1
+	}
 	close(a.connectionReady)
 	defer func() {
-		a.closeAll()
+		if a.draft != nil {
+			a.draft.closeAll()
+		} else {
+			a.closeAll()
+		}
 		_ = connection.Close()
 	}()
+	if peer := negotiated.V2; peer != nil {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-b.Done():
+			return fmt.Errorf("codex adapter: backend lost: %w", b.Err())
+		case <-peer.Done():
+			if err := peer.Err(); !errors.Is(err, acp.ErrPeerClosed) {
+				return err
+			}
+			return nil
+		}
+	}
 	wait := make(chan error, 1)
 	go func() { wait <- connection.Wait(context.Background()) }()
 	select {

@@ -3,12 +3,12 @@ package subagent
 import (
 	"context"
 
-	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/acppermission"
+	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
 )
 
 // DraftPermissionBridge optionally extends the retained direct permission bridge
@@ -48,12 +48,7 @@ func (r *Runner) boundDraftPermissionHandler(run *childRun, spawn task.SpawnCont
 		if r.permissionHandler != nil || spawn.ApprovalRequester == nil {
 			return acppermission.ResponseToDraft(req, approval.Response{})
 		}
-		inbound, _ := acpsdk.InboundInfoFromContext(ctx)
-		normalize := acppermission.RequestFromDraft
-		if cfg.BuiltinRuntime {
-			normalize = acppermission.RequestFromBuiltinDraft
-		}
-		permission, err := normalize(req, inbound.RequestID)
+		permission, err := client.ResolveDraftPermission(ctx, req)
 		if err != nil {
 			return v2.RequestPermissionResponse{}, err
 		}

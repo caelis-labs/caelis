@@ -29,28 +29,23 @@ func (*draftGrantFixture) ServeChannel(context.Context, string, string, io.Reade
 	return nil
 }
 
-func TestHostedDraftResolutionBindsSchemaBeforeLaunchingProxy(t *testing.T) {
-	const schema = "schema-v2.0.0-alpha.8"
-	fixture := &draftGrantFixture{descriptor: adapterhost.Descriptor{Available: true, ACPDraftSchemas: []string{schema}}}
+func TestHostedResolutionBindsWorkspaceBeforeLaunchingProxy(t *testing.T) {
+	fixture := &draftGrantFixture{descriptor: adapterhost.Descriptor{Available: true}}
 	root := t.TempDir()
 	resolver, err := New(Config{Service: fixture, StoreDir: root, Executable: func() (string, error) { return "/fixture/caelis", nil }, ControlURL: func() string { return "http://127.0.0.1:1" }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := endpoint.Request{AdapterID: "codex", ConnectionID: "child-session", CWD: root, ACPDraftSchema: "schema-v2.0.0-alpha.7"}
-	if _, err := resolver.ResolveACPProcess(t.Context(), request); err == nil || fixture.issued != 0 {
-		t.Fatalf("incompatible schema issued grant: %v, %d", err, fixture.issued)
-	}
-	request.ACPDraftSchema = schema
+	request := endpoint.Request{AdapterID: "codex", ConnectionID: "child-session", CWD: root}
 	process, err := resolver.ResolveACPProcess(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer process.Release()
-	if fixture.request.ACPDraftSchema != schema || fixture.request.ConnectionID != request.ConnectionID || fixture.request.CWD != root || !slices.Equal(fixture.request.AllowedRoots, []string{root}) || !slices.Equal(fixture.request.WritableRoots, []string{root}) {
+	if fixture.request.ConnectionID != request.ConnectionID || fixture.request.CWD != root || !slices.Equal(fixture.request.AllowedRoots, []string{root}) || !slices.Equal(fixture.request.WritableRoots, []string{root}) {
 		t.Fatalf("granted profile = %#v", fixture.request)
 	}
-	if !slices.Contains(process.Args, "--acp-draft="+schema) {
+	if !slices.Contains(process.Args, "--adapter-grant-file") {
 		t.Fatalf("proxy args = %v", process.Args)
 	}
 	grantFileIndex := slices.Index(process.Args, "--adapter-grant-file")
@@ -62,7 +57,7 @@ func TestHostedDraftResolutionBindsSchemaBeforeLaunchingProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if grant.ACPDraftSchema != schema || grant.AdapterID != request.AdapterID {
+	if grant.AdapterID != request.AdapterID {
 		t.Fatalf("proxy grant = %#v", grant)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 func TestDraftNativeSkillMentionHistory(t *testing.T) {
@@ -80,7 +80,7 @@ func TestDraftResumeNativeSkillMentionReferencesOverSDK(t *testing.T) {
 	})
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, stop, activity := draftState(update)
-		return state == "idle" && stop == "end_turn" && activity == "turn-1"
+		return state == "idle" && stop == "end_turn" && activity == "thread-1"
 	})
 	// Live and restored references use the same native content mapper and IDs.
 	go func() {
@@ -103,7 +103,7 @@ func TestDraftResumeNativeSkillMentionReferencesOverSDK(t *testing.T) {
 	finishDraftTurn(fake, "thread-1", "turn-2", "completed")
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, _, activity := draftState(update)
-		return state == "idle" && activity == "turn-2"
+		return state == "idle" && activity == "thread-1"
 	})
 }
 
@@ -148,14 +148,14 @@ func TestDraftNegativeNativeExitAfterReceipt(t *testing.T) {
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		return update.Update.ToolCallUpdate != nil && update.Update.ToolCallUpdate.Status != nil && *update.Update.ToolCallUpdate.Status == v2.ToolCallStatusFailed
 	})
-	assertDraftNoIdle(t, recorder, "turn-1")
+	assertDraftNoIdle(t, recorder, "thread-1")
 	if route := fake.backend.route("thread-1"); route == nil || route.failure() != nil {
 		t.Fatalf("negative sentinel dropped the native route: %+v", route)
 	}
 	finishDraftTurn(fake, "thread-1", "turn-1", "completed")
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, stop, activity := draftState(update)
-		return state == "idle" && stop == "end_turn" && activity == "turn-1"
+		return state == "idle" && stop == "end_turn" && activity == "thread-1"
 	})
 	if receipt.MessageId != v2.MessageId(stableID("thread-1", "user-1", "user-message")) {
 		t.Fatalf("receipt identity changed: %+v", receipt)
@@ -164,7 +164,7 @@ func TestDraftNegativeNativeExitAfterReceipt(t *testing.T) {
 	finishDraftTurn(fake, "thread-1", "turn-2", "completed")
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, _, activity := draftState(update)
-		return state == "idle" && activity == "turn-2"
+		return state == "idle" && activity == "thread-1"
 	})
 }
 

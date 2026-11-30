@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 
 	acp "github.com/caelis-labs/acp-go-sdk"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func TestDraftAlpha10CommandsRecoverEntriesAndKeepTextInput(t *testing.T) {
@@ -121,15 +119,16 @@ func TestDraftAlpha10ClientRejectsInvalidRequestIDsBeforeDispatch(t *testing.T) 
 				if err := right.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 					t.Fatal(err)
 				}
-				client, err := NewStreamClient(left, left, Config{ACPDraftSchema: acpdraft.SchemaTag})
+				client, err := NewStreamClient(left, left, Config{})
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer client.Close(context.Background())
+				reader := initializeRawDraftPeer(t, client, right)
 				if _, err := fmt.Fprintf(right, `{"jsonrpc":"2.0","id":%s,"method":%q,"params":{}}`+"\n", id, method); err != nil {
 					t.Fatal(err)
 				}
-				raw, err := bufio.NewReader(right).ReadBytes('\n')
+				raw, err := reader.ReadBytes('\n')
 				if err != nil {
 					t.Fatal(err)
 				}

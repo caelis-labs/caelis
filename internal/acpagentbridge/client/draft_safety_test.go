@@ -9,9 +9,8 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func TestDraftOutboundPreparedAuthRejectionAllowsExactRetry(t *testing.T) {
@@ -45,48 +44,32 @@ func TestDraftOutboundPreparedAuthRejectionAllowsExactRetry(t *testing.T) {
 
 func TestDraftOutboundAcceptedFencesRemainUnknownAfterTimeout(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		steer, echo bool
+		name string
+		echo bool
 	}{
-		{name: "steerMissingEcho", steer: true},
 		{name: "promptMissingEcho"},
 		{name: "promptMissingSettlement", echo: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			agent := &draftTestAgent{}
 			agent.prompt = func(ctx context.Context, req v2.PromptRequest) (v2.PromptResponse, error) {
-				if !test.steer {
-					if err := agent.state(ctx, "session", "activity", "running", ""); err != nil {
-						return v2.PromptResponse{}, err
-					}
+				if err := agent.state(ctx, "session", "activity", "running", ""); err != nil {
+					return v2.PromptResponse{}, err
 				}
 				if test.echo {
 					if err := agent.echo(ctx, "session", "accepted-input"); err != nil {
 						return v2.PromptResponse{}, err
 					}
 				}
-				return v2.PromptResponse{MessageId: "accepted-input", Meta: acpdraft.ActivityMeta("activity")}, nil
+				return v2.PromptResponse{MessageId: "accepted-input"}, nil
 			}
 			client, ctx, _ := newOutboundDraftFixture(t, agent, Config{})
 			if _, err := client.Initialize(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if test.steer {
-				if err := agent.state(ctx, "session", "activity", "running", ""); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := client.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 			defer cancel()
-			var err error
-			if test.steer {
-				_, err = client.SteerPartsWithAbort(short, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"input"}`)}, nil, nil)
-			} else {
-				_, err = client.PromptParts(short, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"input"}`)}, nil)
-			}
+			_, err := client.Prompt(short, "session", "input", nil)
 			if !errors.Is(err, context.DeadlineExceeded) || !PromptOutcomeUnknown(err) || !DispatchMayHaveCommitted(err) {
 				t.Fatalf("accepted input misclassified as rejection: %v", err)
 			}
@@ -111,7 +94,7 @@ func TestDraftOutboundSettledOlderActivityCannotCompleteNewPrompt(t *testing.T) 
 		if err := agent.echo(ctx, string(req.SessionId), "actual-input-C"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: "actual-input-C", Meta: acpdraft.ActivityMeta("activity-C")}, nil
+		return v2.PromptResponse{MessageId: "actual-input-C"}, nil
 	}
 	client, ctx, _ := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
@@ -154,7 +137,7 @@ func TestDraftOutboundReceiptBindsActualActivityAfterForeignWork(t *testing.T) {
 						return v2.PromptResponse{}, err
 					}
 				}
-				return v2.PromptResponse{MessageId: "actual-input-C", Meta: acpdraft.ActivityMeta("actual-C")}, nil
+				return v2.PromptResponse{MessageId: "actual-input-C"}, nil
 			}
 			client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 			if _, err := client.Initialize(ctx); err != nil {
@@ -190,45 +173,6 @@ func TestDraftOutboundReceiptBindsActualActivityAfterForeignWork(t *testing.T) {
 			}
 			if err := <-results; err != nil {
 				t.Fatalf("actual receipt settlement: %v", err)
-			}
-		})
-	}
-}
-
-func TestDraftOutboundReceiptCannotOmitOrReuseActivityIdentity(t *testing.T) {
-	for _, activity := range []string{"", "old-activity"} {
-		t.Run("receipt="+activity, func(t *testing.T) {
-			agent := &draftTestAgent{}
-			agent.prompt = func(ctx context.Context, req v2.PromptRequest) (v2.PromptResponse, error) {
-				if err := agent.state(ctx, "session", "new-activity", "running", ""); err != nil {
-					return v2.PromptResponse{}, err
-				}
-				if err := agent.echo(ctx, "session", "new-input"); err != nil {
-					return v2.PromptResponse{}, err
-				}
-				return v2.PromptResponse{MessageId: "new-input", Meta: acpdraft.ActivityMeta(activity)}, nil
-			}
-			client, ctx, _ := newOutboundDraftFixture(t, agent, Config{})
-			if _, err := client.Initialize(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := agent.state(ctx, "session", "old-activity", "running", ""); err != nil {
-				t.Fatal(err)
-			}
-			if err := agent.state(ctx, "session", "old-activity", "idle", "end_turn"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := client.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
-				t.Fatal(err)
-			}
-			_, err := client.PromptParts(ctx, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"new"}`)}, nil)
-			if err == nil || !PromptOutcomeUnknown(err) || !DispatchMayHaveCommitted(err) {
-				t.Fatalf("invalid receipt fabricated completion or rejection: %v", err)
-			}
-			select {
-			case <-client.conn.Done():
-			default:
-				t.Fatal("invalid receipt did not fail closed")
 			}
 		})
 	}
@@ -389,22 +333,5 @@ func TestDraftOutboundLocalSessionAdmissionCannotBypassIdentityBudget(t *testing
 	case <-agent.requests:
 		t.Fatal("resource rejection reached peer admission")
 	default:
-	}
-}
-
-func TestDraftOutboundActivityIdentityUsesRetainedBudget(t *testing.T) {
-	d := newDraftClient(&Client{})
-	d.mu.Lock()
-	session, err := d.ensureSessionLocked("session")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.reserveCacheLocked(session, draftMaxSessionCacheBytes-1, session.cacheBytes); err != nil {
-		t.Fatal(err)
-	}
-	d.mu.Unlock()
-	fields := map[string]json.RawMessage{"state": json.RawMessage(`"running"`), "_meta": json.RawMessage(`{"caelis/activity_id":"actual-id"}`)}
-	if err := d.observeState("session", fields); err == nil {
-		t.Fatal("current Activity identity bypassed retained byte budget")
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 // draftHistoryUpdates keeps the existing stable-history barrier and workspace
@@ -147,5 +147,5 @@ func (d *draftAgent) acceptHistoryState(route *sessionRoute, thread historyThrea
 		session.mu.Unlock()
 	}
 	route.state.mu.Unlock()
-	return d.sendStateUnlocked(route.state.threadID, id, update)
+	return d.sendStateUnlocked(route.state.threadID, update)
 }

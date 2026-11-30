@@ -3,63 +3,14 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"strings"
 	"sync"
 
 	"golang.org/x/mod/semver"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
-
-// ServeACPDraft serves the explicitly pinned experimental profile. It never
-// negotiates down into the stable ACP data path. Backend Thread ownership and
-// native approval resolution remain shared with ServeACP.
-func (b *Backend) ServeACPDraft(ctx context.Context, options ConnectionOptions, schema string, input io.Reader, output io.Writer) error {
-	if schema != acpdraft.SchemaTag {
-		return errors.New("codex adapter: incompatible ACP draft schema")
-	}
-	if !draftNativeCorrelationSupported(b.nativeUserAgent) {
-		return errors.New("codex adapter: ACP draft requires Codex app-server 0.160.0 or newer with native clientUserMessageId correlation")
-	}
-	if input == nil || output == nil {
-		return errors.New("codex adapter: ACP input and output are required")
-	}
-	b.mu.Lock()
-	closed := b.closed
-	b.mu.Unlock()
-	if closed {
-		return errors.New("codex adapter: backend is closed")
-	}
-	core := &agent{backend: b, options: normalizeConnectionOptions(options), sessions: make(map[string]*sessionState), connectionReady: make(chan struct{})}
-	draft := &draftAgent{core: core, sessions: make(map[string]*draftSession)}
-	core.draft = draft
-	bridge := &draftBridge{agent: draft}
-	core.connection = bridge
-	connection, err := v2.NewAgentSideConnection(draft, output, input)
-	if err != nil {
-		return err
-	}
-	draft.connection = connection
-	close(core.connectionReady)
-	defer func() { draft.closeAll(); _ = connection.Close() }()
-	select {
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	case <-b.Done():
-		return fmt.Errorf("codex adapter: backend lost: %w", b.Err())
-	case <-connection.Done():
-		err := connection.Err()
-		if errors.Is(err, acp.ErrPeerClosed) {
-			return nil
-		}
-		return err
-	}
-}
 
 type draftAgent struct {
 	core        *agent
@@ -74,6 +25,7 @@ type draftSession struct {
 	pending           *draftInsertion
 	terminalTurn      string
 	cancelRequested   bool
+	interruptedTurn   string
 	permissionCancels map[uint64]draftPermission
 	nextPermission    uint64
 	// pubMu serializes state changes from native notifications and permission
@@ -125,9 +77,6 @@ func (d *draftAgent) ready() error {
 	return nil
 }
 func (d *draftAgent) Initialize(ctx context.Context, request v2.InitializeRequest) (v2.InitializeResponse, error) {
-	if err := acpdraft.ValidateInitialize(request); err != nil {
-		return v2.InitializeResponse{}, acp.NewInvalidParams(map[string]any{"error": err.Error()})
-	}
 	d.mu.Lock()
 	// The SDK connection owns concurrent/repeated initialization admission.
 	// Hold admission while the original account owner performs initialization.
@@ -142,9 +91,7 @@ func (d *draftAgent) Initialize(ctx context.Context, request v2.InitializeReques
 	if err != nil {
 		return v2.InitializeResponse{}, err
 	}
-	// Native turn/start is start-or-steer, and native MA v1 can independently
-	// start a managed root. The native API has no idle-only compare-and-set.
-	return v2.InitializeResponse{ProtocolVersion: 2, Info: info, Meta: acpdraft.InitializeMetaWithIdleOnly(false), Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{
+	return v2.InitializeResponse{ProtocolVersion: 2, Info: info, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{
 		AdditionalDirectories: &v2.SessionAdditionalDirectoriesCapabilities{},
 		Prompt:                &v2.PromptCapabilities{Image: &v2.PromptImageCapabilities{}, EmbeddedContext: &v2.PromptEmbeddedContextCapabilities{}},
 		Mcp:                   &v2.McpCapabilities{Stdio: &v2.McpStdioCapabilities{}},
@@ -153,6 +100,9 @@ func (d *draftAgent) Initialize(ctx context.Context, request v2.InitializeReques
 func (d *draftAgent) NewSession(ctx context.Context, request v2.NewSessionRequest) (v2.NewSessionResponse, error) {
 	if err := d.ready(); err != nil {
 		return v2.NewSessionResponse{}, err
+	}
+	if request.SystemPrompt != nil {
+		return v2.NewSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "system prompt overrides are not advertised"})
 	}
 	servers, err := draftMCPServers(request.McpServers)
 	native := acp.NewSessionRequest{Cwd: string(request.Cwd), AdditionalDirectories: draftPaths(request.AdditionalDirectories), McpServers: servers}
@@ -173,9 +123,6 @@ func (d *draftAgent) NewSession(ctx context.Context, request v2.NewSessionReques
 	state.mu.Lock()
 	state.draftLoading = false
 	state.mu.Unlock()
-	if err := d.sendState(string(response.SessionId), "", v2.IdleUpdate("end_turn")); err != nil {
-		return v2.NewSessionResponse{}, err
-	}
 	config, err := draftConfigOptions(response.ConfigOptions)
 	return v2.NewSessionResponse{SessionId: v2.SessionId(response.SessionId), ConfigOptions: config}, err
 }
@@ -185,6 +132,9 @@ func (d *draftAgent) ResumeSession(ctx context.Context, request v2.ResumeSession
 	}
 	if request.ReplayFrom != nil && request.ReplayFrom.Start == nil {
 		return v2.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "unsupported replay cursor"})
+	}
+	if request.SystemPrompt != nil {
+		return v2.ResumeSessionResponse{}, acp.NewInvalidParams(map[string]any{"error": "system prompt overrides are not advertised"})
 	}
 	servers, err := draftMCPServers(request.McpServers)
 	if err != nil {

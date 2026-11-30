@@ -10,8 +10,7 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 func TestDraftAlpha13RejectsWholeBatch(t *testing.T) {
@@ -20,12 +19,12 @@ func TestDraftAlpha13RejectsWholeBatch(t *testing.T) {
 	if err := right.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewStreamClient(left, left, Config{ACPDraftSchema: acpdraft.SchemaTag})
+	client, err := NewStreamClient(left, left, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close(context.Background())
-	reader := bufio.NewReader(right)
+	reader := initializeRawDraftPeer(t, client, right)
 	for _, batch := range []string{`[]`, `[{"jsonrpc":"2.0","id":1,"method":"_vendor/work","params":{}}]`, `[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"forbidden","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool"}}}]`} {
 		if _, err := fmt.Fprintln(right, batch); err != nil {
 			t.Fatal(err)
@@ -139,7 +138,7 @@ func TestDraftAlpha13BackgroundDoesNotOwnForegroundSettlement(t *testing.T) {
 		if err := agent.echo(ctx, "session", "input"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: "input", Meta: acpdraft.ActivityMeta("foreground")}, nil
+		return v2.PromptResponse{MessageId: "input"}, nil
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
@@ -150,12 +149,12 @@ func TestDraftAlpha13BackgroundDoesNotOwnForegroundSettlement(t *testing.T) {
 	requireDraftUpdate(t, ctx, updates)
 	background := `,"background":[{"type":"tool_call","toolCallId":"background-tool"},{"type":"terminal","terminalId":"background-terminal"},{"type":"future","n":9007199254740993}]`
 	for _, state := range []string{"running", "requires_action"} {
-		if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"`+state+`","_meta":{"caelis/activity_id":"foreground"}`+background+`}`)); err != nil {
+		if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"`+state+`"`+background+`}`)); err != nil {
 			t.Fatal(err)
 		}
 		assertDraftPending(t, result)
 	}
-	if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","_meta":{"caelis/activity_id":"foreground"}`+background+`}`)); err != nil {
+	if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"`+background+`}`)); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -193,4 +192,36 @@ func TestDraftAlpha13CostUsesExistingCacheBudget(t *testing.T) {
 	if _, err := d.decodeUsage("session", raw); err == nil {
 		t.Fatal("cost bypassed the Session cache limit")
 	}
+}
+
+// initializeRawDraftPeer exchanges a real negotiated handshake on a fixture
+// stream and preserves the buffered reader for protocol-boundary assertions.
+func initializeRawDraftPeer(t *testing.T, client *Client, stream net.Conn) *bufio.Reader {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Initialize(ctx)
+		done <- err
+	}()
+	reader := bufio.NewReader(stream)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offer struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if err := json.Unmarshal(line, &offer); err != nil || offer.Method != "initialize" {
+		t.Fatalf("initialize offer: %s, %v", line, err)
+	}
+	if _, err := fmt.Fprintf(stream, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":2,"info":{"name":"test","version":"1"}}}`+"\n", offer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return reader
 }

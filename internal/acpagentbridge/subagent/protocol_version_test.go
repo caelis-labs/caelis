@@ -11,7 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 )
 
-func TestSpawnedChildRejectsV2BeforeSessionEffect(t *testing.T) {
+func TestSpawnedChildRejectsMalformedV2BeforeSessionEffect(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -34,7 +34,7 @@ func TestSpawnedChildRejectsV2BeforeSessionEffect(t *testing.T) {
 		TaskID: "task-incompatible", ActivityID: "activity-incompatible", CWD: t.TempDir(),
 		Output: &recordingStreams{},
 	}, task.DelegationRequest{Agent: "helper", Prompt: "must not execute"})
-	if err == nil || !strings.Contains(err.Error(), "requires stable v1") || anchor.SessionID != "" {
+	if err == nil || !strings.Contains(err.Error(), "info is required") || anchor.SessionID != "" {
 		t.Fatalf("spawn incompatible peer = %#v, %v", anchor, err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {

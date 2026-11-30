@@ -9,135 +9,47 @@ For Host settings clients and model-provider OAuth, see
 
 ## Protocol versions
 
-The default public ACP endpoint and unselected third-party processes use stable
-ACP v1. Stable initialization negotiates v1 when a client requests version 1 or
-newer; version 0 is invalid. A stable outbound client requires the negotiated
-response to be exactly v1 before Session work. The AppServer user API and
-Application integrations keep their existing stable types independently of the
-ACP wire profile.
+`caelis acp` selects stable ACP v1 or experimental ACP v2 through standard
+`initialize`. Caelis offers v2 to external Agents. When a peer selects v1,
+Caelis uses the v1 method and capability shapes and can repeat initialization
+before Session work to restore v1 capabilities. Hosted Codex supports v2 when
+its native app-server supplies correlated user-message receipts. Older Codex
+app-servers serve v1. The Host's one-use adapter grant authorizes a workspace
+and an adapter channel. Direct native delegation stays inside Control and
+Runtime. The Host-configured `self` child subprocess retains its existing
+stable v1 Session binding and recovery contract.
 
-Repo-owned subprocess children use the explicitly selected
-`schema-v2.0.0-beta.4` profile. The hosted Codex adapter keeps stable v1 by
-default. Direct native main/child delegation stays
-inside Control and Runtime and does not acquire an ACP transport. User-provided
-process overrides remain stable unless their link explicitly selects a draft.
-The Host-owned adapter descriptor, one-use channel grant and helper invocation
-carry the same exact schema. An unsupported schema fails before granting or
-serving the channel; the selected draft never falls back to v1.
+V2 Session operations require the peer's `capabilities.session`. Optional
+prompt modalities, MCP transports and other optional methods depend on the
+corresponding capability. The Agent serves the documented Session baseline
+and advertises supported content. Native product Sessions reject lifecycle
+options their owner cannot apply. The SDK supplies v2 request and update
+validation, the bounded stdio connection, and typed dispatch.
 
-`caelis acp --acp-draft=schema-v2.0.0-beta.4` serves product Sessions through the
-existing principal-bound Control clients. Initialization negotiates v2 from a
-client offering protocol version 2 or a newer major, using the v2 `info` shape.
-The controlled product channel requires an exact beta.4
-`_meta["caelis/acp_schema"]` tag. Responses advertise the implemented Session
-capabilities and the conditional-prompt profile described below. Initialization
-may repeat before any other request; concurrent attempts and
-repeats after another request are rejected by the SDK connection. Unsupported
-versions return `-32022` with the requested and supported versions. Unknown
-methods and unimplemented optional
-features fail explicitly. Only actual image/MCP/configuration support is
-advertised; native ACP Sessions do not accept lifecycle MCP server declarations
-or additional directories that their existing owner cannot apply.
+A v2 `session/prompt` response returns the `messageId` of the inserted user
+message. Live user-message updates carry that same ID. Caelis waits for the
+matching message and the Session's foreground transition to idle. The idle
+state describes the Session as a whole. An unrelated, repeated, or recovered
+idle snapshot cannot settle an unobserved insertion. `session/cancel` requests
+cancellation and completion is observed through the Session state. Work whose
+settlement cannot be observed remains `unknown_outcome`.
 
-The separate Core initialization/capability probe (`ServeDraftStdio`) also
-negotiates newer offered majors down to v2. Its schema tag is optional in the
-request; when explicitly provided it must match beta.4. The response always
-identifies the pinned schema. This probe advertises no Session or auth work;
-omitting its tag does not relax the controlled product channel's requirements.
+V2 recovery uses `session/resume`. Full retained history is requested with
+`replayFrom: {type: "start"}`. The Agent sends `replay_complete` before the
+current state and the response. A successful resume restores observation.
+Native permission resolution keeps the original Session, request, and option
+identities. The wire carries the standard title, description, subject and
+options. Product-specific grant descriptions and private review evidence stay
+with the original owner.
 
-Draft connections reject a JSON-RPC array as one invalid request before any
-element is dispatched. Stable v1 retains its batch response and notification
-ordering. Draft prompts, including steering, require at least one content block;
-an empty text block remains valid. Invalid select controls with no remaining
-values are omitted from recoverable display lists; an explicit empty control
-list still clears the previous list.
-
-Draft usage cost is a per-Session patch: omission retains the reported cost,
-null clears it, and a value replaces it. The ingress adapter materializes full
-snapshots for the shared live and durable context gauge; units such as credits
-remain opaque. Background work snapshots and per-entity cancellation capabilities
-do not grant Caelis Task or cancellation authority. Product and Codex endpoints
-advertise no per-entity cancellation support; unsupported cancellation requests
-fail explicitly. Foreground receipts still settle only through their matching
-Activity state, independently of any reported background work.
-
-Entity upsert `_meta` objects patch by top-level key: omitted keys remain,
-null-valued keys are removed, and nested values replace rather than merge.
-An empty object is a no-op; top-level null clears entity metadata. Message-chunk
-metadata annotates only that contribution and does not patch the entity's
-metadata. Numeric tokens in these opaque annotations are preserved through
-aggregation, canonical events, and live/replay projection. A draft diff needs
-at least one valid file change. An empty content replacement clears the prior
-tool content.
-
-The Codex draft channel requires native app-server 0.160.0 or newer with
-`clientUserMessageId` correlation. The adapter assigns a private submission token
-and acknowledges only the corresponding actual native user item. Older or
-unverifiable native versions fail this selected channel without a stable
-fallback. Codex authentication remains Host-owned; neither product draft endpoint
-advertises remote authentication or elicitation without an implementing owner.
-It serves standard v2 lifecycle and active-only insertion as an explicit
-experimental channel, but advertises `idleOnly: false`: native multi-agent input
-can start an owned Thread independently, and native `turn/start` lacks atomic
-start-only-if-idle admission. The controlled Caelis client rejects this missing
-capability during initialization. Safe default migration needs that native
-admission contract; it does not disable native multi-agent behavior or silently
-fall back after selecting a draft.
-
-Draft `session/prompt` acknowledges insertion with a real `messageId`, echoed in
-a live user-message update and kept unchanged when retained and replayed. This
-acknowledgement is distinct from queue acceptance and foreground completion.
-`state_update` reports running, requires-action and idle; only the matching idle
-state settles the internal synchronous producer. `session/cancel` requests
-cancellation and still waits for the actual state. Each Session has independent
-foreground state, receipt and permission ownership. Reconnect uses standard
-`session/resume`, with `replayFrom: {type: "start"}` when replay is needed, and
-emits `replay_complete` before live updates resume. The bridge finishes replay
-at that marker, with the ordered response as a fallback for peers that omit it.
-Draft endpoints reject prompts carrying an idempotency key before insertion.
-Transport loss before settlement remains `unknown_outcome`. Caelis does not
-automatically resubmit the prompt.
-
-Native permission requests keep the same original options and resolution owner.
-Where the selected draft cannot express completeness, sensitivity or per-option
-scope, the bounded public approval subject travels in `_meta["caelis/approval_subject"]`.
-The receiver stores it as a reported display hint, joins only the original
-option identities and marks remote claims in presentation. Guardian continues
-using the canonical standard subject and private native evidence; the hint does
-not grant authority or change resolution.
-
-Full message/tool/terminal updates retain absent versus explicit null/empty
-patch semantics. Message replacements reuse their message identity, terminal
-chunks append only their decoded bytes, and terminal snapshots replace existing
-output, including an empty snapshot. These are normalized into the same live,
-canonical and recovery projections used by stable clients.
-
-Exact retained narrative chunks remain deltas during `session/resume` catch-up.
-Each replay epoch resets an identified narrative once before its first retained
-delta; it does not replace the message with each chunk. Repeating a resume on
-the same client therefore reconstructs the same text without duplicate appends.
-Session message ownership survives Activity boundaries: repairing a message from
-an earlier Activity updates its display without taking the new Activity's result.
-
-The explicit Codex draft channel preserves native skill and mention references
-by their supplied name and path without reading those paths. Native negative
-command exit sentinels produce an exit status without an exit code.
-If a route fails before native completion is confirmed, the selected draft cannot express
-an Agent-side Session closure. The affected ACP connection closes observably,
-pending native requests are cancelled and the owner attempts interruption of
-the actual native Turn. Sessions on that connection become unknown outcomes;
-other ACP connections and the shared native backend remain independent. Cleanup
-does not manufacture a successful idle state.
-
-The selected draft retains message identities for later repairs and settled
-Activity identities to reject reuse. Its private display cache has a 32 MiB
-serialized budget per Session and 128 MiB per connection, with at most 4,096
-message, terminal and settled Activity records of each kind per Session and
-1,024 Sessions per connection. Exhaustion is explicit and closes the channel;
-it does not evict old identities and reinterpret a repair as new work. Accepted
-work then stays `unknown_outcome`. Already projected terminal bytes remain with
-the canonical terminal owner; the private cache buffers only output awaiting its
-first tool association, then releases those bytes.
+The bridge retains message identities and materializes standard patch updates
+for canonical replay. Explicit null and empty values clear fields where the
+protocol defines a clear. Usage cost retains the previous value on omission,
+clears on null, and replaces on a value. Terminal chunks append decoded bytes;
+terminal snapshots replace output. Native Codex user references retain their
+names and URIs. Native signed exit sentinels map to an exit status without an
+exit code. On connection loss the original native cleanup remains bounded to
+the affected channel.
 
 ## Connect
 
@@ -249,40 +161,17 @@ Session overrides do not mutate Codex's global configuration or another thread.
 ## Input and collaborator Sessions
 
 An idle external collaborator receives `session/prompt` on its existing ACP
-Session. On the controlled draft links, running input also uses standard
-`session/prompt`. Initialization negotiates
-`_meta["caelis/conditional_prompt"] = {version: 1, activeOnly: true, idleOnly: true}`. State
-updates carry the owner-assigned Activity identity in
-`_meta["caelis/activity_id"]`; running-only input sends
-`_meta["caelis/active_only"] = {activityId: "observed identity"}`. The peer
-atomically checks the actual active native Turn before insertion. Initial
-foreground calls send `_meta["caelis/active_only"] = {idleOnly: true}` instead;
-the actual owner admits them only while idle, so another caller starting work
-cannot turn the initial prompt into mid-turn injection. Both conditions in one
-guard are invalid. An unmet condition returns the profile's structured
-`promptRequired` no-effect error. Callers do not silently retry it as a different
-operation. Ordinary unguarded external v2 prompts keep standard insertion
-behavior. The selected draft has no equivalent running-only or idle-only admission/CAS
-field, so this minimal negotiated metadata remains. A command such as
-`/status` gets a connection-local message ID. Its echo and command Activity
-are visible on the submitting connection. New commands add no Session event.
-Older Sessions can still contain command echoes recorded by earlier versions.
+Session. Standard v2 allows a peer to hold or insert a prompt while busy, with
+no conditional admission against a particular Turn. Caelis sends foreground
+prompts from its serialized producer and exposes no conditional steering for
+v2 external Sessions. Native routing may insert ordinary incoming v2 prompts
+into current foreground work. A command such as `/status` has a connection-local
+message ID and live echo. Its execution during another Turn leaves that
+Session's foreground state active.
 
-Each successful controlled-draft `PromptResponse` carries the Activity ID
-of the admitted native Turn, or the command's own ID for a display-only
-command. Its `messageId` matches the live user echo. Callers bind completion to this receipt's Activity and its true
-terminal state, including when state notifications arrive before the response.
-Another caller's running/idle pair cannot complete the request. Missing receipt
-identity is an unknown outcome; callers do not infer it from ambient Session
-state or retry the input.
-
-Stable v1 collaborators receive `_session/steering` only when they advertised
-`_meta.steering.supported`. That maintained v1 extension remains available for
-third-party peers; direct running input stays unsupported without it. StartThread
-reports the effective link capability as `supports_steering`. Product mailbox,
-input queue, receipt and Task lifecycles remain Control-owned: a v2 inserted
-message receipt does not replace their separate queued/sent/applied or durable
-Task states.
+Stable v1 collaborators can use the negotiated `_session/steering` extension.
+StartThread exposes the effective link capability as `supports_steering`.
+Product mailbox, input queue, receipts and Task lifecycles stay Control-owned.
 
 Control appends a tagged collaboration setup block to the child's initial
 `session/prompt`, after the task body and sender. It names the assigned handle,
@@ -474,7 +363,7 @@ model receives the task body followed by mail reference lines (`Message-ID` and
 optional `In-Reply-To`) and a single `From` footer, without an embedded mailbox
 JSON object or repeated recipient identity. Typed source identity and the original
 display body remain separate from this text. Accepted input is projected as ACP `session/update` with `user_message_chunk`
-on v1 and the corresponding canonical `user_message` on the controlled draft; display-only
+on v1 and the corresponding canonical `user_message` on v2; v1 display-only
 source metadata may use `_meta.caelis.agent_communication`, while typed event
 identity remains authoritative. Caelis mailbox IDs are separate from peer-owned
 ACP message IDs. Delivered context remains in canonical Session history after
@@ -495,8 +384,8 @@ Unmarked retained history still uses the legacy display parser; an already
 stored ambiguous message has no reliable evidence for retroactive attribution.
 
 A stable v1 `session/prompt` remains open until its execution reaches a Turn
-terminal. A draft prompt acknowledges insertion earlier; the internal producer
-still observes its matching foreground settlement separately. If ACP forwarding fails, the bridge can no longer reliably service
+terminal. A v2 prompt acknowledges insertion earlier; the internal producer observes
+the Session foreground settlement separately. If ACP forwarding fails, the bridge can no longer reliably service
 permissions: it requests Control cancellation and waits for the actual terminal,
 rather than silently draining a Run that may be waiting for approval. Cancellation
 requests do not prove cancellation completion. If observation is lost, or

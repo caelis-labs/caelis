@@ -6,16 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	outbound "github.com/caelis-labs/caelis/internal/acpagentbridge/client"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func assertDraftNoIdle(t *testing.T, recorder *draftRecorder, activity string) {
 	t.Helper()
 	for _, update := range recorder.snapshot() {
-		state, _, id := draftState(update)
-		if state == "idle" && id == activity {
+		state, reason, id := draftState(update)
+		if state == "idle" && reason != "" && id == activity {
 			t.Fatalf("projection failure fabricated native completion for %s: %+v", activity, update)
 		}
 	}
@@ -71,7 +70,7 @@ func TestDraftProjectionFailureBeforeAndAfterReceiptIsObservable(t *testing.T) {
 			fake.notify("turn/started", map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": "actual-turn-1", "status": "inProgress"}})
 			recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 				state, _, id := draftState(update)
-				return state == "running" && id == "actual-turn-1"
+				return state == "running" && id == "thread-1"
 			})
 			if stage != "before-native-ack" {
 				fake.reply(start, map[string]any{"turn": map[string]any{"id": "actual-turn-1"}})
@@ -79,7 +78,7 @@ func TestDraftProjectionFailureBeforeAndAfterReceiptIsObservable(t *testing.T) {
 			if stage == "after-receipt" {
 				echoDraftUser(fake, "thread-1", "actual-turn-1", "actual-user-1", "accepted work")
 				r := <-done
-				if r.err != nil || r.receipt.MessageId != v2.MessageId(stableID("thread-1", "actual-user-1", "user-message")) || acpdraft.ActivityID(r.receipt.Meta) != "actual-turn-1" {
+				if r.err != nil || r.receipt.MessageId != v2.MessageId(stableID("thread-1", "actual-user-1", "user-message")) || len(r.receipt.Meta) != 0 {
 					t.Fatalf("actual insertion receipt = %+v, %v", r.receipt, r.err)
 				}
 			}
@@ -96,7 +95,7 @@ func TestDraftProjectionFailureBeforeAndAfterReceiptIsObservable(t *testing.T) {
 				}
 			}
 			replyDraftInterrupt(t, fake, "thread-1", "actual-turn-1")
-			assertDraftNoIdle(t, recorder, "actual-turn-1")
+			assertDraftNoIdle(t, recorder, "thread-1")
 			if stage == "before-native-ack" {
 				// A late native acknowledgement cannot re-open the failed projection.
 				fake.reply(start, map[string]any{"turn": map[string]any{"id": "actual-turn-1"}})
@@ -112,7 +111,7 @@ func TestDraftProjectionFailureBeforeAndAfterReceiptIsObservable(t *testing.T) {
 			finishDraftTurn(fake, "thread-2", "actual-turn-2", "completed")
 			otherRecorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 				state, stop, id := draftState(update)
-				return state == "idle" && stop == "end_turn" && id == "actual-turn-2"
+				return state == "idle" && stop == "end_turn" && id == "thread-2"
 			})
 		})
 	}
@@ -159,7 +158,7 @@ func TestDraftProjectionFailureCancelsOriginalApproval(t *testing.T) {
 			t.Fatalf("route failure lost original native cancellation: interrupt=%v approval=%v", interrupted, resolved)
 		}
 	}
-	assertDraftNoIdle(t, recorder, "turn-1")
+	assertDraftNoIdle(t, recorder, "thread-1")
 }
 
 func TestDraftExplicitSessionCloseKeepsSiblingSession(t *testing.T) {
@@ -178,7 +177,7 @@ func TestDraftExplicitSessionCloseKeepsSiblingSession(t *testing.T) {
 	finishDraftTurn(fake, "thread-2", "turn-2", "completed")
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, _, id := draftState(update)
-		return state == "idle" && id == "turn-2"
+		return state == "idle" && id == "thread-2"
 	})
 }
 
@@ -236,8 +235,8 @@ func TestDraftProjectionFailureOnSharedTransportLeavesSiblingOutcomeUnknown(t *t
 				time.Sleep(time.Millisecond)
 			}
 			siblingRoute.state.promptMu.Unlock()
-			assertDraftNoIdle(t, recorder, "turn-1")
-			assertDraftNoIdle(t, recorder, "turn-2")
+			assertDraftNoIdle(t, recorder, "thread-1")
+			assertDraftNoIdle(t, recorder, "thread-2")
 		})
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/aymanbagabas/go-udiff"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -213,15 +213,8 @@ func TestDraftDiffPermissionSubjectPreservesOriginalOptionsScopeAndResolve(t *te
 				if len(request.Options) != 2 || request.Options[0].OptionId != "original-allow" || request.Options[1].OptionId != "original-deny" {
 					t.Fatalf("native options changed=%#v", request.Options)
 				}
-				var display session.ApprovalSubject
-				if err := json.Unmarshal(request.Meta["caelis/approval_subject"], &display); err != nil {
-					t.Fatal(err)
-				}
-				if display.Scope.Text != "one operation" || len(display.Grants) != 2 || display.Grants[0].OptionID != "original-allow" || display.Grants[0].Scope.Text != "this operation" || display.Grants[1].OptionID != "original-deny" || display.Grants[1].Scope.State != session.ApprovalFieldUnavailable {
-					t.Fatalf("native display scope changed=%#v", display)
-				}
 				wire, _ := json.Marshal(request)
-				if strings.Contains(string(wire), "PRIVATE-NATIVE-ID") || strings.Contains(string(wire), "raw_subject") {
+				if strings.Contains(string(wire), "PRIVATE-NATIVE-ID") || strings.Contains(string(wire), "raw_subject") || len(request.Meta) != 0 {
 					t.Fatal("private native identity/evidence leaked to draft")
 				}
 			case <-ctx.Done():

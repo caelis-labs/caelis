@@ -1,6 +1,7 @@
 package acpagentbridge
 
 import (
+	"context"
 	"strings"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
@@ -9,13 +10,15 @@ import (
 )
 
 type GatewayAgentConfig struct {
-	Clients              appserver.AppServerClients
-	SystemSessionClient  appserver.SessionClient
-	AppName              string
-	UserID               string
-	WorkspaceKey         string
-	WorkspaceCWD         string
-	SlashResultFormatter SlashResultFormatter
+	Clients appserver.AppServerClients
+	// AuthorizeManagedResume checks the exact native relation for a scoped v2 endpoint.
+	AuthorizeManagedResume func(context.Context, string) error
+	SystemSessionClient    appserver.SessionClient
+	AppName                string
+	UserID                 string
+	WorkspaceKey           string
+	WorkspaceCWD           string
+	SlashResultFormatter   SlashResultFormatter
 }
 
 // NewGatewayAgent constructs the product ACP surface exclusively from typed

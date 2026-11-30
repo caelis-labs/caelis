@@ -7,14 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/projection"
 	"github.com/caelis-labs/caelis/control/appserver/wirev1"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/acptest/draftpeer"
 )
 
@@ -52,7 +51,7 @@ func TestDraftChildStructuredFileDiffSurvivesStoreAndReplay(t *testing.T) {
 		if err := peer.State(ctx, req.SessionId, activity, "idle", "end_turn"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: v2.MessageId(message), Meta: acpdraft.ActivityMeta(activity)}, nil
+		return v2.PromptResponse{MessageId: v2.MessageId(message)}, nil
 	}
 	runner := replacementDraftRunner(t, peer)
 	events := make(chan childInputTestEvent, 64)
