@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.91.0](https://github.com/caelis-labs/caelis/compare/v0.90.0...v0.91.0) (2026-11-30)
+
+
+### Features
+
+* **acp:** negotiate standard ACP v2 on product endpoints ([a1322aa](https://github.com/caelis-labs/caelis/commit/a1322aa822d5aa923812add255385bd7fc54dd56))
+* **session:** select Desktop World with computer_use ([#334](https://github.com/caelis-labs/caelis/issues/334)) ([ae1bd57](https://github.com/caelis-labs/caelis/commit/ae1bd5745743020572c948a46010ad3d1d128f53))
+
+
+### Bug Fixes
+
+* bump built-in Desktop World to v0.6.5 ([#333](https://github.com/caelis-labs/caelis/issues/333)) ([67c83d2](https://github.com/caelis-labs/caelis/commit/67c83d2d2f4a9c36cbf464b9fa5dd9b5e8ea4ae8))
+* prepare direct Session tools during runtime assembly ([#331](https://github.com/caelis-labs/caelis/issues/331)) ([36bfa90](https://github.com/caelis-labs/caelis/commit/36bfa904fc281a80dfc4b7e66675eb5448b02fc0))
+
 ## [0.90.0](https://github.com/caelis-labs/caelis/compare/v0.89.1...v0.90.0) (2026-11-29)
 
 
