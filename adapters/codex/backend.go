@@ -106,6 +106,9 @@ func (b *Backend) ServeACP(ctx context.Context, options ConnectionOptions, input
 		experimental = &draftAgent{core: a, sessions: make(map[string]*draftSession)}
 	}
 	negotiated, err := v2.NegotiateAgentStdio(ctx, a, experimental, output, input, acp.ConnectionOptions{})
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

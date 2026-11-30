@@ -59,6 +59,9 @@ func serveStdio(ctx context.Context, agent Agent, experimental DraftProductAgent
 	defer closeOutput()
 	negotiated, err := v2.NegotiateAgentStdio(ctx, &serverAgent{agent: agent}, experimental, output, input,
 		acpsdk.ConnectionOptions{MaxFrameSize: serverMaxFrameSize})
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

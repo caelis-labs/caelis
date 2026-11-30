@@ -24,9 +24,7 @@ func TestDraftAlpha13RejectsWholeBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close(context.Background())
-	client.version.Store(uint32(v2.ProtocolVersionNumber))
-	client.conn.EnableBatchRejection()
-	reader := bufio.NewReader(right)
+	reader := initializeRawDraftPeer(t, client, right)
 	for _, batch := range []string{`[]`, `[{"jsonrpc":"2.0","id":1,"method":"_vendor/work","params":{}}]`, `[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"forbidden","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool"}}}]`} {
 		if _, err := fmt.Fprintln(right, batch); err != nil {
 			t.Fatal(err)
@@ -194,4 +192,36 @@ func TestDraftAlpha13CostUsesExistingCacheBudget(t *testing.T) {
 	if _, err := d.decodeUsage("session", raw); err == nil {
 		t.Fatal("cost bypassed the Session cache limit")
 	}
+}
+
+// initializeRawDraftPeer exchanges a real negotiated handshake on a fixture
+// stream and preserves the buffered reader for protocol-boundary assertions.
+func initializeRawDraftPeer(t *testing.T, client *Client, stream net.Conn) *bufio.Reader {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Initialize(ctx)
+		done <- err
+	}()
+	reader := bufio.NewReader(stream)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offer struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if err := json.Unmarshal(line, &offer); err != nil || offer.Method != "initialize" {
+		t.Fatalf("initialize offer: %s, %v", line, err)
+	}
+	if _, err := fmt.Fprintf(stream, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":2,"info":{"name":"test","version":"1"}}}`+"\n", offer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	return reader
 }

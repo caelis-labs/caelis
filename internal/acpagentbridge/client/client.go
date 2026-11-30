@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
@@ -55,12 +54,11 @@ type Config struct {
 // subprocess. JSON-RPC ordering, request lifecycle, and process waiting stay
 // owned by acp-go-sdk.
 type Client struct {
-	conn    *acpsdk.Connection
-	proc    *sdkstdio.Process
-	stream  *endpoint.Stream
-	cfg     Config
-	draft   *draftClient
-	version atomic.Uint32
+	conn   *acpsdk.Connection
+	proc   *sdkstdio.Process
+	stream *endpoint.Stream
+	cfg    Config
+	draft  *draftClient
 
 	stderrMu    sync.Mutex
 	stderrBuf   bytes.Buffer
@@ -178,7 +176,6 @@ func (c *Client) bind(peerInput io.Writer, peerOutput io.Reader) error {
 		// runs. The independent byte cap prevents the frame limit multiplying into
 		// unbounded queue memory. Unsupported extension methods use no queue slots.
 		acpsdk.ConnectionOptions{MaxFrameSize: maxFrameSize, MaxQueuedNotifications: 8192, MaxNotificationBytes: 32 << 20,
-			AcceptRequestID:    func(raw json.RawMessage) bool { return !c.usingV2() || v2.IsValidRequestID(raw) },
 			AcceptNotification: func(method string) bool { return method == MethodSessionUpdate },
 		},
 	)
@@ -196,7 +193,7 @@ func (c *Client) bind(peerInput io.Writer, peerOutput io.Reader) error {
 }
 
 func (c *Client) usingV2() bool {
-	return c != nil && c.version.Load() == uint32(v2.ProtocolVersionNumber)
+	return c != nil && c.draft != nil && c.draft.peer.ProtocolVersion() == v2.ProtocolVersionNumber
 }
 
 func (c *Client) Initialize(ctx context.Context) (InitializeResponse, error) {
@@ -214,35 +211,14 @@ func (c *Client) Initialize(ctx context.Context) (InitializeResponse, error) {
 		request.Capabilities.Auth = &v2.ClientAuthCapabilities{Terminal: &v2.TerminalAuthCapabilities{}}
 	}
 	var result InitializeResponse
-	_, err := acpsdk.SendRequestWithResponseHook[json.RawMessage](c.conn, ctx, v2.AgentMethodInitialize, request,
-		func(_ context.Context, raw json.RawMessage) error {
-			version, err := v2.ProtocolVersionFromInitialize(raw)
-			if err != nil {
-				return err
-			}
-			switch version {
-			case v2.ProtocolVersionNumber:
-				var response v2.InitializeResponse
-				if err := json.Unmarshal(raw, &response); err != nil {
-					return err
-				}
-				if err := response.Validate(); err != nil {
-					return err
-				}
-				result, err = c.draft.initialize(response)
-			case v2.ProtocolVersion(acpsdk.ProtocolVersionNumber):
-				err = json.Unmarshal(raw, &result)
-			default:
-				return fmt.Errorf("acp client: unsupported negotiated protocol version %d", version)
-			}
-			if err == nil {
-				if version == v2.ProtocolVersionNumber {
-					c.conn.EnableBatchRejection()
-				}
-				c.version.Store(uint32(version))
-			}
-			return err
-		})
+	_, err := c.draft.peer.Negotiate(ctx, request, func(response v2.NegotiatedInitializeResponse) error {
+		if response.V2 == nil {
+			return json.Unmarshal(response.V1, &result)
+		}
+		var err error
+		result, err = c.draft.initialize(*response.V2)
+		return err
+	})
 	// A v1 peer may ignore the offered v2 capabilities. Reinitialize with
 	// the native v1 shape before submitting any Session work.
 	if err == nil && result.ProtocolVersion == int(acpsdk.ProtocolVersionNumber) {
@@ -275,7 +251,6 @@ func (c *Client) initializeStable(ctx context.Context) (InitializeResponse, erro
 	if result.ProtocolVersion != int(acpsdk.ProtocolVersionNumber) {
 		return InitializeResponse{}, fmt.Errorf("acp client: unsupported negotiated protocol version %d for a v1 offer", result.ProtocolVersion)
 	}
-	c.version.Store(uint32(acpsdk.ProtocolVersionNumber))
 	return result, nil
 }
 
