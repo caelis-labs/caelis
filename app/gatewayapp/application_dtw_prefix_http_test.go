@@ -74,7 +74,7 @@ func TestApplicationDesktopWorldPrefixOnColdAndRestoredSessionHTTP(t *testing.T)
 				profile.Workspace.CWD = workspace
 				profile.Execution = "workspace-write"
 				profile.Permissions.Mode = "danger-full-access"
-				profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetWeb, sessionprofile.ToolSetShell, sessionprofile.ToolSetArtifacts}
+				profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetWeb, sessionprofile.ToolSetShell, sessionprofile.ToolSetArtifacts, sessionprofile.ToolSetComputerUse}
 				profile.MCPServers = []sessionprofile.MCPServer{{Name: "other", Transport: mcp.TransportStreamableHTTP, URL: other.URL}}
 				result, err := client.CreateSession(ctx, appserver.CreateSessionRequest{
 					WriteBase: appserver.WriteBase{OperationID: "dtw-create"}, Profile: &profile,

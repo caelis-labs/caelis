@@ -1888,7 +1888,7 @@ export interface SessionProfile {
   [key: string]: JSONValue;
 }
 
-export type SessionProfileToolSet = "fs" | "shell" | "web" | "planning" | "artifacts" | "collaboration";
+export type SessionProfileToolSet = "fs" | "shell" | "web" | "planning" | "artifacts" | "collaboration" | "computer_use";
 
 export interface SessionReadReceipt {
   through_seq: Uint64Decimal;

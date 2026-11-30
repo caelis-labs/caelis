@@ -109,15 +109,18 @@ func (s *runtimeComposition) configureMCP(ctx context.Context, manager *sdkmcp.M
 			err = manager.Reconcile(specs)
 		}
 	}
-	if err != nil || !initial {
+	if err != nil {
 		return manager, err
 	}
-	// New Session Runtimes publish only after their direct tool sources have
-	// settled. Do not hold the Host MCP or pool lock during the wait.
+	// Publish newly assembled or reconfigured Session capabilities after
+	// direct sources settle, outside the Host MCP and pool locks.
 	if err := manager.WaitForPrefixInitialization(ctx); err != nil {
-		s.detachMCP(manager)
-		_ = manager.Close()
-		return nil, err
+		if initial {
+			s.detachMCP(manager)
+			_ = manager.Close()
+			return nil, err
+		}
+		return manager, err
 	}
 	return manager, nil
 }
