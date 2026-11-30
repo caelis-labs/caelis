@@ -94,17 +94,32 @@ func (s *runtimeComposition) configureNativeMCP(ctx context.Context, configured,
 }
 
 func (s *runtimeComposition) configureMCP(ctx context.Context, manager *sdkmcp.Manager, compose func([]sdkmcp.ServerSpec) ([]sdkmcp.ServerSpec, error), configured []sdkmcp.ServerSpec, onFailure func(sdkmcp.ServerFailure)) (*sdkmcp.Manager, error) {
+	initial := manager == nil
+	var err error
 	if host := s.authorities.mcp; host != nil {
-		return host.configure(ctx, manager, hostMCPView{workspace: s.workspace.CWD, compose: compose}, onFailure)
+		manager, err = host.configure(ctx, manager, hostMCPView{workspace: s.workspace.CWD, compose: compose}, onFailure)
+	} else {
+		specs, composeErr := compose(configured)
+		if composeErr != nil {
+			return nil, composeErr
+		}
+		if initial {
+			manager, err = sdkmcp.NewManager(context.WithoutCancel(ctx), specs, onFailure)
+		} else {
+			err = manager.Reconcile(specs)
+		}
 	}
-	specs, err := compose(configured)
-	if err != nil {
+	if err != nil || !initial {
+		return manager, err
+	}
+	// New Session Runtimes publish only after their direct tool sources have
+	// settled. Do not hold the Host MCP or pool lock during the wait.
+	if err := manager.WaitForPrefixInitialization(ctx); err != nil {
+		s.detachMCP(manager)
+		_ = manager.Close()
 		return nil, err
 	}
-	if manager != nil {
-		return manager, manager.Reconcile(specs)
-	}
-	return sdkmcp.NewManager(context.WithoutCancel(ctx), specs, onFailure)
+	return manager, nil
 }
 
 func (s *runtimeComposition) detachMCP(manager *sdkmcp.Manager) {

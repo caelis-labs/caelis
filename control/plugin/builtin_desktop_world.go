@@ -179,15 +179,23 @@ func (bundle desktopWorldRelease) materialize(ctx context.Context, storeDir stri
 }
 
 func extractBuiltinEntry(src io.Reader, mode fs.FileMode, dest string) error {
-	mode = 0o600 | mode.Perm()&0o111
-	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, src)
+	_, err = io.Copy(out, src)
+	if err == nil && runtime.GOOS != "windows" {
+		// Core owns the private cache. Preserve the need to execute without
+		// carrying group or other permissions from the release archive.
+		installedMode := fs.FileMode(0o600)
+		if mode.Perm()&0o111 != 0 {
+			installedMode |= 0o100
+		}
+		err = out.Chmod(installedMode)
+	}
 	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
+	if err != nil {
+		return err
 	}
 	return closeErr
 }
@@ -206,7 +214,7 @@ func verifyDesktopWorldBundle(root string, files []builtinRuntimeFile) error {
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o111 != file.mode.Perm()&0o111) {
+		if !info.Mode().IsRegular() || (file.mode.Perm()&0o111 != 0 && !builtinExecutable(path)) {
 			return fmt.Errorf("invalid builtin file mode: %s", file.path)
 		}
 		actual, err := os.Open(path)

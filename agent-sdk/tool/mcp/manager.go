@@ -97,6 +97,31 @@ type Manager struct {
 // Tool consumers do not need to wait: Tools returns only ready definitions.
 func (m *Manager) Initialized() <-chan struct{} { return m.initialized }
 
+// WaitForPrefixInitialization waits for the initial directories of sources
+// selected for direct tool exposure. Other sources initialize independently.
+// A failed source settles without exposing tools; its status retains the cause.
+func (m *Manager) WaitForPrefixInitialization(ctx context.Context) error {
+	if m == nil {
+		return ctx.Err()
+	}
+	m.mu.Lock()
+	var initializations []<-chan struct{}
+	for _, server := range m.servers {
+		if len(m.specFor(server).PrefixTools) != 0 && !m.revoked[server] {
+			initializations = append(initializations, server.initialized)
+		}
+	}
+	m.mu.Unlock()
+	for _, initialized := range initializations {
+		select {
+		case <-initialized:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
+}
+
 func formatToolName(serverName, toolName string) string {
 	raw := fmt.Sprintf("%s__%s", serverName, toolName)
 	name := sanitizeToolName(raw)
