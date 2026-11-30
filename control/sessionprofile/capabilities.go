@@ -14,4 +14,5 @@ const (
 	CapabilityNativePluginConfiguration = "native-session-plugin-configuration-v1"
 	CapabilityAtomicCapabilities        = "session-atomic-capabilities-v1"
 	CapabilityToolSets                  = "session-profile-tool-sets-v1"
+	CapabilityComputerUseToolSet        = "session-profile-computer-use-v1"
 )

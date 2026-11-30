@@ -21,6 +21,8 @@ const (
 	ToolSetArtifacts ToolSet = "artifacts"
 	// ToolSetCollaboration enables the Session's model-facing participant tools.
 	ToolSetCollaboration ToolSet = "collaboration"
+	// ToolSetComputerUse selects Core's paired Desktop World MCP and Skill.
+	ToolSetComputerUse ToolSet = "computer_use"
 )
 
 // HasToolSet resolves an optional set from the desired profile. An omitted
@@ -40,7 +42,7 @@ func (p Profile) toolSetAvailability(set ToolSet) (known, available, legacyDefau
 	switch set {
 	case ToolSetWeb, ToolSetPlanning:
 		return true, true, false
-	case ToolSetCollaboration:
+	case ToolSetCollaboration, ToolSetComputerUse:
 		return true, true, true
 	case ToolSetFS, ToolSetShell, ToolSetArtifacts:
 		return true, p.Execution == "workspace-write", true

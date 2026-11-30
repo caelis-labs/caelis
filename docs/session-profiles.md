@@ -36,7 +36,10 @@ Explicit profiles require `session-profiles-v1`. Optional functions advertise
 `session-profile-control-v1` and `session-profile-children-v1` identify the
 implemented profile-aware observation, native control and child paths.
 `session-profile-tool-sets-v1` identifies support for the `tool_sets` selector.
-Require the capability consumed by a feature before using it.
+`session-profile-computer-use-v1` identifies support for the `computer_use`
+member and its Desktop World selection rule. It does not report OS or package
+readiness. Require the corresponding capability before sending an explicit
+selection that uses the new member.
 
 Paths below are relative to `/api/control/v1`:
 
@@ -149,10 +152,11 @@ are creation-bound. Canonical directories are checked at activation
 and before effects; redirection cannot expand a bound directory.
 
 `tool_sets` selects optional sets of model tools. Omission on creation
-preserves the existing defaults. `tools-only` enables `collaboration` and
-`workspace-write` enables `fs`, `shell`, `artifacts`, and `collaboration`.
-An empty array selects only the implicit minimal tools, and a nonempty array
-adds exactly the named sets. Core rejects unknown sets, duplicates, and null.
+preserves the existing defaults. Both execution modes enable `collaboration`
+and the Desktop World selection (`computer_use`) by default.
+`workspace-write` also enables `fs`, `shell`, and `artifacts`.
+An empty array clears the optional sets, and a nonempty array adds the named
+sets. Core rejects unknown sets, duplicates, and null.
 
 | Set | Model tools | Execution |
 | --- | --- | --- |
@@ -162,6 +166,7 @@ adds exactly the named sets. Core rejects unknown sets, duplicates, and null.
 | `planning` | `Plan` | Both |
 | `artifacts` | `ReadResource` and `PublishArtifact` | `workspace-write` |
 | `collaboration` | Participant discovery, reading, messaging, waiting, and `StartThread` for the root Session | Both |
+| `computer_use` | Core-selected Desktop World package, its Skill and its direct `apps` and `exec` tools on supported builds | Both |
 
 `native_tools` retains its existing allowlist and filters the selected `fs`
 and `shell` members. Omission retains all members, and `[]` filters all of
@@ -175,15 +180,17 @@ or endpoint without native search returns an unavailable result. `WebFetch`
 uses the SDK public URL policy. Direct and scripted `Plan` calls update the
 same Turn plan, which clears when the Turn finishes.
 
-A future Bot profile can select workspace files, web, shell, and artifacts
+A client can select workspace files, web, shell, artifacts and Desktop World
 with this profile fragment:
 
 ```json
-{"tool_sets":["fs","web","shell","artifacts"]}
+{"tool_sets":["fs","web","shell","artifacts","computer_use"]}
 ```
 
 This selection omits the Core collaboration tools and instructions.
-MCP and Skill sources keep their own selection and discovery rules. Code Mode
+Omitting `computer_use` from an explicit array excludes the selected Desktop
+World package, its Skill and its MCP directory from that Session. Other MCP
+and Skill sources keep their own selection and discovery rules. Code Mode
 uses the same optional tools offered to the model, alongside its MCP catalog.
 Collaboration guidance follows the assembled collaboration tools. Control
 clients use their existing participant and resource APIs independently of the
@@ -199,7 +206,10 @@ environment behavior.
 Instructions, model, effort, tier, tool sets, native tools, MCP servers and
 Skill selections can change. Omitted fields preserve values and null is rejected.
 A supplied `tool_sets` array replaces the stored selection. Use an empty array
-to clear optional sets. Workspace,
+to clear optional sets. The update attaches or releases the Session's Desktop
+World connection when its selection changes. Other Sessions keep their own
+leases. Live Skill loading follows the new selection. Previously pinned Skill
+descriptions follow the normal compaction boundary. Workspace,
 execution and permissions cannot be changed through a patch. The legacy reviewer
 field is retained as immutable creation evidence and cannot be patched.
 
@@ -335,7 +345,7 @@ refreshes a stale binding. `tools.search({names})` returns up to 16 individual
 schema entries or error codes in the requested order, within the existing call
 and reply budgets. Deferred tools stay behind Code Mode discovery and calls.
 Supported embedded Desktop World builds declare the selected package's
-`apps` and `exec` as model tools once their MCP directory is ready. See
+`apps` and `exec` as model tools after the Session assembles their MCP directory. See
 [built-in computer use](plugins.md#built-in-computer-use).
 
 An explicit Session configuration commit applies MCP changes automatically.

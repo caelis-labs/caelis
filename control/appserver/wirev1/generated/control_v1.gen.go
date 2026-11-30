@@ -1875,6 +1875,7 @@ const (
 	SessionProfileToolSetPlanning      SessionProfileToolSet = "planning"
 	SessionProfileToolSetArtifacts     SessionProfileToolSet = "artifacts"
 	SessionProfileToolSetCollaboration SessionProfileToolSet = "collaboration"
+	SessionProfileToolSetComputerUse   SessionProfileToolSet = "computer_use"
 )
 
 type SessionReadReceipt struct {

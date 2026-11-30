@@ -38,7 +38,7 @@ func (s *SessionProfileService) Capabilities() []string {
 		if s.config.MCPStatus != nil {
 			out = append(out, sessionprofile.CapabilityAtomicCapabilities)
 			if s.config.NativePlugins {
-				out = append(out, sessionprofile.CapabilityNativePlugins)
+				out = append(out, sessionprofile.CapabilityNativePlugins, sessionprofile.CapabilityComputerUseToolSet)
 				if s.config.NativeSessions != nil {
 					out = append(out, sessionprofile.CapabilityNativePluginConfiguration)
 				}

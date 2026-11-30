@@ -3,6 +3,7 @@ package gatewayapp
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
@@ -73,6 +74,30 @@ func TestDesktopWorldOverridePrecedenceAcrossProfilesAndWorkers(t *testing.T) {
 		got, err = applicationRuntimePluginContributions(load, sessionprofile.Profile{Plugins: optional}, paths, defaults...)
 		if err != nil || len(got.Sources) != 1 || got.Sources[0].Root != globalRoot || got.MCPServerSpecs[0].PackageRoot != globalRoot || got.SkillBundles[0].PluginRoot != globalRoot {
 			t.Fatalf("Bot/Worker default or optional isolation = %+v, %v", got, err)
+		}
+	}
+	// Omission and an explicit empty selection suppress both forms of DTW
+	// override without affecting explicitly selected non-product packages.
+	for _, dtw := range [][]sessionprofile.Plugin{nil, selected.Plugins} {
+		for _, sets := range [][]sessionprofile.ToolSet{{}, {sessionprofile.ToolSetWeb}} {
+			profile := sessionprofile.Profile{ToolSets: sets, Plugins: append([]sessionprofile.Plugin{{Root: otherRoot}}, dtw...)}
+			got, err = applicationRuntimePluginContributions(load, profile, paths, defaults...)
+			if err != nil || len(got.Sources) != 1 || got.Sources[0].Root != otherRoot ||
+				len(got.MCPServerSpecs) != 1 || got.MCPServerSpecs[0].PluginID != "other-plugin" ||
+				len(got.SkillBundles) != 1 || got.SkillBundles[0].Plugin != "other-plugin" {
+				t.Fatalf("suppressed override or unrelated package assembly = %+v, %v", got, err)
+			}
+			profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetComputerUse}
+			want := globalRoot
+			if len(dtw) != 0 {
+				want = root
+			}
+			got, err = applicationRuntimePluginContributions(load, profile, paths, defaults...)
+			if err != nil || len(got.Sources) != 2 || !slices.ContainsFunc(got.Sources, func(source plugin.Source) bool {
+				return source.ID == "desktop-world" && source.Root == want
+			}) {
+				t.Fatalf("opted-in override assembly = %+v, %v", got, err)
+			}
 		}
 	}
 	ordinary, err := resolveGatewayPluginContributions(load, defaults, paths.ProductStoreDir, t.TempDir())

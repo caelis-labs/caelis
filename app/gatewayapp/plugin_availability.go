@@ -22,6 +22,7 @@ func (s *runtimeComposition) resolveAvailableApplicationPlugins(profile sessionp
 	if err != nil {
 		return plugin.Contributions{}, err
 	}
+	computerUse := profile.HasToolSet(sessionprofile.ToolSetComputerUse)
 	var out plugin.Contributions
 	seen := map[string]bool{}
 	for _, selected := range profile.Plugins {
@@ -32,6 +33,9 @@ func (s *runtimeComposition) resolveAvailableApplicationPlugins(profile sessionp
 			source := plugin.Source{ID: filepath.Base(selected.Root), Root: selected.Root, Status: "failed", Error: err.Error()}
 			if installed, parseErr := plugin.ParseConfiguredAvailable(plugin.Config{Root: selected.Root}); parseErr == nil {
 				source.ID, source.Version = installed.ID, installed.Version
+			}
+			if source.ID == "desktop-world" && !computerUse {
+				continue
 			}
 			part = plugin.Contributions{Sources: []plugin.Source{source}}
 		}
@@ -48,7 +52,9 @@ func (s *runtimeComposition) resolveAvailableApplicationPlugins(profile sessionp
 			seen[source.ID] = true
 		}
 	}
-	out = s.authorities.productDefaults.Available(out, paths, doc.Plugins...)
+	if computerUse {
+		out = s.authorities.productDefaults.Available(out, paths, doc.Plugins...)
+	}
 	isolatePluginMCPConflicts(applicationMCPSpecs(profile), &out, &profile)
 	isolatePluginSkillConflicts(profile, &out)
 	return out, nil

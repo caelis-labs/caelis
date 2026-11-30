@@ -31,11 +31,11 @@ environment through its clean MCP launch. Start the Host from the desktop
 session it should use.
 
 The existing parser supplies MCP and the Skill from the same package. Main
-Sessions, application profiles, native children and managed Workers receive the
-capability independently of optional plugin selection. Missing optional
-selection and explicit `native.plugins: []` retain their existing contracts for
-other plugins. Each Session keeps its own connection,
-state, app approvals and lifecycle. Built-in status grants no blanket approval.
+Sessions, native Workers, and profiles that omit `tool_sets` retain the
+default selection. An application profile with explicit `tool_sets` must
+include `computer_use` to assemble the Desktop World package, its Skill,
+and its MCP directory and lease. Optional plugins remain independently
+selected. Each Session keeps its own state, app approvals and lifecycle. Built-in status grants no blanket approval.
 
 One whole `desktop-world` package supplies both MCP and its namespaced Skill.
 Core accepts a `dtw` service paired with `skills/dtw` (`desktop-world:dtw`), or
@@ -58,8 +58,8 @@ and reports its concrete error without silently using another source. Host and
 Session execution remain available. Removing a Session override restores version
 selection
 between the enabled global package and embedded release. Disabling or removing the global override restores
-the embedded default. These changes do not delete or overwrite user packages.
-The embedded fallback itself has no switch or uninstall. Status identifies the
+the embedded default for Sessions that select it. These changes do not delete
+or overwrite user packages. The embedded fallback has no Host-level uninstall. Status identifies the
 selected source. Other plugins and ordinary MCP services cannot shadow either
 the `dtw__` or historical `desktop_world__` projected namespace.
 

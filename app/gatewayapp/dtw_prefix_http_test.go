@@ -29,6 +29,8 @@ func TestDTWPrefixMCPHelper(t *testing.T) {
 		t.Fatal("missing fixture identity and audit path")
 	}
 	identity, audit := os.Args[marker+1], os.Args[marker+2]
+	atomicMCPAudit(identity, "start")
+	defer atomicMCPAudit(identity, "stop")
 	if len(os.Args) > marker+3 {
 		gate := os.Args[marker+3]
 		deadline := time.Now().Add(30 * time.Second)

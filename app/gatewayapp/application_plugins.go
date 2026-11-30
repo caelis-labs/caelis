@@ -33,6 +33,9 @@ func applicationPluginContributions(profile sessionprofile.Profile, paths plugin
 		if source.Root != selected.Root {
 			return out, fmt.Errorf("native plugin root changed during assembly")
 		}
+		if source.ID == "desktop-world" && !profile.HasToolSet(sessionprofile.ToolSetComputerUse) {
+			continue
+		}
 		if source.ID == "application" || seen[source.ID] {
 			return out, fmt.Errorf("duplicate or reserved native plugin identity %q", source.ID)
 		}
@@ -116,11 +119,14 @@ func applicationPluginSkills(bundles []skill.PluginBundle) ([]skill.Meta, error)
 	return out, nil
 }
 
-// Runtime defaults remain available when the optional Profile selection is empty.
+// Explicit tool sets control the product package independently of optional plugins.
 func applicationRuntimePluginContributions(productDefaults plugin.BuiltinPackage, profile sessionprofile.Profile, paths plugin.RuntimePaths, defaults ...plugin.Config) (plugin.Contributions, error) {
 	optional, err := applicationPluginContributions(profile, paths)
 	if err != nil {
 		return plugin.Contributions{}, err
+	}
+	if !profile.HasToolSet(sessionprofile.ToolSetComputerUse) {
+		return optional, validateApplicationMCPNamespaces(profile, optional)
 	}
 	// Admission validates explicit selections. An unavailable default must
 	// not reject an unrelated package or Session configuration request.
