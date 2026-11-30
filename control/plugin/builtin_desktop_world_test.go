@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -141,6 +142,89 @@ func TestProductDesktopWorldMCPStartup(t *testing.T) {
 		t.Fatalf("builtin tools = %v", names)
 	}
 
+}
+
+func TestProductDesktopWorldExtractsOfficialArchiveUnderPrivateUmask(t *testing.T) {
+	if builtinDesktopWorldTarget == "" || runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX target with an official embedded archive")
+	}
+	const child = "CAELIS_DTW_TEST_PRIVATE_UMASK_CHILD"
+	if os.Getenv(child) != "1" {
+		// Set only the child's umask so other Go tests keep their permissions.
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", `umask 077; exec "$@"`, "dtw-umask-test",
+			os.Args[0], "-test.run=^TestProductDesktopWorldExtractsOfficialArchiveUnderPrivateUmask$", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("private umask child: %v\n%s", err, output)
+		}
+		t.Logf("private umask child:\n%s", output)
+		return
+	}
+	store := t.TempDir()
+	paths := RuntimePaths{StoreDir: store}
+	packageInfo, err := ProductContributions(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packageInfo.MCPServerSpecs) != 1 || len(packageInfo.SkillBundles) != 1 || len(packageInfo.Sources) != 1 ||
+		packageInfo.Sources[0].Status != "builtin" || !slices.Equal(packageInfo.MCPServerSpecs[0].PrefixTools, []string{"apps", "exec"}) {
+		t.Fatalf("official package lost its paired contributions: %+v", packageInfo)
+	}
+	command := packageInfo.MCPServerSpecs[0].Command
+	root := packageInfo.Sources[0].Root
+	bundle, err := desktopWorldBundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(root, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable := slices.IndexFunc(bundle.files, func(file builtinRuntimeFile) bool { return file.path == relative })
+	if executable < 0 || bundle.files[executable].mode.Perm()&0o100 == 0 {
+		t.Fatal("official executable is missing its archive execute mode")
+	}
+	checkMode := func(path string, want os.FileMode) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Fatalf("%s mode = %#o, want %#o", path, info.Mode().Perm(), want)
+		}
+	}
+	for _, dir := range []string{filepath.Join(store, "builtin-plugins"), filepath.Dir(root), root, filepath.Dir(command)} {
+		checkMode(dir, 0o700)
+	}
+	const want = 0o700
+	checkMode(command, want)
+	checkMode(filepath.Join(root, "plugin.json"), 0o600)
+	probe := filepath.Join(store, "unchanged-umask")
+	if err := os.WriteFile(probe, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	checkMode(probe, 0o600)
+	if _, err := ProductContributions(paths); err != nil {
+		t.Fatalf("reopen verified package: %v", err)
+	}
+	// An older cache with extra execute bits remains valid when the host
+	// can execute the file. Lack of actual execute access is still rejected.
+	if err := os.Chmod(command, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProductContributions(paths); err != nil {
+		t.Fatalf("existing executable cache with different archive permissions: %v", err)
+	}
+	if err := os.Chmod(command, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProductContributions(paths); err == nil || !strings.Contains(err.Error(), "invalid builtin file mode") {
+		t.Fatalf("existing cache with changed execute bits was accepted: %v", err)
+	}
+	checkMode(command, 0o600)
+	t.Logf("official %s archive executable %#o, staged %#o and verified under umask 0077", bundle.platform.Target, bundle.files[executable].mode.Perm(), want)
 }
 
 func TestProductDesktopWorldRuntimeIgnoresUnrelatedFiles(t *testing.T) {

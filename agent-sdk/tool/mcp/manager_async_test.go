@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -91,11 +92,78 @@ func TestManagerInitializesServersIndependentlyAndPublishesWholeLists(t *testing
 	})
 }
 
+func TestPrefixInitializationSharesPendingConnectionAndLeavesDeferredIndependent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		directGate, deferredGate := make(chan struct{}), make(chan struct{})
+		var starts atomic.Int32
+		pool := NewConnectionPool(t.Context())
+		defer pool.Close()
+		pool.start = func(ctx context.Context, spec ServerSpec) (*Client, error) {
+			if spec.Name == "direct" {
+				starts.Add(1)
+				return asyncTestClient(ctx, spec, directGate)
+			}
+			return asyncTestClient(ctx, spec, deferredGate)
+		}
+		specs := []ServerSpec{
+			{PluginID: "extension", Name: "direct", PrefixTools: []string{"echo"}},
+			{PluginID: "extension", Name: "deferred"},
+		}
+		first, err := pool.NewManager(specs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Close()
+		second, err := pool.NewManager(specs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer second.Close()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		firstReady, secondReady := make(chan error, 1), make(chan error, 1)
+		go func() { firstReady <- first.WaitForPrefixInitialization(ctx) }()
+		go func() { secondReady <- second.WaitForPrefixInitialization(t.Context()) }()
+		synctest.Wait()
+		if len(firstReady) != 0 || len(secondReady) != 0 || starts.Load() != 1 {
+			t.Fatal("both views must wait on the same direct source's initial catalog")
+		}
+
+		cancel()
+		if err := <-firstReady; !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled wait = %v", err)
+		}
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+		close(directGate)
+		synctest.Wait()
+		select {
+		case err := <-secondReady:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("the remaining view is still waiting after the direct catalog settled")
+		}
+		direct := second.PrefixTools()
+		if len(direct) != 1 || direct[0].Definition().Name != "direct__echo" || len(second.Tools()) != 1 {
+			t.Fatalf("expected only the direct catalog at assembly: %v", direct)
+		}
+		close(deferredGate)
+		<-second.Initialized()
+		if len(second.Tools()) != 2 || len(second.PrefixTools()) != 1 {
+			t.Fatal("deferred catalog did not become independently discoverable")
+		}
+	})
+}
+
 func TestManagerServerInitializationTimesOutAtThirtySeconds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		failures := make(chan ServerFailure, 1)
 		start := time.Now()
-		mgr, err := newManager(t.Context(), []ServerSpec{{PluginID: "p", Name: "slow"}}, func(ctx context.Context, _ ServerSpec) (*Client, error) { <-ctx.Done(); return nil, ctx.Err() }, func(f ServerFailure) { failures <- f })
+		mgr, err := newManager(t.Context(), []ServerSpec{{PluginID: "p", Name: "slow", PrefixTools: []string{"echo"}}}, func(ctx context.Context, _ ServerSpec) (*Client, error) { <-ctx.Done(); return nil, ctx.Err() }, func(f ServerFailure) { failures <- f })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +172,9 @@ func TestManagerServerInitializationTimesOutAtThirtySeconds(t *testing.T) {
 		if len(failures) != 0 {
 			t.Fatal("server failed before timeout")
 		}
-		<-mgr.Initialized()
+		if err := mgr.WaitForPrefixInitialization(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		if got := time.Since(start); got != 30*time.Second {
 			t.Fatalf("timeout = %s", got)
 		}

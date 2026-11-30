@@ -170,7 +170,10 @@ On embedded targets, Core selects standard MCP mode for the paired package.
 The embedded `dtw` service publishes `dtw__apps` and `dtw__exec` with Skill
 `desktop-world:dtw`. Both tools appear directly in the model request when ready
 and support the same arguments through `js_exec`. Core selects these methods
-from that package's actual connection. Other MCP methods remain deferred.
+from that package's actual connection. Session Runtime assembly waits for the
+bounded initial directory of each source selected for direct exposure. A startup
+failure leaves its tools absent and is reported through MCP status. Deferred MCP
+sources initialize independently and become discoverable through Code Mode.
 Unsupported targets keep the atomic launch mode for an explicitly installed
 Desktop World package.
 
