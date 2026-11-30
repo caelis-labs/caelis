@@ -69,6 +69,7 @@ func TestDirectParticipantPinsProviderModelBeforeACPStartup(t *testing.T) {
 				t.Fatal("fixture does not exercise distinct durable and public model IDs")
 			}
 
+			cfg.StableACP = false // This substituted fixture implements only standard v2.
 			cfg.Command = os.Args[0]
 			cfg.Args = []string{"-test.run=^TestParticipantModelStartupHelperProcess$", "--"}
 			callsFile := filepath.Join(t.TempDir(), "session-calls")

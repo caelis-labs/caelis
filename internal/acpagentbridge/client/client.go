@@ -178,7 +178,6 @@ func (c *Client) bind(peerInput io.Writer, peerOutput io.Reader) error {
 		// runs. The independent byte cap prevents the frame limit multiplying into
 		// unbounded queue memory. Unsupported extension methods use no queue slots.
 		acpsdk.ConnectionOptions{MaxFrameSize: maxFrameSize, MaxQueuedNotifications: 8192, MaxNotificationBytes: 32 << 20,
-			RejectBatchWhen:    c.usingV2,
 			AcceptRequestID:    func(raw json.RawMessage) bool { return !c.usingV2() || v2.IsValidRequestID(raw) },
 			AcceptNotification: func(method string) bool { return method == MethodSessionUpdate },
 		},
@@ -237,6 +236,9 @@ func (c *Client) Initialize(ctx context.Context) (InitializeResponse, error) {
 				return fmt.Errorf("acp client: unsupported negotiated protocol version %d", version)
 			}
 			if err == nil {
+				if version == v2.ProtocolVersionNumber {
+					c.conn.EnableBatchRejection()
+				}
 				c.version.Store(uint32(version))
 			}
 			return err

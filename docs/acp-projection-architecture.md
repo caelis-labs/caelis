@@ -136,7 +136,10 @@ work directory. An actual tool call is retained when the endpoint supplies it.
 Uninterpreted subject input stays opaque in public review text. The original
 options, Session binding and permission resolution remain authoritative.
 Control identifies built-in native children from the Host's bound Agent
-configuration.
+configuration. For an in-process application child, the scoped Session client
+provides the original pending approval to its parent. The bridge verifies the
+wire tool identity and offered options against that native record before
+using it for review.
 
 Every field states `known`, `unavailable`, `truncated` or `opaque`. Text is
 bounded at 512 Unicode code points, targets at 16 and grant facts at 32; omitted

@@ -362,7 +362,7 @@ func TestSessionNativePluginsHTTPBridgeChildrenAndIsolation(t *testing.T) {
 	wantInput, _ := json.Marshal(originalInput)
 	gotInput, _ := json.Marshal(childApproval.Permission.ToolCall.RawInput)
 	subject := childApproval.Subject
-	if subject == nil || !subject.Reported || subject.OpaqueInput || len(subject.Targets) != 3 ||
+	if subject == nil || subject.Reported || subject.OpaqueInput || len(subject.Targets) != 3 ||
 		subject.Targets[0].Text != "desktop-world/desktop-world/look" || subject.Targets[2].Text != originalInput["app"] {
 		t.Fatalf("child approval lost its host-owned tool or app target: %+v", subject)
 	}

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"strings"
+
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
 // Request is the complete scoped input for one endpoint resolution.
@@ -38,10 +40,13 @@ type Process struct {
 // Stream is an owned ACP channel. Close must stop both directions; Wait joins
 // the server after its input is closed. Neither function closes durable Sessions.
 type Stream struct {
-	Input  io.WriteCloser
-	Output io.ReadCloser
-	Close  func() error
-	Wait   func(context.Context) error
+	// InspectApproval reads the original approval from a Host-scoped local Session.
+	// Only in-process endpoints can supply it.
+	InspectApproval func(context.Context, string) (*session.ProtocolApproval, error)
+	Input           io.WriteCloser
+	Output          io.ReadCloser
+	Close           func() error
+	Wait            func(context.Context) error
 }
 
 // Resolver is implemented by the product Host composition for logical,

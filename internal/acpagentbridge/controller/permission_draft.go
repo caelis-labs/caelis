@@ -3,10 +3,10 @@ package controller
 import (
 	"context"
 
-	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/controller"
 	"github.com/caelis-labs/caelis/control/acppermission"
+	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
 )
 
 type draftPermissionHandler func(context.Context, v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error)
@@ -46,8 +46,7 @@ func dispatchBoundDraftPermission(ctx context.Context, boundID string, agent, mo
 	if requester == nil {
 		return acppermission.ResponseToDraft(req, controller.ApprovalResponse{})
 	}
-	inbound, _ := acpsdk.InboundInfoFromContext(ctx)
-	permission, err := acppermission.RequestFromDraft(req, inbound.RequestID)
+	permission, err := client.ResolveDraftPermission(ctx, req)
 	if err != nil {
 		return v2.RequestPermissionResponse{}, err
 	}

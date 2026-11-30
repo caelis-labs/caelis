@@ -387,6 +387,9 @@ func (d *draftClient) RequestPermission(ctx context.Context, request v2.RequestP
 	if d.client.cfg.OnDraftPermissionRequest == nil {
 		return v2.RequestPermissionResponse{Outcome: v2.RequestPermissionOutcome{Cancelled: &v2.RequestPermissionOutcomeCancelled{Outcome: "cancelled"}}}, nil
 	}
+	if stream := d.client.stream; stream != nil && stream.InspectApproval != nil {
+		ctx = context.WithValue(ctx, localApprovalReaderKey{}, stream.InspectApproval)
+	}
 	response, err := d.client.cfg.OnDraftPermissionRequest(ctx, request)
 	if err != nil {
 		return v2.RequestPermissionResponse{}, acpsdk.NewInternalError(map[string]any{"error": err.Error()})

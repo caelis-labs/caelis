@@ -406,7 +406,7 @@ func (c *applicationChildren) ResolveACPProcess(ctx context.Context, req endpoin
 			defer outWriter.Close()
 			serveErr = bridge.ServeDraftProductStreams(serverCtx, agent, inReader, outWriter)
 		}()
-		return endpoint.Stream{Input: inWriter, Output: outReader, Close: func() error { once.Do(func() { cancel(); _ = inWriter.Close(); _ = outReader.Close() }); return nil }, Wait: func(ctx context.Context) error {
+		return endpoint.Stream{InspectApproval: child.inspectApproval, Input: inWriter, Output: outReader, Close: func() error { once.Do(func() { cancel(); _ = inWriter.Close(); _ = outReader.Close() }); return nil }, Wait: func(ctx context.Context) error {
 			select {
 			case <-done:
 				if errors.Is(serveErr, context.Canceled) {
@@ -528,6 +528,20 @@ func (s *applicationChildSessions) Prompt(ctx context.Context, req appserver.Pro
 	}
 	req.SourceKind, req.GrantID = bound.Child.Source.Kind, bound.Child.Source.GrantID
 	return s.SessionClient.Prompt(ctx, req)
+}
+
+func (s *applicationChildSessions) inspectApproval(ctx context.Context, id string) (*session.ProtocolApproval, error) {
+	state, err := s.InspectSession(ctx, appserver.StateRequest{SessionID: id})
+	if err != nil {
+		return nil, err
+	}
+	active := state.Approval.Active
+	if active == nil || active.Permission == nil {
+		return nil, errors.New("application child: original approval is no longer pending")
+	}
+	permission := session.CloneProtocolApproval(*active.Permission)
+	permission.Subject = session.CloneApprovalSubject(active.Subject)
+	return &permission, nil
 }
 
 func (s *applicationChildSessions) authorizeResume(ctx context.Context, id string) error {

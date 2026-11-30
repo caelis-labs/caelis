@@ -25,6 +25,7 @@ func TestDraftAlpha13RejectsWholeBatch(t *testing.T) {
 	}
 	defer client.Close(context.Background())
 	client.version.Store(uint32(v2.ProtocolVersionNumber))
+	client.conn.EnableBatchRejection()
 	reader := bufio.NewReader(right)
 	for _, batch := range []string{`[]`, `[{"jsonrpc":"2.0","id":1,"method":"_vendor/work","params":{}}]`, `[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"forbidden","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool"}}}]`} {
 		if _, err := fmt.Fprintln(right, batch); err != nil {
