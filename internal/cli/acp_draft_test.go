@@ -4,21 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
 	"github.com/caelis-labs/caelis/app/gatewayapp"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/testenv"
-	surfaceacp "github.com/caelis-labs/caelis/surfaces/acp"
 )
 
 func TestRunACPDraftCommandEchoIsLiveOnly(t *testing.T) {
@@ -34,7 +30,7 @@ func TestRunACPDraftCommandEchoIsLiveOnly(t *testing.T) {
 	runDone := make(chan error, 1)
 	go func() {
 		runDone <- runWithRoundTripEmbeddedControl(t, ctx,
-			[]string{"acp", "--embedded", "--store-dir=" + storeDir, "--acp-draft=" + surfaceacp.DraftSchemaTag}, serverSide, serverSide, &stderr)
+			[]string{"acp", "--embedded", "--store-dir=" + storeDir}, serverSide, serverSide, &stderr)
 	}()
 	peer := &cliDraftPeer{changed: make(chan struct{}, 1)}
 	client, err := v2.NewClientSideConnection(peer, clientSide, clientSide)
@@ -43,13 +39,13 @@ func TestRunACPDraftCommandEchoIsLiveOnly(t *testing.T) {
 	}
 	defer client.Close()
 	response, err := client.Initialize(ctx, v2.InitializeRequest{
-		ProtocolVersion: 2, Info: v2.Implementation{Name: "fixture", Version: "test"}, Meta: acpdraft.InitializeMeta(),
+		ProtocolVersion: 2, Info: v2.Implementation{Name: "fixture", Version: "test"},
 	})
 	if err != nil || response.ProtocolVersion != 2 || response.Capabilities.Session == nil {
 		t.Fatalf("draft CLI initialize = %#v, %v", response, err)
 	}
-	if err := acpdraft.ValidatePeer(response); err != nil {
-		t.Fatal(err)
+	if response.Capabilities.Session == nil || len(response.Meta) != 0 {
+		t.Fatalf("unexpected initialize response: %+v", response)
 	}
 	cwd := v2.AbsolutePath(t.TempDir())
 	created, err := client.NewSession(ctx, v2.NewSessionRequest{Cwd: cwd})
@@ -79,11 +75,11 @@ func TestRunACPDraftCommandEchoIsLiveOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := client.Prompt(ctx, v2.PromptRequest{SessionId: created.SessionId, Meta: acpdraft.IdleOnlyMeta(), Prompt: []v2.ContentBlock{{Text: &v2.ContentBlockText{Type: "text", Text: "/status"}}}})
+	receipt, err := client.Prompt(ctx, v2.PromptRequest{SessionId: created.SessionId, Prompt: []v2.ContentBlock{{Text: &v2.ContentBlockText{Type: "text", Text: "/status"}}}})
 	if err != nil || receipt.MessageId == "" {
 		t.Fatalf("draft command receipt = %#v, %v", receipt, err)
 	}
-	if acpdraft.ActivityID(receipt.Meta) != string(receipt.MessageId) {
+	if len(receipt.Meta) != 0 {
 		t.Fatalf("advertised native command created a model Turn: %#v", receipt)
 	}
 	for {
@@ -97,7 +93,7 @@ func TestRunACPDraftCommandEchoIsLiveOnly(t *testing.T) {
 			}
 			raw, _ := json.Marshal(update.Update)
 			_ = json.Unmarshal(raw, &state)
-			if state.State == "idle" && state.StopReason == "end_turn" && acpdraft.ActivityID(state.Meta) == string(receipt.MessageId) {
+			if state.State == "idle" && state.StopReason == "end_turn" {
 				settled = true
 			}
 		}
@@ -181,36 +177,4 @@ func (p *cliDraftPeer) SessionUpdate(_ context.Context, update v2.UpdateSessionN
 }
 func (*cliDraftPeer) RequestPermission(context.Context, v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error) {
 	return v2.RequestPermissionResponse{Outcome: v2.RequestPermissionOutcome{Cancelled: &v2.RequestPermissionOutcomeCancelled{Outcome: "cancelled"}}}, nil
-}
-
-func TestRunRejectsIncompatibleDraftInvocationBeforeOpeningHost(t *testing.T) {
-	for _, args := range [][]string{
-		{"--acp-draft=" + surfaceacp.DraftSchemaTag},
-		{"acp", "--acp-draft=schema-v2.0.0-alpha.7"},
-		{"acp", "--acp-draft=schema-v2.0.0-alpha.8"},
-		{"acp", "--acp-draft=" + surfaceacp.DraftSchemaTag, "--adapter-grant-file=grant"},
-		{"acp", "--acp-draft=" + surfaceacp.DraftSchemaTag, "-p=work"},
-		{"acp", "--acp-draft=" + surfaceacp.DraftSchemaTag, "work"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			err := runWithProductClientOpener(t.Context(), args, strings.NewReader(""), io.Discard, io.Discard,
-				func(context.Context, gatewayapp.Config, productClientOptions) (*productClients, error) {
-					t.Fatal("invalid draft request opened product Host")
-					return nil, nil
-				})
-			if err == nil {
-				t.Fatal("invalid draft invocation succeeded")
-			}
-		})
-	}
-}
-
-func TestACPDraftHelpAdvertisesAcceptedSchema(t *testing.T) {
-	var output bytes.Buffer
-	if err := Run(t.Context(), []string{"acp", "--help"}, strings.NewReader(""), io.Discard, &output); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "exact "+surfaceacp.DraftSchemaTag) {
-		t.Fatalf("help omitted current schema %s: %s", surfaceacp.DraftSchemaTag, output.String())
-	}
 }

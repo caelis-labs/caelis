@@ -12,7 +12,7 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
@@ -21,7 +21,6 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/projection"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -323,17 +322,12 @@ func connectDraftNative(t *testing.T, f *draftNativeFixture, wrapClient ...func(
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close(); _ = server.Close(); _ = agent.Close() })
-	response, err := client.Initialize(ctx, v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "peer", Version: "test"}, Meta: acpdraft.InitializeMeta()})
+	response, err := client.Initialize(ctx, v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "peer", Version: "test"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	profileErr := acpdraft.ValidatePeer(response)
-	if f.legacyHost {
-		if profileErr == nil {
-			t.Fatal("bridge advertised idle-only admission for the legacy Host")
-		}
-	} else if profileErr != nil {
-		t.Fatal(profileErr)
+	if response.Capabilities.Session == nil || len(response.Meta) != 0 {
+		t.Fatalf("unexpected initialize response: %+v", response)
 	}
 	return client, agent, peer
 }
@@ -375,16 +369,13 @@ func TestDraftNativeReceiptWaitsForCanonicalInsertionAndSessionsStayIndependent(
 	case <-time.After(30 * time.Millisecond):
 	}
 	ids := map[string]string{one.sessionID: f.insert(one), two.sessionID: f.insert(two)}
-	activities := map[string]string{one.sessionID: one.target.TurnID, two.sessionID: two.target.TurnID}
 	for id, ch := range map[string]<-chan receipt{string(first.SessionId): firstResult, string(second.SessionId): secondResult} {
 		select {
 		case r := <-ch:
 			if r.err != nil || string(r.response.MessageId) != ids[id] {
 				t.Fatalf("receipt %#v, canonical %q", r, ids[id])
 			}
-			if activityID := acpdraft.ActivityID(r.response.Meta); activityID != activities[id] {
-				t.Fatalf("receipt activity=%q, native=%q", activityID, activities[id])
-			}
+
 		case <-time.After(5 * time.Second):
 			t.Fatal("receipt did not follow canonical insert")
 		}
@@ -445,7 +436,7 @@ func TestDraftNativeReceiptWaitsForCanonicalInsertionAndSessionsStayIndependent(
 			if err := draftJSONConvert(update.Update, &fields); err != nil {
 				t.Fatal(err)
 			}
-			if fields.State == "idle" && fields.StopReason == "cancelled" && acpdraft.ActivityID(fields.Meta) == activities[string(first.SessionId)] {
+			if fields.State == "idle" && fields.StopReason == "cancelled" {
 				return true
 			}
 		}
@@ -457,17 +448,6 @@ func TestDraftNativeReceiptWaitsForCanonicalInsertionAndSessionsStayIndependent(
 	state, _ = f.InspectSession(t.Context(), appserver.StateRequest{SessionID: string(second.SessionId)})
 	if !state.Run.Active {
 		t.Fatal("cancel crossed independent Session")
-	}
-	guarded := draftNativePrompt(string(first.SessionId), "must not start next Turn")
-	guarded.Meta = acpdraft.ActiveOnlyMeta(one.target.TurnID)
-	_, err = client.Prompt(t.Context(), guarded)
-	if !acpdraft.IsInactivePromptError(err) {
-		t.Fatalf("inactive guard = %v", err)
-	}
-	select {
-	case input := <-f.inserts:
-		t.Fatalf("guard started replacement work: %#v", input)
-	default:
 	}
 	releaseTerminal()
 	deadline := time.NewTimer(5 * time.Second)
@@ -504,7 +484,6 @@ func TestDraftNativeSteeringReceiptRequiresAppliedInputAndPermissionKeepsNativeI
 		t.Fatal(err)
 	}
 	request := draftNativePrompt(string(created.SessionId), "steer")
-	request.Meta = acpdraft.ActiveOnlyMeta(first.target.TurnID)
 	go func() { _, e := client.Prompt(t.Context(), request); result <- e }()
 	steered := <-f.inserts
 	select {
@@ -560,126 +539,6 @@ func (s *draftReceiptRouterService) Status(context.Context) (controlstatus.Statu
 	return controlstatus.StatusSnapshot{}, s.dispatchErr
 }
 
-func TestDraftStatusCommandSettlesDuringActiveTurn(t *testing.T) {
-	f := newDraftNativeFixture(t)
-	client, agent, peer := connectDraftNative(t, f)
-	created, err := client.NewSession(t.Context(), v2.NewSessionRequest{Cwd: v2.AbsolutePath(t.TempDir())})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := string(created.SessionId)
-	svc := &draftReceiptRouterService{}
-	agent.inner.promptRouterFactory = func(context.Context, session.Session) (controlprompt.Router, error) {
-		return controlprompt.New(controlprompt.RouterConfig{Service: svc}), nil
-	}
-	foreground, err := f.Prompt(t.Context(), appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: id}, Input: "active"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cursor := 0
-	nextState := func() (string, string) {
-		t.Helper()
-		deadline := time.After(5 * time.Second)
-		for {
-			peer.mu.Lock()
-			updates := append([]v2.UpdateSessionNotification(nil), peer.updates[cursor:]...)
-			peer.mu.Unlock()
-			for _, n := range updates {
-				cursor++
-				if n.Update.StateUpdate == nil {
-					continue
-				}
-				var wire struct {
-					State string                     `json:"state"`
-					Meta  map[string]json.RawMessage `json:"_meta"`
-				}
-				if err := draftJSONConvert(n.Update, &wire); err != nil {
-					t.Fatal(err)
-				}
-				return acpdraft.ActivityID(wire.Meta), wire.State
-			}
-			select {
-			case <-peer.changed:
-			case <-deadline:
-				t.Fatal("timed out waiting for Activity state")
-			}
-		}
-	}
-	for {
-		activity, state := nextState()
-		if activity == foreground.Target.TurnID && state == "running" {
-			break
-		}
-	}
-	receipt, err := client.Prompt(t.Context(), draftNativePrompt(id, "/status"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := acpdraft.ActivityID(receipt.Meta)
-	if command == "" || command != string(receipt.MessageId) || command == foreground.Target.TurnID || svc.effects != 1 {
-		t.Fatalf("command receipt=%+v effects=%d", receipt, svc.effects)
-	}
-	for {
-		activity, state := nextState()
-		if activity == command && state == "idle" {
-			break
-		}
-		if activity == foreground.Target.TurnID && state == "idle" {
-			t.Fatal("command settled original Turn")
-		}
-	}
-	if activity, state := nextState(); activity != foreground.Target.TurnID || state != "running" {
-		t.Fatalf("foreground after command=%s/%s", activity, state)
-	}
-	f.finish(id, false)
-	for {
-		activity, state := nextState()
-		if activity == foreground.Target.TurnID && state == "idle" {
-			break
-		}
-	}
-}
-
-func TestDraftIdleOnlyCommandRequiresHostAdmissionCapability(t *testing.T) {
-	f := newDraftNativeFixture(t)
-	f.legacyHost = true
-	client, agent, peer := connectDraftNative(t, f)
-	created, err := client.NewSession(t.Context(), v2.NewSessionRequest{Cwd: v2.AbsolutePath(t.TempDir())})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := string(created.SessionId)
-	_, release, err := f.store.AcquireWriter(t.Context(), session.SessionRef{SessionID: id}, "unpublished-run")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := release(); err != nil {
-			t.Error(err)
-		}
-	}()
-	svc := &draftReceiptRouterService{}
-	agent.inner.promptRouterFactory = func(context.Context, session.Session) (controlprompt.Router, error) {
-		return controlprompt.New(controlprompt.RouterConfig{Service: svc}), nil
-	}
-	request := draftNativePrompt(id, "/status")
-	request.Meta = acpdraft.IdleOnlyMeta()
-	if resp, err := client.Prompt(t.Context(), request); err == nil || resp.MessageId != "" || svc.effects != 0 {
-		t.Fatalf("legacy Host admitted guarded command: %+v, %v, effects=%d", resp, err, svc.effects)
-	}
-	peer.mu.Lock()
-	updates := append([]v2.UpdateSessionNotification(nil), peer.updates...)
-	peer.mu.Unlock()
-	for _, n := range updates {
-		if n.Update.UserMessage != nil {
-			t.Fatal("rejected command emitted an echo")
-		}
-	}
-	if resp, err := client.Prompt(t.Context(), draftNativePrompt(id, "/status")); err != nil || resp.MessageId == "" || svc.effects != 1 {
-		t.Fatalf("ordinary command on legacy Host: %+v, %v, effects=%d", resp, err, svc.effects)
-	}
-}
-
 func (s *draftReceiptRouterService) UseModel(context.Context, string, string, bool) (controlstatus.StatusSnapshot, error) {
 	s.effects++
 	return controlstatus.StatusSnapshot{}, s.dispatchErr
@@ -705,8 +564,8 @@ func TestDraftCommandEchoPrecedesDispatchAndSurvivesCommandFailure(t *testing.T)
 			if err != nil || receipt.MessageId == "" {
 				t.Fatalf("receipt=%#v err=%v", receipt, err)
 			}
-			if activityID := acpdraft.ActivityID(receipt.Meta); activityID != string(receipt.MessageId) {
-				t.Fatalf("command receipt activity=%q, canonical=%q", activityID, receipt.MessageId)
+			if activityID := len(receipt.Meta); activityID != 0 {
+				t.Fatalf("command receipt metadata size=%d, canonical=%q", activityID, receipt.MessageId)
 			}
 			if svc.effects != 1 {
 				t.Fatalf("effects=%d", svc.effects)
@@ -719,9 +578,7 @@ func TestDraftCommandEchoPrecedesDispatchAndSurvivesCommandFailure(t *testing.T)
 				}
 				var fields map[string]json.RawMessage
 				_ = draftJSONConvert(n.Update, &fields)
-				var meta map[string]json.RawMessage
-				_ = json.Unmarshal(fields["_meta"], &meta)
-				if n.Update.StateUpdate != nil && acpdraft.ActivityID(meta) == string(receipt.MessageId) {
+				if n.Update.StateUpdate != nil {
 					state := n.Update.StateUpdate.StateUpdate
 					running = running || state.Running != nil
 					idle = idle || (state.Idle != nil && (state.Idle.IdleStateUpdate.Error != nil) == (failAt == "dispatch"))
@@ -731,11 +588,7 @@ func TestDraftCommandEchoPrecedesDispatchAndSurvivesCommandFailure(t *testing.T)
 			if !echo || !running || !idle {
 				t.Fatalf("echo=%v running=%v idle_error=%v", echo, running, idle)
 			}
-			guarded := draftNativePrompt(string(created.SessionId), "must not use command as a Turn")
-			guarded.Meta = acpdraft.ActiveOnlyMeta(string(receipt.MessageId))
-			if _, err = client.Prompt(t.Context(), guarded); !acpdraft.IsInactivePromptError(err) {
-				t.Fatalf("command activity guard=%v", err)
-			}
+
 		})
 	}
 }
@@ -781,22 +634,9 @@ func TestDraftNativeApprovalProjectsSplitSubjectWithoutChangingResolution(t *tes
 			}
 			select {
 			case request := <-peer.permissions:
-				var display session.ApprovalSubject
-				if err := json.Unmarshal(request.Meta["caelis/approval_subject"], &display); err != nil {
-					t.Fatal(err)
-				}
 				raw, _ := json.Marshal(request)
-				if strings.Contains(string(raw), "PRIVATE-") || request.Title != title.Text || len(request.Options) != 1 || request.Options[0].OptionId != "original-once" || len(display.Grants) != 1 || display.Grants[0].OptionID != "original-once" || display.Grants[0].Scope.Text != "this operation" {
-					t.Fatalf("bounded display lost original facts: %s", raw)
-				}
-				if display.Reported != (kind == "reported") || display.SensitiveInput != (kind == "sensitive") || display.OpaqueInput != (kind == "opaque") {
-					t.Fatalf("display flags: %#v", display)
-				}
-				if kind == "sensitive" && (display.Targets[0].State != session.ApprovalFieldOpaque || !display.Targets[0].Sensitive || display.Targets[0].Text != "") {
-					t.Fatalf("sensitive presence: %#v", display.Targets)
-				}
-				if kind == "opaque" && display.Operation.State != session.ApprovalFieldOpaque {
-					t.Fatalf("opaque operation: %#v", display.Operation)
+				if strings.Contains(string(raw), "PRIVATE-") || request.Title != title.Text || len(request.Options) != 1 || request.Options[0].OptionId != "original-once" || len(request.Meta) != 0 {
+					t.Fatalf("wire changed original title or option: %s", raw)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("split approval was not projected")
@@ -812,58 +652,6 @@ func TestDraftNativeApprovalProjectsSplitSubjectWithoutChangingResolution(t *tes
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("original approval was not resolved")
-			}
-		})
-	}
-}
-
-func TestDraftNativeIdleOnlyRejectsRacedPromptAndCommandBeforeInsertion(t *testing.T) {
-	for _, command := range []bool{false, true} {
-		t.Run(fmt.Sprintf("command_%t", command), func(t *testing.T) {
-			f := newDraftNativeFixture(t)
-			client, agent, _ := connectDraftNative(t, f)
-			created, err := client.NewSession(t.Context(), v2.NewSessionRequest{Cwd: v2.AbsolutePath(t.TempDir())})
-			if err != nil {
-				t.Fatal(err)
-			}
-			id := string(created.SessionId)
-			foreign := appserver.RunState{Active: true, Kind: appserver.RunKindKernel, HandleID: "other-handle", RunID: "other-run", TurnID: "other-turn"}
-			startOther := func() {
-				f.mu.Lock()
-				state := f.states[id]
-				state.Run = foreign
-				f.states[id] = state
-				f.mu.Unlock()
-			}
-			text := "new foreground input"
-			var svc *draftReceiptRouterService
-			if command {
-				text = "/model missing high"
-				svc = &draftReceiptRouterService{}
-				agent.inner.promptRouterFactory = func(context.Context, session.Session) (controlprompt.Router, error) {
-					startOther()
-					return controlprompt.New(controlprompt.RouterConfig{Service: svc}), nil
-				}
-			} else {
-				f.beforePrompt = startOther
-			}
-			request := draftNativePrompt(id, text)
-			request.Meta = acpdraft.IdleOnlyMeta()
-			response, err := client.Prompt(t.Context(), request)
-			if !acpdraft.IsInactivePromptError(err) || response.MessageId != "" {
-				t.Fatalf("race response=%#v err=%v", response, err)
-			}
-			if svc != nil && svc.effects != 0 {
-				t.Fatalf("raced command dispatched: effects=%d", svc.effects)
-			}
-			select {
-			case input := <-f.inserts:
-				t.Fatalf("raced input admitted: %#v", input)
-			default:
-			}
-			state, err := f.InspectSession(t.Context(), appserver.StateRequest{SessionID: id})
-			if err != nil || state.Run != foreign {
-				t.Fatalf("race retargeted original work: %#v %v", state.Run, err)
 			}
 		})
 	}
@@ -889,7 +677,6 @@ func TestDraftNativeCancelSettlesUninsertedSteeringWithoutInventingReceipt(t *te
 		t.Fatal(err)
 	}
 	request := draftNativePrompt(string(created.SessionId), "queued steering")
-	request.Meta = acpdraft.ActiveOnlyMeta(initial.target.TurnID)
 	go func() {
 		receipt, err := client.Prompt(ctx, request)
 		if receipt.MessageId != "" {
@@ -913,7 +700,7 @@ func TestDraftNativeCancelSettlesUninsertedSteeringWithoutInventingReceipt(t *te
 
 func TestDraftNativeRepeatInitializeBeforeSessionWork(t *testing.T) {
 	client, _, _ := connectDraftNative(t, newDraftNativeFixture(t))
-	request := v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "peer", Version: "test"}, Meta: acpdraft.InitializeMeta()}
+	request := v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "peer", Version: "test"}}
 	if _, err := client.Initialize(t.Context(), request); err != nil {
 		t.Fatalf("repeat initialize: %v", err)
 	}

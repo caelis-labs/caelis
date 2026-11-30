@@ -1,9 +1,10 @@
 package controlassembly
 
 import (
-	acp "github.com/caelis-labs/acp-go-sdk"
 	"maps"
 	"strings"
+
+	acp "github.com/caelis-labs/acp-go-sdk"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	policyapi "github.com/caelis-labs/caelis/agent-sdk/policy"
@@ -32,8 +33,10 @@ type AgentConfig struct {
 	}
 	// BuiltinRuntime is bound by Host assembly, never external ACP metadata.
 	BuiltinRuntime bool
-	Name           string
-	Description    string
+	// StableACP preserves an existing Host-owned ACP v1 connection contract.
+	StableACP   bool
+	Name        string
+	Description string
 	// SystemSceneID marks a Host-owned scene without overloading the child
 	// process environment.
 	SystemSceneID string
@@ -41,15 +44,12 @@ type AgentConfig struct {
 	// Command, Args, Env, and WorkDir must remain empty and are resolved only at
 	// each process launch boundary.
 	HostedAdapterID string
-	// ACPDraftSchema selects an explicitly negotiated experimental wire profile.
-	// Empty keeps stable v1 for externally supplied process declarations.
-	ACPDraftSchema string
-	Command        string
-	Args           []string
-	Env            map[string]string
-	WorkDir        string
-	Authentication controlagents.Authentication
-	SessionOptions controlagents.SessionOptions
+	Command         string
+	Args            []string
+	Env             map[string]string
+	WorkDir         string
+	Authentication  controlagents.Authentication
+	SessionOptions  controlagents.SessionOptions
 	// PinnedModel carries one Control-resolved provider configuration for a
 	// built-in child. It never crosses ACP or process boundaries; the owning
 	// Host consumes it through the in-process child Session preparation hook.

@@ -17,8 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 // This optional interoperability test runs a real, isolated native process.
@@ -81,7 +80,7 @@ func TestDraftInstalledNativeAppServerInsertionAndSteering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	activity := acpdraft.ActivityID(first.Meta)
+	activity := nativeActiveTurn(t, backend, opened.SessionId)
 	if first.MessageId == "" || activity == "" {
 		t.Fatalf("native prompt receipt is incomplete: %+v", first)
 	}
@@ -92,7 +91,7 @@ func TestDraftInstalledNativeAppServerInsertionAndSteering(t *testing.T) {
 	var second v2.PromptResponse
 	go func() {
 		var err error
-		second, err = client.Prompt(ctx, v2.PromptRequest{SessionId: opened.SessionId, Prompt: []v2.ContentBlock{v2.TextBlock("steered input")}, Meta: acpdraft.ActiveOnlyMeta(activity)})
+		second, err = client.Prompt(ctx, v2.PromptRequest{SessionId: opened.SessionId, Prompt: []v2.ContentBlock{v2.TextBlock("steered input")}})
 		steered <- err
 	}()
 	steerRequest := requests.wait(t, ctx, func(message draftRPCMessage) bool { return message.Method == "turn/steer" })
@@ -114,7 +113,7 @@ func TestDraftInstalledNativeAppServerInsertionAndSteering(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(context.Cause(ctx))
 	}
-	if second.MessageId == "" || second.MessageId == first.MessageId || acpdraft.ActivityID(second.Meta) != activity {
+	if second.MessageId == "" || second.MessageId == first.MessageId || len(second.Meta) != 0 {
 		t.Fatalf("native steering receipt lost identity: %+v", second)
 	}
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
@@ -122,7 +121,7 @@ func TestDraftInstalledNativeAppServerInsertionAndSteering(t *testing.T) {
 	})
 	recorder.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, stop, turn := draftState(update)
-		return state == "idle" && stop == "end_turn" && turn == activity
+		return state == "idle" && stop == "end_turn" && turn == string(opened.SessionId)
 	})
 	if calls.Load() == 0 {
 		t.Fatal("native process never used the isolated model provider")
@@ -171,7 +170,10 @@ func TestDraftInstalledNativeAppServerInsertionAndSteering(t *testing.T) {
 	}
 	// Rejecting the real native approval keeps this test free of tool execution.
 	replay.decisions <- v2.RequestPermissionResponse{Outcome: v2.RequestPermissionOutcome{Selected: &v2.RequestPermissionOutcomeSelected{Outcome: "selected", OptionId: reject}}}
-	thirdActivity := acpdraft.ActivityID(third.Meta)
+	thirdActivity := string(opened.SessionId)
+	if third.MessageId == "" {
+		t.Fatal("missing inserted approval prompt")
+	}
 	replay.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, _, turn := draftState(update)
 		return state == "idle" && turn == thirdActivity
@@ -189,13 +191,16 @@ func TestDraftInstalledNativeAppServerInsertionAndSteering(t *testing.T) {
 		t.Fatal(err)
 	}
 	interrupt := requests.wait(t, ctx, func(message draftRPCMessage) bool { return message.Method == "turn/interrupt" })
-	fourthActivity := acpdraft.ActivityID(fourth.Meta)
+	fourthActivity := stringValue(interrupt.Params["turnId"])
+	if fourth.MessageId == "" || fourthActivity == "" {
+		t.Fatal("native cancellation lacked a target or insertion receipt")
+	}
 	if stringValue(interrupt.Params["threadId"]) != string(opened.SessionId) || stringValue(interrupt.Params["turnId"]) != fourthActivity {
 		t.Fatalf("native cancellation targeted another activity: %+v", interrupt)
 	}
 	replay.wait(t, func(update v2.UpdateSessionNotification) bool {
 		state, stop, turn := draftState(update)
-		return state == "idle" && stop == "cancelled" && turn == fourthActivity
+		return state == "idle" && stop == "cancelled" && turn == string(opened.SessionId)
 	})
 	t.Logf("native reconnect replay retained both message IDs; native approval used %d original options; cancellation completed activity %s", len(approval.Options), fourthActivity)
 }
@@ -316,7 +321,7 @@ func attachDraftTestClient(t *testing.T, ctx context.Context, backend *Backend, 
 	serverInput, serverOutput := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		done <- backend.ServeACPDraft(ctx, ConnectionOptions{Workspace: WorkspacePolicy{AllowedRoots: []string{cwd}, WritableRoots: []string{cwd}}}, acpdraft.SchemaTag, serverInput, peerOutput)
+		done <- backend.ServeACP(ctx, ConnectionOptions{Workspace: WorkspacePolicy{AllowedRoots: []string{cwd}, WritableRoots: []string{cwd}}}, serverInput, peerOutput)
 	}()
 	recorder := &draftRecorder{permissions: make(chan v2.RequestPermissionRequest, 16), decisions: make(chan v2.RequestPermissionResponse, 16)}
 	client, err := v2.NewClientSideConnection(recorder, serverOutput, peerInput)
@@ -338,12 +343,23 @@ func attachDraftTestClient(t *testing.T, ctx context.Context, backend *Backend, 
 			t.Error("draft connection did not close")
 		}
 	})
-	response, err := client.Initialize(ctx, v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "native-interop-test", Version: "1"}, Meta: acpdraft.InitializeMeta()})
+	response, err := client.Initialize(ctx, v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "native-interop-test", Version: "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := validateNativeDraftPeer(response); err != nil {
+	if err := response.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	return client, recorder
+}
+
+func nativeActiveTurn(t *testing.T, backend *Backend, sessionID v2.SessionId) string {
+	t.Helper()
+	route := backend.route(string(sessionID))
+	if route == nil {
+		t.Fatal("native route is unavailable")
+	}
+	route.state.mu.Lock()
+	defer route.state.mu.Unlock()
+	return route.state.activeTurnID
 }

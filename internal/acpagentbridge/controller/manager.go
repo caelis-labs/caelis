@@ -1022,9 +1022,9 @@ func (m *Manager) startACPClient(
 		return nil, "", controllerClientState{}, err
 	}
 	acpClient, err := client.Start(context.WithoutCancel(ctx), client.Config{
+		StableACP:       cfg.StableACP,
 		HostedAdapterID: cfg.HostedAdapterID,
 		ModelImageInput: cfg.PinnedModelImageInput(),
-		ACPDraftSchema:  cfg.ACPDraftSchema,
 		MCPServers:      cfg.MCPServers, MCPGrant: cfg.MCPGrant,
 		ConnectionID:     cfg.Name,
 		EndpointResolver: m.endpointResolver,

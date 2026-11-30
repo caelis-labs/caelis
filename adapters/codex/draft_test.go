@@ -6,17 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 type draftRPCMessage struct {
@@ -150,7 +147,7 @@ func draftState(update v2.UpdateSessionNotification) (string, string, string) {
 		Meta  map[string]json.RawMessage `json:"_meta"`
 	}
 	_ = json.Unmarshal(raw, &fields)
-	return fields.State, fields.Stop, acpdraft.ActivityID(fields.Meta)
+	return fields.State, fields.Stop, string(update.SessionId)
 }
 func newDraftFixture(t *testing.T) (*draftRPCFake, *v2.ClientSideConnection, *draftRecorder, context.Context, string) {
 	t.Helper()
@@ -168,7 +165,7 @@ func newDraftFixture(t *testing.T) (*draftRPCFake, *v2.ClientSideConnection, *dr
 	workspace := t.TempDir()
 	done := make(chan error, 1)
 	go func() {
-		done <- backend.ServeACPDraft(ctx, ConnectionOptions{Workspace: WorkspacePolicy{AllowedRoots: []string{workspace}, WritableRoots: []string{workspace}}}, acpdraft.SchemaTag, serverInput, peerOutput)
+		done <- backend.ServeACP(ctx, ConnectionOptions{Workspace: WorkspacePolicy{AllowedRoots: []string{workspace}, WritableRoots: []string{workspace}}}, serverInput, peerOutput)
 	}()
 	recorder := &draftRecorder{permissions: make(chan v2.RequestPermissionRequest, 16), decisions: make(chan v2.RequestPermissionResponse, 16)}
 	client, err := v2.NewClientSideConnection(recorder, serverOutput, peerInput)
@@ -193,12 +190,12 @@ func newDraftFixture(t *testing.T) (*draftRPCFake, *v2.ClientSideConnection, *dr
 			t.Error("draft connection did not close")
 		}
 	})
-	response, err := client.Initialize(ctx, v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "caelis-test", Version: "1"}, Meta: acpdraft.InitializeMeta()})
+	response, err := client.Initialize(ctx, v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "caelis-test", Version: "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = validateNativeDraftPeer(response); err != nil {
-		t.Fatal(err)
+	if response.Capabilities.Session == nil || len(response.Meta) != 0 {
+		t.Fatalf("unexpected initialize response: %+v", response)
 	}
 	return fake, client, recorder, ctx, workspace
 }
@@ -261,11 +258,11 @@ func TestDraftPromptAcknowledgesNativeInsertionAndCompletesAsynchronously(t *tes
 	})
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, _, id := draftState(u)
-		return s == "running" && id == "turn-1"
+		return s == "running" && id == "thread-1"
 	})
 	for _, u := range recorder.snapshot() {
 		s, _, id := draftState(u)
-		if s == "idle" && id == "turn-1" {
+		if s == "idle" && id == "thread-1" {
 			t.Fatal("receipt fabricated completion")
 		}
 	}
@@ -277,32 +274,23 @@ func TestDraftPromptAcknowledgesNativeInsertionAndCompletesAsynchronously(t *tes
 	finishDraftTurn(fake, "thread-1", "turn-1", "completed")
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, stop, id := draftState(u)
-		return s == "idle" && stop == "end_turn" && id == "turn-1"
+		return s == "idle" && stop == "end_turn" && id == "thread-1"
 	})
 }
 
-func TestDraftActiveOnlyUsesNativeCASAndEchoFence(t *testing.T) {
+func TestDraftActivePromptUsesNativeCASAndEchoFence(t *testing.T) {
 	fake, client, recorder, ctx, cwd := newDraftFixture(t)
 	session := openDraftSession(t, fake, client, ctx, cwd, "thread-1")
-	_, err := client.Prompt(ctx, v2.PromptRequest{SessionId: session, Meta: acpdraft.ActiveOnlyMeta("missing"), Prompt: []v2.ContentBlock{v2.TextBlock("never")}})
-	if !acpdraft.IsInactivePromptError(err) {
-		t.Fatalf("idle guard=%v", err)
-	}
-	select {
-	case req := <-fake.messages:
-		t.Fatalf("idle guard dispatched %s", req.Method)
-	default:
-	}
 	fake.notify("turn/started", map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": "turn-1"}})
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, _, id := draftState(u)
-		return s == "running" && id == "turn-1"
+		return s == "running" && id == "thread-1"
 	})
 	done := make(chan error, 1)
 	var reply v2.PromptResponse
 	go func() {
 		var err error
-		reply, err = client.Prompt(ctx, v2.PromptRequest{SessionId: session, Meta: acpdraft.ActiveOnlyMeta("turn-1"), Prompt: []v2.ContentBlock{v2.TextBlock("steer")}})
+		reply, err = client.Prompt(ctx, v2.PromptRequest{SessionId: session, Prompt: []v2.ContentBlock{v2.TextBlock("steer")}})
 		done <- err
 	}()
 	req := fake.next(t, "turn/steer")
@@ -325,12 +313,9 @@ func TestDraftActiveOnlyUsesNativeCASAndEchoFence(t *testing.T) {
 	finishDraftTurn(fake, "thread-1", "turn-1", "completed")
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, _, id := draftState(u)
-		return s == "idle" && id == "turn-1"
+		return s == "idle" && id == "thread-1"
 	})
-	_, err = client.Prompt(ctx, v2.PromptRequest{SessionId: session, Meta: acpdraft.ActiveOnlyMeta("turn-1"), Prompt: []v2.ContentBlock{v2.TextBlock("stale")}})
-	if !acpdraft.IsInactivePromptError(err) {
-		t.Fatalf("stale guard=%v", err)
-	}
+
 }
 
 func TestDraftNativeTerminalUsesStandardByteChunksAndExit(t *testing.T) {
@@ -405,7 +390,7 @@ func TestDraftPermissionKeepsNativeOptionsAndCancelsOutstandingRequest(t *testin
 	}
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, _, id := draftState(u)
-		return s == "requires_action" && id == "turn-1"
+		return s == "requires_action" && id == "thread-1"
 	})
 	recorder.decisions <- v2.RequestPermissionResponse{Outcome: v2.RequestPermissionOutcome{Selected: &v2.RequestPermissionOutcomeSelected{Outcome: "selected", OptionId: "allow_for_session"}}}
 	response := fake.next(t, "")
@@ -453,7 +438,7 @@ func TestDraftPermissionKeepsNativeOptionsAndCancelsOutstandingRequest(t *testin
 	finishDraftTurn(fake, "thread-1", "turn-1", "interrupted")
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, stop, id := draftState(u)
-		return s == "idle" && stop == "cancelled" && id == "turn-1"
+		return s == "idle" && stop == "cancelled" && id == "thread-1"
 	})
 }
 
@@ -491,18 +476,18 @@ func TestDraftIndependentSessionsConcurrentPromptsAndTargetedCancellation(t *tes
 	finishDraftTurn(fake, "thread-1", "turn-thread-1", "interrupted")
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, stop, id := draftState(u)
-		return u.SessionId == first && s == "idle" && stop == "cancelled" && id == "turn-thread-1"
+		return u.SessionId == first && s == "idle" && stop == "cancelled" && id == "thread-1"
 	})
 	for _, update := range recorder.snapshot() {
 		s, _, id := draftState(update)
-		if update.SessionId == second && s == "idle" && id == "turn-thread-2" {
+		if update.SessionId == second && s == "idle" && id == "thread-2" {
 			t.Fatal("cancellation ended unrelated Session")
 		}
 	}
 	finishDraftTurn(fake, "thread-2", "turn-thread-2", "failed")
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, stop, id := draftState(u)
-		return u.SessionId == second && s == "idle" && stop == "error" && id == "turn-thread-2"
+		return u.SessionId == second && s == "idle" && stop == "error" && id == "thread-2"
 	})
 }
 
@@ -578,7 +563,7 @@ func TestDraftResumeReplaysNativeMessageIdentityBehindStableBarrier(t *testing.T
 	})
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		s, stop, activity := draftState(u)
-		return s == "idle" && stop == "end_turn" && activity == "turn-1"
+		return s == "idle" && stop == "end_turn" && activity == "thread-1"
 	})
 	recorder.wait(t, func(u v2.UpdateSessionNotification) bool {
 		return u.SessionId == "thread-1" && u.Update.ReplayComplete != nil
@@ -684,48 +669,11 @@ func TestDraftNativeCorrelationVersionGate(t *testing.T) {
 			t.Fatalf("native version %q = %t, want %t", test.userAgent, got, test.want)
 		}
 	}
-	old := &Backend{nativeUserAgent: "caelis-codex-acp/0.159.0"}
-	if err := old.ServeACPDraft(t.Context(), ConnectionOptions{}, acpdraft.SchemaTag, strings.NewReader(""), io.Discard); err == nil || !strings.Contains(err.Error(), "0.160.0") {
-		t.Fatalf("an older native backend entered draft work: %v", err)
-	}
-}
-
-func TestDraftIdleOnlyIsExplicitlyUnsupportedBeforeAnyNativeWork(t *testing.T) {
-	fake, client, _, ctx, _ := newDraftFixture(t)
-	_, err := client.Prompt(ctx, v2.PromptRequest{SessionId: "not-opened", Prompt: []v2.ContentBlock{v2.TextBlock("must not be submitted")}, Meta: acpdraft.IdleOnlyMeta()})
-	var requestError *acp.RequestError
-	if !errors.As(err, &requestError) || requestError.Code != -32602 || !strings.Contains(err.Error(), "idle-only") {
-		t.Fatalf("unsupported native idle guard = %v", err)
-	}
-	select {
-	case request := <-fake.messages:
-		t.Fatalf("unsupported idle guard caused native work: %+v", request)
-	case <-time.After(20 * time.Millisecond):
-	}
-}
-
-func validateNativeDraftPeer(response v2.InitializeResponse) error {
-	if err := response.Validate(); err != nil {
-		return err
-	}
-	var schema string
-	if json.Unmarshal(response.Meta[acpdraft.SchemaMetaKey], &schema) != nil || schema != acpdraft.SchemaTag || response.ProtocolVersion != 2 || response.Capabilities.Session == nil {
-		return fmt.Errorf("invalid native experimental draft handshake")
-	}
-	var conditional struct {
-		Version    int  `json:"version"`
-		ActiveOnly bool `json:"activeOnly"`
-		IdleOnly   bool `json:"idleOnly"`
-	}
-	if json.Unmarshal(response.Meta[acpdraft.ConditionalPromptMetaKey], &conditional) != nil || conditional.Version != 1 || !conditional.ActiveOnly || conditional.IdleOnly {
-		return fmt.Errorf("native draft falsely advertised conditional admission: %s", response.Meta[acpdraft.ConditionalPromptMetaKey])
-	}
-	return nil
 }
 
 func TestDraftRepeatInitializeBeforeNativeSessionWork(t *testing.T) {
 	fake, client, _, ctx, cwd := newDraftFixture(t)
-	request := v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "peer", Version: "test"}, Meta: acpdraft.InitializeMeta()}
+	request := v2.InitializeRequest{ProtocolVersion: 2, Info: v2.Implementation{Name: "peer", Version: "test"}}
 	if _, err := client.Initialize(ctx, request); err != nil {
 		t.Fatalf("repeat initialize: %v", err)
 	}

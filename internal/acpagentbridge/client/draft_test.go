@@ -12,10 +12,9 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/endpoint"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 type draftSelectionResolver struct {
@@ -25,19 +24,6 @@ type draftSelectionResolver struct {
 func (r *draftSelectionResolver) ResolveACPProcess(_ context.Context, request endpoint.Request) (endpoint.Process, error) {
 	r.request = request
 	return endpoint.Process{}, errors.New("fixture: stop before launch")
-}
-
-func TestHostedCodexKeepsStableDefaultAndExplicitDraftSelection(t *testing.T) {
-	t.Parallel()
-	for _, schema := range []string{"", acpdraft.SchemaTag} {
-		resolver := &draftSelectionResolver{}
-		if _, err := Start(t.Context(), Config{HostedAdapterID: "codex", WorkDir: "/tmp", ACPDraftSchema: schema, EndpointResolver: resolver}); err == nil {
-			t.Fatal("fixture unexpectedly launched a process")
-		}
-		if resolver.request.ACPDraftSchema != schema {
-			t.Fatalf("selected schema %q became %q", schema, resolver.request.ACPDraftSchema)
-		}
-	}
 }
 
 // The fixture uses the SDK's actual draft request dispatcher and transport.
@@ -59,10 +45,7 @@ func (a *draftTestAgent) Initialize(_ context.Context, req v2.InitializeRequest)
 	if a.initialize != nil {
 		return a.initialize(req)
 	}
-	if err := acpdraft.ValidateInitialize(req); err != nil {
-		return v2.InitializeResponse{}, err
-	}
-	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "draft-fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{}}, Meta: acpdraft.InitializeMeta(), AuthMethods: []v2.AuthMethod{{Agent: &v2.AuthMethodAgentInline{MethodId: "login", Name: "Login", Type: "agent"}}}}, nil
+	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "draft-fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{}}, AuthMethods: []v2.AuthMethod{{Agent: &v2.AuthMethodAgentInline{MethodId: "login", Name: "Login", Type: "agent"}}}}, nil
 }
 func (a *draftTestAgent) LoginAuth(_ context.Context, req v2.LoginAuthRequest) (v2.LoginAuthResponse, error) {
 	a.logins <- req
@@ -89,7 +72,16 @@ func (a *draftTestAgent) ResumeSession(ctx context.Context, req v2.ResumeSession
 	if a.resume != nil {
 		return a.resume(ctx, req)
 	}
-	return v2.ResumeSessionResponse{}, nil
+	return v2.ResumeSessionResponse{}, a.finishReplay(ctx, req)
+}
+
+func (a *draftTestAgent) finishReplay(ctx context.Context, req v2.ResumeSessionRequest) error {
+	if req.ReplayFrom != nil {
+		if err := a.update(ctx, string(req.SessionId), map[string]any{"sessionUpdate": "replay_complete"}); err != nil {
+			return err
+		}
+	}
+	return a.update(ctx, string(req.SessionId), map[string]any{"sessionUpdate": "state_update", "state": "idle"})
 }
 func (a *draftTestAgent) ListSessions(context.Context, v2.ListSessionsRequest) (v2.ListSessionsResponse, error) {
 	return v2.ListSessionsResponse{Sessions: []v2.SessionInfo{{SessionId: "session-1", Cwd: "/tmp"}}}, nil
@@ -109,7 +101,7 @@ func newOutboundDraftFixture(t *testing.T, agent *draftTestAgent, cfg Config) (*
 	agent.requests = make(chan v2.PromptRequest, 16)
 	agent.cancels = make(chan v2.CancelSessionNotification, 4)
 	agent.logins = make(chan v2.LoginAuthRequest, 4)
-	cfg.ACPDraftSchema = acpdraft.SchemaTag
+
 	cfg.OnUpdate = func(update UpdateEnvelope) { updates <- update }
 	client, err := NewStreamClient(left, left, cfg)
 	if err != nil {
@@ -139,7 +131,7 @@ func (a *draftTestAgent) update(ctx context.Context, sessionID string, value any
 	return a.conn.SessionUpdate(ctx, v2.UpdateSessionNotification{SessionId: v2.SessionId(sessionID), Update: v2.SessionUpdate{Other: func() *json.RawMessage { value := json.RawMessage(raw); return &value }()}})
 }
 func (a *draftTestAgent) state(ctx context.Context, session, activity, state, reason string) error {
-	value := map[string]any{"sessionUpdate": "state_update", "state": state, "_meta": acpdraft.ActivityMeta(activity)}
+	value := map[string]any{"sessionUpdate": "state_update", "state": state}
 	if state == "idle" {
 		value["stopReason"] = reason
 	}
@@ -171,10 +163,6 @@ func TestDraftOutboundReceiptCompletionAndIndependentSessions(t *testing.T) {
 	t.Parallel()
 	agent := &draftTestAgent{}
 	agent.prompt = func(ctx context.Context, req v2.PromptRequest) (v2.PromptResponse, error) {
-		guard, err := acpdraft.ParseActiveOnly(req.Meta)
-		if err != nil || guard == nil || !guard.IdleOnly || guard.ActivityID != "" {
-			return v2.PromptResponse{}, errors.New("initial prompt lacks idle-only admission")
-		}
 		session := string(req.SessionId)
 		if err := agent.state(ctx, session, "activity-"+session, "running", ""); err != nil {
 			return v2.PromptResponse{}, err
@@ -182,7 +170,7 @@ func TestDraftOutboundReceiptCompletionAndIndependentSessions(t *testing.T) {
 		if err := agent.echo(ctx, session, "input-"+session); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: v2.MessageId("input-" + session), Meta: acpdraft.ActivityMeta("activity-" + session)}, nil
+		return v2.PromptResponse{MessageId: v2.MessageId("input-" + session)}, nil
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
@@ -229,84 +217,6 @@ func TestDraftOutboundReceiptCompletionAndIndependentSessions(t *testing.T) {
 	}
 }
 
-func TestDraftOutboundInitialPromptUsesOwnerIdleGuardAndNeverInjectsOnBusy(t *testing.T) {
-	t.Parallel()
-	agent := &draftTestAgent{}
-	agent.prompt = func(_ context.Context, req v2.PromptRequest) (v2.PromptResponse, error) {
-		guard, err := acpdraft.ParseActiveOnly(req.Meta)
-		if err != nil || guard == nil || !guard.IdleOnly || guard.ActivityID != "" {
-			return v2.PromptResponse{}, errors.New("missing idle-only guard")
-		}
-		// The owner became busy through a different Control caller while this
-		// client's cached view was still idle. Admission must have no effect.
-		return v2.PromptResponse{}, acpdraft.InactivePromptError()
-	}
-	client, ctx, _ := newOutboundDraftFixture(t, agent, Config{})
-	if _, err := client.Initialize(ctx); err != nil {
-		t.Fatal(err)
-	}
-	_, err := client.PromptParts(ctx, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"new turn"}`)}, nil)
-	if !acpdraft.IsInactivePromptError(err) || PromptOutcomeUnknown(err) {
-		t.Fatalf("busy admission is not a proven no-effect rejection: %v", err)
-	}
-	<-agent.requests
-	select {
-	case <-agent.requests:
-		t.Fatal("initial prompt was silently retried as injected input")
-	default:
-	}
-	if _, err := client.PreparePromptParts("session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"override"}`)}, map[string]any{acpdraft.ActiveOnlyMetaKey: map[string]any{"activityId": "other"}}); err == nil {
-		t.Fatal("initial caller overrode its required idle condition")
-	}
-}
-
-func TestDraftOutboundSteeringUsesStandardPromptAndExactGuard(t *testing.T) {
-	t.Parallel()
-	agent := &draftTestAgent{}
-	agent.prompt = func(ctx context.Context, req v2.PromptRequest) (v2.PromptResponse, error) {
-		guard, err := acpdraft.ParseActiveOnly(req.Meta)
-		if err != nil || guard == nil || guard.ActivityID != "native-activity" {
-			return v2.PromptResponse{}, errors.New("incorrect conditional prompt")
-		}
-		if err := agent.echo(ctx, string(req.SessionId), "canonical-steer"); err != nil {
-			return v2.PromptResponse{}, err
-		}
-		return v2.PromptResponse{MessageId: "canonical-steer", Meta: acpdraft.ActivityMeta("native-activity")}, nil
-	}
-	client, ctx, _ := newOutboundDraftFixture(t, agent, Config{})
-	if _, err := client.Initialize(ctx); err != nil {
-		t.Fatal(err)
-	}
-	response, err := client.SteerPartsWithAbort(ctx, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"steer"}`)}, nil, nil)
-	if err != nil || response.Outcome != SessionSteeringPromptRequired {
-		t.Fatalf("idle=%+v %v", response, err)
-	}
-	select {
-	case <-agent.requests:
-		t.Fatal("idle steering dispatched replacement work")
-	default:
-	}
-	if err := agent.state(ctx, "session", "native-activity", "running", ""); err != nil {
-		t.Fatal(err)
-	}
-	// An SDK response acts as the notification ordering barrier.
-	if _, err := client.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	response, err = client.SteerPartsWithAbort(ctx, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"steer"}`)}, nil, nil)
-	if err != nil || response.Outcome != SessionSteeringInjected {
-		t.Fatalf("running=%+v %v", response, err)
-	}
-	<-agent.requests
-	agent.prompt = func(context.Context, v2.PromptRequest) (v2.PromptResponse, error) {
-		return v2.PromptResponse{}, acpdraft.InactivePromptError()
-	}
-	response, err = client.SteerPartsWithAbort(ctx, "session", []json.RawMessage{json.RawMessage(`{"type":"text","text":"stale"}`)}, nil, nil)
-	if err != nil || response.Outcome != SessionSteeringPromptRequired {
-		t.Fatalf("stale guard=%+v %v", response, err)
-	}
-}
-
 func TestDraftOutboundAcknowledgementStillWaitsForEchoAndCancellationSettlement(t *testing.T) {
 	t.Parallel()
 	agent := &draftTestAgent{}
@@ -314,7 +224,7 @@ func TestDraftOutboundAcknowledgementStillWaitsForEchoAndCancellationSettlement(
 		if err := agent.state(ctx, string(req.SessionId), "activity", "running", ""); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: "canonical-input", Meta: acpdraft.ActivityMeta("activity")}, nil
+		return v2.PromptResponse{MessageId: "canonical-input"}, nil
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
@@ -357,44 +267,6 @@ func TestDraftOutboundAcknowledgementStillWaitsForEchoAndCancellationSettlement(
 	}
 }
 
-func TestDraftOutboundRejectsIncompatibleProfileWithoutStableFallback(t *testing.T) {
-	t.Parallel()
-	for _, incompatible := range []string{"version", "schema", "previousSchema", "guard", "idleGuard", "session"} {
-		t.Run(incompatible, func(t *testing.T) {
-			agent := &draftTestAgent{initialize: func(req v2.InitializeRequest) (v2.InitializeResponse, error) {
-				if err := acpdraft.ValidateInitialize(req); err != nil {
-					return v2.InitializeResponse{}, err
-				}
-				response := v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{}}, Meta: acpdraft.InitializeMeta()}
-				switch incompatible {
-				case "version":
-					response.ProtocolVersion = 1
-				case "schema":
-					response.Meta[acpdraft.SchemaMetaKey] = json.RawMessage(`"schema-v2.0.0-alpha.7"`)
-				case "previousSchema":
-					response.Meta[acpdraft.SchemaMetaKey] = json.RawMessage(`"schema-v2.0.0-beta.3"`)
-				case "guard":
-					delete(response.Meta, acpdraft.ConditionalPromptMetaKey)
-				case "idleGuard":
-					response.Meta[acpdraft.ConditionalPromptMetaKey] = json.RawMessage(`{"version":1,"activeOnly":true}`)
-				case "session":
-					response.Capabilities.Session = nil
-				}
-				return response, nil
-			}}
-			client, ctx, _ := newOutboundDraftFixture(t, agent, Config{})
-			if _, err := client.Initialize(ctx); err == nil {
-				t.Fatal("incompatible draft was accepted")
-			}
-			select {
-			case <-agent.requests:
-				t.Fatal("initialization failure dispatched work")
-			default:
-			}
-		})
-	}
-}
-
 func TestDraftOutboundReplayBarrierAndConfigIDNormalization(t *testing.T) {
 	t.Parallel()
 	agent := &draftTestAgent{}
@@ -405,7 +277,7 @@ func TestDraftOutboundReplayBarrierAndConfigIDNormalization(t *testing.T) {
 		if err := agent.echo(ctx, string(request.SessionId), "persisted-canonical"); err != nil {
 			return v2.ResumeSessionResponse{}, err
 		}
-		if err := agent.conn.SessionUpdate(ctx, acpdraft.ReplayComplete(request.SessionId)); err != nil {
+		if err := agent.conn.SessionUpdate(ctx, v2.UpdateSessionNotification{SessionId: request.SessionId, Update: v2.SessionUpdate{ReplayComplete: &v2.SessionUpdateReplayComplete{SessionUpdate: "replay_complete"}}}); err != nil {
 			return v2.ResumeSessionResponse{}, err
 		}
 		return v2.ResumeSessionResponse{}, agent.echo(ctx, string(request.SessionId), "live-before-response")
@@ -590,7 +462,7 @@ func TestDraftOutboundTransportLossAfterReceiptRemainsUnknown(t *testing.T) {
 		if err := agent.echo(ctx, string(req.SessionId), "canonical-input"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: "canonical-input", Meta: acpdraft.ActivityMeta("activity")}, nil
+		return v2.PromptResponse{MessageId: "canonical-input"}, nil
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
@@ -623,7 +495,7 @@ func TestDraftOutboundCapabilitiesAuthenticationAndMCPUseDraftShapes(t *testing.
 		if request.Capabilities.Auth == nil || request.Capabilities.Auth.Terminal == nil || request.Capabilities.Elicitation != nil {
 			return v2.InitializeResponse{}, errors.New("incorrect client capabilities")
 		}
-		return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "fixture", Version: "test"}, Meta: acpdraft.InitializeMeta(), Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{
+		return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{
 			Prompt: &v2.PromptCapabilities{Image: &v2.PromptImageCapabilities{}, Audio: &v2.PromptAudioCapabilities{}, EmbeddedContext: &v2.PromptEmbeddedContextCapabilities{}},
 			Mcp:    &v2.McpCapabilities{Stdio: &v2.McpStdioCapabilities{}, Http: &v2.McpHttpCapabilities{}},
 		}}, AuthMethods: []v2.AuthMethod{
@@ -685,7 +557,7 @@ func TestDraftOutboundOldUserReplayCannotSatisfyNewReceipt(t *testing.T) {
 		if err := agent.state(ctx, string(request.SessionId), "new-activity", "idle", "end_turn"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: "old-message", Meta: acpdraft.ActivityMeta("new-activity")}, nil
+		return v2.PromptResponse{MessageId: "old-message"}, nil
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {

@@ -96,12 +96,12 @@ func (r *Runner) loadChildEndpointLocked(
 	launchEnv := childRecoveryEnvironment(cfg)
 
 	acpClient, err := client.Start(childCtx, client.Config{
+		StableACP:       cfg.StableACP,
 		MCPGrant:        cfg.MCPGrant,
 		MCPServers:      cfg.MCPServers,
 		HostedAdapterID: cfg.HostedAdapterID, ConnectionID: cfg.Name, EndpointResolver: r.endpointResolver,
-		ACPDraftSchema:  cfg.ACPDraftSchema,
-		ModelImageInput: cfg.PinnedModelImageInput(),
-		Command:         cfg.Command, Args: append([]string(nil), cfg.Args...), Env: launchEnv,
+		ModelImageInput: cfg.PinnedModelImageInput(), TaskID: spawn.TaskID,
+		Command: cfg.Command, Args: append([]string(nil), cfg.Args...), Env: launchEnv,
 		WorkDir: pickWorkDir(cfg.WorkDir, spawn.CWD), ClientInfo: r.clientInfo,
 		OnUpdate:                 func(env client.UpdateEnvelope) { r.handleRecoveredUpdate(run, env) },
 		OnPermissionRequest:      boundChildPermissionHandler(run, r.permissionCallback(spawn, cfg, anchor.AgentID)),

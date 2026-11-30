@@ -237,12 +237,13 @@ func (r *Runner) SpawnTarget(ctx context.Context, spawn taskapi.SpawnContext, re
 		launchEnv["SDK_ACP_CHILD_NO_SPAWN"] = "1"
 	}
 	acpClient, err := client.Start(childCtx, client.Config{
+		StableACP:                cfg.StableACP,
 		MCPGrant:                 cfg.MCPGrant,
 		MCPServers:               cfg.MCPServers,
 		HostedAdapterID:          cfg.HostedAdapterID,
 		ModelImageInput:          cfg.PinnedModelImageInput(),
-		ACPDraftSchema:           cfg.ACPDraftSchema,
 		ConnectionID:             cfg.Name,
+		TaskID:                   spawn.TaskID,
 		EndpointResolver:         r.endpointResolver,
 		Command:                  cfg.Command,
 		Args:                     append([]string(nil), cfg.Args...),

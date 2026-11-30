@@ -49,11 +49,7 @@ func (r *Runner) boundDraftPermissionHandler(run *childRun, spawn task.SpawnCont
 			return acppermission.ResponseToDraft(req, approval.Response{})
 		}
 		inbound, _ := acpsdk.InboundInfoFromContext(ctx)
-		normalize := acppermission.RequestFromDraft
-		if cfg.BuiltinRuntime {
-			normalize = acppermission.RequestFromBuiltinDraft
-		}
-		permission, err := normalize(req, inbound.RequestID)
+		permission, err := acppermission.RequestFromDraft(req, inbound.RequestID)
 		if err != nil {
 			return v2.RequestPermissionResponse{}, err
 		}

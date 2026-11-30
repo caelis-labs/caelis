@@ -15,7 +15,6 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/projection"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpingress"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/acptest/draftpeer"
 )
 
@@ -35,7 +34,7 @@ func TestDraftMetadataSurvivesClientCanonicalAndLiveProjection(t *testing.T) {
 			}
 			defer conn.Close()
 			updates := make(chan client.UpdateEnvelope, 8)
-			outbound, err := client.NewStreamClient(left, left, client.Config{ACPDraftSchema: acpdraft.SchemaTag, OnUpdate: func(update client.UpdateEnvelope) { updates <- update }})
+			outbound, err := client.NewStreamClient(left, left, client.Config{OnUpdate: func(update client.UpdateEnvelope) { updates <- update }})
 			if err != nil {
 				t.Fatal(err)
 			}

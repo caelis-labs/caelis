@@ -10,8 +10,7 @@ import (
 	"time"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 func TestDraftAlpha13RejectsWholeBatch(t *testing.T) {
@@ -20,11 +19,12 @@ func TestDraftAlpha13RejectsWholeBatch(t *testing.T) {
 	if err := right.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewStreamClient(left, left, Config{ACPDraftSchema: acpdraft.SchemaTag})
+	client, err := NewStreamClient(left, left, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close(context.Background())
+	client.version.Store(uint32(v2.ProtocolVersionNumber))
 	reader := bufio.NewReader(right)
 	for _, batch := range []string{`[]`, `[{"jsonrpc":"2.0","id":1,"method":"_vendor/work","params":{}}]`, `[{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"forbidden","update":{"sessionUpdate":"tool_call_update","toolCallId":"tool"}}}]`} {
 		if _, err := fmt.Fprintln(right, batch); err != nil {
@@ -139,7 +139,7 @@ func TestDraftAlpha13BackgroundDoesNotOwnForegroundSettlement(t *testing.T) {
 		if err := agent.echo(ctx, "session", "input"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: "input", Meta: acpdraft.ActivityMeta("foreground")}, nil
+		return v2.PromptResponse{MessageId: "input"}, nil
 	}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
@@ -150,12 +150,12 @@ func TestDraftAlpha13BackgroundDoesNotOwnForegroundSettlement(t *testing.T) {
 	requireDraftUpdate(t, ctx, updates)
 	background := `,"background":[{"type":"tool_call","toolCallId":"background-tool"},{"type":"terminal","terminalId":"background-terminal"},{"type":"future","n":9007199254740993}]`
 	for _, state := range []string{"running", "requires_action"} {
-		if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"`+state+`","_meta":{"caelis/activity_id":"foreground"}`+background+`}`)); err != nil {
+		if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"`+state+`"`+background+`}`)); err != nil {
 			t.Fatal(err)
 		}
 		assertDraftPending(t, result)
 	}
-	if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","_meta":{"caelis/activity_id":"foreground"}`+background+`}`)); err != nil {
+	if err := agent.update(ctx, "session", json.RawMessage(`{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"`+background+`}`)); err != nil {
 		t.Fatal(err)
 	}
 	select {

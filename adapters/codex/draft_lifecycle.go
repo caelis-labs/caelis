@@ -9,7 +9,7 @@ func (d *draftAgent) routeClosed(route *sessionRoute, cause error) {
 	d.core.mu.Lock()
 	owned := d.core.sessions[route.state.threadID] == route.state
 	d.core.mu.Unlock()
-	// alpha.8 has no agent-initiated Session close notification. Its idle(error)
+	// An idle(error) state
 	// means the foreground activity ended, which a lost projection cannot prove.
 	// Close this transport promptly: accepted receipts remain facts, but their
 	// completion is unknown. The shared backend and other transports stay alive.
@@ -37,5 +37,5 @@ func (d *draftAgent) routeClosed(route *sessionRoute, cause error) {
 	// further work on the actual known native Turn before ordinary unsubscribe.
 	ctx, cancel := context.WithTimeout(context.Background(), codexThreadUnsubscribeTimeout)
 	defer cancel()
-	_ = d.core.interrupt(ctx, route.state)
+	_ = d.interrupt(ctx, route.state)
 }

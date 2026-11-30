@@ -10,11 +10,10 @@ import (
 	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 	"github.com/caelis-labs/caelis/internal/acptest/draftpeer"
 	"github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
@@ -69,9 +68,7 @@ func TestDirectParticipantPinsProviderModelBeforeACPStartup(t *testing.T) {
 			if published == cfg.PinnedModel.ID {
 				t.Fatal("fixture does not exercise distinct durable and public model IDs")
 			}
-			if cfg.ACPDraftSchema != acpdraft.SchemaTag {
-				t.Fatalf("self participant schema = %q, want %q", cfg.ACPDraftSchema, acpdraft.SchemaTag)
-			}
+
 			cfg.Command = os.Args[0]
 			cfg.Args = []string{"-test.run=^TestParticipantModelStartupHelperProcess$", "--"}
 			callsFile := filepath.Join(t.TempDir(), "session-calls")
@@ -209,7 +206,7 @@ func TestParticipantModelStartupHelperProcess(t *testing.T) {
 		if err := peer.State(ctx, req.SessionId, activity, "idle", "end_turn"); err != nil {
 			return v2.PromptResponse{}, err
 		}
-		return v2.PromptResponse{MessageId: v2.MessageId(message), Meta: acpdraft.ActivityMeta(activity)}, nil
+		return v2.PromptResponse{MessageId: v2.MessageId(message)}, nil
 	}
 	conn, err := peer.Serve(os.Stdin, os.Stdout)
 	if err != nil {

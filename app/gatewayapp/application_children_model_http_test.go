@@ -288,8 +288,8 @@ func TestApplicationProfileChildApprovalKeepsNativeOwnerAndOptions(t *testing.T)
 			if pending.Permission == nil || len(pending.Permission.Options) == 0 || pending.ScopeID != task || pending.Target.TurnID == "" {
 				t.Fatalf("child approval native owner lost: %+v", pending)
 			}
-			if pending.Permission.ToolCall.RawInput["key"] != "one" {
-				t.Fatal("native child approval lost actual MCP arguments")
+			if _, present := pending.Permission.ToolCall.RawInput["key"]; present {
+				t.Fatal("private native tool arguments leaked into the parent approval projection")
 			}
 			if strings.Contains(atomicAudit(audit), "documents:call:") {
 				t.Fatal("MCP effect occurred before approval")

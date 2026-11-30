@@ -8,21 +8,19 @@ import (
 	"strings"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 type draftPromptCall struct {
-	owner         *draftClient
-	sessionID     string
-	inner         *acpsdk.PreparedRequest[v2.PromptResponse]
-	activityID    string
-	echoFloor     uint64
-	activityFloor uint64
-	done          chan struct{}
-	result        PromptResponse
-	err           error
-	finished      bool
+	owner     *draftClient
+	sessionID string
+	inner     *acpsdk.PreparedRequest[v2.PromptResponse]
+	messageID string
+	observed  map[string]*PromptResponse
+	done      chan struct{}
+	result    PromptResponse
+	err       error
+	finished  bool
 }
 
 func draftPromptBlocks(prompt []json.RawMessage) ([]v2.ContentBlock, error) {
@@ -40,29 +38,24 @@ func draftPromptBlocks(prompt []json.RawMessage) ([]v2.ContentBlock, error) {
 	return blocks, nil
 }
 
-func (d *draftClient) preparePrompt(sessionID string, prompt []json.RawMessage, meta map[string]any) (*PromptCall, error) {
+func (d *draftClient) preparePrompt(sessionID string, prompt []json.RawMessage) (*PromptCall, error) {
+	if err := d.requireSession(); err != nil {
+		return nil, err
+	}
 	blocks, err := draftPromptBlocks(prompt)
 	if err != nil {
 		return nil, err
 	}
-	rawMeta, err := rawMessagesFromValues(meta)
-	if err != nil {
-		return nil, err
+	promptCaps := d.capabilities.Prompt
+	for _, block := range blocks {
+		if (block.Image != nil && (promptCaps == nil || promptCaps.Image == nil)) ||
+			(block.Audio != nil && (promptCaps == nil || promptCaps.Audio == nil)) ||
+			(block.Resource != nil && (promptCaps == nil || promptCaps.EmbeddedContext == nil)) {
+			return nil, errors.New("acp v2: peer did not advertise support for the prompt content")
+		}
 	}
-	if _, supplied := rawMeta[acpdraft.ActiveOnlyMetaKey]; supplied {
-		return nil, errors.New("acp draft: initial prompt cannot supply a conditional guard")
-	}
-	if rawMeta == nil {
-		rawMeta = make(map[string]json.RawMessage)
-	}
-	for key, value := range acpdraft.IdleOnlyMeta() {
-		rawMeta[key] = value
-	}
-	request := v2.PromptRequest{SessionId: v2.SessionId(sessionID), Prompt: blocks, Meta: rawMeta}
-	if err := request.Validate(); err != nil {
-		return nil, err
-	}
-	call, err := acpsdk.PrepareRequest[v2.PromptResponse](d.client.conn, v2.AgentMethodSessionPrompt, request)
+	request := v2.PromptRequest{SessionId: v2.SessionId(sessionID), Prompt: blocks}
+	call, err := d.peer.PreparePrompt(request)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +66,11 @@ func (d *draftClient) preparePrompt(sessionID string, prompt []json.RawMessage, 
 		call.Abandon()
 		return nil, err
 	}
-	if session.active || session.prompt != nil {
+	if session.active || !session.stateKnown || session.prompt != nil {
 		call.Abandon()
 		return nil, errors.New("acp draft: Session already has foreground work")
 	}
-	prepared := &draftPromptCall{owner: d, sessionID: sessionID, inner: call, done: make(chan struct{}), echoFloor: session.messageSequence, activityFloor: session.activitySequence}
+	prepared := &draftPromptCall{owner: d, sessionID: sessionID, inner: call, done: make(chan struct{}), observed: make(map[string]*PromptResponse)}
 	session.prompt = prepared
 	return &PromptCall{draft: prepared}, nil
 }
@@ -118,13 +111,12 @@ func (c *draftPromptCall) wait(ctx context.Context) (PromptResponse, error) {
 	if strings.TrimSpace(string(accepted.MessageId)) == "" {
 		return PromptResponse{}, &draftInsertionOutcomeError{err: errors.New("accepted prompt has no message identity")}
 	}
-	if err := c.bindReceiptActivity(acpdraft.ActivityID(accepted.Meta)); err != nil {
-		c.owner.fail(err)
-		return PromptResponse{}, &draftInsertionOutcomeError{err: err}
+	c.owner.mu.Lock()
+	c.messageID = string(accepted.MessageId)
+	if settled := c.observed[c.messageID]; settled != nil {
+		c.finishSettledLocked(*settled)
 	}
-	if err := c.owner.waitUserEcho(ctx, c.sessionID, string(accepted.MessageId), c.echoFloor); err != nil {
-		return PromptResponse{}, &draftInsertionOutcomeError{err: err}
-	}
+	c.owner.mu.Unlock()
 	// Prefer an already known settlement when cancellation or connection loss
 	// arrives concurrently. A settled Activity is positive completion evidence.
 	select {
@@ -153,30 +145,41 @@ func (c *draftPromptCall) wait(ctx context.Context) (PromptResponse, error) {
 
 }
 
-// The receipt binds this input to its real owner Activity. Notifications that
-// happen before admission may describe unrelated callers' work; their order
-// cannot supply that identity. Earlier settlement of this exact Activity is
-// retained so that idle-before-receipt remains a valid completion.
-func (c *draftPromptCall) bindReceiptActivity(activity string) error {
-	if activity == "" {
-		return errors.New("acp draft: inserted prompt receipt has no Activity identity")
+// The standard receipt identifies the echoed message. Completion is the
+// Session's next observed transition to idle after that message, and is
+// aggregate foreground state even when the Agent processed multiple inputs.
+func (c *draftPromptCall) settleObservedMessages(idle v2.IdleStateUpdate) {
+	result := PromptResponse{}
+	switch {
+	case idle.EndTurn != nil:
+		result.StopReason = "end_turn"
+	case idle.Cancelled != nil:
+		result.StopReason = "cancelled"
+	case idle.Error != nil:
+		result.StopReason = "error"
+	case idle.MaxTokens != nil:
+		result.StopReason = "max_tokens"
+	case idle.MaxTurnRequests != nil:
+		result.StopReason = "max_turn_requests"
+	case idle.Refusal != nil:
+		result.StopReason = "refusal"
 	}
-	c.owner.mu.Lock()
-	defer c.owner.mu.Unlock()
-	session := c.owner.sessionLocked(c.sessionID)
-	if settled, ok := session.settledActivities[activity]; ok {
-		if settled.sequence <= c.activityFloor {
-			return errors.New("acp draft: inserted prompt receipt reused an earlier Activity")
+	for id, settled := range c.observed {
+		if settled == nil {
+			c.observed[id] = &result
 		}
-		c.activityID = activity
-		c.finishLocked(settled.result())
-		return nil
 	}
-	if session.activityID == activity && session.activeSequence <= c.activityFloor {
-		return errors.New("acp draft: inserted prompt receipt reused an earlier Activity")
+	if settled := c.observed[c.messageID]; settled != nil {
+		c.finishSettledLocked(*settled)
 	}
-	c.activityID = activity
-	return nil
+}
+
+func (c *draftPromptCall) finishSettledLocked(result PromptResponse) {
+	var err error
+	if result.StopReason == "error" {
+		err = &draftActivityError{}
+	}
+	c.finishLocked(result, err)
 }
 
 func (c *draftPromptCall) settledResult() (PromptResponse, error) {
@@ -217,87 +220,4 @@ func (c *draftPromptCall) abandon() {
 		session.prompt = nil
 	}
 	c.owner.mu.Unlock()
-}
-
-func (d *draftClient) waitUserEcho(ctx context.Context, sessionID, messageID string, floor uint64) error {
-	for {
-		d.mu.Lock()
-		session := d.sessionLocked(sessionID)
-		seen := session.userMessages[messageID] > floor
-		if seen {
-			delete(session.userMessages, messageID)
-		}
-		changed := session.changed
-		d.mu.Unlock()
-		if seen {
-			return nil
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-d.client.conn.Done():
-			return errors.Join(fmt.Errorf("acp draft: accepted prompt echo unavailable after connection loss: %w", acpsdk.ErrConnectionClosed), d.failureCause())
-		}
-	}
-}
-
-func (d *draftClient) steer(ctx context.Context, sessionID string, prompt []json.RawMessage, abort func()) (SessionSteeringResponse, error) {
-	blocks, err := draftPromptBlocks(prompt)
-	if err != nil {
-		return SessionSteeringResponse{}, err
-	}
-	request := v2.PromptRequest{SessionId: v2.SessionId(sessionID), Prompt: blocks}
-	if err := request.Validate(); err != nil {
-		return SessionSteeringResponse{}, err
-	}
-	d.mu.Lock()
-	session, err := d.ensureSessionLocked(sessionID)
-	if err != nil {
-		d.mu.Unlock()
-		return SessionSteeringResponse{}, err
-	}
-	activity, active, floor := session.activityID, session.active, session.messageSequence
-	if active && activity != "" {
-		session.receiptWaiters++
-	}
-	d.mu.Unlock()
-	if !active || activity == "" {
-		return SessionSteeringResponse{Outcome: SessionSteeringPromptRequired, Reason: "noRunningTurn"}, nil
-	}
-	defer func() {
-		d.mu.Lock()
-		d.sessionLocked(sessionID).receiptWaiters--
-		d.mu.Unlock()
-	}()
-	request.Meta = acpdraft.ActiveOnlyMeta(activity)
-	call, err := acpsdk.PrepareRequest[v2.PromptResponse](d.client.conn, v2.AgentMethodSessionPrompt, request)
-	if err != nil {
-		return SessionSteeringResponse{}, err
-	}
-	defer call.Abandon()
-	if err := call.Dispatch(ctx, acpsdk.DispatchOptions{Abort: adaptAbort(abort)}); err != nil {
-		return SessionSteeringResponse{}, err
-	}
-	response, err := call.Wait(ctx)
-	if acpdraft.IsInactivePromptError(err) {
-		return SessionSteeringResponse{Outcome: SessionSteeringPromptRequired, Reason: "noRunningTurn"}, nil
-	}
-	if err != nil {
-		if PromptOutcomeUnknown(err) {
-			return SessionSteeringResponse{}, &draftInsertionOutcomeError{err: err}
-		}
-		return SessionSteeringResponse{}, err
-	}
-	if strings.TrimSpace(string(response.MessageId)) == "" {
-		return SessionSteeringResponse{}, &draftInsertionOutcomeError{err: errors.New("inserted steering has no message identity")}
-	}
-	if acpdraft.ActivityID(response.Meta) != activity {
-		err := errors.New("acp draft: injected prompt receipt has a different Activity identity")
-		return SessionSteeringResponse{}, &draftInsertionOutcomeError{err: err}
-	}
-	if err := d.waitUserEcho(ctx, sessionID, string(response.MessageId), floor); err != nil {
-		return SessionSteeringResponse{}, &draftInsertionOutcomeError{err: err}
-	}
-	return SessionSteeringResponse{Outcome: SessionSteeringInjected}, nil
 }

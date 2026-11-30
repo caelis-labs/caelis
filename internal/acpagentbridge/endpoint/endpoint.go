@@ -15,8 +15,8 @@ type Request struct {
 	AdapterID    string
 	ConnectionID string
 	CWD          string
-	// ACPDraftSchema selects one explicitly supported experimental wire profile.
-	ACPDraftSchema string
+	// TaskID binds an in-process child to its native Task.
+	TaskID string
 	// ModelImageInput is the frozen native model's read-only capability, when
 	// known. Local endpoint presentation must not substitute a parent's model.
 	ModelImageInput *bool

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	runtimeacp "github.com/caelis-labs/caelis/internal/acpagentbridge"
 )
@@ -28,43 +29,57 @@ const availableCommandsAfterSessionNewDelay = 100 * time.Millisecond
 // running Session after support is advertised in initialize _meta.steering.
 const methodSessionSteering = "_session/steering"
 
-// ServeStdio serves one agent-side ACP connection over NDJSON stdio.
+// ServeProductStdio negotiates the SDK dispatcher for the client's version.
+func ServeProductStdio(ctx context.Context, stable Agent, experimental DraftProductAgent, in io.Reader, out io.Writer) error {
+	if experimental == nil {
+		return errors.New("acp: v2 agent is required")
+	}
+	defer experimental.Close()
+	return serveStdio(ctx, stable, experimental, in, out)
+}
+
+// ServeStdio serves the stable SDK Agent on one NDJSON connection.
 func ServeStdio(ctx context.Context, agent Agent, in io.Reader, out io.Writer) error {
-	if agent == nil {
-		return errors.New("acp: agent is required")
+	return serveStdio(ctx, agent, nil, in, out)
+}
+
+func serveStdio(ctx context.Context, agent Agent, experimental DraftProductAgent, in io.Reader, out io.Writer) error {
+	if agent == nil || in == nil || out == nil {
+		return errors.New("acp: agent and stdio streams are required")
 	}
-	if in == nil || out == nil {
-		return errors.New("acp: stdio streams are required")
-	}
-	connectionInput, closeInputOnFailure, err := sdkOwnedServerInput(in)
+	input, closeInput, err := sdkOwnedServerInput(in)
 	if err != nil {
 		return err
 	}
-	connectionOutput, closeOutputOnFailure, err := sdkOwnedServerOutput(out)
+	defer closeInput()
+	output, closeOutput, err := sdkOwnedServerOutput(out)
 	if err != nil {
-		closeInputOnFailure()
 		return err
 	}
-	peer, err := acpsdk.NewAgentSideConnectionWithOptions(
-		&serverAgent{agent: agent},
-		connectionOutput,
-		connectionInput,
-		acpsdk.ConnectionOptions{MaxFrameSize: serverMaxFrameSize},
-	)
+	defer closeOutput()
+	negotiated, err := v2.NegotiateAgentStdio(ctx, &serverAgent{agent: agent}, experimental, output, input,
+		acpsdk.ConnectionOptions{MaxFrameSize: serverMaxFrameSize})
 	if err != nil {
-		closeInputOnFailure()
-		closeOutputOnFailure()
 		return err
+	}
+	var peer interface {
+		Close() error
+		Wait(context.Context) error
+	}
+	if negotiated.V2 != nil {
+		experimental.BindDraftCallbacks(negotiated.V2)
+		peer = negotiated.V2
+	} else {
+		peer = negotiated.V1
 	}
 	defer peer.Close()
 	if err := peer.Wait(ctx); err != nil {
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		if errors.Is(err, acpsdk.ErrPeerClosed) || errors.Is(err, acpsdk.ErrConnectionClosed) {
-			return nil
+		if !errors.Is(err, acpsdk.ErrPeerClosed) && !errors.Is(err, acpsdk.ErrConnectionClosed) {
+			return err
 		}
-		return err
 	}
 	return nil
 }

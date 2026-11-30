@@ -26,7 +26,9 @@ func TestNoticeWirePreservesOrderAcrossThoughtAndToolBoundaries(t *testing.T) {
 		}
 		var request acpsdk.InitializeRequest
 		_ = json.Unmarshal(raw, &request)
-		capability <- request.ClientCapabilities.Session != nil && request.ClientCapabilities.Session.Notices != nil
+		if request.ProtocolVersion == acpsdk.ProtocolVersionNumber {
+			capability <- request.ClientCapabilities.Session != nil && request.ClientCapabilities.Session.Notices != nil
+		}
 		return acpsdk.InitializeResponse{ProtocolVersion: acpsdk.ProtocolVersionNumber}, nil
 	}, remote, remote)
 	defer peer.Close()

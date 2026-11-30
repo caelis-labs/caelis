@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 // Recovery and validation belong to the SDK. Only copy fields owned by the
@@ -67,51 +67,4 @@ func recoverDraftUpdateFields(update v2.SessionUpdate, fields map[string]json.Ra
 		}
 	}
 	return changed, nil
-}
-
-func recoverDraftReplacementLists(fields map[string]json.RawMessage) error {
-	var kind string
-	_ = json.Unmarshal(fields["sessionUpdate"], &kind)
-	target := fields
-	var receiver any
-	var key string
-	switch kind {
-	case "available_commands_update":
-		receiver, key = &v2.SessionAvailableCommandsUpdate{}, "availableCommands"
-	case "config_option_update":
-		receiver, key = &v2.SessionConfigOptionUpdate{}, "configOptions"
-	case "plan_update":
-		target = nil
-		if err := json.Unmarshal(fields["plan"], &target); err != nil {
-			return err
-		}
-		var planType string
-		_ = json.Unmarshal(target["type"], &planType)
-		if planType != "items" {
-			return nil
-		}
-		receiver, key = &v2.PlanItems{}, "entries"
-	default:
-		return nil
-	}
-	raw, err := json.Marshal(target)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(raw, receiver); err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(receiver)
-	if err != nil {
-		return err
-	}
-	var recovered map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &recovered); err != nil {
-		return err
-	}
-	target[key] = recovered[key]
-	if kind == "plan_update" {
-		fields["plan"], err = json.Marshal(target)
-	}
-	return err
 }

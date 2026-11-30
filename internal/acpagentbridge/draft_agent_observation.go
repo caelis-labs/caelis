@@ -5,11 +5,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 func (a *DraftAgent) observe(ctx context.Context, sessionID string, replay bool) (*draftSession, error) {
@@ -172,15 +171,15 @@ func (s *draftSession) relay(replay bool, ready chan<- error) {
 				s.projectionMu.Unlock()
 			}
 			if delivery.Kind == appserver.FeedDeliverySync && !synced {
-				if err := s.emitCurrentRuntimeState(); err != nil {
-					fail(err)
-					return
-				}
 				if replay {
-					if err := s.agent.callbacks.SessionUpdate(s.ctx, acpdraft.ReplayComplete(v2.SessionId(s.id))); err != nil {
+					if err := s.agent.callbacks.SessionUpdate(s.ctx, v2.UpdateSessionNotification{SessionId: v2.SessionId(s.id), Update: v2.SessionUpdate{ReplayComplete: &v2.SessionUpdateReplayComplete{SessionUpdate: "replay_complete"}}}); err != nil {
 						fail(err)
 						return
 					}
+				}
+				if err := s.emitCurrentRuntimeState(); err != nil {
+					fail(err)
+					return
 				}
 				synced = true
 				ready <- nil
@@ -526,10 +525,7 @@ func (s *draftSession) emitRuntimeStateLocked(state appserver.SessionState, stop
 }
 
 func (s *draftSession) emitForegroundStateLocked(state draftForegroundState) error {
-	update, err := draftStateUpdate(state.active, state.action, state.activityID, state.stopReason)
-	if err != nil {
-		return err
-	}
+	update := draftStateUpdate(state.active, state.action, state.stopReason)
 	if err := s.agent.callbacks.SessionUpdate(s.ctx, v2.UpdateSessionNotification{SessionId: v2.SessionId(s.id), Update: update}); err != nil {
 		return err
 	}
@@ -552,20 +548,12 @@ func (s *draftSession) echoCommand(ctx context.Context, id, text string) error {
 func (s *draftSession) emitCommandState(messageID string, active bool, stopReason string) error {
 	s.projectionMu.Lock()
 	defer s.projectionMu.Unlock()
-	previous := s.lastForeground
-	otherActive := previous != nil && previous.active && previous.activityID != messageID
-	if active && otherActive {
+	// A command handled alongside an existing Turn leaves the aggregate
+	// foreground state unchanged. It has no independent wire settlement.
+	if s.lastForeground != nil && s.lastForeground.active && s.lastForeground.activityID != messageID {
 		return nil
 	}
-	if err := s.emitForegroundStateLocked(draftForegroundState{activityID: messageID, active: active, stopReason: stopReason}); err != nil {
-		return err
-	}
-	if otherActive {
-		// Settle this receipt and restore the observed foreground Turn in the
-		// same ordered notification sequence, including its approval state.
-		return s.emitForegroundStateLocked(*previous)
-	}
-	return nil
+	return s.emitForegroundStateLocked(draftForegroundState{activityID: messageID, active: active, stopReason: stopReason})
 }
 
 func (s *draftSession) cancelApproval() {

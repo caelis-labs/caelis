@@ -30,17 +30,6 @@ func RequestFromDraft(req v2.RequestPermissionRequest, nativeReqID json.RawMessa
 		return nil, err
 	}
 	context := &session.PermissionContext{Title: req.Title, Description: req.Description, NativeRequestID: append(json.RawMessage(nil), nativeReqID...)}
-	if hint, exists := req.Meta["caelis/approval_subject"]; exists {
-		// The exact action is still derived solely from the standard subject.
-		// Ignore malformed or oversized optional presentation claims.
-		if raw, err := json.Marshal(hint); err == nil && len(raw) <= 32<<10 {
-			var display *session.ApprovalSubject
-			if err := json.Unmarshal(raw, &display); err == nil && display != nil {
-				context.DisplaySubjectHint = session.CloneApprovalSubject(display)
-				context.DisplaySubjectHint.Reported = true
-			}
-		}
-	}
 	out := &session.ProtocolApproval{Context: session.ClonePermissionContext(context)}
 	for _, option := range options {
 		out.Options = append(out.Options, session.ProtocolApprovalOption{ID: option.ID, Name: option.Name, Kind: option.Kind})
@@ -98,25 +87,6 @@ func RequestFromDraft(req v2.RequestPermissionRequest, nativeReqID json.RawMessa
 	}
 	out.Subject = session.CloneApprovalSubject(subject)
 	return out, nil
-}
-
-// RequestFromBuiltinDraft retains a Control-owned native endpoint's already
-// redacted tool-call display. The caller must establish that endpoint from Host
-// configuration, never peer metadata. Independent subjects and missing or
-// mismatched display context keep the ordinary opaque treatment. Display facts
-// remain reported; they do not become canonical action or grant authority.
-func RequestFromBuiltinDraft(req v2.RequestPermissionRequest, nativeReqID json.RawMessage) (*session.ProtocolApproval, error) {
-	permission, err := RequestFromDraft(req, nativeReqID)
-	if err != nil || req.Subject == nil || req.Subject.ToolCall == nil {
-		return permission, err
-	}
-	hint := permission.Context.DisplaySubjectHint
-	if hint == nil || hint.Tool.State != session.ApprovalFieldKnown || hint.Tool.Text == "" || hint.Tool.Text != permission.ToolCall.Name {
-		return permission, nil
-	}
-	permission.Subject.OpaqueInput = hint.OpaqueInput
-	permission.Subject.SensitiveInput = permission.Subject.SensitiveInput || hint.SensitiveInput
-	return permission, nil
 }
 
 // ResponseToDraft preserves selection of an actually offered original option;

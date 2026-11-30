@@ -11,9 +11,9 @@ import (
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 )
 
-func TestInitializeRejectsNonV1NegotiatedVersion(t *testing.T) {
+func TestInitializeRejectsUnsupportedNegotiatedVersion(t *testing.T) {
 	t.Parallel()
-	for _, version := range []int{0, 2, 3} {
+	for _, version := range []int{0, 3} {
 		t.Run(string(rune('0'+version)), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -36,7 +36,7 @@ func TestInitializeRejectsNonV1NegotiatedVersion(t *testing.T) {
 			}
 			defer client.Close(context.Background())
 			response, err := client.Initialize(ctx)
-			if err == nil || !strings.Contains(err.Error(), "requires stable v1") || response.ProtocolVersion != 0 {
+			if err == nil || !strings.Contains(err.Error(), "unsupported negotiated protocol version") || response.ProtocolVersion != 0 {
 				t.Fatalf("initialize version %d = %#v, %v", version, response, err)
 			}
 		})

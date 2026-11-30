@@ -1,4 +1,4 @@
-// Package draftpeer supplies an actual pinned SDK peer for owning-path tests.
+// Package draftpeer supplies a standard v2 SDK peer for product-path tests.
 package draftpeer
 
 import (
@@ -11,12 +11,11 @@ import (
 	"sync/atomic"
 
 	acp "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/endpoint"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
-// Peer owns fixture Sessions and enforces the advertised admission guards.
+// Peer owns fixture Sessions and emits standard Session evidence.
 // Callbacks may deliberately omit evidence to test a client's failure boundary.
 type Peer struct {
 	SessionID string
@@ -50,9 +49,6 @@ func (p *Peer) Serve(input io.Reader, output io.Writer) (*v2.AgentSideConnection
 
 // ResolveACPProcess implements the production late-bound endpoint seam.
 func (p *Peer) ResolveACPProcess(_ context.Context, req endpoint.Request) (endpoint.Process, error) {
-	if req.ACPDraftSchema != acpdraft.SchemaTag {
-		return endpoint.Process{}, fmt.Errorf("fixture requires %s, got %q", acpdraft.SchemaTag, req.ACPDraftSchema)
-	}
 	return endpoint.Process{Open: func(context.Context) (endpoint.Stream, error) {
 		if p.Opens.Add(1) != 1 {
 			return endpoint.Stream{}, fmt.Errorf("fixture forbids automatic reconnection/retry")
@@ -76,10 +72,7 @@ func (p *Peer) ResolveACPProcess(_ context.Context, req endpoint.Request) (endpo
 }
 
 func (p *Peer) Initialize(_ context.Context, req v2.InitializeRequest) (v2.InitializeResponse, error) {
-	if err := acpdraft.ValidateInitialize(req); err != nil {
-		return v2.InitializeResponse{}, err
-	}
-	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "owning-path-fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{}}, Meta: acpdraft.InitializeMeta()}, nil
+	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "owning-path-fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{}}}, nil
 }
 func (*Peer) LoginAuth(context.Context, v2.LoginAuthRequest) (v2.LoginAuthResponse, error) {
 	return v2.LoginAuthResponse{}, acp.NewInvalidRequest("fixture has no authentication methods")
@@ -100,7 +93,7 @@ func (p *Peer) NewSession(_ context.Context, req v2.NewSessionRequest) (v2.NewSe
 	}
 	return resp, err
 }
-func (p *Peer) ResumeSession(_ context.Context, req v2.ResumeSessionRequest) (v2.ResumeSessionResponse, error) {
+func (p *Peer) ResumeSession(ctx context.Context, req v2.ResumeSessionRequest) (v2.ResumeSessionResponse, error) {
 	if string(req.SessionId) != p.SessionID {
 		return v2.ResumeSessionResponse{}, acp.NewInvalidParams("fixture Session not found")
 	}
@@ -113,6 +106,12 @@ func (p *Peer) ResumeSession(_ context.Context, req v2.ResumeSessionRequest) (v2
 		p.mu.Lock()
 		p.sessions[req.SessionId] = string(req.Cwd)
 		p.mu.Unlock()
+	}
+	if err == nil && req.ReplayFrom != nil {
+		err = p.Update(ctx, req.SessionId, map[string]any{"sessionUpdate": "replay_complete"})
+	}
+	if err == nil {
+		err = p.Update(ctx, req.SessionId, map[string]any{"sessionUpdate": "state_update", "state": "idle"})
 	}
 	return resp, err
 }
@@ -139,20 +138,12 @@ func (p *Peer) SetSessionConfigOption(_ context.Context, req v2.SetSessionConfig
 	return v2.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("fixture has no Session configuration")
 }
 func (p *Peer) Prompt(ctx context.Context, req v2.PromptRequest) (v2.PromptResponse, error) {
-	guard, err := acpdraft.ParseActiveOnly(req.Meta)
-	if err != nil {
-		return v2.PromptResponse{}, err
-	}
 	p.mu.Lock()
 	if _, ok := p.sessions[req.SessionId]; !ok {
 		p.mu.Unlock()
 		return v2.PromptResponse{}, acp.NewInvalidParams("fixture Session not found")
 	}
 	activity := p.active[req.SessionId]
-	if guard != nil && ((guard.IdleOnly && activity != "") || (!guard.IdleOnly && guard.ActivityID != activity)) {
-		p.mu.Unlock()
-		return v2.PromptResponse{}, acpdraft.InactivePromptError()
-	}
 	count := p.Prompts.Add(1)
 	if activity == "" {
 		activity = fmt.Sprintf("peer-activity-%d", count)
@@ -197,7 +188,7 @@ func (p *Peer) State(ctx context.Context, id v2.SessionId, activity, state, reas
 		}
 		p.mu.Unlock()
 	}
-	value := map[string]any{"sessionUpdate": "state_update", "state": state, "_meta": acpdraft.ActivityMeta(activity)}
+	value := map[string]any{"sessionUpdate": "state_update", "state": state}
 	if state == "idle" {
 		value["stopReason"] = reason
 	}

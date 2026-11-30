@@ -12,14 +12,14 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
-	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	sdkstdio "github.com/caelis-labs/acp-go-sdk/transport/stdio"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/endpoint"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/steeringwire"
-	"github.com/caelis-labs/caelis/internal/acpdraft"
 )
 
 const maxFrameSize = 64 * 1024 * 1024
@@ -34,11 +34,9 @@ type Config struct {
 		Valid() bool
 	}
 	HostedAdapterID string
+	TaskID          string
 	// ModelImageInput is a Host-frozen native capability for local presentation.
-	ModelImageInput *bool
-	// ACPDraftSchema explicitly selects the controlled v2 draft profile. Empty
-	// keeps stable v1; a selected draft never falls back to stable semantics.
-	ACPDraftSchema           string
+	ModelImageInput          *bool
 	ConnectionID             string
 	EndpointResolver         endpoint.Resolver
 	Command                  string
@@ -50,17 +48,19 @@ type Config struct {
 	OnPermissionRequest      PermissionHandler
 	OnDraftPermissionRequest func(context.Context, v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error)
 	TerminalAuth             bool
+	StableACP                bool
 }
 
 // Client owns the Caelis policy around one SDK connection and optional SDK
 // subprocess. JSON-RPC ordering, request lifecycle, and process waiting stay
 // owned by acp-go-sdk.
 type Client struct {
-	conn   *acpsdk.Connection
-	proc   *sdkstdio.Process
-	stream *endpoint.Stream
-	cfg    Config
-	draft  *draftClient
+	conn    *acpsdk.Connection
+	proc    *sdkstdio.Process
+	stream  *endpoint.Stream
+	cfg     Config
+	draft   *draftClient
+	version atomic.Uint32
 
 	stderrMu    sync.Mutex
 	stderrBuf   bytes.Buffer
@@ -84,7 +84,7 @@ func Start(ctx context.Context, cfg Config) (started *Client, startErr error) {
 			return nil, errors.New("acp client: hosted endpoint cannot include a process declaration")
 		}
 		process, err := endpoint.Resolve(ctx, cfg.EndpointResolver, endpoint.Request{
-			AdapterID: adapterID, ConnectionID: firstNonEmpty(cfg.ConnectionID, adapterID), CWD: cfg.WorkDir, ACPDraftSchema: cfg.ACPDraftSchema, ModelImageInput: cfg.ModelImageInput,
+			AdapterID: adapterID, ConnectionID: firstNonEmpty(cfg.ConnectionID, adapterID), CWD: cfg.WorkDir, TaskID: cfg.TaskID, ModelImageInput: cfg.ModelImageInput,
 		})
 		if err != nil {
 			return nil, err
@@ -170,13 +170,7 @@ func NewStreamClient(peerInput io.Writer, peerOutput io.Reader, cfg Config) (*Cl
 }
 
 func (c *Client) bind(peerInput io.Writer, peerOutput io.Reader) error {
-	if c.cfg.ACPDraftSchema != "" {
-		if c.cfg.ACPDraftSchema != acpdraft.SchemaTag {
-			return fmt.Errorf("acp client: unsupported draft schema %q", c.cfg.ACPDraftSchema)
-		}
-		c.draft = newDraftClient(c)
-	}
-	conn, err := acpsdk.NewConnectionWithOptions(
+	conn, err := acpsdk.NewUnstartedConnection(
 		c.handleMethod,
 		peerInput,
 		peerOutput,
@@ -184,7 +178,8 @@ func (c *Client) bind(peerInput io.Writer, peerOutput io.Reader) error {
 		// runs. The independent byte cap prevents the frame limit multiplying into
 		// unbounded queue memory. Unsupported extension methods use no queue slots.
 		acpsdk.ConnectionOptions{MaxFrameSize: maxFrameSize, MaxQueuedNotifications: 8192, MaxNotificationBytes: 32 << 20,
-			RejectBatch:        c.draft != nil,
+			RejectBatchWhen:    c.usingV2,
+			AcceptRequestID:    func(raw json.RawMessage) bool { return !c.usingV2() || v2.IsValidRequestID(raw) },
 			AcceptNotification: func(method string) bool { return method == MethodSessionUpdate },
 		},
 	)
@@ -192,45 +187,99 @@ func (c *Client) bind(peerInput io.Writer, peerOutput io.Reader) error {
 		return err
 	}
 	c.conn = conn
+	c.draft = newDraftClient(c)
+	c.draft.peer = v2.NewClientSideConnectionView(conn, c.draft)
+	conn.Start()
 	if c.cfg.MCPGrant != nil {
 		go func() { _ = conn.Wait(context.Background()); c.cfg.MCPGrant.Close() }()
 	}
 	return nil
 }
 
+func (c *Client) usingV2() bool {
+	return c != nil && c.version.Load() == uint32(v2.ProtocolVersionNumber)
+}
+
 func (c *Client) Initialize(ctx context.Context) (InitializeResponse, error) {
-	if c.draft != nil {
-		return c.draft.initialize(ctx)
+	if c.cfg.StableACP {
+		return c.initializeStable(ctx)
 	}
-	clientCapabilities := acpsdk.ClientCapabilities{
-		Meta: map[string]json.RawMessage{
-			acpmeta.TerminalOutputKey: json.RawMessage("true"),
-		},
-		Session: &acpsdk.ClientSessionCapabilities{Notices: &acpsdk.NoticeCapabilities{}},
+	request := v2.InitializeRequest{
+		ProtocolVersion: v2.ProtocolVersionNumber,
+		Info:            v2.Implementation{Name: "caelis", Version: "development"},
+	}
+	if source := c.cfg.ClientInfo; source != nil {
+		request.Info.Name, request.Info.Title, request.Info.Version = source.Name, source.Title, source.Version
 	}
 	if c.cfg.TerminalAuth {
-		clientCapabilities.Auth.Terminal = true
+		request.Capabilities.Auth = &v2.ClientAuthCapabilities{Terminal: &v2.TerminalAuthCapabilities{}}
 	}
-	response, err := sendRequest[InitializeResponse](c, ctx, MethodInitialize, acpsdk.InitializeRequest{
-		ProtocolVersion:    acpsdk.ProtocolVersionNumber,
-		ClientCapabilities: clientCapabilities,
-		ClientInfo:         c.cfg.ClientInfo,
+	var result InitializeResponse
+	_, err := acpsdk.SendRequestWithResponseHook[json.RawMessage](c.conn, ctx, v2.AgentMethodInitialize, request,
+		func(_ context.Context, raw json.RawMessage) error {
+			version, err := v2.ProtocolVersionFromInitialize(raw)
+			if err != nil {
+				return err
+			}
+			switch version {
+			case v2.ProtocolVersionNumber:
+				var response v2.InitializeResponse
+				if err := json.Unmarshal(raw, &response); err != nil {
+					return err
+				}
+				if err := response.Validate(); err != nil {
+					return err
+				}
+				result, err = c.draft.initialize(response)
+			case v2.ProtocolVersion(acpsdk.ProtocolVersionNumber):
+				err = json.Unmarshal(raw, &result)
+			default:
+				return fmt.Errorf("acp client: unsupported negotiated protocol version %d", version)
+			}
+			if err == nil {
+				c.version.Store(uint32(version))
+			}
+			return err
+		})
+	// A v1 peer may ignore the offered v2 capabilities. Reinitialize with
+	// the native v1 shape before submitting any Session work.
+	if err == nil && result.ProtocolVersion == int(acpsdk.ProtocolVersionNumber) {
+		stable, stableErr := c.initializeStable(ctx)
+		if code, ok := ErrorCode(stableErr); ok && (code == -32600 || code == -32601) {
+			return result, nil // A legacy v1 peer may only initialize once.
+		}
+		return stable, stableErr
+	}
+	if code, ok := ErrorCode(err); ok && code == -32602 {
+		// Some legacy v1 Agents validate the v1 capability shape before
+		// selecting a version. This retry still precedes all Session work.
+		return c.initializeStable(ctx)
+	}
+	return result, err
+}
+
+func (c *Client) initializeStable(ctx context.Context) (InitializeResponse, error) {
+	caps := acpsdk.ClientCapabilities{
+		Meta:    map[string]json.RawMessage{acpmeta.TerminalOutputKey: json.RawMessage("true")},
+		Session: &acpsdk.ClientSessionCapabilities{Notices: &acpsdk.NoticeCapabilities{}},
+	}
+	caps.Auth.Terminal = c.cfg.TerminalAuth
+	result, err := sendRequest[InitializeResponse](c, ctx, MethodInitialize, acpsdk.InitializeRequest{
+		ProtocolVersion: acpsdk.ProtocolVersionNumber, ClientInfo: c.cfg.ClientInfo, ClientCapabilities: caps,
 	})
 	if err != nil {
 		return InitializeResponse{}, err
 	}
-	// This client owns stable v1 lifecycle and permission semantics. A v2
-	// response can otherwise decode into the tolerant DTO with empty v1
-	// capabilities, accidentally admitting an incompatible endpoint.
-	if response.ProtocolVersion != int(acpsdk.ProtocolVersionNumber) {
-		return InitializeResponse{}, fmt.Errorf("acp client: unsupported negotiated protocol version %d; requires stable v%d", response.ProtocolVersion, acpsdk.ProtocolVersionNumber)
+	if result.ProtocolVersion != int(acpsdk.ProtocolVersionNumber) {
+		return InitializeResponse{}, fmt.Errorf("acp client: unsupported negotiated protocol version %d for a v1 offer", result.ProtocolVersion)
 	}
-	return response, nil
+	c.version.Store(uint32(acpsdk.ProtocolVersionNumber))
+	return result, nil
 }
 
 // Authenticate invokes the stable ACP v1 agent-managed authentication flow.
 func (c *Client) Authenticate(ctx context.Context, methodID string) error {
-	if c.draft != nil {
+	if c.usingV2() {
 		return c.draft.authenticate(ctx, methodID)
 	}
 	_, err := sendRequest[AuthenticateResponse](c, ctx, MethodAuthenticate, AuthenticateRequest{
@@ -240,8 +289,8 @@ func (c *Client) Authenticate(ctx context.Context, methodID string) error {
 }
 
 func (c *Client) NewSession(ctx context.Context, cwd string, meta map[string]any) (NewSessionResponse, error) {
-	if c.draft != nil {
-		return c.draft.newSession(ctx, cwd, meta)
+	if c.usingV2() {
+		return c.draft.newSession(ctx, cwd)
 	}
 	rawMeta, err := rawMessagesFromValues(meta)
 	if err != nil {
@@ -259,7 +308,7 @@ func (c *Client) NewSession(ctx context.Context, cwd string, meta map[string]any
 }
 
 func (c *Client) ListSessions(ctx context.Context, req acpsdk.ListSessionsRequest) (acpsdk.ListSessionsResponse, error) {
-	if c.draft != nil {
+	if c.usingV2() {
 		return c.draft.listSessions(ctx, req)
 	}
 	return sendRequest[acpsdk.ListSessionsResponse](c, ctx, MethodSessionList, req)
@@ -272,8 +321,8 @@ func (c *Client) LoadSession(ctx context.Context, sessionID string, cwd string, 
 // LoadSessionWithReplayEnd marks the ordered boundary between complete replay
 // and later notifications. replayEnd must not wait for later connection output.
 func (c *Client) LoadSessionWithReplayEnd(ctx context.Context, sessionID string, cwd string, meta map[string]any, replayEnd func(context.Context) error) (LoadSessionResponse, error) {
-	if c.draft != nil {
-		return c.draft.loadSession(ctx, sessionID, cwd, meta, replayEnd)
+	if c.usingV2() {
+		return c.draft.loadSession(ctx, sessionID, cwd, replayEnd)
 	}
 	if c == nil || c.conn == nil {
 		return LoadSessionResponse{}, errors.New("acp client is unavailable")
@@ -300,8 +349,8 @@ func (c *Client) LoadSessionWithReplayEnd(ctx context.Context, sessionID string,
 }
 
 func (c *Client) ResumeSession(ctx context.Context, sessionID string, cwd string, meta map[string]any) (ResumeSessionResponse, error) {
-	if c.draft != nil {
-		return c.draft.resumeSession(ctx, sessionID, cwd, meta)
+	if c.usingV2() {
+		return c.draft.resumeSession(ctx, sessionID, cwd)
 	}
 	rawMeta, err := rawMessagesFromValues(meta)
 	if err != nil {
@@ -320,9 +369,16 @@ func (c *Client) ResumeSession(ctx context.Context, sessionID string, cwd string
 }
 
 func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
-	_, err := sendRequest[CloseSessionResponse](c, ctx, MethodSessionClose, CloseSessionRequest{
-		SessionId: acpsdk.SessionId(strings.TrimSpace(sessionID)),
-	})
+	var err error
+	sessionID = strings.TrimSpace(sessionID)
+	if c.usingV2() {
+		if err := c.draft.requireSession(); err != nil {
+			return err
+		}
+		_, err = c.draft.peer.CloseSession(ctx, v2.CloseSessionRequest{SessionId: v2.SessionId(sessionID)})
+	} else {
+		_, err = sendRequest[CloseSessionResponse](c, ctx, MethodSessionClose, CloseSessionRequest{SessionId: acpsdk.SessionId(sessionID)})
+	}
 	if err == nil && c.cfg.MCPGrant != nil {
 		c.cfg.MCPGrant.Close()
 	}
@@ -330,7 +386,7 @@ func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
 }
 
 func (c *Client) SetMode(ctx context.Context, sessionID string, modeID string) error {
-	if c.draft != nil {
+	if c.usingV2() {
 		_, err := c.draft.setConfig(ctx, sessionID, "mode", modeID)
 		return err
 	}
@@ -342,7 +398,7 @@ func (c *Client) SetMode(ctx context.Context, sessionID string, modeID string) e
 }
 
 func (c *Client) SetConfigOption(ctx context.Context, sessionID string, configID string, value any) (SetSessionConfigOptionResponse, error) {
-	if c.draft != nil {
+	if c.usingV2() {
 		return c.draft.setConfig(ctx, sessionID, configID, value)
 	}
 	request := SetSessionConfigOptionRequest{}
@@ -371,7 +427,7 @@ func (c *Client) SetConfigOption(ctx context.Context, sessionID string, configID
 }
 
 func (c *Client) SetModel(ctx context.Context, sessionID string, modelID string) error {
-	if c.draft != nil {
+	if c.usingV2() {
 		_, err := c.draft.setConfig(ctx, sessionID, "model", modelID)
 		return err
 	}
@@ -420,8 +476,8 @@ type PromptCall struct {
 }
 
 func (c *Client) PreparePromptParts(sessionID string, prompt []json.RawMessage, meta map[string]any) (*PromptCall, error) {
-	if c.draft != nil {
-		return c.draft.preparePrompt(sessionID, prompt, meta)
+	if c.usingV2() {
+		return c.draft.preparePrompt(sessionID, prompt)
 	}
 	if c == nil || c.conn == nil {
 		return nil, errors.New("acp client is unavailable")
@@ -499,8 +555,8 @@ func (c *Client) SteerPartsWithAbort(
 	meta map[string]json.RawMessage,
 	abort func(),
 ) (SessionSteeringResponse, error) {
-	if c.draft != nil {
-		return c.draft.steer(ctx, sessionID, prompt, abort)
+	if c.usingV2() {
+		return SessionSteeringResponse{}, errors.New("acp v2: conditional steering is unavailable")
 	}
 	if c == nil || c.conn == nil {
 		return SessionSteeringResponse{}, errors.New("acp client is unavailable")
@@ -564,6 +620,12 @@ func (c *Client) Cancel(ctx context.Context, sessionID string) error {
 	if c == nil || c.conn == nil {
 		return errors.New("acp client is unavailable")
 	}
+	if c.usingV2() {
+		if err := c.draft.requireSession(); err != nil {
+			return err
+		}
+		return c.draft.peer.Cancel(ctx, v2.CancelSessionNotification{SessionId: v2.SessionId(sessionID)})
+	}
 	return c.conn.SendNotification(ctx, MethodSessionCancel, CancelRequest{SessionId: acpsdk.SessionId(sessionID)})
 }
 
@@ -596,6 +658,13 @@ func (c *Client) handleMethod(ctx context.Context, method string, params json.Ra
 	if !ok {
 		return nil, acpsdk.NewInternalError(map[string]any{"error": "ACP inbound message metadata is unavailable"})
 	}
+	if c.usingV2() {
+		response, err := c.draft.peer.Handle(ctx, method, params)
+		if err != nil && inbound.Kind == acpsdk.InboundNotification && method == v2.ClientMethodSessionUpdate {
+			c.draft.fail(err)
+		}
+		return response, err
+	}
 	switch inbound.Kind {
 	case acpsdk.InboundRequest:
 		return c.handleRequest(ctx, method, params)
@@ -607,9 +676,6 @@ func (c *Client) handleMethod(ctx context.Context, method string, params json.Ra
 }
 
 func (c *Client) handleRequest(ctx context.Context, method string, params json.RawMessage) (any, *acpsdk.RequestError) {
-	if c.draft != nil {
-		return c.draft.handleRequest(ctx, method, params)
-	}
 	switch method {
 	case MethodSessionReqPermission:
 		var req RequestPermissionRequest
@@ -643,10 +709,6 @@ func (c *Client) handleNotification(method string, params json.RawMessage) (any,
 }
 
 func (c *Client) handleUpdate(params json.RawMessage) {
-	if c != nil && c.draft != nil {
-		c.draft.handleUpdate(params)
-		return
-	}
 	if c == nil || c.cfg.OnUpdate == nil {
 		return
 	}
