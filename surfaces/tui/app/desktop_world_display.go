@@ -202,15 +202,8 @@ func (d *desktopWorldDisplay) recordExecResult(input transcript.ToolProjectionIn
 	failure, _ := output["failure"].(map[string]any)
 	event.ToolError = event.ToolError || output["error"] != nil || len(failure) != 0
 	if event.ToolError {
-		// Earlier acknowledgements describe earlier actions. The failure names
-		// the operation whose summary should be highlighted.
-		operation, _ := failure["operation"].(string)
-		if method, ok := strings.CutPrefix(operation, "scene."); ok {
-			if action, known := desktopWorldActions[method]; known {
-				d.actions = []desktopWorldAction{action}
-			}
-		}
-		event.ToolOutput = firstNonEmpty(toolFailureMessage(output["error"]), toolFailureMessage(failure), plain)
+		message := firstNonEmpty(toolFailureMessage(output["error"]), toolFailureMessage(failure), plain)
+		event.ToolOutput = strings.Join(d.execFailureDetails(failure, message), "\n")
 	} else {
 		value, _ := output["value"].(map[string]any)
 		text := firstNonEmpty(desktopWorldResultValue(output["result"]), desktopWorldResultValue(value["result"]),
@@ -222,6 +215,29 @@ func (d *desktopWorldDisplay) recordExecResult(input transcript.ToolProjectionIn
 		event.ToolOutput = text
 	}
 	event.ToolOutputSynthetic = event.ToolOutput == ""
+}
+
+func (d *desktopWorldDisplay) execFailureDetails(failure map[string]any, message string) []string {
+	var details []string
+	if message != "" {
+		details = append(details, message)
+	}
+	// Earlier acknowledgements describe earlier actions. The failure names
+	// the operation whose summary should be highlighted.
+	operation, _ := failure["operation"].(string)
+	if method, ok := strings.CutPrefix(operation, "scene."); ok {
+		if action, known := desktopWorldActions[method]; known {
+			d.actions = []desktopWorldAction{action}
+		}
+	}
+	if operation == "" {
+		operation, _ = failure["kind"].(string)
+	}
+	code, _ := failure["code"].(string)
+	if step, ok := failure["call"].(float64); ok && step > 0 && operation != "" {
+		details = append(details, fmt.Sprintf("Step %g (%s): %s", step, operation, firstNonEmpty(code, "failed")))
+	}
+	return details
 }
 
 func desktopWorldResultValue(value any) string {

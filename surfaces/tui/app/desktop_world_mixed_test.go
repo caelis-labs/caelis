@@ -10,16 +10,17 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
-func TestDesktopWorldMixedOutputRendersLiveAndReplay(t *testing.T) {
+func TestDesktopWorldOutputRendersLiveAndReplay(t *testing.T) {
 	const (
-		apps   = "{\"coverage\":{\"status\":\"partial\"},\"next\":null}\n\nApps (app, name, state)\n  (none)"
-		script = "{\"execution_id\":\"read\"}\n\nScript output\n  \"Printed note\""
-		failed = "{\"error\":{\"message\":\"No matching control\"},\"execution_id\":\"failed\",\"failure\":{\"call\":1,\"code\":\"selector_not_found\",\"operation\":\"scene.click\"}}\n\nScript output\n  \"Before click\"\n\nAction issues\n  call=1 code=\"selector_not_found\" dispatch=\"not_dispatched\" operation=\"scene.click\""
+		apps          = "{\"coverage\":{\"status\":\"partial\"},\"next\":null}\n\nApps (app, name, state)\n  (none)"
+		script        = "{\"execution_id\":\"read\"}\n\nScript output\n  \"Printed note\""
+		failureHeader = `{"error":{"message":"No matching control"},"execution_id":"failed","failure":{"call":1,"code":"selector_not_found","operation":"scene.click"}}`
+		failed        = failureHeader + "\n\nScript output\n  \"Before click\"\n\nAction issues\n  call=1 code=\"selector_not_found\" dispatch=\"not_dispatched\" operation=\"scene.click\""
 	)
-	mixed := func(fact *session.EventTool, status, text, evidence string) *session.Event {
+	receipt := func(fact *session.EventTool, status string, body tool.ContentBlock, evidence string) *session.Event {
 		result := *fact
 		result.Status = status
-		result.Result = &tool.Result{Content: []tool.ContentBlock{tool.Text(text)}}
+		result.Result = &tool.Result{Content: []tool.ContentBlock{body}}
 		if evidence != "" {
 			result.Result.HostMetadata = map[string]json.RawMessage{"dev.caelis.dtw/action-summary": json.RawMessage(evidence)}
 		}
@@ -31,28 +32,39 @@ func TestDesktopWorldMixedOutputRendersLiveAndReplay(t *testing.T) {
 	a := desktopTraceFact("apps", "dtw", "apps", "desktop-world", map[string]any{"query": "Fixture"})
 	e := desktopTraceFact("exec", "dtw", "exec", "desktop-world", map[string]any{"app": "Notes", "source": `print("Printed note");`})
 	f := desktopTraceFact("failure", "dtw", "exec", "desktop-world", map[string]any{"app": "Notes", "source": `print("Before click");await app.click("Save");`})
-	events := []*session.Event{
-		desktopTraceToolStart(a), mixed(a, "completed", apps, ""),
-		desktopTraceToolStart(e), mixed(e, "completed", script, ""),
-		desktopTraceToolStart(f), mixed(f, "failed", failed, `{"execution_id":"failed","effects":{"dispatch":{"not_dispatched":1},"issues":[{"code":"selector_not_found"}]}}`),
-	}
-	for _, replay := range []bool{false, true} {
-		m, b := desktopTraceModel(t, events, 112, replay)
-		ctx := m.blockRenderContext(112)
-		clickScriptToken(t, m, b, ctx, acpStableExplorationClickToken("computer:"+a.ID))
-		collapsed := joinRenderedPlain(b.Render(ctx))
-		if !strings.Contains(collapsed, "No apps in scope") || !strings.Contains(collapsed, "Desktop script in Notes") {
-			t.Fatalf("replay=%v lost mixed result labels:\n%s", replay, collapsed)
-		}
-		for _, id := range []string{a.ID, e.ID, f.ID} {
-			clickScriptToken(t, m, b, ctx, acpToolPanelClickToken(id))
-		}
-		rendered := joinRenderedPlain(b.Render(ctx))
-		for _, want := range []string{"Apps (app, name, state)", "Printed note", "No matching control", "Step 1 (scene.click): selector_not_found", "Before click", "Dispatch: 1 not dispatched"} {
-			if !strings.Contains(rendered, want) {
-				t.Fatalf("replay=%v missing %q:\n%s", replay, want, rendered)
+	for _, tc := range []struct {
+		name string
+		body tool.ContentBlock
+		want []string
+	}{
+		{"mixed", tool.Text(failed), []string{"Before click", "Action issues:", "call=1 code=\"selector_not_found\""}},
+		{"explicit-json", tool.StructuredContent{Value: json.RawMessage(failureHeader)}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []*session.Event{
+				desktopTraceToolStart(a), receipt(a, "completed", tool.Text(apps), ""),
+				desktopTraceToolStart(e), receipt(e, "completed", tool.Text(script), ""),
+				desktopTraceToolStart(f), receipt(f, "failed", tc.body, `{"execution_id":"failed","effects":{"dispatch":{"not_dispatched":1},"issues":[{"code":"selector_not_found"}]}}`),
 			}
-		}
+			for _, replay := range []bool{false, true} {
+				m, b := desktopTraceModel(t, events, 112, replay)
+				ctx := m.blockRenderContext(112)
+				clickScriptToken(t, m, b, ctx, acpStableExplorationClickToken("computer:"+a.ID))
+				collapsed := joinRenderedPlain(b.Render(ctx))
+				if !strings.Contains(collapsed, "No apps in scope") || !strings.Contains(collapsed, "Desktop script in Notes") {
+					t.Fatalf("replay=%v lost mixed result labels:\n%s", replay, collapsed)
+				}
+				for _, id := range []string{a.ID, e.ID, f.ID} {
+					clickScriptToken(t, m, b, ctx, acpToolPanelClickToken(id))
+				}
+				rendered := joinRenderedPlain(b.Render(ctx))
+				for _, want := range append([]string{"Apps (app, name, state)", "Printed note", "No matching control", "Step 1 (scene.click): selector_not_found", "Dispatch: 1 not dispatched"}, tc.want...) {
+					if !strings.Contains(rendered, want) {
+						t.Errorf("replay=%v missing %q:\n%s", replay, want, rendered)
+					}
+				}
+			}
+		})
 	}
 }
 

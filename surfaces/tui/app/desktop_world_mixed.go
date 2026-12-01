@@ -2,7 +2,6 @@ package tuiapp
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/caelis-labs/caelis/surfaces/internal/transcript"
@@ -55,25 +54,8 @@ func (d *desktopWorldDisplay) recordMixedExecResult(body desktopWorldMixedBody, 
 	event.ToolError = event.ToolError || header["error"] != nil || len(failure) > 0
 	var details []string
 	if event.ToolError {
-		if message := firstNonEmpty(toolFailureMessage(header["error"]), toolFailureMessage(failure)); message != "" {
-			details = append(details, message)
-		}
-		operation, _ := failure["operation"].(string)
-		if method, ok := strings.CutPrefix(operation, "scene."); ok {
-			if action, known := desktopWorldActions[method]; known {
-				d.actions = []desktopWorldAction{action}
-			}
-		}
-		if len(failure) != 0 {
-			if operation == "" {
-				operation, _ = failure["kind"].(string)
-			}
-			code, _ := failure["code"].(string)
-			if step, ok := failure["call"].(float64); ok && step > 0 && operation != "" {
-				details = append(details, fmt.Sprintf("Step %g (%s): %s", step, operation,
-					firstNonEmpty(code, "failed")))
-			}
-		}
+		message := firstNonEmpty(toolFailureMessage(header["error"]), toolFailureMessage(failure))
+		details = d.execFailureDetails(failure, message)
 	} else if value := desktopWorldResultValue(header["result"]); value != "" {
 		details = append(details, value)
 	}
