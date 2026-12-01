@@ -17,8 +17,11 @@ routing use a loopback MCP fixture, and cache tests extract a text-only archive.
 The CLI process-lifecycle fixture launches the current test executable in place.
 
 To check the official stdio package, run `TestProductDesktopWorldMCPStartup` with
-`CAELIS_DTW_INTEGRATION_STORE` set to an absolute, persistent test Store. Native
-desktop acceptance uses `TestBuiltinDesktopWorldLiveAgentTask` with a private
+`CAELIS_DTW_INTEGRATION_STORE` set to an absolute, persistent test Store. Set
+`CAELIS_DTW_TEST_APP` to the exact ID of a running, owned desktop fixture to
+also verify that the default MCP output supplies indented text and an
+independent PNG to the model. This fixture check performs no desktop input.
+Native desktop acceptance uses `TestBuiltinDesktopWorldLiveAgentTask` with a private
 model profile and an explicit artifact directory.
 
 ## Default gate

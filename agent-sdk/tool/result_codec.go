@@ -54,16 +54,18 @@ func (r Result) MarshalJSON() ([]byte, error) {
 		blocks = append(blocks, raw)
 	}
 	return json.Marshal(struct {
-		Content []json.RawMessage `json:"content,omitempty"`
-	}{blocks})
+		Content      []json.RawMessage          `json:"content,omitempty"`
+		HostMetadata map[string]json.RawMessage `json:"host_metadata,omitempty"`
+	}{blocks, r.HostMetadata})
 }
 
 // UnmarshalJSON accepts typed blocks and the historical model-part encoding
 // shared by Session receipts and Code Mode task snapshots.
 func (r *Result) UnmarshalJSON(data []byte) error {
 	var wire struct {
-		Content    []json.RawMessage `json:"content"`
-		Structured *struct {
+		Content      []json.RawMessage          `json:"content"`
+		HostMetadata map[string]json.RawMessage `json:"host_metadata"`
+		Structured   *struct {
 			Value        json.RawMessage `json:"value"`
 			ContentIndex int             `json:"content_index"`
 		} `json:"structured_content"`
@@ -79,7 +81,7 @@ func (r *Result) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("invalid historical structured content")
 		}
 	}
-	var decoded Result
+	decoded := Result{HostMetadata: wire.HostMetadata}
 	if wire.Content != nil {
 		decoded.Content = make([]ContentBlock, 0, len(wire.Content))
 	}

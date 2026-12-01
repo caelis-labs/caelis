@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -17,11 +18,14 @@ const desktopWorldDisplayKey = "tui.desktop_world"
 // A Desktop World display is local to the TUI projection. Wire metadata can
 // contain arbitrary strings or maps, but cannot populate this private type.
 type desktopWorldDisplay struct {
-	app         string
-	search      bool
-	query       string
-	actions     []desktopWorldAction
-	scopedEmpty bool
+	app           string
+	search        bool
+	query         string
+	actions       []desktopWorldAction
+	scopedEmpty   bool
+	hasOutput     bool
+	mixed         bool
+	dispatchLabel string
 }
 
 func desktopWorldProjection(env eventstream.Envelope) bool {
@@ -59,9 +63,14 @@ func projectDesktopWorldDisplay(input transcript.ToolProjectionInput, event *tra
 			display := &desktopWorldDisplay{app: desktopWorldAppLabel(app), actions: desktopWorldScriptActions(source)}
 			if final {
 				display.recordExecResult(input, event)
+				if display.mixed && !event.ToolError {
+					// Script syntax is intent. Settled mixed results name
+					// write actions only when the ledger identifies them.
+					display.actions = slices.DeleteFunc(display.actions, func(action desktopWorldAction) bool { return !action.read })
+				}
 			}
-			if effects, ok := strings.CutSuffix(detail, " · "+app); ok && !event.ToolError {
-				display.recordEffects(effects)
+			if effects, ok := strings.CutSuffix(detail, " · "+app); ok {
+				display.recordEffects(effects, event)
 			}
 			return display
 		}
@@ -88,18 +97,56 @@ func desktopWorldInline(text string) string {
 
 // Control emits acknowledged DTW operations before the dispatch outcome
 // counts in this title. Counts alone cannot identify an operation.
-func (d *desktopWorldDisplay) recordEffects(effects string) {
+func (d *desktopWorldDisplay) recordEffects(effects string, event *transcript.Event) {
+	effects, verified := strings.CutPrefix(effects, "Action evidence: ")
 	var acknowledged []desktopWorldAction
+	var evidence, dispatch []string
 	uncertain := false
 	for _, part := range strings.Split(effects, ", ") {
-		if action, ok := desktopWorldActions[part]; ok && !action.read && len(acknowledged) < 2 {
+		method, proof, confirmed := strings.Cut(part, " confirmed: ")
+		if action, ok := desktopWorldActions[method]; ok && !action.read && len(acknowledged) < 2 {
 			acknowledged = append(acknowledged, action)
+			if confirmed {
+				evidence = append(evidence, "Confirmed native readback: "+proof)
+			}
 		}
-		for _, outcome := range []string{" unknown", " not dispatched", " interrupted"} {
-			uncertain = uncertain || strings.HasSuffix(part, outcome)
+		for _, outcome := range []string{" dispatched", " unknown", " not dispatched", " interrupted"} {
+			label, found := strings.CutSuffix(part, outcome)
+			if !found {
+				continue
+			}
+			if count, err := strconv.Atoi(label); err == nil && count > 0 {
+				uncertain = uncertain || outcome != " dispatched"
+				dispatch = append(dispatch, part)
+			}
 		}
 	}
-	if uncertain || len(acknowledged) > 0 && (len(d.actions) == 0 || d.observation()) {
+	if verified && len(dispatch) > 0 {
+		evidence = append(evidence, "Dispatch: "+strings.Join(dispatch, ", "))
+		if !event.ToolError && len(acknowledged) == 0 {
+			d.actions = nil
+			d.dispatchLabel = "Mixed input outcomes"
+			if len(dispatch) == 1 {
+				switch part := dispatch[0]; {
+				case strings.HasSuffix(part, " not dispatched"):
+					d.dispatchLabel = "Input not dispatched"
+				case strings.HasSuffix(part, " dispatched"):
+					d.dispatchLabel = "Input dispatched"
+				default:
+					d.dispatchLabel = "Input outcome uncertain"
+				}
+			}
+		}
+	}
+	if len(evidence) > 0 {
+		if !event.ToolOutputSynthetic {
+			evidence = append([]string{event.ToolOutput}, evidence...)
+		}
+		event.ToolOutput = strings.TrimSpace(strings.Join(evidence, "\n"))
+		event.ToolOutputSynthetic = false
+		d.hasOutput = true
+	}
+	if !event.ToolError && (uncertain || len(acknowledged) > 0 && (verified || len(d.actions) == 0 || d.observation())) {
 		d.actions = acknowledged
 	}
 }
@@ -108,6 +155,16 @@ func (d *desktopWorldDisplay) recordAppsResult(input transcript.ToolProjectionIn
 	output := transcript.RawMap(input.RawOutput)
 	apps, ok := output["apps"].([]any)
 	d.scopedEmpty = ok && len(apps) == 0 && output["next"] == nil && output["error"] == nil
+	if body, found := mixedDesktopWorldBody(input); found {
+		if rows, listed := body.sections[desktopWorldAppsSection]; listed {
+			next, hasNext := body.header["next"]
+			d.scopedEmpty = slices.Equal(rows, []string{"(none)"}) && hasNext && next == nil && body.header["error"] == nil
+			event.ToolError = event.ToolError || body.header["error"] != nil
+			event.ToolOutput = body.text
+			event.ToolOutputSynthetic = false
+			return
+		}
+	}
 	event.ToolError = event.ToolError || output["error"] != nil
 	// Preserve the original output for disclosure, including replies whose
 	// ACP content only carries a generic status.
@@ -123,6 +180,10 @@ func (d *desktopWorldDisplay) recordAppsResult(input transcript.ToolProjectionIn
 // Nested native calls may carry only bounded ACP content. Read the DTW
 // response from its own result, never from the enclosing script's return.
 func (d *desktopWorldDisplay) recordExecResult(input transcript.ToolProjectionInput, event *transcript.Event) {
+	if body, ok := mixedDesktopWorldBody(input); ok {
+		d.recordMixedExecResult(body, event)
+		return
+	}
 	output := transcript.RawMap(input.RawOutput)
 	if len(output) == 0 {
 		for _, content := range acpToolContentToDisplay(input.Content) {
@@ -222,7 +283,7 @@ func toolFailureMessage(value any) string {
 }
 
 func (d *desktopWorldDisplay) visible(failed bool) bool {
-	return failed || d.search || len(d.actions) > 0
+	return failed || d.search || d.hasOutput || len(d.actions) > 0
 }
 
 func (d *desktopWorldDisplay) observation() bool {
@@ -251,6 +312,12 @@ func (d *desktopWorldDisplay) label(width int, failed bool) string {
 	if len(d.actions) == 0 {
 		if failed {
 			return desktopWorldTargetLabel("Desktop action", "Action", d.app, width)
+		}
+		if d.dispatchLabel != "" {
+			return desktopWorldTargetLabel(d.dispatchLabel, "Input", d.app, width)
+		}
+		if d.hasOutput {
+			return desktopWorldTargetLabel("Desktop script", "Script", d.app, width)
 		}
 		return ""
 	}

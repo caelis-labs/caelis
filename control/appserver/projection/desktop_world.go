@@ -10,6 +10,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
 
+const desktopWorldActionSummaryKey = "dev.caelis.dtw/action-summary"
+
 func desktopWorldTitle(fact *session.EventTool) string {
 	if fact.Binding == nil || fact.Binding.Name != fact.Name {
 		return ""
@@ -49,16 +51,29 @@ func desktopWorldActions(result *tool.Result) string {
 	if result == nil {
 		return ""
 	}
-	raw, ok := result.Structured()
-	if !ok {
-		return ""
+	raw, hasHostSummary := result.HostMetadata[desktopWorldActionSummaryKey]
+	if !hasHostSummary {
+		// Older DTW receipts carried typed ledger data as structured output.
+		var ok bool
+		raw, ok = result.Structured()
+		if !ok {
+			return ""
+		}
 	}
 	var data struct {
 		ExecutionID string `json:"execution_id"`
 		Effects     struct {
 			Dispatch         map[string]int
 			Interrupted      int
-			Acknowledgements []struct{ Operation string }
+			Acknowledgements []struct {
+				Operation string
+				Confirmed string
+				Error     string
+			}
+			Issues []struct {
+				Code string
+			}
+			IssuesOmitted int `json:"issues_omitted"`
 		}
 	}
 	if json.Unmarshal(raw, &data) != nil || data.ExecutionID == "" {
@@ -73,7 +88,13 @@ func desktopWorldActions(result *tool.Result) string {
 		}
 		switch method {
 		case "click", "setValue", "move", "drag", "typeText", "keypress", "scroll", "focus", "quit":
-			labels = append(labels, method)
+			if !hasHostSummary {
+				labels = append(labels, method)
+			} else if code := desktopWorldEvidenceCode(acknowledgement.Confirmed); code != "" {
+				labels = append(labels, method+" confirmed: "+code)
+			} else if code := desktopWorldEvidenceCode(acknowledgement.Error); code != "" {
+				labels = append(labels, code)
+			}
 		}
 		if len(labels) == 3 {
 			break
@@ -89,5 +110,34 @@ func desktopWorldActions(result *tool.Result) string {
 	if count := data.Effects.Interrupted; count > 0 {
 		labels = append(labels, fmt.Sprintf("%d interrupted", count))
 	}
+	for _, issue := range data.Effects.Issues[:min(3, len(data.Effects.Issues))] {
+		if code := desktopWorldEvidenceCode(issue.Code); code != "" {
+			labels = append(labels, code)
+		}
+	}
+	if count := data.Effects.IssuesOmitted; count > 0 {
+		labels = append(labels, fmt.Sprintf("%d more issues", count))
+	}
+	if hasHostSummary && len(labels) > 0 {
+		// Distinguish verified host metadata from the historical structured
+		// title grammar even when DTW emitted a JSON-only body.
+		return "Action evidence: " + strings.Join(labels, ", ")
+	}
 	return strings.Join(labels, ", ")
+}
+
+// DTW ledger codes are machine identifiers, not log text. Keep arbitrary
+// strings out of the bounded, comma-separated display title.
+func desktopWorldEvidenceCode(code string) string {
+	if code == "" || len(code) > 64 {
+		return ""
+	}
+	for _, c := range code {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_':
+		default:
+			return ""
+		}
+	}
+	return code
 }

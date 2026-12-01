@@ -55,6 +55,7 @@ type workerConfig struct {
 	SourceName string                  `json:"source_name"`
 	State      codemode.ExecutionState `json:"state"`
 }
+
 type callRequest struct {
 	Method    string          `json:"method,omitempty"`
 	Name      string          `json:"name"`
@@ -369,6 +370,12 @@ func (e *environment) Execute(ctx context.Context, source codemode.Source, limit
 					switch req.Method {
 					case "", "call":
 						reply, callErr = host.Call(workCtx, req.Name, req.Arguments)
+					case "call_json":
+						if capable, ok := host.(codemode.JSONOutputHost); ok {
+							reply, callErr = capable.CallJSON(workCtx, req.Name, req.Arguments)
+						} else {
+							callErr = tool.NewError(tool.ErrorCodeInvalidInput, "explicit JSON output is unavailable")
+						}
 					case "search":
 						var query codemode.SearchRequest
 						if err := json.Unmarshal(req.Arguments, &query); err != nil {

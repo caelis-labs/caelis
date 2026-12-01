@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/skill/fs"
+	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
 
@@ -91,7 +94,7 @@ func TestProductDesktopWorldPackageAndHostPaths(t *testing.T) {
 }
 
 // Start the actual embedded release through the production stdio factory. This
-// is a headless integration check, not desktop input or console visibility proof.
+// is headless by default. An explicitly named fixture enables read-only desktop checks.
 func TestProductDesktopWorldMCPStartup(t *testing.T) {
 	if builtinDesktopWorldTarget == "" {
 		t.Skip("no official package for this build target")
@@ -130,10 +133,12 @@ func TestProductDesktopWorldMCPStartup(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	var names []string
+	tools := map[string]tool.Tool{}
 	for _, candidate := range manager.PrefixTools() {
 		definition := candidate.Definition()
 		name, _ := definition.Metadata[mcp.MetadataTool].(string)
 		names = append(names, name)
+		tools[name] = candidate
 		if definition.Metadata[mcp.MetadataPluginID] != spec.PluginID || definition.Metadata[mcp.MetadataServer] != spec.Name {
 			t.Fatal("catalog lost configured plugin or server identity")
 		}
@@ -141,6 +146,65 @@ func TestProductDesktopWorldMCPStartup(t *testing.T) {
 	if !slices.Equal(names, []string{"apps", "exec"}) || len(manager.Tools()) != 2 {
 		t.Fatalf("builtin tools = %v", names)
 	}
+
+	t.Run("mixed desktop fixture and model parts", func(t *testing.T) {
+		app := os.Getenv("CAELIS_DTW_TEST_APP")
+		if app == "" {
+			t.Skip("set CAELIS_DTW_TEST_APP to the exact ID of an owned test app")
+		}
+		call := func(method string, args map[string]any) tool.Result {
+			t.Helper()
+			input, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected := tools[method]
+			result, err := selected.Call(ctx, tool.Call{ID: "builtin-" + method, Name: selected.Definition().Name, Input: input})
+			if err != nil {
+				t.Fatalf("%s failed: %v", method, err)
+			}
+			if _, ok := result.Structured(); ok {
+				t.Fatalf("%s default mixed receipt unexpectedly has structured content", method)
+			}
+			return result
+		}
+		inventory := call("apps", map[string]any{"query": app, "state": "running"})
+		if len(inventory.Content) != 1 {
+			t.Fatalf("apps should expose exactly one text block, got %d", len(inventory.Content))
+		}
+		appText, ok := inventory.Content[0].(tool.Text)
+		if !ok {
+			t.Fatalf("apps expected MCP text, got %T", inventory.Content[0])
+		}
+		found := false
+		for line := range strings.SplitSeq(string(appText), "\n") {
+			row, ok := strings.CutPrefix(line, "  ")
+			if !ok {
+				continue
+			}
+			var id string
+			if json.NewDecoder(strings.NewReader(row)).Decode(&id) == nil && id == app {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("apps lacks an indented owned fixture row: %q", appText)
+		}
+		view := call("exec", map[string]any{"app": app, "source": "await app.look({full:true}); await app.capture();"})
+		parts := tool.ModelParts(view.Content)
+		if len(parts) != 2 || parts[0].Text == nil || !strings.Contains(parts[0].Text.Text, "\n  ") ||
+			parts[1].Media == nil || parts[1].Media.MimeType != "image/png" || parts[1].Media.Source.Data == "" {
+			t.Fatal("expected one indented model text part followed by one PNG part")
+		}
+		image, ok := view.Content[1].(tool.Image)
+		if !ok {
+			t.Fatal("the PNG must be an independent MCP image block")
+		}
+		if config, err := png.DecodeConfig(bytes.NewReader(image.Data)); err != nil || config.Width == 0 || config.Height == 0 {
+			t.Fatalf("screenshot is not a nonempty PNG: %v", err)
+		}
+	})
 
 }
 

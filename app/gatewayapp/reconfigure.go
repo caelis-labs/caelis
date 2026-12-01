@@ -385,6 +385,8 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		return nil, err
 	}
 
+	enableDesktopWorldJSONOutput(tools)
+
 	estimatedPrefixTokens := estimateModelPromptPrefixTokens(effectiveBaseMetadata, tools)
 	compactionCfg := defaultCompactionConfig(runtimeCfg.ContextWindow)
 	compactionCfg.Async.Enabled = runtimeCfg.Experimental[experimental.AsyncCompact]
