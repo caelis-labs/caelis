@@ -16,7 +16,7 @@ const (
 )
 
 func projectTranscriptToolCall(input transcript.ToolProjectionInput) TranscriptEvent {
-	toolName := strings.TrimSpace(input.ToolName)
+	toolName := firstNonEmpty(collaborationMCPTool(input.Meta), input.ToolName)
 	explorationVerb := toolDisplayExplorationVerb(input.Meta)
 	presentation := transcript.ResolveToolPresentationWithHint(toolName, input.ToolKind, input.ToolTitle, explorationVerb)
 	status := transcript.NormalizeToolStartStatus(input.Status)
@@ -81,13 +81,19 @@ func projectTranscriptToolCall(input transcript.ToolProjectionInput) TranscriptE
 }
 
 func projectTranscriptToolResult(input transcript.ToolProjectionInput, defaultSuccessStatus string) (TranscriptEvent, bool) {
-	toolName := strings.TrimSpace(input.ToolName)
+	mcpTool := collaborationMCPTool(input.Meta)
+	toolName := firstNonEmpty(mcpTool, input.ToolName)
+	rawOutput := transcript.RawMap(input.RawOutput)
+	status, toolErr := transcript.NormalizeToolResultStatus(input.Status, rawOutput, input.Error, defaultSuccessStatus)
+	if mcpTool == surfaceToolSpawn && toolFinalOutputAuthoritative(toolErr, status) {
+		// MCP can fail before reaching Caelis. Keep that diagnostic on the
+		// reported call rather than presenting it as a spawned child.
+		toolName = strings.TrimSpace(input.ToolName)
+	}
 	explorationVerb := toolDisplayExplorationVerb(input.Meta)
 	presentation := transcript.ResolveToolPresentationWithHint(toolName, input.ToolKind, input.ToolTitle, explorationVerb)
 	semanticName := toolName
 	rawInput := transcript.CloneAnyMap(input.RawInput)
-	rawOutput := transcript.RawMap(input.RawOutput)
-	status, toolErr := transcript.NormalizeToolResultStatus(input.Status, rawOutput, input.Error, defaultSuccessStatus)
 	content := acpToolContentToDisplay(input.Content)
 	toolOutputCollection := input.ContentPresent
 	toolTerminal := transcriptToolHasTerminal(input.Meta, content)

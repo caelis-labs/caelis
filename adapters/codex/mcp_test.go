@@ -9,11 +9,11 @@ import (
 
 func TestMCPInjectionCreatesOnlyPerServerThreadOverrides(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "caelis")
-	config, err := mcpConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "caelis-collaboration", Command: command, Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{{Name: "TOKEN", Value: "scoped"}}}}})
+	config, err := mcpConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "caelis", Command: command, Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{{Name: "TOKEN", Value: "scoped"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, ok := config["mcp_servers.caelis-collaboration"].(map[string]any)
+	server, ok := config["mcp_servers.caelis"].(map[string]any)
 	if !ok || len(config) != 1 {
 		t.Fatalf("config %#v", config)
 	}

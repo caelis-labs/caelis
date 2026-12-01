@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
 )
 
@@ -26,4 +27,21 @@ func validatePermissionRequest(req RequestPermissionRequest) error {
 		})
 	}
 	return approval.ValidateACPOptions(options)
+}
+
+// DenyPermission selects an offered single-use rejection. Without such a
+// choice, return a non-granting outcome rather than invent an option ID or
+// persisting a rejection the user did not choose.
+func DenyPermission(req RequestPermissionRequest) RequestPermissionResponse {
+	for _, option := range req.Options {
+		if option.Kind == acpsdk.PermissionOptionKindRejectOnce {
+			return RequestPermissionResponse{Outcome: acpsdk.NewRequestPermissionOutcomeSelected(option.OptionId)}
+		}
+	}
+	return CancelledPermission()
+}
+
+// CancelledPermission ends an ACP permission request without a selection.
+func CancelledPermission() RequestPermissionResponse {
+	return RequestPermissionResponse{Outcome: acpsdk.NewRequestPermissionOutcomeCancelled()}
 }

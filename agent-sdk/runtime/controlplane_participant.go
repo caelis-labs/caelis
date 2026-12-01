@@ -520,6 +520,7 @@ func (r *Runtime) executeACPParticipantTurn(
 		ApprovalRequester: controllerApprovalRequester{
 			runtime:              r,
 			requester:            req.ApprovalRequester,
+			guard:                session.RuntimeMutationGuard(ctx),
 			sessionRef:           ref,
 			session:              activeSession,
 			runID:                runID,

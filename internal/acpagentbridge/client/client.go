@@ -439,6 +439,17 @@ func (c *Client) PromptParts(ctx context.Context, sessionID string, prompt []jso
 		return PromptResponse{}, err
 	}
 	response, err := call.Wait(ctx)
+	if call.draft == nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		// A canceled wait does not cancel or join the remote prompt. Keep
+		// observing its terminal response while permission callbacks settle.
+		cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), DefaultProcessExitGrace)
+		defer stop()
+		if cancelErr := c.Cancel(cancelCtx, sessionID); cancelErr != nil {
+			call.Abandon()
+			return PromptResponse{}, errors.Join(err, cancelErr)
+		}
+		response, err = call.Wait(cancelCtx)
+	}
 	if err != nil {
 		call.Abandon()
 	}
@@ -669,7 +680,7 @@ func (c *Client) handleRequest(ctx context.Context, method string, params json.R
 			}
 			return resp, nil
 		}
-		return RequestPermissionResponse{Outcome: acpsdk.NewRequestPermissionOutcomeSelected("reject_once")}, nil
+		return DenyPermission(req), nil
 	default:
 		return nil, acpsdk.NewMethodNotFound(method)
 	}
@@ -699,7 +710,7 @@ func (c *Client) handleUpdate(params json.RawMessage) {
 	}
 	c.cfg.OnUpdate(UpdateEnvelope{
 		SessionID: strings.TrimSpace(note.SessionID),
-		Update:    NormalizeInboundUpdate(update),
+		Update:    c.normalizeCollaborationDisplay(NormalizeInboundUpdate(update)),
 		Raw:       append(json.RawMessage(nil), note.Update...),
 	})
 }

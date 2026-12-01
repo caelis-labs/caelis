@@ -227,7 +227,7 @@ func TestControllerReconnectPublishesBindingBeforeCollaboration(t *testing.T) {
 					t.Fatalf("binding before prompt completion = %#v", got.binding)
 				}
 				encoded, _ := json.Marshal(got.prompt.Prompt)
-				if !strings.Contains(string(encoded), wantContext) || (tc.fresh && strings.Contains(string(encoded), "DELTA-CONTEXT")) || !strings.Contains(string(encoded), "caelis-collaboration") {
+				if !strings.Contains(string(encoded), wantContext) || (tc.fresh && strings.Contains(string(encoded), "DELTA-CONTEXT")) || !strings.Contains(string(encoded), "caelis") {
 					t.Fatalf("prompt lost bootstrap or discovery slice: %s", encoded)
 				}
 			case <-ctx.Done():

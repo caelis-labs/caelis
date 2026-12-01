@@ -176,7 +176,7 @@ Product mailbox, input queue, receipts and Task lifecycles stay Control-owned.
 Control appends a tagged collaboration setup block to the child's initial
 `session/prompt`, after the task body and sender. It names the assigned handle,
 the reserved parent address `parent`, and the participant role. It supplies the
-stable MCP discovery key `caelis-collaboration` and asks children to report
+stable MCP discovery key `caelis` and asks children to report
 meaningful progress through `SendMessage`, process returned mail, and end the
 current Turn when finished or blocked. New messages resume the same Session. The setup is
 not appended to later idle prompts, steering, or reconnects to the same Session.
@@ -316,7 +316,7 @@ works during ACP setup before the grant is bound. Definitions describe tools;
 each invocation still requires the current authenticated controller grant.
 
 The controller's first work-bearing prompt includes a lightweight maintainer
-instruction with the stable `caelis-collaboration` search key. A durable marker
+instruction with the stable `caelis` search key. A durable marker
 belongs to the work Session and exact remote Session, so ordinary turns,
 credential renewal, same-remote resume and Host restart do not repeat it. A new
 remote Session gets its own instruction. A proven non-submission releases the
@@ -542,6 +542,12 @@ Antigravity owns sign-in, tool execution, and its ACP sessions. Caelis uses the
 models and options advertised by the ACP session. Select a connected profile
 in `/model` for the main controller or bind it in `/team` for collaboration.
 
+Antigravity qualifies the injected tool names, for example `mcp_caelis_ListThreads`.
+The TUI uses native collaboration rendering for recognized calls from the injected
+server. Its native StartThread event owns the Spawned row. The ACP call and
+approval retain the original names and option IDs.
+Retained history uses the display metadata present when the update was recorded.
+
 ## Compatibility
 
 Compatibility stays inside the Host-private ACP bridge and is selected from
@@ -553,7 +559,7 @@ observed message shape or advertised capabilities, never a guessed peer version.
 | Legacy `models` and `session/set_model` | No standard model option is advertised and the requested model exists in the legacy catalog | Every supported selectable peer uses standard model configuration and no fixture needs the legacy channel |
 | Legacy tool names | Standard `name` is absent or null; projection reads retained tool-name metadata, and permission conversion falls back to metadata, title, then kind. The main-controller bridge uses raw output/input names, then kind, when only a title/kind fallback is available | Supported peers and retained histories all supply standard tool names |
 | Prompt image `name` | Standard image content is valid and a non-empty top-level name supplies display metadata only | Supported peers use standard image URI/reference metadata |
-| Codex MCP display identity | `_meta["codex/mcp_tool"]` names server `caelis-collaboration` and tool `SendMessage`, with no conflicting standard kind or existing exact display name | ACP supplies a standard structured MCP identity that replaces the provider hint |
+| Collaboration MCP presentation | On a connection with the Host-injected `caelis` server, the bridge recognizes exact collaboration tool names qualified by Antigravity or reported with Codex MCP metadata | ACP supplies a standard structured MCP identity that replaces the provider-specific forms |
 
 Standard ACP v1 Session notices use `session/update` and are sent only when the
 client advertises `clientCapabilities.session.notices`. The SDK validates the

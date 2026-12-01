@@ -120,7 +120,7 @@ func RunLiveControllerCollaborationTest(t *testing.T, assemble func(*Stack) (app
 		}
 		return nil
 	}, ResolveApproval: func(_ context.Context, req headless.ApprovalRequest) (approval.ReviewResult, error) {
-		if req.Payload != nil && (req.Payload.RawInput["mcp_server"] == "caelis-collaboration" || req.Payload.ToolName == "StartThread") {
+		if req.Payload != nil && (req.Payload.RawInput["mcp_server"] == "caelis" || req.Payload.ToolName == "StartThread") {
 			return approval.ReviewResult{Approved: true, OptionID: "allow_once"}, nil
 		}
 		return approval.ReviewResult{Approved: false}, nil

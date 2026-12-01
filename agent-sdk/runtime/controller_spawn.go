@@ -98,10 +98,15 @@ func (r *Runtime) CallControllerSpawn(ctx context.Context, ref session.SessionRe
 		return tool.Result{}, err
 	}
 	workCtx = toolbinding.WithPrepared(workCtx, call, synthetic, err)
-	if _, err := r.appendToolFact(workCtx, ref, active.turnID, call, nil, nil); err != nil {
+	started, err := r.appendToolFact(workCtx, ref, active.turnID, call, nil, nil)
+	if err != nil {
 		return tool.Result{}, err
 	}
+	// Publish the committed native facts before replying to MCP. The remote
+	// can send its next tool update immediately after the result.
+	active.handle.publishEvent(started)
 	result, callErr := wrapped[0].Call(workCtx, call)
-	_, persistErr := r.appendToolFact(workCtx, ref, active.turnID, call, &result, callErr, toolFactTarget{definition: wrapped[0].Definition()})
+	finished, persistErr := r.appendToolFact(workCtx, ref, active.turnID, call, &result, callErr, toolFactTarget{definition: wrapped[0].Definition()})
+	active.handle.publishEvent(finished)
 	return result, errors.Join(callErr, persistErr)
 }

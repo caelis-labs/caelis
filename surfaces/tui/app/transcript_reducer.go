@@ -184,7 +184,12 @@ func (m *Model) applyTranscriptToolToMain(event TranscriptEvent, mutation transc
 // as a compact interaction row.
 func hiddenTaskControlAction(event TranscriptEvent) (string, bool) {
 	if collaborationObservationTool(event.ToolName) {
-		return "observe", !event.ToolError && !strings.EqualFold(event.ToolStatus, "failed")
+		return "observe", !toolFinalOutputAuthoritative(event.ToolError, event.ToolStatus)
+	}
+	if collaborationMCPTool(event.Meta) == surfaceToolSpawn {
+		// The authenticated MCP invocation uses Runtime's native StartThread.
+		// Its canonical row owns the spawned child and any navigable Task.
+		return "observe", !toolFinalOutputAuthoritative(event.ToolError, event.ToolStatus)
 	}
 	if event.ToolName != surfaceToolTask && !standardACPWaitControl(event) {
 		return "", false

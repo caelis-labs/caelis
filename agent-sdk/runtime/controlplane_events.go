@@ -81,6 +81,7 @@ func participantLifecycleIdempotencyKey(activeSession session.Session, binding s
 type controllerApprovalRequester struct {
 	runtime              *Runtime
 	requester            approval.Requester
+	guard                session.MutationGuard
 	sessionRef           session.SessionRef
 	session              session.Session
 	runID                string
@@ -172,7 +173,9 @@ func (r controllerApprovalRequester) RequestControllerApproval(ctx context.Conte
 	var resp approval.Response
 	var err error
 	if r.runtime != nil {
-		resp, err = r.runtime.requestDurableApproval(ctx, runtimeRequest, r.requester)
+		// The ACP callback runs on the connection context. Use the fence
+		// captured when Runtime admitted the owning Turn.
+		resp, err = r.runtime.requestApprovalWithGuard(ctx, runtimeRequest, r.requester, r.guard)
 	} else {
 		resp, err = r.requester.RequestApproval(ctx, runtimeRequest)
 	}

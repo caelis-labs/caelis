@@ -511,16 +511,22 @@ func TestCancelUsesSDKNotificationContract(t *testing.T) {
 	}
 }
 
-func TestDefaultPermissionPolicyRejectsOnce(t *testing.T) {
+func TestDefaultPermissionPolicyUsesOfferedRejection(t *testing.T) {
 	t.Parallel()
 
-	client := &Client{}
-	result, rpcErr := client.handleRequest(context.Background(), MethodSessionReqPermission, mustMarshalRaw(validPermissionRequest()))
+	c := &Client{}
+	request := validPermissionRequest()
+	result, rpcErr := c.handleRequest(t.Context(), MethodSessionReqPermission, mustMarshalRaw(request))
+	if rpcErr != nil || result.(RequestPermissionResponse).Outcome.Cancelled == nil {
+		t.Fatalf("allow-only permission response = %#v, %v", result, rpcErr)
+	}
+	request.Options = append(request.Options, acpsdk.PermissionOption{OptionId: "deny", Name: "Deny", Kind: acpsdk.PermissionOptionKindRejectOnce})
+	result, rpcErr = c.handleRequest(t.Context(), MethodSessionReqPermission, mustMarshalRaw(request))
 	if rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
-	response, ok := result.(RequestPermissionResponse)
-	if !ok || response.Outcome.Selected == nil || response.Outcome.Selected.OptionId != "reject_once" {
+	response := result.(RequestPermissionResponse)
+	if response.Outcome.Selected == nil || response.Outcome.Selected.OptionId != "deny" {
 		t.Fatalf("permission response = %#v", result)
 	}
 }

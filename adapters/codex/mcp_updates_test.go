@@ -10,11 +10,11 @@ import (
 
 func TestMCPToolUsesStandardInputAndContent(t *testing.T) {
 	var item threadItem
-	if err := json.Unmarshal([]byte(`{"id":"send-1","type":"mcpToolCall","server":"caelis-collaboration","tool":"SendMessage","arguments":{"to":"parent","message":"Found cause","reply_to":"mail-1"},"result":{"content":[{"type":"text","text":"Message queued"},{"type":"future_block","value":"retained"}],"structuredContent":{"id":"mail-2"}}}`), &item); err != nil {
+	if err := json.Unmarshal([]byte(`{"id":"send-1","type":"mcpToolCall","server":"caelis","tool":"SendMessage","arguments":{"to":"parent","message":"Found cause","reply_to":"mail-1"},"result":{"content":[{"type":"text","text":"Message queued"},{"type":"future_block","value":"retained"}],"structuredContent":{"id":"mail-2"}}}`), &item); err != nil {
 		t.Fatal(err)
 	}
 	start := toolStart("child", item).ToolCall
-	if start == nil || !reflect.DeepEqual(start.RawInput, item.Arguments) || start.Title != "caelis-collaboration / SendMessage" {
+	if start == nil || !reflect.DeepEqual(start.RawInput, item.Arguments) || start.Title != "caelis / SendMessage" {
 		t.Fatalf("start = %#v", start)
 	}
 	for _, started := range []bool{false, true} {

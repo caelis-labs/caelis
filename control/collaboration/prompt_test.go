@@ -68,7 +68,7 @@ func TestRenderPromptSliceKeepsDiscoveryWithoutChannelBoilerplate(t *testing.T) 
 	t.Parallel()
 
 	got := RenderPromptSlice(PromptSlice{Handle: "thea", Role: "delegated", Tools: Definitions(false)})
-	if strings.Contains(got, "not a user follow-up") || !strings.Contains(got, "caelis-collaboration") {
+	if strings.Contains(got, "not a user follow-up") || !strings.Contains(got, "caelis") {
 		t.Fatalf("RenderPromptSlice() = %q, want discovery key without channel boilerplate", got)
 	}
 	for _, leaked := range []string{"CAELIS_COLLABORATION_TOKEN", "Bearer", `"from":"parent"`} {

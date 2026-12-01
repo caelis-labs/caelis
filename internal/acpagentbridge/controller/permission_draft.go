@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/controller"
@@ -24,8 +25,10 @@ func (r *controllerRun) draftPermissionHandler(ctx context.Context, req v2.Reque
 		return v2.RequestPermissionResponse{}, errACPPermissionSessionMismatchEndpoint
 	}
 	r.mu.Lock()
-	remote, mode, requester, agent := r.remoteSessionID, r.turnMode, r.approvalRequester, r.agent
+	remote, mode, requester, agent, handle := r.remoteSessionID, r.turnMode, r.approvalRequester, r.agent, r.handle
 	r.mu.Unlock()
+	ctx, stop := bindPermissionToTurn(ctx, handle)
+	defer stop()
 	return dispatchBoundDraftPermission(ctx, remote, agent, mode, requester, req)
 }
 
@@ -34,8 +37,10 @@ func (r *participantRun) draftPermissionHandler(ctx context.Context, req v2.Requ
 		return v2.RequestPermissionResponse{}, errACPPermissionSessionMismatchEndpoint
 	}
 	r.mu.Lock()
-	remote, mode, requester, agent := r.remoteSessionID, r.turnMode, r.approvalRequester, r.agent
+	remote, mode, requester, agent, handle := r.remoteSessionID, r.turnMode, r.approvalRequester, r.agent, r.handle
 	r.mu.Unlock()
+	ctx, stop := bindPermissionToTurn(ctx, handle)
+	defer stop()
 	return dispatchBoundDraftPermission(ctx, remote, agent, mode, requester, req)
 }
 
@@ -43,7 +48,7 @@ func dispatchBoundDraftPermission(ctx context.Context, boundID string, agent, mo
 	if boundID == "" || boundID != string(req.SessionId) {
 		return v2.RequestPermissionResponse{}, errACPPermissionSessionMismatchEndpoint
 	}
-	if requester == nil {
+	if requester == nil || ctx.Err() != nil {
 		return acppermission.ResponseToDraft(req, controller.ApprovalResponse{})
 	}
 	permission, err := client.ResolveDraftPermission(ctx, req)
@@ -52,6 +57,9 @@ func dispatchBoundDraftPermission(ctx context.Context, boundID string, agent, mo
 	}
 	response, err := requester.RequestControllerApproval(ctx, controller.ApprovalRequest{EndpointSessionID: boundID, Agent: agent, Mode: mode, Approval: permission})
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return acppermission.ResponseToDraft(req, controller.ApprovalResponse{})
+		}
 		return v2.RequestPermissionResponse{}, err
 	}
 	return acppermission.ResponseToDraft(req, response)

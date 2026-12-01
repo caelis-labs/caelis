@@ -274,7 +274,7 @@ func (s *runtimeComposition) collaborationServers(spawn task.SpawnContext) ([]ac
 		return nil, nil, err
 	}
 	grant := s.authorities.collaboration.Prepare(collaboration.Identity{Session: spawn.SessionRef.SessionID, Member: strings.TrimPrefix(spawn.Handle, "@")}, spawn.TaskID)
-	return []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "caelis-collaboration", Command: filepath.Clean(command), Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{{Name: "CAELIS_COLLABORATION_URL", Value: process.childControlURL}, {Name: "CAELIS_COLLABORATION_TOKEN", Value: grant.Token()}}}}}, grant, nil
+	return []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: collaboration.MCPServerName, Command: filepath.Clean(command), Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{{Name: "CAELIS_COLLABORATION_URL", Value: process.childControlURL}, {Name: "CAELIS_COLLABORATION_TOKEN", Value: grant.Token()}}}}}, grant, nil
 }
 
 func (b *collaborationBackend) Read(ctx context.Context, id, handle string, after uint64) (collaboration.ThreadRead, error) {
