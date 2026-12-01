@@ -463,12 +463,18 @@ Chat binds source coverage when assembling a request, only when its complete
 messages equal the observed canonical projection. The actual invocation-start
 hook runs after provider admission and image preparation; rejected admission does
 not start speculation. Speculation reuses that frozen
-request with a final compaction instruction, preserving its instructions, tools,
-reasoning, and service tier. An unbound request, changed source hash, or incomplete
-tool batch disables speculation. Later canonical appends remain in the raw tail;
-the dispatch source boundary may exceed the summarized boundary when a prior
-checkpoint follows retained older events. Strict in-context generation validates
-both boundaries and fingerprints and never falls back to an independent request.
+request with a final user message, preserving instructions in their original
+wire positions, tool declarations and choice, reasoning, service tier, and
+output budgets. A structured output format is relaxed to text. Compaction
+rejects client tool proposals without dispatch, including the built-in
+WebSearch function that would otherwise start a separate provider search.
+A completed server-side search can accompany a summary. Adoption still requires
+usable text and a valid terminal response. An unbound request, changed source
+hash, or incomplete tool batch disables speculation. Later canonical appends
+remain in the raw tail. The dispatch source boundary may exceed the summarized
+boundary when a prior checkpoint follows retained older events. Strict in-context
+generation validates both boundaries and fingerprints and never falls back to
+an independent request.
 Custom async compactors must enforce `compact.Request` coverage and in-context
 requirements. Synchronous compaction retains its optional fallback.
 

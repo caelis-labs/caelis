@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	agent "github.com/caelis-labs/caelis/agent-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/model/providers"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
@@ -26,13 +27,14 @@ import (
 const asyncFixtureSummary = "CONTEXT CHECKPOINT\n\nUser objective: complete the synthetic fixture. Approval is still required for external effects. Preserve unknown outcomes and the unanswered question; closing it grants no permission. First tool completed. Continue from the raw tail."
 
 type asyncProbeRequest struct {
-	request *model.Request
-	scope   *asyncCompactScope
+	request     *model.Request
+	scope       *asyncCompactScope
+	messageTail int
 }
 
 type asyncProbeModel struct {
 	foreground     chan asyncProbeRequest
-	background     chan *model.Request
+	background     chan asyncProbeRequest
 	responses      chan snapshotResponse
 	summaries      chan snapshotResponse
 	ignoreStop     bool
@@ -42,7 +44,7 @@ type asyncProbeModel struct {
 
 func newAsyncProbeModel() *asyncProbeModel {
 	return &asyncProbeModel{
-		foreground: make(chan asyncProbeRequest, 8), background: make(chan *model.Request, 8),
+		foreground: make(chan asyncProbeRequest, 8), background: make(chan asyncProbeRequest, 8),
 		responses: make(chan snapshotResponse, 8), summaries: make(chan snapshotResponse, 8),
 	}
 }
@@ -64,10 +66,10 @@ func (m *asyncProbeModel) Generate(ctx context.Context, req *model.Request) iter
 				stop := context.AfterFunc(ctx, func() { close(m.cancelObserved) })
 				defer stop()
 			}
-			m.background <- model.CloneRequest(req)
+			m.background <- asyncProbeRequest{request: model.CloneRequest(req), messageTail: sdkctx.RequestMessageTail(ctx)}
 			responses = m.summaries
 		} else {
-			m.foreground <- asyncProbeRequest{model.CloneRequest(req), asyncScope(ctx)}
+			m.foreground <- asyncProbeRequest{request: model.CloneRequest(req), scope: asyncScope(ctx)}
 		}
 		var response snapshotResponse
 		if background && m.ignoreStop {
@@ -222,9 +224,7 @@ func (h *asyncHarness) startCandidate(t *testing.T) asyncProbeRequest {
 	background := receiveSnapshotValue(t, h.llm.background)
 	want := model.CloneRequest(next.request)
 	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
-	want.DisableTools = true
-	want.Output = nil
-	if !reflect.DeepEqual(background, want) {
+	if background.messageTail != 1 || !reflect.DeepEqual(background.request, want) {
 		t.Fatal("background must preserve the complete foreground request and append only the compaction instruction")
 	}
 	if next.scope == nil || next.scope.job == nil {
@@ -680,7 +680,8 @@ func TestAsyncCompactionBudgetAfterAdoption(t *testing.T) {
 
 			wantTrigger := "async_candidate"
 			select {
-			case req := <-h.llm.background:
+			case captured := <-h.llm.background:
+				req := captured.request
 				if !test.largeTail {
 					t.Fatal("old provider usage triggered a second compaction")
 				}
@@ -1006,9 +1007,7 @@ func TestAsyncCompactionStartsWithNormalizedToolHistory(t *testing.T) {
 	background := receiveSnapshotValue(t, h.llm.background)
 	want := model.CloneRequest(foreground.request)
 	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
-	want.DisableTools = true
-	want.Output = nil
-	if !reflect.DeepEqual(background, want) {
+	if !reflect.DeepEqual(background.request, want) {
 		t.Fatal("candidate did not reuse the normalized foreground request")
 	}
 	h.completeCandidate(t, foreground.scope)

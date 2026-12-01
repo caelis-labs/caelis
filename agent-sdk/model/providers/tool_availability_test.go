@@ -25,11 +25,11 @@ func TestToolAvailabilityPreservesHistoryAcrossProviderProtocols(t *testing.T) {
 				var err error
 				switch protocol {
 				case "codex":
-					value, err = (&openAICodexLLM{name: "test-model"}).buildRequest(req)
+					value, err = (&openAICodexLLM{name: "test-model"}).buildRequest(t.Context(), req)
 				case "xai":
 					value, err = xAIResponsesRequestFromModel(req, "test-model", 100)
 				case "responses":
-					value, err = newOpenAIResponses(Config{API: model.APIOpenAI, Model: "test-model"}, "token").buildRequest(req)
+					value, err = newOpenAIResponses(Config{API: model.APIOpenAI, Model: "test-model"}, "token").buildRequest(t.Context(), req)
 				default:
 					captured := make(chan map[string]any, 1)
 					server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
