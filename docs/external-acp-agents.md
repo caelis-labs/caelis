@@ -513,6 +513,7 @@ Custom command:
 
 | Catalog ID | Command |
 | --- | --- |
+| `antigravity` | `agy acp` |
 | `grok` | `grok agent stdio` |
 | `kimi` | `kimi acp` |
 | `opencode` | `opencode acp` |
@@ -531,6 +532,15 @@ commands and arguments. Use Custom for other ACP stdio commands.
 
 Executable discovery does not make an Agent available as a collaborator. Open
 `/team` to choose its participant profile and binding in the Team overlay.
+
+### Antigravity
+
+Install the official [Antigravity CLI](https://antigravity.google/docs/cli/acp)
+on the Host and sign in with `agy`. When `agy` is on the Host's PATH,
+`/connect` offers **Google Antigravity** and launches `agy acp` over stdio.
+Antigravity owns sign-in, tool execution, and its ACP sessions. Caelis uses the
+models and options advertised by the ACP session. Select a connected profile
+in `/model` for the main controller or bind it in `/team` for collaboration.
 
 ## Compatibility
 
@@ -559,11 +569,13 @@ unknown content blocks, remain in `rawOutput`. The Host-private bridge consumes
 the structured MCP display hint; it never derives a tool name from a title.
 Generic tools render standard input even without a recognized display profile.
 
-The Host omits saved connections for the retired Antigravity preset, along
-with their discovery, model profiles, and active Team bindings. Cached setup
-references expire as usual and cannot be read or used for setup. Session history
-is retained. Select an available profile in `/model` if a Session was using
-the retired controller.
+The Host keeps saved Antigravity connections that use the `agy acp` preset.
+It omits obsolete built-in launchers and their discovery, profiles, and Team
+bindings, and rejects cached setup references to those launchers. Session
+history is retained. Reconnect Google Antigravity in `/connect` and select
+the current profile in `/model` or `/team` as needed. This compatibility
+filter can be removed once obsolete built-in launchers are outside the
+supported upgrade window.
 
 Older persisted connections may still use `package_exec` or `managed`
 launchers. Runtime keeps them read-compatible, but new onboarding cannot create

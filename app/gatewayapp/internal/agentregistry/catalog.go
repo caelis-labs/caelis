@@ -22,17 +22,18 @@ type ConnectableAgent struct {
 	Launchers   []controlagents.LauncherChoice
 }
 
-// RetiredAntigravityID identifies the former built-in endpoint in saved Host
-// configurations and ACP preparations. Keep while those records can be read.
-const RetiredAntigravityID = "antigravity"
-
 type installedConnectableAgent struct {
 	Agent          ConnectableAgent
 	Config         assembly.AgentConfig
 	CommandAliases []string
 }
 
+var antigravityPreset = nativeACPAgent(
+	"antigravity", "Google Antigravity", "Google's coding agent with a native ACP stdio command", 6, "agy", "acp",
+)
+
 var installedConnectableAgents = []installedConnectableAgent{
+	antigravityPreset,
 	nativeACPAgent("grok", "Grok Build", "xAI's coding agent with a native ACP stdio command", 10, "grok", "agent", "stdio"),
 	nativeACPAgent("kimi", "Kimi CLI", "Kimi coding agent with a native ACP stdio command", 20, "kimi", "acp"),
 	nativeACPAgent("opencode", "OpenCode", "Open source coding agent with a native ACP stdio command", 30, "opencode", "acp"),
@@ -152,6 +153,19 @@ func InstalledAgentCommandCandidates(name string) []string {
 	out = append(out, installed.Config.Command)
 	out = append(out, installed.CommandAliases...)
 	return out
+}
+
+// IsRetiredAntigravityConnection reports whether a saved built-in connection
+// uses a launcher that predates the native preset. Custom connections have
+// their own IDs. Keep this check while those older records can be read.
+func IsRetiredAntigravityConnection(connection controlagents.Connection) bool {
+	if connection.ID != antigravityPreset.Agent.ID {
+		return false
+	}
+	launcher := connection.Launcher
+	preset := antigravityPreset.Config
+	return launcher.Kind != controlagents.LaunchKindExecutable ||
+		launcher.Command != preset.Command || !slices.Equal(launcher.Args, preset.Args)
 }
 
 func lookupInstalledConnectableAgent(name string) (installedConnectableAgent, bool) {

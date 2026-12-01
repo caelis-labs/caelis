@@ -20,6 +20,7 @@ func TestResolveACPConnectionLauncherUsesInstalledNativeACPCommand(t *testing.T)
 		args    []string
 		env     map[string]string
 	}{
+		{adapter: "antigravity", command: "agy", args: []string{"acp"}},
 		{adapter: "grok", command: "grok", args: []string{"agent", "stdio"}},
 		{adapter: "kimi", command: "kimi", args: []string{"acp"}},
 		{adapter: "opencode", command: "opencode", args: []string{"acp"}},
@@ -84,13 +85,17 @@ func TestResolveACPConnectionLauncherUsesQoderCommandAlias(t *testing.T) {
 }
 
 func TestResolveACPConnectionLauncherRequiresNativeCommandOnPATH(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	writeExternalAgentExecutable(t, dir, "agy_acp_server.par")
+	t.Setenv("PATH", dir)
 
-	connection, err := (&controlCommandBackend{}).resolveACPConnectionLauncher(context.Background(), controlagents.ConnectRequest{
-		AdapterID: "grok", Launcher: controlagents.LauncherChoiceInstalled,
-	})
-	if err == nil || !strings.Contains(err.Error(), "grok is not installed") || connection.Launcher.Command != "" {
-		t.Fatalf("resolveACPConnectionLauncher() = %#v, %v", connection, err)
+	for adapter, command := range map[string]string{"grok": "grok", "antigravity": "agy"} {
+		connection, err := (&controlCommandBackend{}).resolveACPConnectionLauncher(t.Context(), controlagents.ConnectRequest{
+			AdapterID: adapter, Launcher: controlagents.LauncherChoiceInstalled,
+		})
+		if err == nil || !strings.Contains(err.Error(), command+" is not installed") || connection.Launcher.Command != "" {
+			t.Fatalf("resolveACPConnectionLauncher(%q) = %#v, %v", adapter, connection, err)
+		}
 	}
 }
 
@@ -99,7 +104,8 @@ func TestResolveACPConnectionLauncherRejectsRemovedRegistryLaunchers(t *testing.
 	writeExternalAgentExecutable(t, dir, "agy")
 	t.Setenv("PATH", dir)
 	for _, req := range []controlagents.ConnectRequest{
-		{AdapterID: "antigravity", Launcher: controlagents.LauncherChoiceInstalled},
+		{AdapterID: "antigravity", Launcher: controlagents.LauncherChoiceManaged},
+		{AdapterID: "antigravity", Launcher: controlagents.LauncherChoiceCommand, CommandLine: "agy acp"},
 		{AdapterID: "codex", Launcher: controlagents.LauncherChoiceManaged},
 		{AdapterID: "claude", Launcher: controlagents.LauncherChoiceGlobal},
 		{AdapterID: "factory-droid", Launcher: controlagents.LauncherChoiceNPX},

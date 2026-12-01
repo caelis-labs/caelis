@@ -46,16 +46,20 @@ func TestExternalAgentAssemblyDoesNotOwnModelDefaults(t *testing.T) {
 	}
 }
 
-func TestSavedAntigravityPresetIsOmittedByConnectionIdentity(t *testing.T) {
+func TestSavedAntigravityPreservesNativePresetAndOmitsObsoleteLaunchers(t *testing.T) {
 	for _, command := range []string{"agy", "agy_acp_server.par", "agy_acp_server.exe"} {
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 
 			store := newAppConfigStore(t.TempDir())
 			launcher := controlagents.Launcher{Kind: controlagents.LaunchKindExecutable, Command: command}
-			retired := controlagents.Connection{ID: "antigravity", Launcher: launcher}
+			native := command == "agy"
+			if native {
+				launcher.Args = []string{"acp"}
+			}
+			preset := controlagents.Connection{ID: "antigravity", Launcher: launcher}
 			custom := controlagents.Connection{ID: controlagents.CustomConnectionID(command, launcher), Launcher: launcher}
-			oldRoster, oldProfiles := disconnectTestCatalog(retired, "saved-agent-alias", "default", "other")
+			oldRoster, oldProfiles := disconnectTestCatalog(preset, "saved-agent-alias", "default", "other")
 			customRoster, customProfiles := disconnectTestCatalog(custom, "custom-peer", "default")
 			oldID, customID := oldProfiles.Profiles[0].ID, customProfiles.Profiles[0].ID
 			doc := AppConfig{
@@ -87,22 +91,32 @@ func TestSavedAntigravityPresetIsOmittedByConnectionIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(loaded.ExternalAgents, controlagents.NormalizeConfiguration(customRoster)) {
-				t.Fatalf("loaded roster = %#v, want only custom connection and discovery", loaded.ExternalAgents)
+			wantRoster, wantProfiles := customRoster, customProfiles
+			wantBindings := agentbinding.Configuration{Bindings: doc.AgentBindings.Bindings[1:]}
+			if native {
+				wantRoster, wantProfiles, wantBindings = doc.ExternalAgents, doc.ModelProfiles, doc.AgentBindings
 			}
-			if !reflect.DeepEqual(loaded.ModelProfiles, modelprofile.NormalizeConfiguration(customProfiles)) {
-				t.Fatalf("loaded profiles = %#v, want only custom profile and no default", loaded.ModelProfiles)
+			if want := controlagents.NormalizeConfiguration(wantRoster); !reflect.DeepEqual(loaded.ExternalAgents, want) {
+				t.Fatalf("loaded roster = %#v, want %#v", loaded.ExternalAgents, want)
 			}
-			if bindings := loaded.AgentBindings.Bindings; len(bindings) != 1 || bindings[0].ProfileID != customID {
-				t.Fatalf("loaded bindings = %#v, want only the custom binding", bindings)
+			if want := modelprofile.NormalizeConfiguration(wantProfiles); !reflect.DeepEqual(loaded.ModelProfiles, want) {
+				t.Fatalf("loaded profiles = %#v, want %#v", loaded.ModelProfiles, want)
+			}
+			if want := agentbinding.NormalizeConfiguration(wantBindings); !reflect.DeepEqual(loaded.AgentBindings, want) {
+				t.Fatalf("loaded bindings = %#v, want %#v", loaded.AgentBindings, want)
 			}
 			if loaded.ConfigurationRevision != 7 {
 				t.Fatalf("loaded configuration revision = %d, want 7", loaded.ConfigurationRevision)
 			}
 			composition := &runtimeComposition{authorities: runtimeHostAuthorities{store: store}}
 			resolved, err := composition.withExternalACPAgents(assembly.ResolvedAssembly{}, stackRuntimeConfig{})
-			if err != nil || len(resolved.Agents) != 1 || resolved.Agents[0].Name != "custom-peer" || resolved.Agents[0].Command != command {
-				t.Fatalf("runtime Agents = %#v, %v; want only the explicitly configured command", resolved.Agents, err)
+			if err != nil || len(resolved.Agents) != len(wantRoster.Agents) {
+				t.Fatalf("runtime Agents = %#v, %v, want %d Agents", resolved.Agents, err, len(wantRoster.Agents))
+			}
+			for _, agent := range resolved.Agents {
+				if agent.Command != launcher.Command || !reflect.DeepEqual(agent.Args, launcher.Args) {
+					t.Fatalf("materialized launcher = %s %v, want %s %v", agent.Command, agent.Args, launcher.Command, launcher.Args)
+				}
 			}
 			persisted, err := os.ReadFile(store.path)
 			if err != nil || string(persisted) != string(raw) {
