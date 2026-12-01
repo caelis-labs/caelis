@@ -52,6 +52,20 @@ func compactionTerminalResponse(reason model.FinishReason) *model.Response {
 	}
 }
 
+type implicitCompactionToolModel struct{ compactionTerminalModel }
+
+func (*implicitCompactionToolModel) UsesProviderExecutedTools(*model.Request) bool { return true }
+
+func TestCompactionDoesNotSendImplicitProviderToolRequest(t *testing.T) {
+	t.Parallel()
+	llm := &implicitCompactionToolModel{compactionTerminalModel{responses: []*model.Response{compactionTerminalResponse(model.FinishReasonStop)}}}
+	request := &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain evidence")}}
+	text, err := modelCompactMarkdownInContext(t.Context(), model.WithRetry(llm, model.RetryConfig{}), request)
+	if !errors.Is(err, errCompactionProviderTools) || text != "" || len(llm.requests) != 0 {
+		t.Fatalf("summary=%q error=%v calls=%d", text, err, len(llm.requests))
+	}
+}
+
 func TestCollectCompactionResponseTerminalReasons(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -151,7 +165,7 @@ func TestCompactionRejectsSummaryWithoutBody(t *testing.T) {
 		response.Message = model.NewTextMessage(model.RoleAssistant, output)
 		llm := &compactionTerminalModel{responses: []*model.Response{response}}
 		text, err := modelCompactMarkdownInContext(t.Context(), llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain evidence")}})
-		if !errors.Is(err, errCompactionUnusableOutput) || text != "" || len(llm.requests) != 1 || !llm.requests[0].DisableTools {
+		if !errors.Is(err, errCompactionUnusableOutput) || text != "" || len(llm.requests) != 1 {
 			t.Fatalf("calls=%d text=%q error=%v", len(llm.requests), text, err)
 		}
 	}
@@ -488,9 +502,7 @@ func TestCompactionPreparedImageSource(t *testing.T) {
 			background := receiveSnapshotValue(t, h.llm.background)
 			want := model.CloneRequest(next.request)
 			want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
-			want.DisableTools = true
-			want.Output = nil
-			if !reflect.DeepEqual(background, want) {
+			if !reflect.DeepEqual(background.request, want) {
 				t.Fatal("summary changed prepared foreground prefix")
 			}
 			h.completeCandidate(t, next.scope)

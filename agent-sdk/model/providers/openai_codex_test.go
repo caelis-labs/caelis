@@ -750,7 +750,7 @@ func TestOpenAICodexRequestSerializesPriorityServiceTier(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			payload, err := (&openAICodexLLM{name: "gpt-5.4"}).buildRequest(&model.Request{
+			payload, err := (&openAICodexLLM{name: "gpt-5.4"}).buildRequest(t.Context(), &model.Request{
 				Messages:    messages,
 				ServiceTier: tt.tier,
 			})

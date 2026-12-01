@@ -1,12 +1,14 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
@@ -97,7 +99,7 @@ type openAICodexTool struct {
 	Strict      bool           `json:"strict"`
 }
 
-func (l *openAICodexLLM) buildRequest(req *model.Request) (openAICodexRequest, error) {
+func (l *openAICodexLLM) buildRequest(ctx context.Context, req *model.Request) (openAICodexRequest, error) {
 	if req == nil {
 		return openAICodexRequest{}, fmt.Errorf("model: request is nil")
 	}
@@ -114,7 +116,7 @@ func (l *openAICodexLLM) buildRequest(req *model.Request) (openAICodexRequest, e
 	if l.baseURL == defaultOpenAICodexBaseURL {
 		placement = responsesOrderedInstructions
 	}
-	instructions, input, err := openAIResponsesRequestInputs(req, openAICodexReplayProvider, placement)
+	instructions, input, err := openAIResponsesRequestInputs(ctx, req, openAICodexReplayProvider, placement)
 	if err != nil {
 		return openAICodexRequest{}, err
 	}
@@ -167,7 +169,7 @@ const (
 	responsesOrderedInstructions
 )
 
-func openAIResponsesRequestInputs(req *model.Request, replayProvider string, placement responsesInstructionPlacement) (string, []any, error) {
+func openAIResponsesRequestInputs(ctx context.Context, req *model.Request, replayProvider string, placement responsesInstructionPlacement) (string, []any, error) {
 	parts := req.Instructions
 	var prefix string
 	if count := req.BaseInstructionCount; placement != responsesTopLevelInstructions && count > 0 && count <= len(parts) {
@@ -178,7 +180,7 @@ func openAIResponsesRequestInputs(req *model.Request, replayProvider string, pla
 		}
 		parts = parts[count:]
 	}
-	instructions, input, err := encodeResponsesInputs(parts, req.Messages, replayProvider, placement)
+	instructions, input, err := encodeResponsesInputs(parts, req.Messages, replayProvider, placement, sdkctx.RequestMessageTail(ctx))
 	if err != nil {
 		return "", nil, err
 	}
@@ -200,10 +202,10 @@ func responsesDeveloperMessage(text string) openAICodexMessageInput {
 }
 
 func openAIResponsesInputs(instructionParts []model.Part, messages []model.Message, replayProvider string) (string, []any, error) {
-	return encodeResponsesInputs(instructionParts, messages, replayProvider, responsesTopLevelInstructions)
+	return encodeResponsesInputs(instructionParts, messages, replayProvider, responsesTopLevelInstructions, 0)
 }
 
-func encodeResponsesInputs(instructionParts []model.Part, messages []model.Message, replayProvider string, placement responsesInstructionPlacement) (string, []any, error) {
+func encodeResponsesInputs(instructionParts []model.Part, messages []model.Message, replayProvider string, placement responsesInstructionPlacement, tail int) (string, []any, error) {
 	out := make([]any, 0, len(messages))
 	instructions := make([]string, 0, 1)
 	seenToolCalls := map[string]struct{}{}
@@ -216,7 +218,11 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 			instructions = append(instructions, text)
 		}
 	}
-	for _, message := range messages {
+	for i, message := range messages {
+		if placement == responsesOrderedInstructions && i == len(messages)-tail && len(instructions) > 0 {
+			out = append(out, responsesDeveloperMessage(strings.Join(instructions, "\n\n")))
+			instructions = nil
+		}
 		switch message.Role {
 		case model.RoleSystem:
 			text, err := openAICodexTextOnly(message.Parts, "system message")

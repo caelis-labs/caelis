@@ -935,9 +935,6 @@ type contextProbeModel struct {
 }
 
 func isRuntimeCompactionRequest(req *model.Request) bool {
-	if strings.Contains(requestInstructionsText(req), "Internal compaction.") {
-		return true
-	}
 	texts := requestMessageTexts(req)
 	return len(texts) > 0 && strings.TrimSpace(texts[len(texts)-1]) == inContextCompactionPrompt
 }

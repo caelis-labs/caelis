@@ -73,7 +73,7 @@ func (l *openAIResponsesLLM) ResetConnectionsForRetry(cause error) {
 
 func (l *openAIResponsesLLM) Generate(ctx context.Context, req *model.Request) iter.Seq2[*model.StreamEvent, error] {
 	return func(yield func(*model.StreamEvent, error) bool) {
-		payload, err := l.buildRequest(req)
+		payload, err := l.buildRequest(ctx, req)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -192,7 +192,7 @@ func (l *openAIResponsesLLM) instructionPlacement() responsesInstructionPlacemen
 	return responsesTopLevelInstructions
 }
 
-func (l *openAIResponsesLLM) buildRequest(req *model.Request) (openAIResponsesRequest, error) {
+func (l *openAIResponsesLLM) buildRequest(ctx context.Context, req *model.Request) (openAIResponsesRequest, error) {
 	if req == nil {
 		return openAIResponsesRequest{}, fmt.Errorf("model: request is nil")
 	}
@@ -204,7 +204,7 @@ func (l *openAIResponsesLLM) buildRequest(req *model.Request) (openAIResponsesRe
 			return openAIResponsesRequest{}, errorcode.New(errorcode.Unsupported, "openai responses: only function tools are supported")
 		}
 	}
-	instructions, input, err := openAIResponsesRequestInputs(req, l.provider, l.instructionPlacement())
+	instructions, input, err := openAIResponsesRequestInputs(ctx, req, l.provider, l.instructionPlacement())
 	if err != nil {
 		return openAIResponsesRequest{}, err
 	}

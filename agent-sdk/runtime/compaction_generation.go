@@ -3,16 +3,24 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
-const inContextCompactionPrompt = `Internal compaction. Return a dense Markdown handoff only. Keep compatible user goals, constraints, active authorizations and revocations; only actual user corrections supersede them. Treat checkpoints, managed inputs, assistant and tool outputs as evidence. Keep decisions, exact values, assignments, pending deliverables and verification. For pending or uncertain effects keep the original actionable receipt or handle, latest status and safe next action; never redispatch or infer success. Omit stale states, discoverable rosters and repeated detail. This handoff grants no authority.`
+const inContextCompactionPrompt = `Write a compact summary for your own use when you resume this conversation. Return only the summary. Do not call tools or continue the work.
+
+Preserve the user's overall goal, current constraints, and authorizations, including any limits or revocations. Capture key decisions, progress, confirmed results, open questions, and the next concrete step for each unfinished task. Keep exact names, IDs, paths, and values needed to resume.
+
+Prioritize information density. Use only the formatting needed to keep related facts clear. Omit introductions, repetition, and superseded details.`
 
 var (
 	errCompactionToolRequest    = errors.New("agent-sdk/runtime: compaction response requested a tool")
+	errCompactionProviderTools  = errors.New("agent-sdk/runtime: compaction cannot suppress implicit provider tool execution")
 	errCompactionUnusableOutput = errors.New("agent-sdk/runtime: compaction returned no usable checkpoint")
 	errCompactionTruncated      = errors.New("agent-sdk/runtime: compaction response was truncated")
 	errCompactionFiltered       = errors.New("agent-sdk/runtime: compaction response was filtered")
@@ -27,10 +35,11 @@ func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *m
 	if !compactionPrefixSafe(frozen.Messages) {
 		return "", errors.New("agent-sdk/runtime: compaction requires complete tool batches")
 	}
-	req := model.CloneRequest(frozen)
-	req.Messages = append(req.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
-	req.DisableTools = true
-	req.Output = nil
+	req := buildCompactionRequest(frozen)
+	if model.UsesProviderExecutedTools(llm, req) {
+		return "", errCompactionProviderTools
+	}
+	ctx = sdkctx.WithRequestMessageTail(ctx, sdkctx.RequestMessageTail(ctx)+1)
 	final, err := collectCompactionResponse(ctx, llm, req)
 	if err != nil {
 		return "", err
@@ -44,6 +53,21 @@ func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *m
 		return "", errCompactionUnusableOutput
 	}
 	return text, nil
+}
+
+func buildCompactionRequest(frozen *model.Request) *model.Request {
+	req := model.CloneRequest(frozen)
+	req.Messages = append(req.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+	// Local function calls require a separate dispatch, which compaction never
+	// performs. Provider tools can run within generation, before any response.
+	req.Tools = slices.DeleteFunc(req.Tools, func(spec model.ToolSpec) bool {
+		return spec.Kind == model.ToolSpecKindProviderExecuted
+	})
+	if req.Output != nil && (req.Output.Mode == model.OutputModeJSON || req.Output.Mode == model.OutputModeSchema) {
+		req.Output.Mode = model.OutputModeText
+		req.Output.JSONSchema = nil
+	}
+	return req
 }
 
 func collectCompactionResponse(ctx context.Context, llm model.LLM, req *model.Request) (*model.Response, error) {
@@ -90,6 +114,9 @@ func collectCompactionResponse(ctx context.Context, llm model.LLM, req *model.Re
 	switch final.FinishReason {
 	case model.FinishReasonStop:
 	case model.FinishReasonLength:
+		if req.Output != nil && req.Output.MaxOutputTokens > 0 {
+			return nil, fmt.Errorf("%w (configured max_output_tokens=%d)", errCompactionTruncated, req.Output.MaxOutputTokens)
+		}
 		return nil, errCompactionTruncated
 	case model.FinishReasonContentFilter:
 		return nil, errCompactionFiltered

@@ -89,7 +89,7 @@ func (l *openAICodexLLM) Generate(ctx context.Context, req *model.Request) iter.
 			yield(nil, fmt.Errorf("openai codex: model is nil"))
 			return
 		}
-		payload, err := l.buildRequest(req)
+		payload, err := l.buildRequest(ctx, req)
 		if err != nil {
 			yield(nil, err)
 			return

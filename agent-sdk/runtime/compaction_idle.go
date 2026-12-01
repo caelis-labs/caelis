@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
@@ -314,6 +315,9 @@ func (j *IdleCompactionJob) Run(ctx context.Context, window session.IdleCompacti
 		}
 	})
 	c := j.candidate
+	// The completed answer was appended after the frozen dispatch, whose
+	// request-level instructions must keep their position.
+	generation = sdkctx.WithRequestMessageTail(generation, 1)
 	c.result, c.err = j.runtime.compactor.(compact.ForceEngine).Force(generation, compact.Request{Session: c.source.Session, Events: session.CloneEvents(c.source.Events), Model: c.llm, ServiceTier: c.frozen.ServiceTier, InContextRequest: c.frozen, Coverage: &c.coverage}, "idle_candidate")
 	cleanup, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	accountingErr := j.FlushAccounting(cleanup)

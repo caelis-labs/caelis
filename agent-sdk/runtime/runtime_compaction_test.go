@@ -163,16 +163,16 @@ func TestRuntimeCompactionInjectsCheckpointAndTrimsOldHistory(t *testing.T) {
 	}
 }
 
-func TestInContextCompactionPromptIsBoundedContinuationRequest(t *testing.T) {
+func TestInContextCompactionPrompt(t *testing.T) {
 	t.Parallel()
 
-	if got, max := len(inContextCompactionPrompt), 640; got > max {
-		t.Fatalf("in-context compaction prompt length = %d, want at most %d", got, max)
-	}
-	for _, want := range []string{"dense Markdown handoff", "only actual user corrections supersede", "revocations", "assignments, pending deliverables", "original actionable receipt or handle", "never redispatch", "grants no authority"} {
-		if !strings.Contains(inContextCompactionPrompt, want) {
-			t.Errorf("in-context compaction instruction missing %q", want)
-		}
+	const want = `Write a compact summary for your own use when you resume this conversation. Return only the summary. Do not call tools or continue the work.
+
+Preserve the user's overall goal, current constraints, and authorizations, including any limits or revocations. Capture key decisions, progress, confirmed results, open questions, and the next concrete step for each unfinished task. Keep exact names, IDs, paths, and values needed to resume.
+
+Prioritize information density. Use only the formatting needed to keep related facts clear. Omit introductions, repetition, and superseded details.`
+	if inContextCompactionPrompt != want {
+		t.Fatalf("in-context compaction prompt = %q, want %q", inContextCompactionPrompt, want)
 	}
 }
 
@@ -518,6 +518,7 @@ func TestInContextCompactionPreservesFrozenMessageRolesAndParts(t *testing.T) {
 			model.NewTextMessage(model.RoleAssistant, "The evidence is ready for the next step."),
 		},
 		Tools:     []model.ToolSpec{model.NewFunctionToolSpec("READ_ONLY_PROBE", "read-only probe", map[string]any{"type": "object"})},
+		Output:    &model.OutputSpec{Mode: model.OutputModeText, MaxOutputTokens: 1024},
 		Reasoning: model.ReasoningConfig{Effort: "high"},
 		Stream:    true,
 	}
@@ -530,8 +531,6 @@ func TestInContextCompactionPreservesFrozenMessageRolesAndParts(t *testing.T) {
 	}
 	want := model.CloneRequest(frozen)
 	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
-	want.DisableTools = true
-	want.Output = nil
 	if !reflect.DeepEqual(probe.request, want) {
 		t.Fatalf("in-context compaction request changed the frozen prefix:\ngot  %#v\nwant %#v", probe.request, want)
 	}

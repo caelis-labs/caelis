@@ -56,6 +56,7 @@ func (a *Agent) AssembleCompactionRequest(ctx agent.Context) (model.LLM, *model.
 			capture.summaryID = promptSummaryID(events.At(0))
 		}
 		request := capture.modelRequest(messages, newToolVisibility(capture.tools))
+		capture.applyModelToolPresentation(request)
 		if _, err = capture.addSessionInstructions(ctx, request); err == nil {
 			return capture.model, request, capture.validateModelRequest, capture.releaseModelRequest, nil
 		}

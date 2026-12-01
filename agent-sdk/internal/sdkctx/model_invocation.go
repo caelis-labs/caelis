@@ -20,3 +20,17 @@ func AllowsToolRepair[T any](ctx context.Context, request *T) bool {
 	bound, _ := ctx.Value(toolRepairKey{}).(*T)
 	return request != nil && bound == request
 }
+
+type requestMessageTailKey struct{}
+
+// WithRequestMessageTail marks how many messages extend an assembled request
+// after its request-level instructions. It carries no model-visible content.
+func WithRequestMessageTail(ctx context.Context, count int) context.Context {
+	return context.WithValue(ctx, requestMessageTailKey{}, count)
+}
+
+// RequestMessageTail returns the number of messages appended after assembly.
+func RequestMessageTail(ctx context.Context) int {
+	count, _ := ctx.Value(requestMessageTailKey{}).(int)
+	return count
+}

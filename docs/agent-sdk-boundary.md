@@ -463,8 +463,13 @@ Chat binds source coverage when assembling a request, only when its complete
 messages equal the observed canonical projection. The actual invocation-start
 hook runs after provider admission and image preparation; rejected admission does
 not start speculation. Speculation reuses that frozen
-request with a final compaction instruction, preserving its instructions, tools,
-reasoning, and service tier. An unbound request, changed source hash, or incomplete
+request with a final user message, preserving instructions in their original
+wire positions, local function schemas and tool choice, reasoning, service tier,
+and output budgets. A structured output format is relaxed to text. A truncated
+summary cannot become a checkpoint. Compaction discards function proposals
+without dispatch and removes provider-executed tool declarations before sending
+the request. If the adapter still reports implicit provider tool execution,
+generation is skipped. An unbound request, changed source hash, or incomplete
 tool batch disables speculation. Later canonical appends remain in the raw tail;
 the dispatch source boundary may exceed the summarized boundary when a prior
 checkpoint follows retained older events. Strict in-context generation validates

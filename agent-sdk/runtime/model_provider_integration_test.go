@@ -114,6 +114,10 @@ func TestRuntimeProviderOverflowRecoversAfterCommittedTool(t *testing.T) {
 	t.Parallel()
 	const receipt = "durable effect receipt"
 	const resumed = "recovered after provider overflow"
+	promptJSON, err := json.Marshal(inContextCompactionPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, api := range []model.APIType{model.APIAnthropic, model.APIGemini} {
 		for _, inBand := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/in-band=%v", api, inBand), func(t *testing.T) {
@@ -136,7 +140,7 @@ func TestRuntimeProviderOverflowRecoversAfterCommittedTool(t *testing.T) {
 						}
 						return providerRecoveryOverflow(req, api, inBand), nil
 					case 3:
-						compaction := strings.Contains(body, inContextCompactionPrompt)
+						compaction := bytes.Contains(request, promptJSON)
 						if !compaction || strings.Contains(body, receipt) || !strings.Contains(body, "older durable evidence") {
 							return nil, fmt.Errorf("recovery compaction did not isolate prior history: %s", body)
 						}

@@ -111,8 +111,8 @@ func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req co
 	template := req.InContextRequest
 	target := compactionBudget(req.Model, c.cfg)
 	fixed := *template
-	fixed.Messages, fixed.Output = nil, nil
-	overhead := estimateModelRequestTokens(&fixed) + estimateTextTokens(inContextCompactionPrompt)
+	fixed.Messages = nil
+	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed))
 	prefix := func(cut int) ([]*session.Event, []model.Message, int, error) {
 		events := delta[:cut]
 		if base != nil {
@@ -150,16 +150,6 @@ func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req co
 	req.InContextRequest = compactionRequestWithMessages(template, messages)
 	req.Events = selected
 	return req, nil
-}
-
-// Match the frozen configuration to the history actually being covered.
-// The synchronous write fence may see more durable events than dispatch did.
-func bindSynchronousCompaction(ctx context.Context, req compact.Request) (*model.Request, error) {
-	messages, err := chat.ProjectMessages(ctx, req.Session, compact.PromptEventsFromLatestCompact(req.Events))
-	if err != nil {
-		return nil, err
-	}
-	return compactionRequestWithMessages(req.InContextRequest, messages), nil
 }
 
 func compactionRequestWithMessages(template *model.Request, messages []model.Message) *model.Request {
