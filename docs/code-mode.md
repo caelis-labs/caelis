@@ -72,6 +72,15 @@ alike:
 - `result.media` contains the original images and resource handles in content
   order. Copying their handle fields grants no media authority.
 
+Desktop World's default view and app inventory can be indented text, with PNGs
+in `result.media`; in a mixed result `result.data` is undefined. Use that default
+when forwarding a reply. If the script needs typed fields, request JSON on the
+original call, for example `await dtw.apps(args, {output: "json"})` or
+`await tools.call("dtw__exec", args, {output: "json"})`. Do not rerun an input
+action to change its output format. The option is available only on the selected
+Desktop World `apps` and `exec` bindings, not arbitrary tools. A DTW action
+summary belongs to the host's receipt and is not a Body property.
+
 Return the Body itself to deliver all original blocks and preserve raw JSON
 tokens. To return a subset, select data or text and any original media references
 you want to deliver. JavaScript numbers may round. Encode BigInt as a string and

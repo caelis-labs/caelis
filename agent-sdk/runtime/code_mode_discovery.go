@@ -157,7 +157,7 @@ func (h *codeModeHost) searchName(ctx context.Context, name string, budget int, 
 		return h.discoveryReply("", json.RawMessage(entryJSON))
 	}
 	raw, _ := json.Marshal(map[string]string{"name": name})
-	reply, err = h.call(ctx, mcp.SearchToolName, raw, true)
+	reply, err = h.call(ctx, mcp.SearchToolName, raw, true, false)
 	if failureRecorded != nil {
 		*failureRecorded = err != nil || reply.IsError || reply.Outcome == codemode.OutcomeUnknown
 	}

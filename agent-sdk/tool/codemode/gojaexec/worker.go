@@ -78,7 +78,7 @@ func WorkerMain() int {
 			return vm.ToValue(promise)
 		}
 		kind, name, args := call.Argument(0).String(), call.Argument(1).String(), call.Argument(2).String()
-		if (kind != "call" && kind != "search") || len(name) > 1024 {
+		if (kind != "call" && kind != "call_json" && kind != "search") || len(name) > 1024 {
 			_ = reject("invalid Host request")
 			return vm.ToValue(promise)
 		}

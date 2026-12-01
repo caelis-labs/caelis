@@ -40,6 +40,10 @@ func (t *MCPTool) Call(ctx context.Context, call tool.Call) (tool.Result, error)
 		}
 	}
 
+	meta, err := callMeta(ctx)
+	if err != nil {
+		return tool.Result{}, tool.WrapError(tool.ErrorCodeInvalidInput, err, err.Error())
+	}
 	if t.manager != nil {
 		release, err := t.manager.borrowClient(ctx, t)
 		if err != nil {
@@ -48,6 +52,7 @@ func (t *MCPTool) Call(ctx context.Context, call tool.Call) (tool.Result, error)
 		defer release()
 	}
 	resp, err := t.client.CallTool(ctx, &mcpsdk.CallToolParams{
+		Meta:      meta,
 		Name:      t.origName,
 		Arguments: args,
 	})
@@ -89,7 +94,7 @@ func (t *MCPTool) Call(ctx context.Context, call tool.Call) (tool.Result, error)
 	} else if t.def.OutputSchema != nil && !resp.IsError {
 		contentErr = errors.Join(contentErr, errors.New("outputSchema requires structuredContent"))
 	}
-	result := tool.Result{Content: blocks}
+	result := tool.Result{Content: blocks, HostMetadata: hostResultMeta(resp.Meta)}
 	var contentMessage string
 	if contentErr != nil {
 		contentMessage = "MCP content not delivered: " + contentErr.Error()

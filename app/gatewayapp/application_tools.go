@@ -73,5 +73,6 @@ func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprof
 	if mcpSource, ok := capabilities.source.(applicationMCPSource); ok {
 		tools = append(tools, mcpSource.PrefixTools()...)
 	}
+	enableDesktopWorldJSONOutput(tools)
 	return tools, guidance, nil
 }

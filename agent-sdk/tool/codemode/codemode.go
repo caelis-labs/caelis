@@ -130,6 +130,12 @@ type Host interface {
 	Call(context.Context, string, json.RawMessage) (Reply, error)
 }
 
+// JSONOutputHost optionally requests typed JSON output on the original
+// tool call, using the same Runtime admission as Host.Call.
+type JSONOutputHost interface {
+	CallJSON(context.Context, string, json.RawMessage) (Reply, error)
+}
+
 // ToolRoute maps a script-visible original name to a canonical Runtime target.
 // MCP routes retain the exact server, remote tool and optional plugin names;
 // native routes have only Name. Routes convey no schemas or execution authority.
@@ -288,6 +294,9 @@ type Tool struct {
 	Executor Executor
 	Sandbox  sandbox.Runtime
 	Limits   Limits
+	// JSONOutputMetadataKey returns a trusted MCP extension key for a
+	// tool supporting explicit JSON output, or empty to reject the option.
+	JSONOutputMetadataKey func(tool.Definition) string
 }
 
 // Definition declares inline source and reset, plus file source when a filesystem is available.

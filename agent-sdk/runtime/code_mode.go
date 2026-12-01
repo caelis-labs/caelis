@@ -293,10 +293,14 @@ func (h *codeModeHost) admit(ctx context.Context, validateTarget func(context.Co
 }
 
 func (h *codeModeHost) Call(ctx context.Context, name string, args json.RawMessage) (codemode.Reply, error) {
-	return h.call(ctx, name, args, false)
+	return h.call(ctx, name, args, false, false)
 }
 
-func (h *codeModeHost) call(requestCtx context.Context, name string, arguments json.RawMessage, discovery bool) (returned codemode.Reply, callError error) {
+func (h *codeModeHost) CallJSON(ctx context.Context, name string, args json.RawMessage) (codemode.Reply, error) {
+	return h.call(ctx, name, args, false, true)
+}
+
+func (h *codeModeHost) call(requestCtx context.Context, name string, arguments json.RawMessage, discovery, jsonOutput bool) (returned codemode.Reply, callError error) {
 	defer func() {
 		callError = withMCPDiscoveryEntryHint(callError, "tools.search({name})")
 		if callError != nil || returned.IsError || returned.Outcome == codemode.OutcomeUnknown {
@@ -352,6 +356,15 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	if err != nil {
 		return codemode.Reply{}, err
 	}
+	var jsonOutputKey string
+	if jsonOutput {
+		if declaration := h.owner.declaration; mcp.IsDefinition(target.definition) && declaration != nil && declaration.JSONOutputMetadataKey != nil {
+			jsonOutputKey = declaration.JSONOutputMetadataKey(tool.CloneDefinition(target.definition))
+		}
+		if jsonOutputKey == "" {
+			return codemode.Reply{}, tool.NewError(tool.ErrorCodeInvalidInput, "explicit JSON output is unavailable for this tool")
+		}
+	}
 
 	h.mu.Lock()
 	if h.closed || h.ctx.Err() != nil {
@@ -363,6 +376,9 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	h.mu.Unlock()
 	ctx, cancel := context.WithCancel(h.ctx)
 	defer cancel()
+	if jsonOutputKey != "" {
+		ctx = mcp.WithJSONOutput(ctx, jsonOutputKey)
+	}
 	stop := context.AfterFunc(requestCtx, cancel)
 	defer stop()
 	validateTarget := h.owner.targetAdmission(name, target)

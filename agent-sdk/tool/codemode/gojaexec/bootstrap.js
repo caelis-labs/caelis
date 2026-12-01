@@ -174,10 +174,13 @@
     return ownReply(reply);
   }
   const api=assign(create(null),{
-    call(name,args) {
+    call(name,args,options) {
       if(typeof name!=="string" || name.length>1024 || args===null || typeof args!=="object" || isArray(args))
         throw new ErrorType("tools.call(name,args) requires a name string and JSON object");
-      return then(rpc("call",name,encode(args)),decode);
+      if(options===undefined) return then(rpc("call",name,encode(args)),decode);
+      if(options===null||typeof options!=="object"||isArray(options)||keys(options).length!==1||!own(options,"output")||options.output!=="json")
+        throw new ErrorType("tool call options only accept {output:'json'}");
+      return then(rpc("call_json",name,encode(args)),decode);
     },
     search(query={}) {
       if(!query||typeof query!=="object"||isArray(query))throw new ErrorType("tools.search requires an object");
@@ -218,7 +221,7 @@
   function route(parent,key,name,path) {
     let invoke;
     if(own(parent,key)) invoke=()=>{throw new ErrorType("ambiguous tool path: "+path);};
-    else invoke=args=>tools.call(name,args);
+    else invoke=(args,options)=>tools.call(name,args,options);
     // Promise assimilation passes resolve/reject, never a JSON args object.
     // A tool literally called then remains available as then(args).
     if(key==="then") {
@@ -226,7 +229,7 @@
       invoke=function(args,reject) {
         if(typeof args==="function"&&typeof reject==="function")
           return reject(new ErrorType("tool namespaces cannot be awaited"));
-        return call(args);
+        return call(args,reject);
       };
     }
     define(parent,key,{value:invoke,enumerable:true,configurable:true});

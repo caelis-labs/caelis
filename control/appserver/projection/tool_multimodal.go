@@ -30,8 +30,17 @@ func projectedMultimodalToolResultContent(message *model.Message, fact *session.
 		}
 	}
 	showParts := results[0].Name == "js_exec" || hasImage || len(results[0].Content) > 1 && hasJSON
-	if fact != nil && (fact.Name == "dtw__exec" || fact.Name == "desktop_world__exec") && desktopWorldTitle(fact) != "" {
-		showParts = true
+	if fact != nil && desktopWorldTitle(fact) != "" {
+		switch fact.Name {
+		case "dtw__exec", "desktop_world__exec":
+			showParts = true
+		case "dtw__apps", "desktop_world__apps":
+			if fact.Result != nil {
+				// Mixed inventory is in its own text block, not rawOutput.
+				_, structured := fact.Result.Structured()
+				showParts = showParts || !structured
+			}
+		}
 	}
 	if fact != nil && fact.Result != nil && fact.ResultIncludesReceipt {
 		result := fact.Result

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,18 +57,26 @@ func TestDesktopWorldStandardCandidateInstallAndProtocol(t *testing.T) {
 	if err := json.Unmarshal(raw, &schema); err != nil || !slices.Equal(schema.Required, []string{"app", "source"}) || len(schema.Properties) != 2 || schema.AdditionalProperties {
 		t.Fatalf("exec must accept only app and source: %s, %v", raw, err)
 	}
-	apps := dtwCandidateInvoke(t, ctx, all["apps"], map[string]any{})
-	var inventory []struct{ App, Name string }
-	if err := json.Unmarshal(apps["apps"], &inventory); err != nil {
-		t.Fatalf("apps inventory = %s, %v", apps["apps"], err)
-	}
-	api := dtwCandidateInvoke(t, ctx, all["api"], map[string]any{"methods": []string{"windows"}})
-	var methods map[string]json.RawMessage
-	if err := json.Unmarshal(api["methods"], &methods); err != nil || len(methods) != 1 || methods["windows"] == nil {
-		t.Fatalf("selected api = %s, %v", api["methods"], err)
-	}
+	t.Run("inventory formats", func(t *testing.T) {
+		if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" {
+			t.Skip("the real candidate needs a local test X11 display for app inventory")
+		}
+		const probe = "caelis-dtw-empty-inventory-probe"
+		apps := dtwCandidateCall(t, ctx, all["apps"], map[string]any{"query": probe})
+		if _, ok := apps.Structured(); ok || len(apps.Content) != 1 {
+			t.Fatalf("default apps should carry only mixed text: %+v", apps)
+		}
+		if text, ok := apps.Content[0].(tool.Text); !ok || !strings.Contains(string(text), "\n\nApps (app, name, state)\n  (none)") {
+			t.Fatalf("default apps did not include an indented inventory: %+v", apps)
+		}
+		typed := dtwCandidateInvoke(t, mcp.WithJSONOutput(ctx, "dev.caelis.dtw/output"), all["apps"], map[string]any{"query": probe})
+		var inventory []struct{ App, Name string }
+		if err := json.Unmarshal(typed["apps"], &inventory); err != nil || len(inventory) != 0 {
+			t.Fatalf("explicit apps inventory = %s, %v", typed["apps"], err)
+		}
+	})
 
-	t.Run("app state and original ledger", func(t *testing.T) {
+	t.Run("app state and independent connection", func(t *testing.T) {
 		app := os.Getenv("CAELIS_DTW_TEST_APP")
 		if app == "" {
 			t.Skip("set CAELIS_DTW_TEST_APP to a running test app for state/ledger checks; no desktop action is performed")
@@ -75,12 +85,7 @@ func TestDesktopWorldStandardCandidateInstallAndProtocol(t *testing.T) {
 		first := dtwCandidateInvoke(t, ctx, all["exec"], input)
 		dtwCandidateState(t, first, 1)
 		dtwCandidateState(t, dtwCandidateInvoke(t, ctx, all["exec"], input), 2)
-		var executionID string
-		if err := json.Unmarshal(first["execution_id"], &executionID); err != nil || executionID == "" {
-			t.Fatalf("missing execution ID: %s, %v", first["execution_id"], err)
-		}
-		dtwCandidateState(t, dtwCandidateInvoke(t, ctx, all["result"], map[string]any{"app": app, "execution_id": executionID}), 1)
-		dtwCandidateState(t, dtwCandidateInvoke(t, ctx, all["exec"], input), 3)
+
 		independent := dtwCandidateTools(t, connect(t))
 		dtwCandidateState(t, dtwCandidateInvoke(t, ctx, independent["exec"], input), 1)
 	})
@@ -93,13 +98,13 @@ func dtwCandidateTools(t *testing.T, manager *mcp.Manager) map[string]tool.Tool 
 		remote, _ := candidate.Definition().Metadata[mcp.MetadataTool].(string)
 		all[remote] = candidate
 	}
-	if len(all) != 4 || all["apps"] == nil || all["api"] == nil || all["exec"] == nil || all["result"] == nil {
+	if len(all) != 2 || all["apps"] == nil || all["exec"] == nil {
 		t.Fatalf("candidate tools = %v", all)
 	}
 	return all
 }
 
-func dtwCandidateInvoke(t *testing.T, ctx context.Context, candidate tool.Tool, input map[string]any) map[string]json.RawMessage {
+func dtwCandidateCall(t *testing.T, ctx context.Context, candidate tool.Tool, input map[string]any) tool.Result {
 	t.Helper()
 	raw, err := json.Marshal(input)
 	if err != nil {
@@ -110,33 +115,24 @@ func dtwCandidateInvoke(t *testing.T, ctx context.Context, candidate tool.Tool, 
 		detail, _ := json.Marshal(result)
 		t.Fatalf("candidate %s = %s, %v", candidate.Definition().Name, detail, err)
 	}
-	if value, ok := result.Structured(); ok {
-		var data map[string]json.RawMessage
-		if err := json.Unmarshal(value, &data); err != nil || data == nil {
-			t.Fatalf("candidate structured result = %s, want JSON object: %v", value, err)
-		}
-		return data
+	return result
+}
+
+func dtwCandidateInvoke(t *testing.T, ctx context.Context, candidate tool.Tool, input map[string]any) map[string]json.RawMessage {
+	t.Helper()
+	result := dtwCandidateCall(t, ctx, candidate, input)
+	value, ok := result.Structured()
+	var data map[string]json.RawMessage
+	if !ok || json.Unmarshal(value, &data) != nil || data == nil {
+		t.Fatalf("candidate returned no structured JSON object: %+v", result)
 	}
-	// MCP servers that omit structured content may still return JSON text.
-	for _, block := range result.Content {
-		if text, ok := block.(tool.Text); ok {
-			var data map[string]json.RawMessage
-			if json.Unmarshal([]byte(text), &data) == nil && data != nil {
-				return data
-			}
-		}
-	}
-	t.Fatalf("candidate returned no JSON object: %+v", result)
-	return nil
+	return data
 }
 
 func dtwCandidateState(t *testing.T, data map[string]json.RawMessage, want int) {
 	t.Helper()
-	var value struct {
-		Result int `json:"result"`
-		Calls  int `json:"calls"`
-	}
-	if err := json.Unmarshal(data["value"], &value); err != nil || value.Result != want || value.Calls != 0 || string(data["status"]) != `"completed"` {
+	var value int
+	if err := json.Unmarshal(data["result"], &value); err != nil || value != want || string(data["status"]) != `"completed"` {
 		t.Fatalf("state %d: %+v, %v", want, data, err)
 	}
 }
