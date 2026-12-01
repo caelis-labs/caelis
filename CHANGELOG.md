@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.91.1](https://github.com/caelis-labs/caelis/compare/v0.91.0...v0.91.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **acp:** restore the native Antigravity preset ([#338](https://github.com/caelis-labs/caelis/issues/338)) ([c0c96bf](https://github.com/caelis-labs/caelis/commit/c0c96bf0981459ac53dca4b673f91aa4dacf0dfe))
+* adapt built-in Desktop World to v0.7.0 ([#340](https://github.com/caelis-labs/caelis/issues/340)) ([ac04bdc](https://github.com/caelis-labs/caelis/commit/ac04bdc8c98fd7405abf89cdcaa5559e16fdcd48))
+* preserve the request prefix during compaction ([#336](https://github.com/caelis-labs/caelis/issues/336)) ([15787e3](https://github.com/caelis-labs/caelis/commit/15787e37096a55abe8b3a99f9860880a9746d509))
+
 ## [0.91.0](https://github.com/caelis-labs/caelis/compare/v0.90.0...v0.91.0) (2026-11-30)
 
 
