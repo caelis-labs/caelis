@@ -22,6 +22,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/filesystem"
+	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/web"
 )
 
 func TestCompactionResponsesWire(t *testing.T) {
@@ -271,49 +272,169 @@ func TestCompactionResponsesFunctionProposalDoesNotDispatch(t *testing.T) {
 	}
 }
 
-func TestCompactionOmitsAnthropicProviderExecutedTools(t *testing.T) {
+func TestCompactionAnthropicHostedSearchTerminal(t *testing.T) {
 	t.Parallel()
-	var toolNames [][]string
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, stop, text string
+			wantErr          error
+		}{
+			{"completed", "end_turn", asyncFixtureSummary, nil},
+			{"paused", "pause_turn", asyncFixtureSummary, errCompactionIncomplete},
+			{"truncated", "max_tokens", asyncFixtureSummary, errCompactionTruncated},
+			{"refused", "refusal", asyncFixtureSummary, errCompactionRefused},
+			{"empty", "end_turn", "", errCompactionUnusableOutput},
+			{"client proposal after server result", "tool_use", asyncFixtureSummary, errCompactionToolRequest},
+		} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				var attempts int
+				llm, err := providers.New(providers.Config{
+					API: model.APIAnthropic, Provider: "anthropic", BaseURL: "https://provider.invalid", Model: "claude-fixture",
+					Auth: providers.AuthConfig{Token: "fixture"},
+					HTTPClient: &http.Client{Transport: compactionTerminalTransport(func(req *http.Request) (*http.Response, error) {
+						attempts++
+						var body struct {
+							Tools []struct{ Name, Type string }
+						}
+						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+							return nil, err
+						}
+						if len(body.Tools) != 3 || body.Tools[0].Name != web.SearchToolName || body.Tools[1].Name != "Other" ||
+							body.Tools[2].Name != "web_search" || body.Tools[2].Type != "web_search_20250305" {
+							t.Errorf("expected both client declarations and the explicit hosted search on the wire, got %+v", body.Tools)
+						}
+						return compactionAnthropicSearchResponse(req, stream, tc.stop, tc.text), nil
+					})},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := &model.Request{
+					Stream:   stream,
+					Messages: []model.Message{model.NewTextMessage(model.RoleUser, "preserve work")},
+					Tools: []model.ToolSpec{
+						model.NewFunctionToolSpec(web.SearchToolName, "client search", map[string]any{"type": "object"}),
+						model.NewProviderExecutedToolSpec("anthropic", "web_search_20250305", nil),
+						model.NewFunctionToolSpec("Other", "client function", map[string]any{"type": "object"}),
+					},
+				}
+				text, err := modelCompactMarkdownInContext(t.Context(), llm, req)
+				if !errors.Is(err, tc.wantErr) || attempts != 1 {
+					t.Fatalf("summary=%q error=%v (want %v), requests=%d (want one)", text, err, tc.wantErr, attempts)
+				}
+				if tc.wantErr == nil && text != normalizeCompactMarkdown(tc.text) {
+					t.Fatalf("expected only the completed text in the checkpoint, got %q", text)
+				}
+				if tc.wantErr != nil && text != "" {
+					t.Fatalf("unusable provider response produced checkpoint text %q", text)
+				}
+			})
+		}
+	}
+}
+
+func compactionAnthropicSearchResponse(req *http.Request, stream bool, stop, text string) *http.Response {
+	const query = `{"query":"synthetic evidence"}`
+	serverUse := `{"type":"server_tool_use","id":"srvtoolu_fixture","name":"web_search","input":%s}`
+	const serverResult = `{"type":"web_search_tool_result","tool_use_id":"srvtoolu_fixture","content":[{"type":"web_search_result","title":"Fixture","url":"https://example.test","encrypted_content":"fixture","page_age":"2026-01-01"}]}`
+	clientUse := fmt.Sprintf(`{"type":"tool_use","id":"toolu_fixture","name":%q,"input":%s}`, web.SearchToolName, query)
+	const message = `{"id":"msg_fixture","type":"message","role":"assistant","model":"claude-fixture","content":[%s],"stop_reason":%s,"usage":{"input_tokens":10,"output_tokens":5}}`
+
+	blocks := []string{fmt.Sprintf(serverUse, query)}
+	if stop != "pause_turn" {
+		blocks = append(blocks, serverResult)
+	}
+	if text != "" {
+		blocks = append(blocks, fmt.Sprintf(`{"type":"text","text":%q}`, text))
+	}
+	if stop == "tool_use" {
+		blocks = append(blocks, clientUse)
+	}
+	if !stream {
+		payload := fmt.Sprintf(message, strings.Join(blocks, ","), fmt.Sprintf("%q", stop))
+		return providerCorrectnessResponse(req, http.StatusOK, "application/json", payload)
+	}
+
+	var payload strings.Builder
+	event := func(kind, data string) {
+		fmt.Fprintf(&payload, "event: %s\ndata: %s\n\n", kind, data)
+	}
+	event("message_start", fmt.Sprintf(`{"type":"message_start","message":%s}`, fmt.Sprintf(message, "", "null")))
+	blocks[0] = fmt.Sprintf(serverUse, "{}")
+	for i, block := range blocks {
+		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, i, block))
+		if i == 0 {
+			event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, query))
+		}
+		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i))
+	}
+	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":5}}`, stop))
+	event("message_stop", `{"type":"message_stop"}`)
+	return providerCorrectnessResponse(req, http.StatusOK, "text/event-stream", payload.String())
+}
+
+func TestCompactionDoesNotDispatchNativeWebSearch(t *testing.T) {
+	t.Parallel()
+	store, active := newTestSessionService(t, "compact-search-proposal")
+	appendTestEvent(t, store, active.SessionRef, userTextEvent("retain earlier work"))
+	var mainRequests, searchRequests atomic.Int32
 	llm, err := providers.New(providers.Config{
-		API: model.APIAnthropic, BaseURL: "https://provider.invalid", Model: "claude-fixture",
+		API: model.APIAnthropic, Provider: "anthropic", BaseURL: "https://provider.invalid", Model: "claude-fixture",
 		Auth: providers.AuthConfig{Token: "fixture"},
 		HTTPClient: &http.Client{Transport: compactionTerminalTransport(func(req *http.Request) (*http.Response, error) {
 			var body struct {
-				Tools []struct{ Name string }
+				Tools    []struct{ Name, Type string }
+				Messages []json.RawMessage
 			}
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 				return nil, err
 			}
-			names := make([]string, 0, len(body.Tools))
-			for _, tool := range body.Tools {
-				names = append(names, tool.Name)
+			if len(body.Tools) != 1 {
+				return nil, fmt.Errorf("expected exactly one search declaration, got %+v", body.Tools)
 			}
-			toolNames = append(toolNames, names)
-			payload := fmt.Sprintf(`{"id":"msg_fixture","type":"message","role":"assistant","content":[{"type":"text","text":%q}],"stop_reason":"end_turn"}`, asyncFixtureSummary)
-			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Request: req, Body: io.NopCloser(strings.NewReader(payload))}, nil
+			declaration := body.Tools[0]
+			if declaration.Name == "web_search" && strings.HasPrefix(declaration.Type, "web_search_") {
+				searchRequests.Add(1)
+				return compactionAnthropicSearchResponse(req, false, "end_turn", "Fixture search answer"), nil
+			}
+			if declaration.Name != web.SearchToolName || strings.HasPrefix(declaration.Type, "web_search_") {
+				return nil, fmt.Errorf("unexpected main search declaration %+v", declaration)
+			}
+			switch attempt := mainRequests.Add(1); attempt {
+			case 1, 2:
+				proposal := fmt.Sprintf(`{"id":"msg_call","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_client","name":%q,"input":{"query":"synthetic evidence"}}],"stop_reason":"tool_use"}`, web.SearchToolName)
+				return providerCorrectnessResponse(req, http.StatusOK, "application/json", proposal), nil
+			case 3:
+				if len(body.Messages) == 0 || !bytes.Contains(body.Messages[len(body.Messages)-1], []byte("Fixture search answer")) {
+					return nil, fmt.Errorf("provider did not receive the result of the dispatched WebSearch function: %s", body.Messages)
+				}
+				return providerCorrectnessResponse(req, http.StatusOK, "application/json",
+					`{"id":"msg_done","type":"message","role":"assistant","content":[{"type":"text","text":"Ordinary turn finished."}],"stop_reason":"end_turn"}`), nil
+			default:
+				return nil, fmt.Errorf("unexpected main request %d", attempt)
+			}
 		})},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := &model.Request{
-		Messages: []model.Message{model.NewTextMessage(model.RoleUser, "preserve work")},
-		Tools: []model.ToolSpec{
-			model.NewFunctionToolSpec("First", "client function", map[string]any{"type": "object"}),
-			model.NewProviderExecutedToolSpec("anthropic", "web_search", nil),
-			model.NewFunctionToolSpec("Second", "client function", map[string]any{"type": "object"}),
-		},
-	}
-	for _, err := range model.Generate(t.Context(), llm, req) {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := modelCompactMarkdownInContext(t.Context(), llm, req); err != nil {
+	rt, err := New(Config{Sessions: store, AgentFactory: chat.Factory{}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(toolNames) != 2 || !slices.Equal(toolNames[0], []string{"First", "Second", "web_search"}) ||
-		!slices.Equal(toolNames[1], []string{"First", "Second"}) || len(req.Tools) != 3 {
-		t.Fatalf("tool declarations = %v, frozen tools = %+v", toolNames, req.Tools)
+	spec := agent.AgentSpec{Model: llm, Tools: []tool.Tool{web.NewSearch()}}
+	result, err := rt.Compact(t.Context(), CompactRequest{SessionRef: active.SessionRef, AgentSpec: spec})
+	if !errors.Is(err, errCompactionToolRequest) || result.Compacted || mainRequests.Load() != 1 || searchRequests.Load() != 0 {
+		t.Fatalf("compaction result=%+v error=%v, main requests=%d search requests=%d", result, err, mainRequests.Load(), searchRequests.Load())
+	}
+	run, err := rt.Run(t.Context(), agent.RunRequest{SessionRef: active.SessionRef, AgentSpec: spec, Input: "Run the fixture search."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if mainRequests.Load() != 3 || searchRequests.Load() != 1 {
+		t.Fatalf("ordinary turn main requests=%d search requests=%d, want 3 and 1", mainRequests.Load(), searchRequests.Load())
 	}
 }

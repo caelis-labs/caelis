@@ -228,7 +228,7 @@ func (l *anthropicSDKLLM) generateStreaming(ctx context.Context, params anthropi
 				return
 			}
 		case anthropic.ContentBlockDeltaEvent:
-			if !l.emitStreamingDeltaBlock(ev, yield) {
+			if !l.emitStreamingDeltaBlock(ev, acc.Content[ev.Index].Type, yield) {
 				return
 			}
 		}
@@ -326,14 +326,16 @@ func (l *anthropicSDKLLM) emitStreamingStartBlock(ev anthropic.ContentBlockStart
 	}
 }
 
-func (l *anthropicSDKLLM) emitStreamingDeltaBlock(ev anthropic.ContentBlockDeltaEvent, yield func(*model.StreamEvent, error) bool) bool {
+func (l *anthropicSDKLLM) emitStreamingDeltaBlock(ev anthropic.ContentBlockDeltaEvent, blockType string, yield func(*model.StreamEvent, error) bool) bool {
 	switch delta := ev.Delta.AsAny().(type) {
 	case anthropic.TextDelta:
 		return l.emitStreamingTextDelta(int(ev.Index), model.PartKindText, delta.Text, yield)
 	case anthropic.ThinkingDelta:
 		return l.emitStreamingTextDelta(int(ev.Index), model.PartKindReasoning, delta.Thinking, yield)
 	case anthropic.InputJSONDelta:
-		if delta.PartialJSON == "" {
+		// Hosted tools also stream input JSON. Only client tool blocks
+		// request dispatch; the accumulator retains the hosted blocks.
+		if blockType != "tool_use" || delta.PartialJSON == "" {
 			return true
 		}
 		return yield(&model.StreamEvent{Type: model.StreamEventPartDelta,

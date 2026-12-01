@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
@@ -20,7 +19,6 @@ Prioritize information density. Use only the formatting needed to keep related f
 
 var (
 	errCompactionToolRequest    = errors.New("agent-sdk/runtime: compaction response requested a tool")
-	errCompactionProviderTools  = errors.New("agent-sdk/runtime: compaction cannot suppress implicit provider tool execution")
 	errCompactionUnusableOutput = errors.New("agent-sdk/runtime: compaction returned no usable checkpoint")
 	errCompactionTruncated      = errors.New("agent-sdk/runtime: compaction response was truncated")
 	errCompactionFiltered       = errors.New("agent-sdk/runtime: compaction response was filtered")
@@ -36,9 +34,6 @@ func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *m
 		return "", errors.New("agent-sdk/runtime: compaction requires complete tool batches")
 	}
 	req := buildCompactionRequest(frozen)
-	if model.UsesProviderExecutedTools(llm, req) {
-		return "", errCompactionProviderTools
-	}
 	ctx = sdkctx.WithRequestMessageTail(ctx, sdkctx.RequestMessageTail(ctx)+1)
 	final, err := collectCompactionResponse(ctx, llm, req)
 	if err != nil {
@@ -58,11 +53,6 @@ func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *m
 func buildCompactionRequest(frozen *model.Request) *model.Request {
 	req := model.CloneRequest(frozen)
 	req.Messages = append(req.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
-	// Local function calls require a separate dispatch, which compaction never
-	// performs. Provider tools can run within generation, before any response.
-	req.Tools = slices.DeleteFunc(req.Tools, func(spec model.ToolSpec) bool {
-		return spec.Kind == model.ToolSpecKindProviderExecuted
-	})
 	if req.Output != nil && (req.Output.Mode == model.OutputModeJSON || req.Output.Mode == model.OutputModeSchema) {
 		req.Output.Mode = model.OutputModeText
 		req.Output.JSONSchema = nil
@@ -85,7 +75,7 @@ func collectCompactionResponse(ctx context.Context, llm model.LLM, req *model.Re
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if compactionResponseUsesTools(event) {
+		if compactionResponseRequestsClientTool(event) {
 			return nil, errCompactionToolRequest
 		}
 		if event != nil && event.Response != nil && event.TurnComplete {
@@ -139,7 +129,7 @@ func isCompactionOutputError(err error) bool {
 	return errors.As(err, &terminal)
 }
 
-func compactionResponseUsesTools(event *model.StreamEvent) bool {
+func compactionResponseRequestsClientTool(event *model.StreamEvent) bool {
 	if event == nil {
 		return false
 	}

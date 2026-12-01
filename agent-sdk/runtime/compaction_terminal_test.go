@@ -52,20 +52,6 @@ func compactionTerminalResponse(reason model.FinishReason) *model.Response {
 	}
 }
 
-type implicitCompactionToolModel struct{ compactionTerminalModel }
-
-func (*implicitCompactionToolModel) UsesProviderExecutedTools(*model.Request) bool { return true }
-
-func TestCompactionDoesNotSendImplicitProviderToolRequest(t *testing.T) {
-	t.Parallel()
-	llm := &implicitCompactionToolModel{compactionTerminalModel{responses: []*model.Response{compactionTerminalResponse(model.FinishReasonStop)}}}
-	request := &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain evidence")}}
-	text, err := modelCompactMarkdownInContext(t.Context(), model.WithRetry(llm, model.RetryConfig{}), request)
-	if !errors.Is(err, errCompactionProviderTools) || text != "" || len(llm.requests) != 0 {
-		t.Fatalf("summary=%q error=%v calls=%d", text, err, len(llm.requests))
-	}
-}
-
 func TestCollectCompactionResponseTerminalReasons(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
