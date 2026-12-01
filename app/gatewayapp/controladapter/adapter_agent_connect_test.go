@@ -14,7 +14,7 @@ import (
 func TestCompleteConnectACPIncludesBuiltInNativeCatalogAndCustomCommand(t *testing.T) {
 	candidates := completeConnectACPAgents("", 20)
 	nativeAgents := []string{
-		"grok", "kimi", "opencode", "copilot", "qoder", "gemini", "qwen-code",
+		"antigravity", "grok", "kimi", "opencode", "copilot", "qoder", "gemini", "qwen-code",
 		"auggie", "cline", "factory-droid", "goose", "kilo",
 	}
 	if len(candidates) == 0 || candidates[0].Value != "codex" {
@@ -25,7 +25,7 @@ func TestCompleteConnectACPIncludesBuiltInNativeCatalogAndCustomCommand(t *testi
 			t.Fatalf("ACP Agent candidates = %#v, want %q", candidates, want)
 		}
 	}
-	for _, removed := range []string{"antigravity", "claude", "deepagents", "glm-acp-agent", "pi-acp"} {
+	for _, removed := range []string{"claude", "deepagents", "glm-acp-agent", "pi-acp"} {
 		if slashCandidatesHaveValue(candidates, removed) {
 			t.Fatalf("ACP Agent candidates = %#v, removed Registry entry %q remains", candidates, removed)
 		}
@@ -53,7 +53,7 @@ func TestCompleteConnectACPIncludesBuiltInNativeCatalogAndCustomCommand(t *testi
 func TestConnectOptionsUseSupportedACPCommandsOnPATH(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	for _, command := range []string{"agy", "gemini"} {
+	for _, command := range []string{"agy_acp_server.par", "gemini"} {
 		if runtime.GOOS == "windows" {
 			command += ".exe"
 		}
@@ -67,8 +67,16 @@ func TestConnectOptionsUseSupportedACPCommandsOnPATH(t *testing.T) {
 		!slashCandidatesHaveValue(options, "acp:custom:command") {
 		t.Fatalf("ACP options = %#v, %v", options, err)
 	}
-	if launchers := completeConnectACPLaunchers("antigravity", "", 0); len(launchers) != 0 {
-		t.Fatalf("retired ACP launchers = %#v", launchers)
+	agy := "agy"
+	if runtime.GOOS == "windows" {
+		agy += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, agy), nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	options, err = completeConnectOptions(t.Context(), nil, "acp:", 0)
+	if err != nil || len(options) != 3 || !slashCandidatesHaveValue(options, "acp:antigravity:installed") {
+		t.Fatalf("ACP options with agy = %#v, %v", options, err)
 	}
 }
 

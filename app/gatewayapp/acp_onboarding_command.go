@@ -347,9 +347,8 @@ func ownedACPPreparation(store *acpPreparationStore, ctx context.Context, princi
 	if preparation.PrincipalID != strings.TrimSpace(principalID) {
 		return controlagents.ACPPreparation{}, appserver.ErrUnauthorized
 	}
-	// Historical receipts can retain a reference after its endpoint is retired.
-	if preparation.Request.AdapterID == agentregistry.RetiredAntigravityID ||
-		preparation.Connection.ID == agentregistry.RetiredAntigravityID {
+	// Historical receipts may still point to an obsolete launcher.
+	if agentregistry.IsRetiredAntigravityConnection(preparation.Connection) {
 		return controlagents.ACPPreparation{}, errACPPreparationNotFound
 	}
 	if digest = strings.ToLower(strings.TrimSpace(digest)); digest != "" && preparation.ContentDigest != digest {

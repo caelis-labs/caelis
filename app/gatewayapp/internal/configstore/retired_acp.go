@@ -9,14 +9,16 @@ import (
 	"github.com/caelis-labs/caelis/control/modelprofile"
 )
 
-// removeRetiredACPConnection drops the former preset and its live references
-// from the detached AppConfig. Custom launchers have their own connection IDs.
+// removeRetiredACPConnection drops obsolete Antigravity launchers and their live
+// references from the detached AppConfig. Custom launchers have separate IDs.
 func removeRetiredACPConnection(doc *AppConfig) {
-	const retired = agentregistry.RetiredAntigravityID
 	roster := &doc.ExternalAgents
-	roster.Connections = slices.DeleteFunc(roster.Connections, func(connection agents.Connection) bool {
-		return connection.ID == retired
-	})
+	index := slices.IndexFunc(roster.Connections, agentregistry.IsRetiredAntigravityConnection)
+	if index < 0 {
+		return
+	}
+	retired := roster.Connections[index].ID
+	roster.Connections = slices.Delete(roster.Connections, index, index+1)
 	roster.Discoveries = slices.DeleteFunc(roster.Discoveries, func(discovery agents.DiscoverySnapshot) bool {
 		return discovery.ConnectionID == retired
 	})

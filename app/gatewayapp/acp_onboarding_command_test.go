@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -83,8 +84,60 @@ func TestACPPrepareCommandRecoversIntentOnlyReceiptWithoutRepeatingProcess(t *te
 	}
 }
 
+func TestPrepareAndConnectInstalledAntigravity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("stdio fixture uses a POSIX launcher script")
+	}
+	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	ctx := t.Context()
+	principal := appserver.Principal{ID: stack.composition.authorities.userID}
+	revision := currentConfigurationRevision(t, stack)
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "fixture-starts")
+	script := "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = acp ] || exit 64\nexec " +
+		gatewayACPOnboardingHelperCommand("multimodel", marker) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	commands := stack.AgentCommands()
+	prepared, err := commands.PrepareACP(ctx, principal, appserver.PrepareACPRequest{
+		WriteBase: appserver.WriteBase{OperationID: "agy-prepare", ExpectedRevision: &revision},
+		Request: controlagents.ACPPrepareRequest{
+			AdapterID: "antigravity", Launcher: controlagents.LauncherChoiceInstalled,
+			CWD: stack.composition.workspace.CWD, ModelID: "vendor/beta",
+		},
+	})
+	if err != nil || prepared.Outcome != appserver.OutcomeCommitted || prepared.Resource == nil {
+		t.Fatalf("PrepareACP = %#v, %v", prepared, err)
+	}
+	probe, err := stack.ACPPreparationReads().Preparation(ctx, principal.ID, prepared.Resource.Ref)
+	if err != nil || probe.State != controlagents.PreparationStateReady || probe.Discovery.ProtocolVersion != 1 ||
+		probe.Discovery.CurrentModelID != "vendor/beta" || len(probe.Discovery.Models) != 3 {
+		t.Fatalf("read preparation = %#v, %v", probe, err)
+	}
+	connected, err := commands.ConnectACP(ctx, principal, appserver.ConnectACPRequest{
+		WriteBase:      appserver.WriteBase{OperationID: "agy-connect", ExpectedRevision: &revision},
+		PreparationRef: probe.Ref, PreparationDigest: probe.ContentDigest,
+		ConfigValues: map[string]string{"effort": "high"},
+	})
+	if err != nil || connected.Outcome != appserver.OutcomeCommitted || connected.Resource == nil {
+		t.Fatalf("ConnectACP = %#v, %v", connected, err)
+	}
+	profile, ok := modelprofile.Lookup(mustLoadModelProfiles(t, stack), connected.Resource.Ref)
+	if !ok || profile.Backend.ACP == nil || profile.Backend.ACP.AgentID != "antigravity" ||
+		profile.Backend.ACP.RemoteModelID != "vendor/beta" || profile.Effort.ACPConfigID != "effort" ||
+		profile.Effort.DefaultEffort != "high" {
+		t.Fatalf("connected model profile = %#v, found=%v", profile, ok)
+	}
+	if starts := onboardingHelperStarts(t, marker); starts != 1 {
+		t.Fatalf("onboarding fixture starts = %d, want one probe", starts)
+	}
+}
+
 func TestRetiredACPPreparationCannotResumeOnboarding(t *testing.T) {
-	for _, command := range []string{"agy", "agy_acp_server.par", "agy_acp_server.exe"} {
+	for _, command := range []string{"agy_acp_server.par", "agy_acp_server.exe"} {
 		t.Run(command, func(t *testing.T) {
 			stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
 			ctx := t.Context()
