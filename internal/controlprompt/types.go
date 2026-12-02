@@ -31,10 +31,12 @@ type Attachment struct {
 }
 
 type Submission struct {
-	Text        string
-	DisplayText string
-	Mode        SubmissionMode
-	Attachments []Attachment
+	ExpectedSessionID       string
+	ExpectedControllerEpoch string
+	Text                    string
+	DisplayText             string
+	Mode                    SubmissionMode
+	Attachments             []Attachment
 }
 
 type SessionSnapshot struct {

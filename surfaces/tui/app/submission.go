@@ -30,6 +30,7 @@ type Submission struct {
 	Attachments         []Attachment
 	Mode                SubmissionMode
 	newSessionWorkspace session.WorkspaceRef
+	controlCommandEcho  string
 	// localID correlates asynchronous TUI completion with the exact pending
 	// composer entry. It is presentation-local and never crosses into Control.
 	localID        uint64

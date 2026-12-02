@@ -2,7 +2,10 @@ package client
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 func TestLifecycleResponsesNormalizeGroupedSessionConfigOptions(t *testing.T) {
@@ -32,6 +35,11 @@ func TestLifecycleResponsesNormalizeGroupedSessionConfigOptions(t *testing.T) {
 		if options[0].Options[0].Value != "mimo" || options[0].Options[1].Value != "deepseek" {
 			t.Fatalf("flattened choices = %#v, want mimo and deepseek", options[0].Options)
 		}
+		for _, choice := range options[0].Options {
+			if choice.GroupID != "cheap" || choice.GroupName != "Low cost" {
+				t.Fatalf("choice group = %+v", choice)
+			}
+		}
 	}
 
 	t.Run("new", func(t *testing.T) {
@@ -54,5 +62,15 @@ func TestLifecycleResponsesNormalizeGroupedSessionConfigOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertOptions(t, response.ConfigOptions)
+	})
+	t.Run("draft", func(t *testing.T) {
+		text := strings.NewReplacer(`"id":`, `"configId":`, `"group":`, `"groupId":`).Replace(string(raw))
+		var response struct {
+			ConfigOptions []v2.SessionConfigOption `json:"configOptions"`
+		}
+		if err := json.Unmarshal([]byte(text), &response); err != nil {
+			t.Fatal(err)
+		}
+		assertOptions(t, draftConfigOptions(response.ConfigOptions))
 	})
 }

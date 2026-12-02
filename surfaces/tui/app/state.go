@@ -123,6 +123,8 @@ const (
 )
 
 type Config struct {
+	controllerConfig       map[string]controlprompt.ControllerConfigCommand
+	controllerEpoch        string
 	Experimental           appserver.ExperimentalClient
 	ExperimentalInitialize func(context.Context) (appserver.ServerInfo, error)
 	SubagentInputs         appserver.SubagentInputClient
@@ -211,6 +213,7 @@ type ResumeCandidate struct {
 }
 
 type SlashArgCandidate struct {
+	acpGroup bool
 	// ModelConfigID is the Control-supplied durable provider identity, separate
 	// from the public selector in Value.
 	ModelConfigID         string
@@ -338,20 +341,21 @@ type sandboxProgressState struct {
 }
 
 type Model struct {
-	uiPreferences uiPreferencesState
-	workspace     subagentWorkspaceState
-	cfg           Config
-	theme         tuikit.Theme
-	themeCacheKey string
-	themeName     string
-	terminalBg    color.Color
-	terminalDark  bool
-	themePicker   *themePickerState
-	noColor       bool
-	noAnimation   bool
-	colorProfile  colorprofile.Profile
-	keys          appKeyMap
-	help          help.Model
+	slashCatalogSequence uint64
+	uiPreferences        uiPreferencesState
+	workspace            subagentWorkspaceState
+	cfg                  Config
+	theme                tuikit.Theme
+	themeCacheKey        string
+	themeName            string
+	terminalBg           color.Color
+	terminalDark         bool
+	themePicker          *themePickerState
+	noColor              bool
+	noAnimation          bool
+	colorProfile         colorprofile.Profile
+	keys                 appKeyMap
+	help                 help.Model
 
 	width                   int
 	height                  int

@@ -485,6 +485,9 @@ func (m *Model) suggestedSlashArgInput(choice string) string {
 		return choice
 	}
 	command := strings.TrimSpace(m.slashArgCommand)
+	if _, config := m.acpConfigCommand(command); config {
+		return "/" + command + " " + choice
+	}
 	switch {
 	case command == "model":
 		return "/model " + choice

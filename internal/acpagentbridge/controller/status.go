@@ -16,6 +16,8 @@ type ControllerCommand struct {
 
 // ControllerConfigChoice is one selectable remote config value.
 type ControllerConfigChoice struct {
+	GroupID     string `json:"group_id,omitempty"`
+	GroupName   string `json:"group_name,omitempty"`
 	Value       string `json:"value,omitempty"`
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -41,6 +43,7 @@ type ControllerMode struct {
 
 // ControllerStatus summarizes live remote state for Caelis product surfaces.
 type ControllerStatus struct {
+	EpochID string `json:"epoch_id,omitempty"`
 	// SupportsSteering reflects the currently connected endpoint's negotiation.
 	SupportsSteering     bool                                `json:"-"`
 	SessionRef           session.SessionRef                  `json:"session_ref,omitempty"`
@@ -55,6 +58,7 @@ type ControllerStatus struct {
 	Commands             []ControllerCommand                 `json:"commands,omitempty"`
 	ConfigOptions        []ControllerConfigOption            `json:"config_options,omitempty"`
 	Mode                 string                              `json:"mode,omitempty"`
+	LegacyMode           bool                                `json:"-"`
 	ModeOptions          []ControllerMode                    `json:"mode_options,omitempty"`
 	UpdatedAt            time.Time                           `json:"updated_at,omitempty"`
 }
@@ -67,11 +71,13 @@ type SetControllerModelRequest struct {
 	ReasoningEffort         string             `json:"reasoning_effort,omitempty"`
 }
 
-// SetControllerModeRequest changes product-selected remote session mode.
+// SetControllerModeRequest selects a remote mode or an advertised config option.
 type SetControllerModeRequest struct {
 	SessionRef              session.SessionRef `json:"session_ref,omitempty"`
 	ExpectedControllerEpoch string             `json:"expected_controller_epoch,omitempty"`
 	Mode                    string             `json:"mode,omitempty"`
+	ConfigID                string             `json:"config_id,omitempty"`
+	Value                   string             `json:"value,omitempty"`
 }
 
 // ConfigurationEffectError reports that at least one remote configuration

@@ -312,27 +312,17 @@ func modelReasoningLevelDetail(level string) string {
 	}
 }
 
-func controllerCommandNames(commands []controller.ControllerCommand) []string {
-	if len(commands) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(commands))
-	seen := map[string]struct{}{}
+func controllerCommandsPresentation(commands []controller.ControllerCommand) ([]string, map[string]string) {
+	var names []string
+	details := make(map[string]string, len(commands))
 	for _, command := range commands {
-		name := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(command.Name, "/")))
-		if name == "" {
+		if command.Name == "" {
 			continue
 		}
-		if fields := strings.Fields(name); len(fields) > 0 {
-			name = fields[0]
-		}
-		if _, exists := seen[name]; exists {
-			continue
-		}
-		out = append(out, name)
-		seen[name] = struct{}{}
+		names = append(names, command.Name)
+		details[command.Name] = command.Description
 	}
-	return out
+	return names, details
 }
 
 func acpControllerModelText(status controller.ControllerStatus, activeSession session.Session) string {
@@ -344,38 +334,6 @@ func acpControllerModelText(status controller.ControllerStatus, activeSession se
 		strings.TrimSpace(activeSession.Controller.Label),
 		strings.TrimSpace(activeSession.Controller.ControllerID),
 	)
-}
-
-func acpControllerModeDisplay(status controller.ControllerStatus) string {
-	current := strings.TrimSpace(status.Mode)
-	if current == "" {
-		return ""
-	}
-	if mode, ok := matchACPControllerMode(status.ModeOptions, current); ok {
-		return acpControllerModeLabel(mode)
-	}
-	return current
-}
-
-func matchACPControllerMode(modes []controller.ControllerMode, requested string) (controller.ControllerMode, bool) {
-	requested = strings.TrimSpace(requested)
-	if requested == "" {
-		return controller.ControllerMode{}, false
-	}
-	for _, mode := range modes {
-		id := strings.TrimSpace(mode.ID)
-		if id == "" {
-			continue
-		}
-		if strings.EqualFold(id, requested) || strings.EqualFold(strings.TrimSpace(mode.Name), requested) {
-			return mode, true
-		}
-	}
-	return controller.ControllerMode{}, false
-}
-
-func acpControllerModeLabel(mode controller.ControllerMode) string {
-	return firstNonEmpty(strings.TrimSpace(mode.Name), strings.TrimSpace(mode.ID))
 }
 
 func controllerChoicesToSlashCandidates(choices []controller.ControllerConfigChoice, detail string, query string, limit int) []controlprompt.SlashArgCandidate {

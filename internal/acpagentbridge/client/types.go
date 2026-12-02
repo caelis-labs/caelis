@@ -80,6 +80,8 @@ type SessionModeState struct {
 
 // SessionConfigSelectOption is one external-Agent select choice.
 type SessionConfigSelectOption struct {
+	GroupID     string `json:"groupId,omitempty"`
+	GroupName   string `json:"groupName,omitempty"`
 	Value       string `json:"value"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

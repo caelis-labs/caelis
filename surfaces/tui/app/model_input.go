@@ -888,7 +888,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.dropStaleSlashArgCandidates()
 			}
 			m.refreshSlashCommands()
-			return m, tea.Batch(cmd, m.requestSlashSkillCatalog(), m.requestCompletionRefresh())
+			return m, tea.Batch(cmd, m.requestSlashSkillCatalog(), m.requestCompletionRefresh(), m.refreshControllerSlashAtMenuOpen())
 		}
 		return m, cmd
 	}
@@ -1200,7 +1200,7 @@ func (m *Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 	}
 	m.insertComposerTextOrCollapse(text)
 	m.refreshSlashCommands()
-	return m, tea.Batch(m.requestSlashSkillCatalog(), m.requestCompletionRefresh())
+	return m, tea.Batch(m.requestSlashSkillCatalog(), m.requestCompletionRefresh(), m.refreshControllerSlashAtMenuOpen())
 }
 
 func (m *Model) insertComposerText(text string) {
@@ -1514,9 +1514,12 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		startedAt := time.Now()
 		m.beginLiveTurn(mode, mode == SubmissionModeDefault && !m.isConfiguredSlashControlLine(execLine), startedAt)
 		if echo := m.slashCommandEcho(submission.Text, submission.DisplayText); echo != "" && m.cfg.ExecuteLine != nil {
-			m.appendUserNarrativeBlock(NewUserNarrativeBlock(echo))
-			m.runningHintTracker.setFocus(runningPhaseCommand, "", "slash-command", startedAt)
-			m.refreshRunningActivity()
+			if m.cfg.executeLineCmd != nil && slashCommandName(submission.Text) == "compact" {
+				// /compact may be handled by the host or submitted to the Agent.
+				submission.controlCommandEcho = echo
+			} else {
+				m.appendLocalSlashEcho(echo, startedAt)
+			}
 		}
 	} else {
 		m.ensureViewportLayout()

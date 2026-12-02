@@ -166,11 +166,11 @@ func (m *Model) refreshAgentSlashCommandsCmd() tea.Cmd {
 		return nil
 	}
 	service := m.cfg.ControlService
+	generation := m.viewGeneration
 	return func() tea.Msg {
-		return SetCommandsMsg{
-			Commands: appendAgentSlashCommandsWithContext(context.Background(), service, DefaultCommands()),
-			Details:  profileCommandDetailsWithContext(context.Background(), service),
-		}
+		snapshot := agentSlashSnapshot(context.Background(), service, nil)
+		snapshot.viewGeneration = generation
+		return snapshot
 	}
 }
 

@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -49,18 +51,51 @@ func (r router) Route(ctx context.Context, req Request) (Result, error) {
 		}); handled || err != nil {
 			return result, err
 		}
-		if r.shouldDispatchSlash(ctx, cmd) {
+		status, statusErr := r.service.AgentStatus(ctx)
+		if config, found := controllerConfigCommand(ControllerConfigCommands(status), cmd); found {
+			if err := req.beforeCommand(ctx); err != nil {
+				return Result{}, err
+			}
+			return r.configureController(ctx, status, config, args)
+		}
+		if remote := ControllerAgentSlashes(status)[cmd]; remote != "" {
+			if strings.HasPrefix(cmd, agentSlashPrefix) {
+				// Replace only the disambiguating prefix. Keep arguments and attachment offsets.
+				line := []rune(req.Submission.Text)
+				start := 0
+				for start < len(line) && unicode.IsSpace(line[start]) {
+					start++
+				}
+				offset := len([]rune(agentSlashPrefix))
+				req.Submission.Text = string(line[:start+1]) + string(line[start+1+offset:])
+				for i := range req.Submission.Attachments {
+					req.Submission.Attachments[i].Offset -= offset
+				}
+			}
+			req.Submission.ExpectedSessionID = status.SessionID
+			req.Submission.ExpectedControllerEpoch = status.ControllerEpoch
+			return r.submit(ctx, req)
+		}
+		activeACP := status.ControllerKind == string(session.ControllerKindACP)
+		if (cmd != "compact" || (!activeACP && statusErr == nil)) && r.shouldDispatchSlash(ctx, cmd) {
 			if err := req.beforeCommand(ctx); err != nil {
 				return Result{}, err
 			}
 			return r.dispatchSlash(ctx, cmd, args, argsStart, text, req)
 		}
-		if result, handled, err := r.dispatchDirectSkill(ctx, cmd, args, argsStart, req); handled || err != nil {
-			return result, err
+		// ACP compaction without an announcement is ordinary input.
+		if cmd != "compact" {
+			if result, handled, err := r.dispatchDirectSkill(ctx, cmd, args, argsStart, req); handled || err != nil {
+				return result, err
+			}
 		}
 		// Best-effort: slash-like prose that does not exactly resolve a
 		// configured command or skill is an ordinary prompt.
 	}
+	return r.submit(ctx, req)
+}
+
+func (r router) submit(ctx context.Context, req Request) (Result, error) {
 	turn, err := r.service.Submit(ctx, req.Submission)
 	if err != nil {
 		return Result{}, FriendlyCommandError("submit", err)

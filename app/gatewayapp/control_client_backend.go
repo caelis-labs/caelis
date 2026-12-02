@@ -447,9 +447,14 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 				return sessionCommandResult(active), classifyControlPreDispatchError(err)
 			}
 		}
+		if req.ExpectedRemoteSessionID != "" && (active.Controller.Kind != session.ControllerKindACP ||
+			active.Controller.RemoteSessionID != req.ExpectedRemoteSessionID || active.Controller.EpochID != req.ExpectedControllerEpoch) {
+			return sessionCommandResult(active), errorcode.New(errorcode.Conflict, "the announcing ACP Session changed")
+		}
 		observer, releaseTurn := s.controlMainTurnObserver(active.SessionRef, req.OperationID)
 		turn := kernelimpl.BeginTurnRequest{
-			SessionRef: active.SessionRef, RuntimeContext: s.controlRuntimeContext(ctx, active),
+			ControllerTargetSessionID: req.ExpectedRemoteSessionID,
+			SessionRef:                active.SessionRef, RuntimeContext: s.controlRuntimeContext(ctx, active),
 			Input: req.Input, DisplayInput: req.DisplayInput, ContentParts: req.ContentParts,
 			Surface: "control-client", Metadata: map[string]any{"operation_id": req.OperationID}, Observer: observer,
 		}

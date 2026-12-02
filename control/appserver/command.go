@@ -200,6 +200,8 @@ type CompactSessionRequest struct{ WriteBase }
 
 type PromptRequest struct {
 	WriteBase
+	// ExpectedRemoteSessionID sends a controller command once on its announced route.
+	ExpectedRemoteSessionID string `json:"expected_remote_session_id,omitempty"`
 	// SourceKind defaults to user. Non-user input retains its provenance through
 	// execution; authorized_background additionally requires the original grant.
 	SourceKind   string              `json:"source_kind,omitempty"`

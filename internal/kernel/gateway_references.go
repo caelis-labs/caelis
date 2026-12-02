@@ -64,6 +64,10 @@ func (g *Gateway) prepareBeginTurnRequest(ctx context.Context, activeSession ses
 	if req.InputKind != SubmissionKindConversation {
 		return BeginTurnRequest{}, invalidSubmissionKind(req.InputKind)
 	}
+	if req.ControllerTargetSessionID != "" {
+		// An ACP command carries the selected wire text and explicit attachments.
+		return req, nil
+	}
 	input, displayInput, parts, meta, err := g.prepareUserInput(ctx, activeSession, req.Input, req.DisplayInput, req.ContentParts, req.Metadata)
 	if err != nil {
 		return BeginTurnRequest{}, err

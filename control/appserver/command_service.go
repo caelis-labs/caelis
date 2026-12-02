@@ -352,6 +352,11 @@ func validateCommandRequest(action Action, request any) error {
 	case RefreshMCPToolsRequest:
 		return validateRefreshMCPToolsRequest(typed)
 	case PromptRequest:
+		if typed.ExpectedRemoteSessionID != "" && (typed.ExpectedControllerEpoch == "" ||
+			!strings.HasPrefix(strings.TrimSpace(typed.Input), "/") ||
+			(typed.SourceKind != "" && typed.SourceKind != "user")) {
+			return errors.New("an exact ACP command requires the current controller epoch and slash input")
+		}
 		if typed.SourceKind != "" || typed.GrantID != "" {
 			if err := validateInputSource(typed.SourceKind, typed.GrantID); err != nil {
 				return err

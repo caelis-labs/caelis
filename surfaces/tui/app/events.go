@@ -72,8 +72,12 @@ type StatusRefreshResultMsg struct {
 }
 
 type SetCommandsMsg struct {
-	Commands []string
-	Details  map[string]string
+	catalogSequence  uint64
+	controllerConfig map[string]controlprompt.ControllerConfigCommand
+	controllerEpoch  string
+	Commands         []string
+	Details          map[string]string
+	viewGeneration   uint64
 }
 
 type SetHintMsg struct {

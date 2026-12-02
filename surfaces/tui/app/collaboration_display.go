@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/control/collaboration"
 	"github.com/caelis-labs/caelis/control/display"
 )
 
@@ -100,4 +102,15 @@ func (m *Model) collaborationDisplayRecipient(event TranscriptEvent) string {
 		}
 	}
 	return ""
+}
+
+// Routine permission resolutions remain available in the approval history.
+// Preserve decisions carrying reviewer detail, rejection, or diagnostic text.
+func quietCollaborationApproval(review *eventstream.ApprovalReview) bool {
+	if review == nil || review.Status != approvalStatusApproved ||
+		(strings.TrimSpace(review.Text) != "" && strings.TrimSpace(review.Text) != approvalStatusApproved) {
+		return false
+	}
+	tool, qualified := strings.CutPrefix(review.ToolName, "mcp_"+collaboration.MCPServerName+"_")
+	return qualified && (tool == surfaceToolSpawn || tool == surfaceToolSendMessage || collaborationObservationTool(tool))
 }

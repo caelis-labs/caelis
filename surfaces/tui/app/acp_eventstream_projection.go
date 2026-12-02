@@ -13,6 +13,9 @@ func ProjectACPEventToTranscriptEvents(env eventstream.Envelope) []TranscriptEve
 }
 
 func markSessionResultProjection(env eventstream.Envelope, events []TranscriptEvent) []TranscriptEvent {
+	if env.Kind == eventstream.KindApprovalReview && quietCollaborationApproval(env.ApprovalReview) {
+		return nil
+	}
 	for i := range events {
 		event := &events[i]
 		switch {

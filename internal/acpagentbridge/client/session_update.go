@@ -89,28 +89,23 @@ func sessionConfigOptionsFromSDK(in []acpsdk.SessionConfigOption) []SessionConfi
 }
 
 func sessionConfigChoicesFromSDK(options acpsdk.SessionConfigSelectOptions) []SessionConfigSelectOption {
-	var choices []acpsdk.SessionConfigSelectOption
+	var normalized []SessionConfigSelectOption
+	appendChoices := func(choices []acpsdk.SessionConfigSelectOption, groupID, groupName string) {
+		for _, choice := range choices {
+			item := SessionConfigSelectOption{Value: string(choice.Value), Name: choice.Name, GroupID: groupID, GroupName: groupName}
+			if choice.Description != nil {
+				item.Description = *choice.Description
+			}
+			normalized = append(normalized, item)
+		}
+	}
 	switch {
 	case options.Ungrouped != nil:
-		choices = append(choices, (*options.Ungrouped)...)
+		appendChoices(*options.Ungrouped, "", "")
 	case options.Grouped != nil:
 		for _, group := range *options.Grouped {
-			choices = append(choices, group.Options...)
+			appendChoices(group.Options, string(group.Group), group.Name)
 		}
-	}
-	if len(choices) == 0 {
-		return nil
-	}
-	normalized := make([]SessionConfigSelectOption, 0, len(choices))
-	for _, choice := range choices {
-		item := SessionConfigSelectOption{
-			Value: string(choice.Value),
-			Name:  choice.Name,
-		}
-		if choice.Description != nil {
-			item.Description = *choice.Description
-		}
-		normalized = append(normalized, item)
 	}
 	return normalized
 }

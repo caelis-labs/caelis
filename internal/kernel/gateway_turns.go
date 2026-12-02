@@ -198,6 +198,7 @@ func (g *Gateway) runTurn(
 	runReq := resolved.RunRequest
 	runReq.SessionRef = session.SessionRef
 	runReq.TurnID = handle.TurnID()
+	runReq.ControllerTargetSessionID = req.ControllerTargetSessionID
 	if runReq.InputKind == "" {
 		runReq.InputKind = req.InputKind
 	}

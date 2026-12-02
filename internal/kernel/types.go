@@ -12,7 +12,8 @@ import (
 )
 
 type BeginTurnRequest struct {
-	SessionRef session.SessionRef
+	ControllerTargetSessionID string
+	SessionRef                session.SessionRef
 	// RuntimeContext owns the accepted Turn producer lifetime. Admission and
 	// request preparation still use the BeginTurn method context. When nil,
 	// the method context remains the runtime parent for compatibility.

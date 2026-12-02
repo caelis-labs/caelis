@@ -16,7 +16,7 @@ import (
 var slashCommandOrder = []string{
 	"/help",
 	"/resume", "/new", "/status", "/compact", "/btw",
-	"/model", "/connect", "/disconnect",
+	"/model", "/acp-model", "/mode", "/effort", "/priority", "/connect", "/disconnect",
 	"/team", "/review",
 	"/plugin", "/theme", "/experimental",
 	"/doctor", "/quit",
@@ -35,6 +35,7 @@ type slashCompletionGroup struct {
 }
 
 func (m *Model) refreshSlashCommands() {
+	previousPrefix := m.slashPrefix
 	selected := ""
 	if m.slashIndex >= 0 && m.slashIndex < len(m.slashCandidates) {
 		selected = strings.TrimSpace(m.slashCandidates[m.slashIndex])
@@ -78,6 +79,14 @@ func (m *Model) refreshSlashCommands() {
 		}
 	}
 	m.slashPrefix = "/" + query
+	if previousPrefix != m.slashPrefix {
+		for i, candidate := range m.slashCandidates {
+			if strings.EqualFold(candidate, m.slashPrefix) {
+				m.slashIndex = i
+				break
+			}
+		}
+	}
 	m.slashSkillOnly = skillOnly
 	m.slashStart = start
 	m.slashEnd = end
@@ -494,4 +503,14 @@ func (m *Model) clearSlashCompletion() {
 	m.slashSkillOnly = false
 	m.slashStart = 0
 	m.slashEnd = 0
+}
+
+func (m *Model) refreshControllerSlashAtMenuOpen() tea.Cmd {
+	if m.currentSessionID == "" || m.turnRunning() {
+		return nil
+	}
+	if query, ok := slashCommandQueryAtCursor(m.input, m.cursor); ok && query == "" {
+		return m.refreshAgentSlashCommandsCmd()
+	}
+	return nil
 }

@@ -157,7 +157,13 @@ func (a *SessionClientAdapter) Submit(
 		}
 		return nil, err
 	}
+	if submission.ExpectedSessionID != "" && submission.ExpectedSessionID != a.clientSessionID() {
+		return nil, errors.New("the selected Session changed before the command could be sent")
+	}
 	if activeSubmission {
+		if submission.ExpectedControllerEpoch != "" {
+			return nil, errors.New("wait for the current Turn to finish before sending an ACP command")
+		}
 		active := a.activeTurn()
 		if active != nil {
 			if err := active.steer(ctx, rawInput, displayInput, contentParts); err != nil {
@@ -174,11 +180,15 @@ func (a *SessionClientAdapter) Submit(
 		return nil, appserver.NewOutcomeError(appserver.OutcomeRejected, noActiveTurnSubmissionError())
 	}
 	return a.startAdmittedTurn(ctx, a.ensureSessionForMainPrompt, func(startCtx context.Context, state appserver.SessionState) (appserver.TargetTurn, error) {
+		if submission.ExpectedSessionID != "" && submission.ExpectedSessionID != state.SessionID {
+			return nil, errors.New("the selected Session changed before the command could be sent")
+		}
 		return a.turns.Start(startCtx, appserver.SessionTurnStartRequest{
-			SessionID:    state.SessionID,
-			Input:        rawInput,
-			DisplayInput: displayInput,
-			ContentParts: contentParts,
+			SessionID:               state.SessionID,
+			ExpectedControllerEpoch: submission.ExpectedControllerEpoch,
+			Input:                   rawInput,
+			DisplayInput:            displayInput,
+			ContentParts:            contentParts,
 		})
 	})
 }

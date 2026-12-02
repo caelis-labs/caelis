@@ -356,6 +356,24 @@ func draftConfigOptions(options []v2.SessionConfigOption) []SessionConfigOption 
 		}
 		fields["id"] = fields["configId"]
 		delete(fields, "configId")
+		var choices []map[string]json.RawMessage
+		if json.Unmarshal(fields["options"], &choices) == nil {
+			grouped := false
+			for _, choice := range choices {
+				if id := choice["groupId"]; id != nil {
+					choice["group"] = id
+					delete(choice, "groupId")
+					grouped = true
+				}
+			}
+			if grouped {
+				normalized, err := json.Marshal(choices)
+				if err != nil {
+					continue
+				}
+				fields["options"] = normalized
+			}
+		}
 		raw, err = json.Marshal(fields)
 		if err != nil {
 			continue

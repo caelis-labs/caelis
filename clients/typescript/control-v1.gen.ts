@@ -364,11 +364,14 @@ export interface AgentRequest {
 export interface AgentStatusSnapshot {
   active_turn_kind?: string;
   available_agents?: AgentCandidateList;
+  controller_command_details?: Record<string, JSONValue>;
   controller_commands?: Array<string>;
+  controller_config_options?: PresentationConfigOptionList;
   controller_efforts?: SlashArgCandidateList;
   controller_epoch?: string;
   controller_kind?: string;
   controller_label?: string;
+  controller_legacy_mode?: PresentationModeState;
   controller_model?: string;
   controller_models?: SlashArgCandidateList;
   controller_reasoning_effort?: string;
@@ -1308,6 +1311,8 @@ export interface PresentationModelState {
 
 export interface PresentationSelectOption {
   description?: string;
+  group_id?: string;
+  group_name?: string;
   name: string;
   value: string;
   [key: string]: JSONValue;
@@ -1350,6 +1355,7 @@ export interface PromptRequest {
   content_parts?: Array<PromptContentPart>;
   display_input?: string;
   expected_controller_epoch?: string;
+  expected_remote_session_id?: string;
   expected_revision?: Uint64Decimal;
   grant_id?: string;
   input?: string;
@@ -1695,11 +1701,13 @@ export interface SessionContentToolDefinition {
 }
 
 export interface SessionControllerModeRequest {
+  config_id?: string;
   expected_controller_epoch?: string;
   expected_revision?: Uint64Decimal;
-  mode: string;
+  mode?: string;
   operation_id?: string;
   session_id?: string;
+  value?: string;
   [key: string]: JSONValue;
 }
 

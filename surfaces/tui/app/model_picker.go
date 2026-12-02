@@ -35,6 +35,9 @@ type modelPickerState struct {
 }
 
 func (m *Model) isModelPicker() bool {
+	if _, config := m.acpConfigCommand(m.slashArgCommand); config {
+		return false
+	}
 	if !m.slashArgActive || m.slashArgCommand != "model" || m.isWizardActive() {
 		return false
 	}

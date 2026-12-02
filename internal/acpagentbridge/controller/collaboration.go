@@ -43,7 +43,7 @@ func (r *controllerRun) promptWithCollaboration(ctx context.Context, prompt []js
 	if err != nil {
 		return client.PromptResponse{}, err
 	}
-	response, err := r.promptParts(ctx, prompt, guard, accept)
+	response, err := r.promptParts(ctx, prompt, guard, accept, "")
 	if err != nil && grant != nil && client.SubmissionProvenNotStarted(err) {
 		_ = grant.ForgetPrompt(context.WithoutCancel(ctx))
 	}

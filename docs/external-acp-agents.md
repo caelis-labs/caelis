@@ -443,8 +443,29 @@ canonical context only before the new prompt has been submitted.
 
 An ACP-backed Host default is stored as a dormant binding for new Sessions and
 starts no Agent process until work activates it. ACP main Turns do not require a
-local provider. Local-only capabilities such as Runtime compaction are omitted or
-rejected while the external Agent controls the Session.
+local provider. The TUI offers the active Agent's announced slash commands and
+submits them as ACP prompts. While an ACP Session is dormant, command discovery
+waits until work restores the Agent connection and the Agent announces its
+catalog. In an ACP Session, the command menu shows `/compact` when the Agent
+announces it. Unrecognized slash input is a normal prompt, including manually
+typed `/compact` when the Agent has not announced it. Native Sessions use Caelis
+compaction.
+
+Declared session options appear as commands such as `/mode`, `/acp-model`,
+`/effort`, and `/priority`. The picker follows the Agent's groups and choices
+and shows the current value. A setting is displayed as changed after the Agent
+confirms it. Legacy modes supply `/mode` when there is no standard mode option.
+On name collisions, use `/agent:<command>` for the Agent command or
+`/config:<id>` for a setting that collides with a host command or another
+setting. `/model` selects Caelis model profiles, including a native provider
+profile for a return to Caelis. `/connect`, `/disconnect`, and `/resume` also
+remain host commands. Shift+Tab selects Caelis **Auto Review** or **Manual**
+independently of the Agent's mode.
+
+`/resume` lists Caelis Sessions, including those backed by an ACP Agent.
+Selecting a Session replays its local transcript. The Agent reconnects on the
+next normal prompt using the retained remote Session ID when supported. An
+Agent Session created outside Caelis does not appear in this list.
 
 The latest standard ACP `usage_update` is retained as the main context gauge.
 Collaborating participants' gauges remain on their Tasks and contribute once to

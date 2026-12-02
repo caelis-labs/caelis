@@ -115,6 +115,7 @@ func controllerConfigOptionsFromACP(in []client.SessionConfigOption) []Controlle
 				Value:       value,
 				Name:        strings.TrimSpace(choice.Name),
 				Description: strings.TrimSpace(choice.Description),
+				GroupID:     choice.GroupID, GroupName: choice.GroupName,
 			})
 		}
 		out = append(out, option)
@@ -313,6 +314,13 @@ func controllerModesFromConfigOptions(options []ControllerConfigOption) []Contro
 		})
 	}
 	return out
+}
+
+func preferredControllerModes(options []ControllerConfigOption, legacy []ControllerMode) []ControllerMode {
+	if _, declared := pickModeConfigOption(options); declared {
+		return controllerModesFromConfigOptions(options)
+	}
+	return cloneControllerModes(legacy)
 }
 
 func pickModelConfigOption(options []ControllerConfigOption) (*ControllerConfigOption, bool) {

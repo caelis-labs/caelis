@@ -26,11 +26,14 @@ type SessionModelRequest struct {
 	Clear bool `json:"clear,omitempty"`
 }
 
-// SessionControllerModeRequest selects one mode on the currently bound
-// external ACP controller. The controller epoch is mandatory and exact.
+// SessionControllerModeRequest selects either a legacy mode or an advertised
+// config option on the current external controller. The controller epoch is
+// mandatory and exact. Older Hosts reject option writes without Mode.
 type SessionControllerModeRequest struct {
 	WriteBase
-	Mode string `json:"mode"`
+	Mode     string `json:"mode,omitempty"`
+	ConfigID string `json:"config_id,omitempty"`
+	Value    string `json:"value,omitempty"`
 }
 
 // SessionPresentationModeRequest selects one app-owned ACP presentation mode.

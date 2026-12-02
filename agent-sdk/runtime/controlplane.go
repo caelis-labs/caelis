@@ -95,11 +95,12 @@ func (r *Runtime) executeACPControllerTurn(
 		return
 	}
 	turnReq := controller.TurnRequest{
-		SessionRef:      ref,
-		Session:         activeSession,
-		TurnID:          turnID,
-		ContentParts:    parts,
-		PromptAdmission: req.ControllerPrompt,
+		ControllerTargetSessionID: req.ControllerTargetSessionID,
+		SessionRef:                ref,
+		Session:                   activeSession,
+		TurnID:                    turnID,
+		ContentParts:              parts,
+		PromptAdmission:           req.ControllerPrompt,
 
 		Mode:              r.policyMode(req.AgentSpec),
 		ApprovalRequester: controllerApprovalRequester{runtime: r, requester: req.ApprovalRequester, guard: session.RuntimeMutationGuard(ctx), sessionRef: ref, session: activeSession, runID: runID, turnID: turnID},
@@ -147,7 +148,7 @@ func (r *Runtime) executeACPControllerTurn(
 			}
 			turnReq.Observer = forwarding
 			turnHandle, turnErr = r.controllers.RunTurn(turnCtx, turnReq)
-			if errors.Is(turnErr, controller.ErrNotActive) {
+			if req.ControllerTargetSessionID == "" && errors.Is(turnErr, controller.ErrNotActive) {
 				if r.controllerRecovery == nil {
 					return fmt.Errorf("agent-sdk/runtime: controller recovery coordinator is unavailable")
 				}
