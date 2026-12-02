@@ -20,6 +20,11 @@ import (
 )
 
 func TestSessionProfileACPV2AdmissionAndRecovery(t *testing.T) {
+	// The standard ACP profile activates the native workspace sandbox and uses
+	// manual approvals. Run in the native acceptance lane with that sandbox.
+	if os.Getenv("CAELIS_TEST_APPLICATION_NATIVE") != "1" {
+		t.Skip("set CAELIS_TEST_APPLICATION_NATIVE=1 for ACP profile admission with the native sandbox")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
