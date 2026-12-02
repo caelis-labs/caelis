@@ -173,7 +173,14 @@ func (c *applicationChildren) handles(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := []string{"self"}
+	configuration, err := c.composition.authorities.sessionProfiles.Configuration(ctx, c.binding.Scope, c.binding.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	var result []string
+	if !applicationACPModel(configuration.Profile.Model) {
+		result = append(result, "self")
+	}
 	for _, binding := range agentbinding.NormalizeConfiguration(snapshot.placement.Bindings).Bindings {
 		if !agentbinding.CatalogFor(snapshot.placement.Bindings).IsDelegation(binding.Handle) {
 			continue

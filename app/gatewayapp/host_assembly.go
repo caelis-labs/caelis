@@ -136,6 +136,7 @@ func assembleHostControlServices(stack *Stack, cfg Config, storeDir string, curs
 		MCPStatus:              stack.applicationMCPStatus,
 		ConfigurationCommitted: stack.applicationConfigurationCommitted,
 		ReviewerState:          stack.composition.applicationReviewerState,
+		ApplicationACP:         true,
 		NativeExecution:        validateApplicationExecutionPlatform("workspace-write") == nil,
 		NativeProfileChildren:  true,
 		NativePlugins:          true,

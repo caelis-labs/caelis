@@ -67,6 +67,13 @@ func (s *controllerCallScope) closeAndWait() {
 // can mint an execution claim. Runner completion joins the call through durable
 // settlement. The Host must authorize the caller before entry.
 func (r *Runtime) CallControllerSpawn(ctx context.Context, ref session.SessionRef, epoch string, base spawn.Tool, call tool.Call) (tool.Result, error) {
+	return r.CallControllerTool(ctx, ref, epoch, base, call)
+}
+
+// CallControllerTool executes a Host-selected tool under the exact live
+// controller Turn. The Host authorizes the external caller and tool selection;
+// Runtime retains policy, approval, tool facts and terminal settlement.
+func (r *Runtime) CallControllerTool(ctx context.Context, ref session.SessionRef, epoch string, base tool.Tool, call tool.Call) (tool.Result, error) {
 	active := r.activeRunForSession(ref)
 	if active.handle == nil || active.session.Controller.Kind != session.ControllerKindACP || epoch == "" || active.session.Controller.EpochID != epoch {
 		return tool.Result{}, fmt.Errorf("runtime: no matching live external controller Turn")

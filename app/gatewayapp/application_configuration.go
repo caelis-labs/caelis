@@ -65,6 +65,27 @@ func (s *runtimeComposition) validateApplicationProfile(ctx context.Context, pro
 	if _, _, err := assembleApplicationSkills(profile, true, contributions.SkillBundles...); err != nil {
 		return errorcode.Wrap(errorcode.InvalidArgument, "application Skill selection is invalid", err)
 	}
+	if applicationACPModel(profile.Model) {
+		if profile.Execution != "workspace-write" || len(profile.Workspace.Access) != 0 {
+			return errorcode.New(errorcode.Unsupported, "application ACP models require a standard workspace-write profile")
+		}
+		if s.authorities.collaboration == nil || s.runtimeProcessSnapshot().childControlURL == "" {
+			return errorcode.New(errorcode.Unsupported, "application ACP models require a managed Host tool bridge")
+		}
+		if _, err := s.applicationACPPlacement(ctx, profile); err != nil {
+			return err
+		}
+		if sessionprofile.EffectiveApprovalMode(profile) == string(kernel.ApprovalModeAutoReview) {
+			reviewer, err := s.applicationReviewerState(ctx, profile)
+			if err != nil {
+				return err
+			}
+			if reviewer.Status != "ready" {
+				return errorcode.New(errorcode.Unsupported, "application ACP automatic review requires a configured provider Guardian")
+			}
+		}
+		return nil
+	}
 	configured, err := applicationModelConfig(s.lookup, profile)
 	if err != nil {
 		return err
@@ -107,6 +128,10 @@ func (r *applicationTurnResolver) ResolveCompaction(ctx context.Context, ref ses
 func (s *runtimeComposition) applicationModelImageInput(ctx context.Context, profile sessionprofile.Profile) (*bool, error) {
 	if s == nil || s.authorities.store == nil {
 		return nil, errors.New("gatewayapp: app config store unavailable")
+	}
+	if applicationACPModel(profile.Model) {
+		_, err := s.applicationACPPlacement(ctx, profile)
+		return nil, err
 	}
 	doc, err := s.authorities.store.LoadContext(ctx)
 	if err != nil {

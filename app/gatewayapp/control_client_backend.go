@@ -438,6 +438,12 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 		if err != nil {
 			return sessionCommandResult(active), classifyControlBackendError(err)
 		}
+		if resolver := s.applicationResolver; resolver != nil {
+			active, err = resolver.prepareApplicationController(ctx, active)
+			if err != nil {
+				return sessionCommandResult(active), classifyControlPreDispatchError(err)
+			}
+		}
 		observer, releaseTurn := s.controlMainTurnObserver(active.SessionRef, req.OperationID)
 		turn := kernelimpl.BeginTurnRequest{
 			SessionRef: active.SessionRef, RuntimeContext: s.controlRuntimeContext(ctx, active),

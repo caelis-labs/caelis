@@ -257,6 +257,26 @@ There is no Bot-specific MCP permission owner. Status reads do not activate
 Runtime, start servers or scan new directories. Failed selected roots/servers
 remain visible rather than being silently replaced by ambient capabilities.
 
+## External ACP main models
+
+A managed Host advertising `application-acp-model-v1` accepts a configured ACP
+ModelProfile ID such as `acp:antigravity:…` in `profile.model` and the model
+configuration patch. Select reasoning effort and speed from that profile's
+advertised choices. An unavailable explicit choice fails admission. The next
+Turn uses the selected standard ACP controller on the same application-owned
+Session, with normal ACP option readback and remote Session recovery. Provider
+model selection retains its normal request-level behavior.
+
+ACP main models use a standard `workspace-write` profile. Core exports the
+Session's application tools over MCP through a credential bound to the live
+controller epoch and remote Session. Tool execution uses the owning Runtime,
+including its tool policy, sandbox, approval queue and canonical facts. Native
+tools of the external Agent follow its own permissions and standard ACP
+permission requests. Auto Review requires a usable provider model explicitly
+bound to the Runtime Guardian. Native application child Sessions continue to
+use configured provider placements. Disconnecting the Agent leaves its
+explicit selection unavailable until the application changes it.
+
 ## Native plugin selection
 
 Ordinary native Sessions also support plugin selection when the Host advertises

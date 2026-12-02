@@ -2,6 +2,7 @@ package collaboration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -136,5 +137,39 @@ func TestGrantSurvivesDiscoveryFailure(t *testing.T) {
 				t.Fatalf("live grant changed after discovery failure: deadline=%v, error=%v", deadline, err)
 			}
 		})
+	}
+}
+
+func TestControllerToolGrantUsesOnlySelectedDirectoryAndEpoch(t *testing.T) {
+	backend := &credentialBackend{threads: []Thread{{ID: "epoch", Handle: "parent", SessionID: "remote"}}}
+	service, err := Open(filepath.Join(t.TempDir(), "control.sqlite"), backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	var calls int
+	grant := service.PrepareControllerTools(Identity{Session: "work", Member: "parent"}, "epoch", func(_ context.Context, req Request) (json.RawMessage, error) {
+		if req.Tool != "selected" {
+			return nil, errors.New("unknown selected tool")
+		}
+		calls++
+		return json.RawMessage(`{"ok":true}`), nil
+	})
+	if err := grant.Bind("remote"); err != nil {
+		t.Fatal(err)
+	}
+	call := func(name string) error {
+		_, err := service.CallAuthenticated(t.Context(), grant.Token(), Request{Tool: name, Arguments: json.RawMessage(`{}`)})
+		return err
+	}
+	if err := call("ListThreads"); err == nil {
+		t.Fatal("tool credential inherited collaboration authority")
+	}
+	if err := call("selected"); err != nil || calls != 1 {
+		t.Fatalf("selected tool calls = %d, err = %v", calls, err)
+	}
+	backend.threads[0].ID = "next-epoch"
+	if err := call("selected"); err == nil || calls != 1 {
+		t.Fatalf("stale tool credential calls = %d, err = %v", calls, err)
 	}
 }

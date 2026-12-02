@@ -33,6 +33,7 @@ type runtimeComposition struct {
 	// only; one Runtime composition never owns or replaces their lifecycle.
 	authorities         runtimeHostAuthorities
 	applicationChildren *applicationChildren
+	applicationResolver *applicationTurnResolver
 	sessions            session.ManagedService
 	workspace           session.WorkspaceRef
 

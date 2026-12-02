@@ -67,13 +67,13 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err := controlplacement.ValidateSnapshot(placement.placement); err != nil {
 		return nil, err
 	}
-	process := a.deps.processConfig.snapshot().runtime
-	contextWindow := process.ContextWindow
+	process := a.deps.processConfig.snapshot()
+	contextWindow := process.runtime.ContextWindow
 	instance := &sessionRuntimeInstance{runtimeComposition: runtimeComposition{
 		authorities: a.deps.authorities, sessions: sessions, workspace: workspace, lookup: lookup,
 		placementCache:    placement,
-		activation:        &sessionRuntimeActivation{modelCatalog: a.deps.modelCatalog, sessionRef: active.SessionRef},
-		activeRuntime:     stackRuntimeConfig{Experimental: experimental.Complete(modelDocument.Experimental), ContextWindow: contextWindow, SkillDirs: process.SkillDirs, ApprovalMode: sessionprofile.EffectiveApprovalMode(binding.Profile)},
+		activation:        &sessionRuntimeActivation{modelCatalog: a.deps.modelCatalog, sessionRef: active.SessionRef, childControlURL: process.childControlURL},
+		activeRuntime:     stackRuntimeConfig{Experimental: experimental.Complete(modelDocument.Experimental), ContextWindow: contextWindow, SkillDirs: process.runtime.SkillDirs, ApprovalMode: sessionprofile.EffectiveApprovalMode(binding.Profile)},
 		executionConfig:   sandbox.CloneExecutionConfig(active.ExecutionConfig),
 		retainRuntimeWork: activity.retainWork, retainIdleWork: activity.retainIdleWork, idleQuiet: activity.idleQuiet, runtimeTaskChanged: activity.taskChanged, taskCommitted: activity.taskCommitted,
 	}}
@@ -102,6 +102,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 			return lookup, err
 		},
 	}
+	instance.applicationResolver = resolver
 	defer func() {
 		if !bundleCreated {
 			resolver.closeCapabilities()
@@ -114,8 +115,10 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err := sessionprofile.ValidateProfile(configuration.Profile); err != nil {
 		return nil, err
 	}
-	if _, err := resolver.resolveProfileModel(ctx, configuration.Profile); err != nil {
-		return nil, err
+	if !applicationACPModel(configuration.Profile.Model) {
+		if _, err := resolver.resolveProfileModel(ctx, configuration.Profile); err != nil {
+			return nil, err
+		}
 	}
 	policies, mode, err := applicationPolicyRegistry(binding.Profile)
 	if err != nil {
@@ -152,9 +155,10 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	}
 	instance.activeRuntime.Assembly.Agents = agents
 	localConfig := runtime.Config{
-		Sessions:     sessions,
-		AgentFactory: chat.Factory{},
-		Compaction:   compaction,
+		Sessions:            sessions,
+		AgentFactory:        chat.Factory{},
+		Compaction:          compaction,
+		DefaultApprovalMode: sessionprofile.EffectiveApprovalMode(binding.Profile),
 		Hooks: hook.Set{
 			ToolPolicy:     toolpolicy.Registry{Base: policies, Authority: a.deps.authorities.userID, Rules: instance.policyRules},
 			StreamMode:     hook.StreamIncrementalRetry,
@@ -169,7 +173,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 		ChildApprovalRequester:  backgroundChildApprovalRequester{composition: &instance.runtimeComposition},
 		ControllerContextRouter: contextRouter, ControllerEventForwarder: acpbridge.NewControllerForwarder(sessions),
 	}
-	localConfig, childPlane, err := injectACPControlPlane(localConfig, assembly.ResolvedAssembly{Agents: agents}, children.resolve, children.prepare, children, activity.retainWork)
+	localConfig, childPlane, err := injectACPControlPlane(localConfig, assembly.ResolvedAssembly{Agents: agents}, resolver.resolveACPEndpoint, resolver.prepareACPEndpoint, children, activity.retainWork, resolver.configureACPTools)
 	if err != nil {
 		return nil, err
 	}
