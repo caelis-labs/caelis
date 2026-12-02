@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -15,7 +14,7 @@ import (
 	"github.com/caelis-labs/caelis/internal/workspaceidentity"
 )
 
-func execute(ctx context.Context, req appserver.ShellRequest, store, helper, authority string) (appserver.ShellResult, error) {
+func execute(ctx context.Context, req appserver.ShellRequest, store, helper, authority string, baseEnv []string) (appserver.ShellResult, error) {
 	if !filepath.IsAbs(req.Workspace) {
 		return appserver.ShellResult{}, errorcode.New(errorcode.InvalidArgument, "workspace must be an absolute directory")
 	}
@@ -38,8 +37,14 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 		return appserver.ShellResult{}, err
 	}
 	cfg := sandbox.Config{
-		CWD: workspace, RequestedBackend: route.Backend, HelperPath: helper, BaseEnv: shellEnvironment(workspace),
+		CWD: workspace, RequestedBackend: route.Backend, HelperPath: helper, BaseEnv: baseEnv,
 		StateDir: store, HostAuthorityDir: authority, WritableRoots: []string{workspace},
+	}
+	command := sandbox.CommandRequest{
+		Command: req.Command,
+		Constraints: sandbox.Constraints{
+			Route: sandbox.RouteSandbox, Backend: route.Backend, Permission: sandbox.PermissionWorkspaceWrite, Network: sandbox.NetworkEnabled,
+		},
 	}
 	if route.Backend == sandbox.BackendWindows {
 		// Reuse ordinary workspace-write ACLs and their Store-managed temp.
@@ -49,6 +54,7 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 		cfg.ReadOnlySubpaths = []string{".git"}
 		// The workspace also provides temporary space. Ambient temp and cache
 		// mounts must not add writable host directories.
+		command.Env = map[string]string{"TMPDIR": workspace}
 		cfg.ResourceLimits = &sandbox.ResourceLimits{WritePaths: []string{workspace}, Network: sandbox.NetworkEnabled}
 		if route.Backend == sandbox.BackendSeatbelt {
 			cfg.ResourceLimits.WritePaths = append(cfg.ResourceLimits.WritePaths, os.DevNull)
@@ -65,12 +71,7 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 	if err := ctx.Err(); err != nil {
 		return appserver.ShellResult{}, err
 	}
-	result, runErr := rt.Run(ctx, sandbox.CommandRequest{
-		Command: req.Command,
-		Constraints: sandbox.Constraints{
-			Route: sandbox.RouteSandbox, Backend: route.Backend, Permission: sandbox.PermissionWorkspaceWrite, Network: sandbox.NetworkEnabled,
-		},
-	})
+	result, runErr := rt.Run(ctx, command)
 	if err := ctx.Err(); err != nil {
 		return appserver.ShellResult{}, err
 	}
@@ -88,19 +89,6 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 		Location: string(sandbox.RouteSandbox), Backend: string(result.Backend), ExitCode: result.ExitCode,
 		Stdout: result.Stdout, Stderr: result.Stderr,
 	}, nil
-}
-
-func shellEnvironment(workspace string) []string {
-	if runtime.GOOS != "windows" {
-		return []string{"PATH=/usr/bin:/bin", "HOME=" + workspace, "TMPDIR=" + workspace}
-	}
-	root := os.Getenv("SystemRoot")
-	system := filepath.Join(root, "System32")
-	return []string{
-		"SystemRoot=" + root, "WINDIR=" + root,
-		"PATH=" + strings.Join([]string{system, root, filepath.Join(system, "WindowsPowerShell", "v1.0")}, ";"),
-		"HOME=" + workspace, "TEMP=" + workspace, "TMP=" + workspace,
-	}
 }
 
 func pathWithin(root, path string) bool {

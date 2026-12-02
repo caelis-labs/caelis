@@ -72,11 +72,19 @@ Shell always uses the platform workspace-write sandbox. Seatbelt on macOS
 and Bubblewrap on Linux grant filesystem writes in the requested workspace,
 which also supplies temporary storage. On Windows the restricted token
 uses the native workspace ACLs and Store-managed temporary environment.
-Normal platform read access and network access are enabled, including
-loopback access. Callers should treat commands as able to read and transmit
-data the OS user can access. Shell scope does not change the default policy
-for Agent Sessions. Sandbox failure is request-local and never falls back
-to Host execution.
+The command inherits the managed Host's user environment, including PATH and
+home and configuration locations, using the
+[ordinary Session process defaults](execution-configuration.md#defaults-and-precedence).
+A desktop launcher can resolve the user's shell exports before starting the
+Host. Connecting to an already running Host retains its launch environment.
+On Unix the command uses the default non-login shell and sets TMPDIR to the
+workspace. Windows uses the ordinary sandbox PowerShell environment. Private
+Core connection variables are filtered, and each Unix worker starts with a
+separate minimal launcher environment. Normal platform read access and
+network access are enabled, including loopback access. Callers should treat
+commands as able to read and transmit data the OS user can access. Shell
+scope does not change the default policy for Agent Sessions. Sandbox failure
+is request-local and never falls back to Host execution.
 
 A completed process returns `location` set to `sandbox`, along with
 `backend`, `exit_code`, `stdout`, and `stderr`. An ordinary nonzero exit is

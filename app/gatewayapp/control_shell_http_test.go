@@ -63,7 +63,8 @@ exec %s "$@"
 `, shellQuote(probeMode), shellQuote(probeMode+".claimed"), shellQuote(probeReady), shellQuote(probeRelease), shellQuote(binary)))
 		writeShellFile(t, filepath.Join(store, "config.json"), fmt.Sprintf(`{"schema_version":2,"sandbox":{"requested_type":"seatbelt","helper_path":%s}}`, mustShellJSON(t, helper)))
 	}
-	f := launchShellFixture(t, binary, root, work, store)
+	environment, checkEnvironment := shellEnvironmentFixture(t, root)
+	f := launchShellFixture(t, binary, root, work, store, environment)
 	ctx := t.Context()
 	info, err := f.client.Initialize(ctx)
 	if err != nil || !slices.Contains(info.Capabilities, appserver.CapabilityShellExecution) {
@@ -98,6 +99,7 @@ exec %s "$@"
 		}
 	}
 	assertShell(t, shell, sandboxOK, backend, "native")
+	assertShell(t, shell, checkEnvironment, backend, "user-tool|user-config|"+work)
 	withoutSession, err := f.client.ListSessions(ctx, appserver.ListSessionsRequest{})
 	if err != nil || len(withoutSession.Sessions) != 0 {
 		t.Fatalf("Shell changed the Session directory: %+v, %v", withoutSession, err)
@@ -260,13 +262,48 @@ func nativeShellBinary(t *testing.T) string {
 	return path
 }
 
-func launchShellFixture(t *testing.T, binary, root, work, store string) *shellFixture {
+func shellEnvironmentFixture(t *testing.T, root string) ([]string, string) {
+	t.Helper()
+	home := filepath.Join(root, "user-home")
+	tools, config := filepath.Join(home, "bin"), filepath.Join(home, "config")
+	for _, dir := range []string{tools, config} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeShellFile(t, filepath.Join(config, "setting"), "user-config")
+	environment := []string{
+		"PATH=" + tools + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + home, "XDG_CONFIG_HOME=" + config, "CAELIS_COLLABORATION_TOKEN=private-fixture",
+	}
+	if runtime.GOOS == "windows" {
+		writeShellFile(t, filepath.Join(tools, "caelis-path-probe.cmd"), "@echo off\r\necho user-tool\r\n")
+		return environment, `$ErrorActionPreference='Stop'; if ($env:CAELIS_COLLABORATION_TOKEN) { exit 81 }
+if ((Split-Path $env:XDG_CONFIG_HOME) -ne $env:HOME) { exit 82 }
+$tool = caelis-path-probe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+"$tool|$(Get-Content -Raw (Join-Path $env:XDG_CONFIG_HOME 'setting'))|$((Get-Location).Path)"`
+	}
+	tool := filepath.Join(tools, "caelis-path-probe")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\nprintf user-tool\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	startup := filepath.Join(home, "bash-env")
+	writeShellFile(t, startup, "export SHELL_FIXTURE_CONFIG=\"$HOME/config/setting\"\n")
+	environment = append(environment, "BASH_ENV="+startup)
+	return environment, `set -e
+test -z "${CAELIS_COLLABORATION_TOKEN+x}"
+test "$SHELL_FIXTURE_CONFIG" = "$XDG_CONFIG_HOME/setting"
+printf '%s|%s|%s' "$(caelis-path-probe)" "$(/bin/cat "$SHELL_FIXTURE_CONFIG")" "$(pwd -P)"`
+}
+
+func launchShellFixture(t *testing.T, binary, root, work, store string, environment []string) *shellFixture {
 	t.Helper()
 	cmd := exec.Command(binary, "serve", "--store-dir", store, "--listen", "127.0.0.1:0", "--control-token-file", controlserver.DefaultTokenFile(store))
 	cmd.Dir = work
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(strings.ToUpper(value), "CAELIS_")
 	})
+	cmd.Env = append(cmd.Env, environment...)
 	log, err := os.Create(filepath.Join(root, "serve.log"))
 	if err != nil {
 		t.Fatal(err)
