@@ -33,7 +33,6 @@ func PrincipalScope(principal string) Scope { return Scope{PrincipalID: principa
 // creation snapshot; Configuration.Profile is the revisioned desired snapshot.
 type Profile struct {
 	Version         string `json:"version"`
-	Instructions    string `json:"instructions"`
 	Model           string `json:"model"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 	ServiceTier     string `json:"service_tier,omitempty"`
@@ -63,10 +62,7 @@ type Profile struct {
 	Reviewer *Reviewer `json:"reviewer,omitempty"`
 }
 
-// MarshalJSON keeps the original creation-profile field order and omission
-// exactly when new selectors are absent. Permanent creation operation digests
-// use these bytes. Empty native_tools and tool_sets are emitted as [] so an
-// explicit empty selection survives storage and readback.
+// MarshalJSON preserves explicit empty selections in storage and readback.
 func (p Profile) MarshalJSON() ([]byte, error) {
 	type alias Profile
 	var native *[]string
@@ -106,13 +102,18 @@ func (p *Profile) UnmarshalJSON(data []byte) error {
 		}
 	}
 	type alias Profile
-	var value alias
+	var stored struct {
+		alias
+		// Historical bindings, configurations and operation results may contain
+		// this retired field. It has no runtime or readback representation.
+		LegacyInstructions json.RawMessage `json:"instructions"`
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&value); err != nil {
+	if err := decoder.Decode(&stored); err != nil {
 		return err
 	}
-	*p = Profile(value)
+	*p = Profile(stored.alias)
 	return nil
 }
 
@@ -189,7 +190,6 @@ func (c *Configuration) UnmarshalJSON(raw []byte) error {
 // ConfigurationPatch changes only present hot-config fields. Nil preserves the
 // previous field; explicit JSON null is invalid. Empty tool lists clear catalogs.
 type ConfigurationPatch struct {
-	Instructions    *string           `json:"instructions,omitempty"`
 	Model           *string           `json:"model,omitempty"`
 	ReasoningEffort *string           `json:"reasoning_effort,omitempty"`
 	ServiceTier     *string           `json:"service_tier,omitempty"`
@@ -212,7 +212,7 @@ func (p *ConfigurationPatch) UnmarshalJSON(data []byte) error {
 	}
 	for key, value := range fields {
 		switch key {
-		case "instructions", "model", "reasoning_effort", "service_tier", "tools_version", "tools", "native_tools", "tool_sets", "mcp_servers", "skill_dirs", "skill_roots", "plugins":
+		case "model", "reasoning_effort", "service_tier", "tools_version", "tools", "native_tools", "tool_sets", "mcp_servers", "skill_dirs", "skill_roots", "plugins":
 		default:
 			return ErrInvalid
 		}

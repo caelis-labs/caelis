@@ -65,7 +65,7 @@ func TestTerminalMutationUsesNativeSessionScopeAndLeaseOwner(t *testing.T) {
 	defer store.Close()
 	principal := appserver.Principal{ID: "owner"}
 	scope, _ := appserver.SessionScope(principal)
-	if err := store.PutBinding(t.Context(), sessionprofile.Binding{Scope: scope, SessionID: "session-1", CreationDigest: "creation", Profile: sessionprofile.Profile{Version: "role/1", Instructions: "test", Model: "test", Execution: "tools-only", ToolsVersion: "tools/1"}}); err != nil {
+	if err := store.PutBinding(t.Context(), sessionprofile.Binding{Scope: scope, SessionID: "session-1", CreationDigest: "creation", Profile: sessionprofile.Profile{Version: "role/1", Model: "test", Execution: "tools-only", ToolsVersion: "tools/1"}}); err != nil {
 		t.Fatal(err)
 	}
 	sessions := inmemory.NewStore(inmemory.Config{})

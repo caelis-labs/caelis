@@ -725,7 +725,7 @@ func (r *controllerRun) reapplyControllerRemoteConfig(ctx context.Context, desir
 	return nil
 }
 
-func (r *controllerRun) promptParts(ctx context.Context, prompt []json.RawMessage, guard func(context.Context) (func(), error)) (client.PromptResponse, error) {
+func (r *controllerRun) promptParts(ctx context.Context, prompt []json.RawMessage, guard func(context.Context) (func(), error), accept func() error) (client.PromptResponse, error) {
 	if r == nil {
 		return client.PromptResponse{}, fmt.Errorf("internal/acpagentbridge/controller: controller run is unavailable")
 	}
@@ -742,16 +742,25 @@ func (r *controllerRun) promptParts(ctx context.Context, prompt []json.RawMessag
 	if remoteSessionID == "" {
 		return client.PromptResponse{}, fmt.Errorf("internal/acpagentbridge/controller: remote session id is unavailable")
 	}
-	return authentication.RecoverConfiguredCall(
+	var acceptedErr error
+	response, err := authentication.RecoverConfiguredCall(
 		ctx,
 		acpClient,
 		methods,
 		agentID,
 		configured,
 		func(callCtx context.Context, activeClient *client.Client) (client.PromptResponse, error) {
-			return activeClient.PromptPartsGuarded(callCtx, remoteSessionID, prompt, nil, guard)
+			result, err := activeClient.PromptPartsGuarded(callCtx, remoteSessionID, prompt, nil, guard, accept)
+			if result.Accepted {
+				// A later settlement or admission-write error cannot be an
+				// authentication rejection of the already admitted input.
+				acceptedErr = err
+				return result, nil
+			}
+			return result, err
 		},
 	)
+	return response, errors.Join(err, acceptedErr)
 }
 
 func (r *participantRun) promptParts(ctx context.Context, prompt []json.RawMessage) (client.PromptResponse, error) {

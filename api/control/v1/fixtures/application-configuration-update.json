@@ -2,7 +2,6 @@
   "operation_id": "update-example-1",
   "expected_configuration_revision": "1",
   "patch": {
-    "instructions": "Use the example application tool, then summarize in two sentences.",
     "model": "configured-provider-model-id",
     "reasoning_effort": "",
     "service_tier": "",

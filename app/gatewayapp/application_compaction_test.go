@@ -23,7 +23,7 @@ func TestApplicationCompactUsesProfileModelAndSharedCheckpointReplay(t *testing.
 	connection := struct{ Scope sessionprofile.Scope }{sessionprofile.PrincipalScope("owner")}
 	principal := appserver.Principal{ID: connection.Scope.PrincipalID}
 	created, err := stack.ControlClient().CreateSession(ctx, principal, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create"}, Profile: &sessionprofile.Profile{
-		Version: "test/1", Instructions: "Only explicit application instructions", Model: "ollama/compact-test", Execution: "tools-only", ToolsVersion: "tools/1"}})
+		Version: "test/1", Model: "ollama/compact-test", Execution: "tools-only", ToolsVersion: "tools/1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

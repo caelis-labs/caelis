@@ -139,7 +139,7 @@ func TestControllerPromptRecoversConfiguredAuthentication(t *testing.T) {
 		remoteSessionID:       sessionID,
 		authenticationMethods: controlagents.CloneAuthenticationMethods(state.authenticationMethods),
 	}
-	resp, err := run.promptParts(ctx, []json.RawMessage{json.RawMessage(`{"type":"text","text":"work"}`)}, nil)
+	resp, err := run.promptParts(ctx, []json.RawMessage{json.RawMessage(`{"type":"text","text":"work"}`)}, nil, nil)
 	if err != nil {
 		t.Fatalf("promptParts() error = %v", err)
 	}

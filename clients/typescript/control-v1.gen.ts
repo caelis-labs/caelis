@@ -1650,7 +1650,6 @@ export interface SessionChildRelation {
 export type SessionConfiguration = unknown | unknown;
 
 export interface SessionConfigurationPatch {
-  instructions?: string;
   mcp_servers?: Array<SessionMCPServer>;
   model?: string;
   native_tools?: Array<string>;
@@ -1869,7 +1868,6 @@ export interface SessionProfile {
   execution: "tools-only" | "workspace-write";
   execution_config?: ExecutionConfig | null;
   inherit?: SessionInheritance;
-  instructions: string;
   mcp_servers?: Array<SessionMCPServer>;
   model: string;
   native_tools?: Array<string>;

@@ -329,7 +329,7 @@ func TestManualCompactCheckpointSurvivesCommandResultWire(t *testing.T) {
 func TestSessionConfigurationWirePreservesRevisionAsDecimal(t *testing.T) {
 	decimal := strconv.FormatUint(math.MaxUint64, 10)
 	profile := sessionprofile.Profile{
-		Version: "example-role/1", Instructions: "Use the callback.", Model: "configured-model",
+		Version: "example-role/1", Model: "configured-model",
 		ToolsVersion: "example-tools/1", Execution: "tools-only",
 	}
 	want := sessionprofile.Configuration{

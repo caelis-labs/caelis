@@ -133,16 +133,15 @@ func revisionWirePrefix(t *testing.T, body map[string]any) string {
 	return text
 }
 
-func assertOrderedRevisionPrefix(t *testing.T, body map[string]any, model, effort, tier, instructions string) {
+func assertOrderedRevisionPrefix(t *testing.T, body map[string]any, model, effort, tier string) {
 	t.Helper()
-	assertRevisionPrefix(t, body, revisionWirePrefix(t, body), model, effort, tier, instructions)
+	assertRevisionPrefix(t, body, revisionWirePrefix(t, body), model, effort, tier)
 }
 
-func assertRevisionPrefix(t *testing.T, body map[string]any, actual, model, effort, tier, instructions string) {
+func assertRevisionPrefix(t *testing.T, body map[string]any, actual, model, effort, tier string) {
 	t.Helper()
-	remainder, hasPrefix := strings.CutPrefix(actual, instructions)
-	if body["model"] != model || !hasPrefix || !strings.HasPrefix(remainder, "\n") {
-		t.Fatalf("wrong model/profile-instructions prefix: %#v", body)
+	if body["model"] != model {
+		t.Fatalf("model = %v, want %s", body["model"], model)
 	}
 	tools, _ := body["tools"].([]any)
 	var names []string
@@ -159,7 +158,7 @@ func assertRevisionPrefix(t *testing.T, body map[string]any, actual, model, effo
 		t.Fatalf("model-facing tools = %v, want %v", names, want)
 	}
 	guidance := collaboration.ControllerInstructions(definitions)
-	remainder, hasCollaboration := strings.CutPrefix(remainder, "\n"+guidance+"\n")
+	remainder, hasCollaboration := strings.CutPrefix(strings.TrimSpace(actual), guidance)
 	if guidance == "" || !hasCollaboration || strings.Count(actual, guidance) != 1 {
 		t.Fatalf("expected one collaboration block for the offered tools: %q", actual)
 	}
@@ -169,7 +168,7 @@ func assertRevisionPrefix(t *testing.T, body map[string]any, actual, model, effo
 		return text == "" || strings.HasPrefix(text, "## Skills\n")
 	}
 	if !hasGuidance || strings.Count(actual, codemode.Guidance) != 1 || !isSkillSection(before) || !isSkillSection(after) {
-		t.Fatalf("expected Code Mode guidance once alongside the profile and Skills: %q", actual)
+		t.Fatalf("expected Code Mode guidance once alongside collaboration and Skills: %q", actual)
 	}
 	reasoning, _ := body["reasoning"].(map[string]any)
 	if reasoning["effort"] != effort {
@@ -279,7 +278,6 @@ func TestApplicationConfigurationHostHTTPHotRequestsAndRestart(t *testing.T) {
 	client, _ := connectSessionOwnerHTTP(t, ctx, host, "owner", filepath.Join(root, "application.credential"))
 	profile := applicationHTTPProfile()
 	profile.Model = "openai/gpt-5.4-mini"
-	profile.Instructions = "OLD_CONFIGURATION_INSTRUCTIONS"
 	profile.ReasoningEffort = "low"
 	created, err := client.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create-config"}, Profile: profilePointer(profile)})
 	if err != nil || created.Outcome != appserver.OutcomeCommitted {
@@ -301,12 +299,11 @@ func TestApplicationConfigurationHostHTTPHotRequestsAndRestart(t *testing.T) {
 		t.Fatalf("old request was not admitted before the provider barrier: %+v %v", issued, err)
 	}
 	newModel := "openai/gpt-5.4"
-	newInstructions := "NEW_CONFIGURATION_INSTRUCTIONS"
 	newEffort := "high"
 	newTier := "priority"
 	newVersion := "lookup-tools/2"
 	update := sessionprofile.UpdateConfigurationRequest{OperationID: "hot-update", ExpectedConfigurationRevision: 1,
-		Patch: sessionprofile.ConfigurationPatch{Model: &newModel, Instructions: &newInstructions, ReasoningEffort: &newEffort, ServiceTier: &newTier, ToolsVersion: &newVersion}}
+		Patch: sessionprofile.ConfigurationPatch{Model: &newModel, ReasoningEffort: &newEffort, ServiceTier: &newTier, ToolsVersion: &newVersion}}
 	updated, err := configurationResult(client.UpdateSessionConfiguration(ctx, configurationCommand(session, update)))
 	if err != nil || updated.Revision != 2 || updated.LastRequest == nil || updated.LastRequest.Revision != 1 {
 		t.Fatalf("hot update did not overlap old request: %+v %v", updated, err)
@@ -317,10 +314,10 @@ func TestApplicationConfigurationHostHTTPHotRequestsAndRestart(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("old Turn produced %d model requests, want the native tool request and its continuation", len(requests))
 	}
-	assertOrderedRevisionPrefix(t, requests[0], "gpt-5.4-mini", "low", "", profile.Instructions)
-	assertOrderedRevisionPrefix(t, requests[1], "gpt-5.4", "high", "priority", newInstructions)
-	if strings.TrimPrefix(revisionWirePrefix(t, requests[0]), profile.Instructions) != strings.TrimPrefix(revisionWirePrefix(t, requests[1]), newInstructions) {
-		t.Fatal("hot reload changed guidance outside the profile instructions")
+	assertOrderedRevisionPrefix(t, requests[0], "gpt-5.4-mini", "low", "")
+	assertOrderedRevisionPrefix(t, requests[1], "gpt-5.4", "high", "priority")
+	if revisionWirePrefix(t, requests[0]) != revisionWirePrefix(t, requests[1]) {
+		t.Fatal("hot reload changed Core-owned guidance")
 	}
 	if inputs, _ := requests[1]["input"].([]any); len(inputs) == 0 || !strings.Contains(fmt.Sprint(inputs), "CONFIGURATION_TOOL_SENTINEL") {
 		t.Fatalf("new request lacks the native tool result as model context: %#v", requests[1]["input"])
@@ -344,8 +341,8 @@ func TestApplicationConfigurationHostHTTPHotRequestsAndRestart(t *testing.T) {
 	if len(requests) != 4 {
 		t.Fatalf("two Turns produced %d requests, want four", len(requests))
 	}
-	assertOrderedRevisionPrefix(t, requests[2], "gpt-5.4", "high", "priority", newInstructions)
-	assertOrderedRevisionPrefix(t, requests[3], "gpt-5.4", "high", "priority", newInstructions)
+	assertOrderedRevisionPrefix(t, requests[2], "gpt-5.4", "high", "priority")
+	assertOrderedRevisionPrefix(t, requests[3], "gpt-5.4", "high", "priority")
 	history := applicationHTTPHistory(t, ctx, client, session)
 	assertRevisionUserHistory(t, history, 2)
 	for _, bad := range []sessionprofile.UpdateConfigurationRequest{
@@ -405,8 +402,8 @@ func TestApplicationConfigurationHostHTTPHotRequestsAndRestart(t *testing.T) {
 	if len(requests) != 6 {
 		t.Fatalf("restarted Turn produced %d model requests, want six", len(requests))
 	}
-	assertOrderedRevisionPrefix(t, requests[4], "gpt-5.4", "medium", "", newInstructions)
-	assertOrderedRevisionPrefix(t, requests[5], "gpt-5.4", "medium", "", newInstructions)
+	assertOrderedRevisionPrefix(t, requests[4], "gpt-5.4", "medium", "")
+	assertOrderedRevisionPrefix(t, requests[5], "gpt-5.4", "medium", "")
 	for _, i := range []int{2, 3, 4, 5} {
 		if revisionWirePrefix(t, requests[i]) != revisionWirePrefix(t, requests[1]) {
 			t.Fatalf("guidance changed across no-op/restart at request %d", i)

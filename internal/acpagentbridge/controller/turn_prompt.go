@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -58,24 +57,23 @@ func (m *Manager) promptControllerRun(
 	}
 	submit := func() (bool, error) {
 		var guard func(context.Context) (func(), error)
-		if req.PromptAdmission != nil {
-			guard = req.PromptAdmission.Guard
+		var accept func() error
+		if admission := req.PromptAdmission; admission != nil {
+			guard = admission.Guard
+			if admission.Accepted != nil {
+				accept = func() error {
+					return admission.Accepted(context.WithoutCancel(ctx), req.TurnID)
+				}
+			}
 		}
-		result, err := run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext), guard)
-		if result.Accepted && req.PromptAdmission != nil && req.PromptAdmission.Accepted != nil {
-			recordErr := req.PromptAdmission.Accepted(context.WithoutCancel(ctx), req.TurnID)
-			err = errors.Join(err, recordErr)
-		}
+		result, err := run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext), guard, accept)
 		return result.Accepted, err
 	}
 	if accepted, err := submit(); err != nil {
-		if accepted {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
-		}
 		if client.DispatchMayHaveCommitted(err) {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
 		}
-		if !isACPClientConnectionError(err) {
+		if accepted || !isACPClientConnectionError(err) {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 		}
 		if !client.SubmissionProvenNotStarted(err) {
@@ -90,7 +88,7 @@ func (m *Manager) promptControllerRun(
 			}
 		}
 		accepted, err = submit()
-		if !accepted && err != nil && (client.DispatchMayHaveCommitted(err) || !client.SubmissionProvenNotStarted(err)) {
+		if err != nil && (client.DispatchMayHaveCommitted(err) || (!accepted && !client.SubmissionProvenNotStarted(err))) {
 			err = errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: retried controller prompt outcome cannot be proven", err)
 		}
 		return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err

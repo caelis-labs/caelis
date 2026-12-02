@@ -10,7 +10,7 @@ import (
 )
 
 func TestCommonSessionProfileAndReceiptWireContract(t *testing.T) {
-	profile := sessionprofile.Profile{Version: "test/1", Model: "configured-model", ToolsVersion: "tools/1", Execution: "tools-only", Instructions: "explicit assembly"}
+	profile := sessionprofile.Profile{Version: "test/1", Model: "configured-model", ToolsVersion: "tools/1", Execution: "tools-only"}
 	configuration := sessionprofile.Configuration{SessionID: "session", Revision: math.MaxUint64, Profile: profile,
 		LastRequest: &sessionprofile.RequestConfiguration{Revision: math.MaxUint64, RequestID: "request", TurnID: "turn"}}
 	receipt := appserver.CommandResult{OperationID: "update", SessionID: "session", Outcome: appserver.OutcomeCommitted, Configuration: &configuration}
@@ -19,7 +19,7 @@ func TestCommonSessionProfileAndReceiptWireContract(t *testing.T) {
 	if err := Unmarshal(mustMarshalWire(t, receipt), &decoded); err != nil || !reflect.DeepEqual(decoded, receipt) {
 		t.Fatalf("receipt round trip = %+v, %v", decoded, err)
 	}
-	request := appserver.UpdateSessionConfigurationRequest{WriteBase: appserver.WriteBase{OperationID: "update", SessionID: "session"}, ExpectedConfigurationRevision: math.MaxUint64, Patch: sessionprofile.ConfigurationPatch{Instructions: stringPointer("new")}}
+	request := appserver.UpdateSessionConfigurationRequest{WriteBase: appserver.WriteBase{OperationID: "update", SessionID: "session"}, ExpectedConfigurationRevision: math.MaxUint64, Patch: sessionprofile.ConfigurationPatch{Model: stringPointer("new")}}
 	validateWireValue(t, "UpdateSessionConfigurationRequest", request)
 	var decodedRequest appserver.UpdateSessionConfigurationRequest
 	if err := DecodeRequest(mustMarshalWire(t, request), &decodedRequest); err != nil || !reflect.DeepEqual(decodedRequest, request) {

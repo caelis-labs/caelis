@@ -67,7 +67,7 @@ func TestExecutionConfigurationSurvivesUpdatesAndStoreRestart(t *testing.T) {
 	if err := s.PutBinding(t.Context(), binding); err != nil {
 		t.Fatal(err)
 	}
-	request := UpdateConfigurationRequest{OperationID: "change-instructions", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("updated")}}
+	request := UpdateConfigurationRequest{OperationID: "change-model", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("updated")}}
 	updated, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, request, nil)
 	if err != nil || !reflect.DeepEqual(updated.Profile.ExecutionConfig, profile.ExecutionConfig) {
 		t.Fatalf("hot update changed execution configuration: %v", err)

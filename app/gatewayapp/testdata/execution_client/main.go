@@ -60,8 +60,7 @@ func run(ctx context.Context, args []string) error {
 			environment["TEMP"], environment["TMP"] = args[3], args[3]
 		}
 		profile := sessionprofile.Profile{
-			Version: "external-client/1", Instructions: "Execute the controlled native command.",
-			Model: "custom/gpt-4.1", ToolsVersion: "external-client/1", Execution: "workspace-write",
+			Version: "external-client/1", Model: "custom/gpt-4.1", ToolsVersion: "external-client/1", Execution: "workspace-write",
 			Workspace: sessionprofile.Workspace{CWD: args[3]},
 			ExecutionConfig: &sandbox.ExecutionConfig{Environment: sandbox.EnvironmentConfig{
 				Inherit: &inherit, Set: environment,
@@ -86,7 +85,7 @@ func run(ctx context.Context, args []string) error {
 			State   appserver.SessionState `json:"state"`
 		}{binding, state})
 	case "prompt", "prompt-restarted":
-		result, err := client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: args[3], OperationID: "external-" + args[0]}, Input: "Execute the synthetic fixture.", SourceKind: "user"})
+		result, err := client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: args[3], OperationID: "external-" + args[0]}, Input: "## Task constraints\nExecute only the controlled native command.\n\n## Request\nExecute the synthetic fixture.", SourceKind: "user"})
 		if err != nil {
 			return err
 		}

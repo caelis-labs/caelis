@@ -19,6 +19,7 @@ import (
 // Callbacks may deliberately omit evidence to test a client's failure boundary.
 type Peer struct {
 	SessionID string
+	MCP       *v2.McpCapabilities
 	OnNew     func(v2.NewSessionRequest) (v2.NewSessionResponse, error)
 	OnResume  func(v2.ResumeSessionRequest) (v2.ResumeSessionResponse, error)
 	OnConfig  func(v2.SetSessionConfigOptionRequest) (v2.SetSessionConfigOptionResponse, error)
@@ -72,7 +73,7 @@ func (p *Peer) ResolveACPProcess(_ context.Context, req endpoint.Request) (endpo
 }
 
 func (p *Peer) Initialize(_ context.Context, req v2.InitializeRequest) (v2.InitializeResponse, error) {
-	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "owning-path-fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{}}}, nil
+	return v2.InitializeResponse{ProtocolVersion: 2, Info: v2.Implementation{Name: "owning-path-fixture", Version: "test"}, Capabilities: v2.AgentCapabilities{Session: &v2.SessionCapabilities{Mcp: p.MCP}}}, nil
 }
 func (*Peer) LoginAuth(context.Context, v2.LoginAuthRequest) (v2.LoginAuthResponse, error) {
 	return v2.LoginAuthResponse{}, acp.NewInvalidRequest("fixture has no authentication methods")

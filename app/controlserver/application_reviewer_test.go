@@ -22,7 +22,7 @@ func TestApplicationReviewerStateRouteScopesBindingAndCapability(t *testing.T) {
 	defer store.Close()
 	tokens := []string{"test-token", "app-client-" + strings.Repeat("a", 64)}
 	scope := sessionprofile.PrincipalScope("trusted-owner")
-	profile := sessionprofile.Profile{Version: "role/1", Execution: "tools-only", Instructions: "fixture", Model: "main", ToolsVersion: "tools/1", Reviewer: &sessionprofile.Reviewer{Kind: "guardian", Model: "reviewer"}}
+	profile := sessionprofile.Profile{Version: "role/1", Execution: "tools-only", Model: "main", ToolsVersion: "tools/1", Reviewer: &sessionprofile.Reviewer{Kind: "guardian", Model: "reviewer"}}
 	profile.Permissions.ApprovalMode = "auto-review"
 	if err := store.PutBinding(t.Context(), sessionprofile.Binding{Scope: scope, SessionID: "owned", CreationDigest: "digest", Profile: profile}); err != nil {
 		t.Fatal(err)

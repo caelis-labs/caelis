@@ -13,7 +13,7 @@ func TestApplicationReviewerValidationAndLegacyDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"version":"v1","instructions":"","model":"main","tools_version":"v1","execution":"tools-only","inherit":{"cwd_instructions":false,"mcp":false,"skills":false,"workspace_memory":false}}`
+	const want = `{"version":"v1","model":"main","tools_version":"v1","execution":"tools-only","inherit":{"cwd_instructions":false,"mcp":false,"skills":false,"workspace_memory":false}}`
 	if string(raw) != want || EffectiveApprovalMode(legacy) != "manual" {
 		t.Fatalf("legacy creation identity/default changed: %s", raw)
 	}

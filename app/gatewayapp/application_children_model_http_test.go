@@ -493,7 +493,7 @@ func TestApplicationProfileNamedNativeModelKeepsProfileAuthority(t *testing.T) {
 	child, _ := applicationAttachedChild(t, ctx, client, sid, "research")
 	waitApplicationHTTPIdle(t, ctx, client, child)
 	configuration, err := client.SessionConfiguration(ctx, child)
-	if err != nil || !strings.HasSuffix(configuration.Profile.Model, "/gpt-4.2") || configuration.Profile.Instructions != applicationHTTPProfile().Instructions || len(configuration.Profile.Tools) != 0 {
+	if err != nil || !strings.HasSuffix(configuration.Profile.Model, "/gpt-4.2") || len(configuration.Profile.Tools) != 0 {
 		t.Fatalf("native model override expanded profile: %+v %v", configuration, err)
 	}
 	parent, err := client.SessionConfiguration(ctx, sid)

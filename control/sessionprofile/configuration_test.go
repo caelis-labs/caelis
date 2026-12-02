@@ -32,7 +32,7 @@ func TestConfigurationCASDoesNotBlockAdmissionDuringValidation(t *testing.T) {
 	var stale error
 	go func() {
 		defer wg.Done()
-		_, stale = s.UpdateConfiguration(mutationContext(context.Background()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "first", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("first")}}, func(context.Context, Profile) error {
+		_, stale = s.UpdateConfiguration(mutationContext(context.Background()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "first", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("first")}}, func(context.Context, Profile) error {
 			close(entered)
 			<-proceed
 			return nil
@@ -42,7 +42,7 @@ func TestConfigurationCASDoesNotBlockAdmissionDuringValidation(t *testing.T) {
 	if err := s.AdmitRequest(t.Context(), owner.Scope, binding.SessionID, admittedRequest(1, binding.Profile, "request", "turn")); err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "second", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("second")}}, nil)
+	second, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "second", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("second")}}, nil)
 	if err != nil || second.LastRequest == nil || second.Revision != 2 {
 		t.Fatalf("admission lost during validation %+v %v", second, err)
 	}
@@ -82,7 +82,7 @@ func TestAcceptedControllerPromptRetainsDispatchedProfileRevision(t *testing.T) 
 	}
 	release()
 	next, err := store.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{
-		OperationID: "changed-profile", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("new")},
+		OperationID: "changed-profile", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{ToolsVersion: pointer("next-tools")},
 	}, nil)
 	if err != nil || next.LastRequest != nil || next.Revision != 2 {
 		t.Fatalf("unaccepted prompt changed the receipt: %+v %v", next, err)

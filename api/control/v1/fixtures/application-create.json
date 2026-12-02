@@ -2,7 +2,6 @@
   "operation_id": "create-example-1",
   "profile": {
     "version": "example-role/1",
-    "instructions": "Use configured Session capabilities.",
     "model": "configured-provider-model-id",
     "tools_version": "example-tools/1",
     "execution": "tools-only",

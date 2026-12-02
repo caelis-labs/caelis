@@ -111,11 +111,7 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 		t.Fatalf("live application creation = %+v, %v", created, err)
 	}
 	instructions := "Use Write to create file.txt containing exactly LIVE_NATIVE_SENTINEL with no newline. Use RunCommand to create command.txt containing exactly the value of the CAELIS_APPLICATION_LIVE_VALUE environment variable, with no newline. Stay inside the workspace. If the command returns a running Task, wait for it using Task. Verify both files using Read before answering."
-	configured, err := configurationResult(client.UpdateSessionConfiguration(ctx, configurationCommand(created.SessionID, sessionprofile.UpdateConfigurationRequest{OperationID: "live-configure", ExpectedConfigurationRevision: 1, Patch: sessionprofile.ConfigurationPatch{Instructions: &instructions}})))
-	if err != nil || configured.Revision != 2 {
-		t.Fatalf("live configuration = %+v, %v", configured, err)
-	}
-	prompted, err := client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: created.SessionID, OperationID: "live-prompt"}, Input: "Carry out the two synthetic file operations now.", SourceKind: "user"})
+	prompted, err := client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: created.SessionID, OperationID: "live-prompt"}, Input: "## Task constraints\n" + instructions + "\n\n## Request\nCarry out the two synthetic file operations now.", SourceKind: "user"})
 	if err != nil {
 		t.Fatalf("live application prompt = %+v, %v", prompted, err)
 	}
@@ -126,11 +122,11 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 		}
 	}
 	configuration, err := client.SessionConfiguration(ctx, created.SessionID)
-	if err != nil || configuration.LastRequest == nil || configuration.LastRequest.Revision != 2 {
+	if err != nil || configuration.LastRequest == nil || configuration.LastRequest.Revision != 1 {
 		t.Fatalf("live request did not use the committed configuration: %+v, %v", configuration, err)
 	}
 	if !strings.Contains(configuration.LastRequest.Model, alias) {
 		t.Fatalf("live model selector changed: %s", configuration.LastRequest.Model)
 	}
-	t.Logf("live native application passed: model=%s configuration_revision=2 file_and_command_effects=verified", alias)
+	t.Logf("live native application passed: model=%s configuration_revision=1 file_and_command_effects=verified", alias)
 }

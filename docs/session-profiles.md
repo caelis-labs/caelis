@@ -138,11 +138,12 @@ choices in one Session owner. Updating an ignored native model field on an
 explicit-profile Session is rejected; use its configuration patch.
 
 Creation requires `version`, `model`, `tools_version` and `execution`. It may
-supply instructions, selected MCP servers and Skill roots,
-workspace access, permissions and process configuration. Workspace instructions
-stay outside Profile assembly. A Bot can provide its private memory through an
-explicit MCP or Skill integration. Control still owns history, tools, approvals,
-sandbox policy and recovery.
+select MCP servers, Skill directories, workspace access, permissions and
+process configuration. Core owns native request guidance. Clients can put
+task-specific constraints in the ordinary user prompt, for example in a short
+labeled section before the user's input. The section has user-message authority.
+A Bot can provide private memory through an explicit MCP or Skill integration.
+Control owns history, tools, approvals, sandbox policy and recovery.
 
 `execution: tools-only` exposes selected extensions and coordination tools without native
 file/command tools. `workspace-write` uses the ordinary native sandbox and
@@ -203,7 +204,7 @@ See [Execution Configuration](execution-configuration.md) for shell and
 environment behavior.
 
 `POST .../configuration` requires `expected_configuration_revision` and `patch`.
-Instructions, model, effort, tier, tool sets, native tools, MCP servers and
+Model, effort, tier, tool sets, native tools, MCP servers and
 Skill selections can change. Omitted fields preserve values and null is rejected.
 A supplied `tool_sets` array replaces the stored selection. Use an empty array
 to clear optional sets. The update attaches or releases the Session's Desktop
@@ -291,7 +292,8 @@ For an ACP main driver, `last_request` identifies one accepted ACP prompt by
 its Core Turn ID and dispatched profile revision. It does not observe the
 Agent's internal model calls. A rejected or unconfirmed prompt leaves the
 previous entry intact. ACP v1 supplies positive evidence with a normal
-terminal prompt response, and v2 supplies a message insertion receipt.
+terminal prompt response. ACP v2 records the insertion receipt while the Turn
+is still running. Activity settlement does not write another admission.
 
 ## Native plugin selection
 

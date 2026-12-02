@@ -58,9 +58,6 @@ func (s *Store) ConfigurationRevision(ctx context.Context, scope Scope, session 
 }
 
 func applyConfigurationPatch(p Profile, patch ConfigurationPatch) (Profile, error) {
-	if patch.Instructions != nil {
-		p.Instructions = *patch.Instructions
-	}
 	if patch.Model != nil {
 		p.Model = *patch.Model
 	}

@@ -92,7 +92,7 @@ func (c *draftPromptCall) observeAuthRequired(observer func() error) error {
 	})
 }
 
-func (c *draftPromptCall) wait(ctx context.Context) (PromptResponse, error) {
+func (c *draftPromptCall) wait(ctx context.Context, accept func() error) (PromptResponse, error) {
 	accepted, err := c.inner.Wait(ctx)
 	if err != nil {
 		if !PromptOutcomeUnknown(err) {
@@ -117,6 +117,16 @@ func (c *draftPromptCall) wait(ctx context.Context) (PromptResponse, error) {
 		c.finishSettledLocked(*settled)
 	}
 	c.owner.mu.Unlock()
+
+	var admissionErr error
+	if accept != nil {
+		admissionErr = accept()
+	}
+	result, err := c.waitForSettlement(ctx)
+	return result, errors.Join(err, admissionErr)
+}
+
+func (c *draftPromptCall) waitForSettlement(ctx context.Context) (PromptResponse, error) {
 	// Prefer an already known settlement when cancellation or connection loss
 	// arrives concurrently. A settled Activity is positive completion evidence.
 	select {
@@ -142,7 +152,6 @@ func (c *draftPromptCall) wait(ctx context.Context) (PromptResponse, error) {
 		}
 		return PromptResponse{Accepted: true}, &draftInsertionOutcomeError{err: errors.Join(fmt.Errorf("connection lost before Activity settlement: %w", acpsdk.ErrConnectionClosed), c.owner.failureCause())}
 	}
-
 }
 
 // The standard receipt identifies the echoed message. Completion is the

@@ -35,7 +35,7 @@ func TestSessionProfileUsesOrdinaryControlPrincipalAndCommands(t *testing.T) {
 	provider := &sessionProfileProvider{}
 	host := startApplicationHTTPHostWithSavedModels(t, filepath.Join(root, "store"), t.TempDir(), provider)
 	t.Cleanup(func() { host.close(t) })
-	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only", Instructions: "Return one short answer."}
+	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only"}
 	create := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create-shared"}, Profile: &profile}
 	created, err := host.host.CreateSession(ctx, create)
 	if err != nil || created.Outcome != appserver.OutcomeCommitted || created.SessionID == "" {
@@ -45,7 +45,7 @@ func TestSessionProfileUsesOrdinaryControlPrincipalAndCommands(t *testing.T) {
 	if err != nil || retry != created {
 		t.Fatalf("create receipt changed: %+v / %+v, %v", created, retry, err)
 	}
-	profile.Instructions = "Different immutable creation"
+	profile.Version = "different/1"
 	if _, err := host.host.CreateSession(ctx, create); errorcode.CodeOf(err) != errorcode.Conflict {
 		t.Fatalf("changed create intent = %v", err)
 	}
@@ -77,22 +77,22 @@ func TestSessionConfigurationCommitsOnlyTheCommonOperationReceipt(t *testing.T) 
 	storeDir := filepath.Join(t.TempDir(), "store")
 	host := startApplicationHTTPHostWithSavedModels(t, storeDir, t.TempDir(), &sessionProfileProvider{})
 	defer host.close(t)
-	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only", Instructions: "original"}
+	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only"}
 	created, err := host.host.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "config-session"}, Profile: &profile})
 	if err != nil {
 		t.Fatal(err)
 	}
-	instructions := "updated"
-	req := appserver.UpdateSessionConfigurationRequest{WriteBase: appserver.WriteBase{OperationID: "configuration-1", SessionID: created.SessionID}, ExpectedConfigurationRevision: 1, Patch: sessionprofile.ConfigurationPatch{Instructions: &instructions}}
+	toolsVersion := "updated"
+	req := appserver.UpdateSessionConfigurationRequest{WriteBase: appserver.WriteBase{OperationID: "configuration-1", SessionID: created.SessionID}, ExpectedConfigurationRevision: 1, Patch: sessionprofile.ConfigurationPatch{ToolsVersion: &toolsVersion}}
 	first, err := host.host.UpdateSessionConfiguration(ctx, req)
-	if err != nil || first.Configuration == nil || first.Configuration.Revision != 2 || first.Configuration.Profile.Instructions != instructions {
+	if err != nil || first.Configuration == nil || first.Configuration.Revision != 2 || first.Configuration.Profile.ToolsVersion != toolsVersion {
 		t.Fatalf("configuration commit = %+v, %v", first, err)
 	}
 	original := req
-	nextInstructions := "later"
+	nextToolsVersion := "later"
 	req.OperationID = "configuration-2"
 	req.ExpectedConfigurationRevision = 2
-	req.Patch.Instructions = &nextInstructions
+	req.Patch.ToolsVersion = &nextToolsVersion
 	if _, err := host.host.UpdateSessionConfiguration(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSessionConfigurationCommitsOnlyTheCommonOperationReceipt(t *testing.T) 
 		t.Fatalf("ignored model source accepted: %v", err)
 	}
 	current, err := host.host.SessionConfiguration(ctx, created.SessionID)
-	if err != nil || current.Revision != 3 || current.Profile.Instructions != "later" {
+	if err != nil || current.Revision != 3 || current.Profile.ToolsVersion != "later" {
 		t.Fatalf("latest = %+v, %v", current, err)
 	}
 	// A configuration ID cannot admit a prompt in the shared namespace.

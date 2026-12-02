@@ -58,7 +58,6 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	}
 	// Only the Session main model is independently selected. Team roles resolve
 	// against the current Runtime configuration at each call.
-	// Application instructions come from the profile.
 	modelDocument, lookup, err := a.loadRuntimeModelSnapshot(ctx, active)
 	if err != nil {
 		return nil, err
@@ -136,7 +135,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	compaction.EstimatedPromptPrefixTokens = estimateModelPromptPrefixTokens(map[string]any{"system_prompt": configuration.Profile.Instructions}, estimateTools) + estimatePromptTextTokens(guidance)
+	compaction.EstimatedPromptPrefixTokens = estimateModelPromptPrefixTokens(nil, estimateTools) + estimatePromptTextTokens(guidance)
 	var sandboxPolicy sandbox.PolicySnapshot
 	if execRuntime != nil {
 		writable, _, err := applicationWorkspaceAccess(binding.Profile.Workspace.Access, workspace.CWD)
@@ -313,9 +312,6 @@ func (r *applicationTurnResolver) resolveModelRequest(ctx context.Context) (agen
 		return agent.ModelRequestSnapshot{}, err
 	}
 	var instructions []model.Part
-	if configuration.Profile.Instructions != "" {
-		instructions = append(instructions, model.NewTextPart(configuration.Profile.Instructions))
-	}
 	if guidance != "" {
 		instructions = append(instructions, model.NewTextPart(guidance))
 	}

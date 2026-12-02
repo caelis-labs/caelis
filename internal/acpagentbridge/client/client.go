@@ -460,11 +460,13 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, text string, meta
 }
 
 func (c *Client) PromptParts(ctx context.Context, sessionID string, prompt []json.RawMessage, meta map[string]any) (PromptResponse, error) {
-	return c.PromptPartsGuarded(ctx, sessionID, prompt, meta, nil)
+	return c.PromptPartsGuarded(ctx, sessionID, prompt, meta, nil, nil)
 }
 
-// PromptPartsGuarded holds the caller's admission guard only through dispatch.
-func (c *Client) PromptPartsGuarded(ctx context.Context, sessionID string, prompt []json.RawMessage, meta map[string]any, guard func(context.Context) (func(), error)) (PromptResponse, error) {
+// PromptPartsGuarded holds the admission guard only through dispatch. It calls
+// accept after positive admission evidence: a v2 insertion receipt or a v1
+// terminal prompt response. An accept error is returned after settlement.
+func (c *Client) PromptPartsGuarded(ctx context.Context, sessionID string, prompt []json.RawMessage, meta map[string]any, guard func(context.Context) (func(), error), accept func() error) (PromptResponse, error) {
 	call, err := c.PreparePromptParts(sessionID, prompt, meta)
 	if err != nil {
 		return PromptResponse{}, err
@@ -486,7 +488,12 @@ func (c *Client) PromptPartsGuarded(ctx context.Context, sessionID string, promp
 		}
 		return PromptResponse{}, err
 	}
-	response, err := call.Wait(ctx)
+	var response PromptResponse
+	if call.draft != nil {
+		response, err = call.draft.wait(ctx, accept)
+	} else {
+		response, err = call.Wait(ctx)
+	}
 	if call.draft == nil && ctx.Err() != nil && PromptOutcomeUnknown(err) {
 		if !errors.Is(err, context.Cause(ctx)) {
 			call.Abandon()
@@ -508,6 +515,9 @@ func (c *Client) PromptPartsGuarded(ctx context.Context, sessionID string, promp
 	}
 	if err != nil {
 		call.Abandon()
+	}
+	if call.draft == nil && response.Accepted && accept != nil {
+		err = errors.Join(err, accept())
 	}
 	return response, err
 }
@@ -588,7 +598,7 @@ func (c *PromptCall) ObserveAuthRequired(observer func() error) error {
 
 func (c *PromptCall) Wait(ctx context.Context) (PromptResponse, error) {
 	if c != nil && c.draft != nil {
-		return c.draft.wait(ctx)
+		return c.draft.wait(ctx, nil)
 	}
 	if c == nil || c.inner == nil {
 		return PromptResponse{}, errors.New("acp prompt call is unavailable")

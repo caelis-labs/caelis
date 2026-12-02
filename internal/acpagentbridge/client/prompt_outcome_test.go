@@ -90,13 +90,15 @@ func TestStablePromptAcceptanceUsesPositiveResponse(t *testing.T) {
 				served <- json.NewEncoder(peer).Encode(reply)
 			}()
 			released := false
+			accepted := 0
 			result, err := client.PromptPartsGuarded(ctx, "remote", []json.RawMessage{mustMarshalRaw(TextContent{Type: "text", Text: "input"})}, nil,
-				func(context.Context) (func(), error) { return func() { released = true }, nil })
+				func(context.Context) (func(), error) { return func() { released = true }, nil },
+				func() error { accepted++; return nil })
 			if e := <-served; e != nil {
 				t.Fatal(e)
 			}
-			if (err != nil) != (tc.code != 0) || result.Accepted != tc.accepted || !released {
-				t.Fatalf("acceptance = %+v, err=%v, guard released=%t", result, err, released)
+			if (err != nil) != (tc.code != 0) || result.Accepted != tc.accepted || !released || (accepted == 1) != tc.accepted || accepted > 1 {
+				t.Fatalf("acceptance = %+v, callbacks=%d, err=%v, guard released=%t", result, accepted, err, released)
 			}
 		})
 	}

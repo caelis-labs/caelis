@@ -76,7 +76,7 @@ func nativeHostSession(t *testing.T, ctx context.Context, host *applicationHTTPH
 		t.Fatalf("connect = %+v, %v", connected, err)
 	}
 	client, _ := connectSessionOwnerHTTP(t, ctx, host, "owner", filepath.Join(filepath.Dir(cwd), "native.credential"))
-	profile := sessionprofile.Profile{Version: "native/1", Instructions: "Use the selected native tools.", Model: "custom/gpt-4.1", ToolsVersion: "native/1", Execution: "workspace-write", Workspace: sessionprofile.Workspace{CWD: cwd}}
+	profile := sessionprofile.Profile{Version: "native/1", Model: "custom/gpt-4.1", ToolsVersion: "native/1", Execution: "workspace-write", Workspace: sessionprofile.Workspace{CWD: cwd}}
 	created, err := client.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create-native"}, Profile: profilePointer(profile)})
 	if err != nil || created.SessionID == "" {
 		t.Fatalf("create = %+v, %v", created, err)
@@ -159,7 +159,7 @@ func TestApplicationNativeHTTPB01B02B10(t *testing.T) {
 	if err := os.Mkdir(worker, 0700); err != nil {
 		t.Fatal(err)
 	}
-	workerProfile := sessionprofile.Profile{Version: "worker/1", Instructions: "Separate worker", Model: "custom/gpt-4.1", ToolsVersion: "worker/1", Execution: "workspace-write", Workspace: sessionprofile.Workspace{CWD: worker}, NativeTools: []string{"Write", "RunCommand", "Task"}}
+	workerProfile := sessionprofile.Profile{Version: "worker/1", Model: "custom/gpt-4.1", ToolsVersion: "worker/1", Execution: "workspace-write", Workspace: sessionprofile.Workspace{CWD: worker}, NativeTools: []string{"Write", "RunCommand", "Task"}}
 	workerResult, err := client.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create-worker"}, Profile: profilePointer(workerProfile)})
 	if err != nil || workerResult.SessionID == "" {
 		t.Fatalf("worker create = %+v, %v", workerResult, err)

@@ -34,7 +34,7 @@ func TestApplicationConfigurationAdditionsPreserveScopeCASAndReceipt(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile := sessionprofile.Profile{Version: "role/1", Execution: "tools-only", Instructions: "original", Model: "main", ToolsVersion: "tools/1"}
+	profile := sessionprofile.Profile{Version: "role/1", Execution: "tools-only", Model: "main", ToolsVersion: "tools/1"}
 	if err := store.PutBinding(t.Context(), sessionprofile.Binding{Scope: scope, SessionID: "owned", CreationDigest: "digest", Profile: profile}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestApplicationConfigurationAdditionsPreserveScopeCASAndReceipt(t *testing.
 		t.Fatal(err)
 	}
 	config := raw.Configuration
-	if config.Revision != "2" || config.Profile.Instructions != "updated" || config.Profile.NativeTools == nil || len(config.Profile.NativeTools) != 0 || config.Profile.Model != "main" {
+	if config.Revision != "2" || strings.Contains(first.Body.String(), `"instructions"`) || config.Profile.NativeTools == nil || len(config.Profile.NativeTools) != 0 || config.Profile.Model != "main" {
 		t.Fatalf("configuration=%+v", config)
 	}
 	replay := post("update", body, token)
@@ -89,7 +89,7 @@ func TestApplicationConfigurationAdditionsPreserveScopeCASAndReceipt(t *testing.
 		t.Fatalf("authorization changed: %d", unauthorized.Code)
 	}
 	current, err := store.Configuration(t.Context(), scope, "owned")
-	if err != nil || current.Revision != 2 || current.Profile.Instructions != "updated" {
+	if err != nil || current.Revision != 2 || current.Profile.Model != "main" {
 		t.Fatalf("unexpected effect: %+v %v", current, err)
 	}
 }
