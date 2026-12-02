@@ -10,6 +10,7 @@ import (
 
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
+	"github.com/caelis-labs/caelis/control/appserver"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
@@ -219,5 +220,96 @@ func TestACPControllerHidesCompactFromTUICommands(t *testing.T) {
 	}
 	if !slices.Contains(commands, "status") || !slices.Contains(commands, "model") {
 		t.Fatalf("commands = %#v, want status and model retained", commands)
+	}
+}
+
+type slashConflictService struct {
+	modelConnectControlStub
+	effect string
+}
+
+func (s *slashConflictService) Submit(_ context.Context, in controlprompt.Submission) (controlprompt.Turn, error) {
+	s.effect = "prompt " + in.ExpectedControllerEpoch + " " + in.Text
+	return nil, nil
+}
+
+func (s *slashConflictService) StartAgentRun(_ context.Context, name, _ string, _ []controlprompt.Attachment) (controlprompt.AgentRunResult, error) {
+	s.effect = "start " + name
+	return controlprompt.AgentRunResult{}, nil
+}
+
+func (s *slashConflictService) ContinueAgentRun(_ context.Context, name, _ string, _ []controlprompt.Attachment) (controlprompt.AgentRunResult, error) {
+	s.effect = "continue " + name
+	return controlprompt.AgentRunResult{}, nil
+}
+
+func (s *slashConflictService) ConfigureControllerOption(_ context.Context, req appserver.SessionControllerModeRequest) (controlprompt.AgentStatusSnapshot, error) {
+	s.effect = "config " + req.ExpectedControllerEpoch + " " + req.ConfigID + " " + req.Value
+	return s.status, nil
+}
+
+func TestTUISlashMenuAndRoutingShareActiveHostConflicts(t *testing.T) {
+	s := &slashConflictService{}
+	s.bindingStatus = subagentTestStatus()
+	s.bindingStatus.Handles = append(s.bindingStatus.Handles, agentbinding.HandleStatus{
+		Definition: agentbinding.Definition{Handle: "research", Class: agentbinding.HandleClassDelegation, Configurable: true, Custom: true},
+		Binding:    agentbinding.Binding{Handle: "research", ProfileID: "provider:model", Effort: "low"},
+	})
+	s.status = controlprompt.AgentStatusSnapshot{
+		SessionID: "s", ControllerKind: "acp", ControllerEpoch: "epoch",
+		ControllerCommands:       []string{"research", "side", "orbit", "breeze", "shared", "breeze(side)"},
+		ControllerCommandDetails: map[string]string{"research": "Remote research", "side": "Remote side"},
+		ControllerConfigOptions: []appserver.PresentationConfigOption{
+			{ID: "research", Name: "Research option", Type: "boolean", CurrentValue: true},
+			{ID: "side", Name: "Side option", Type: "boolean", CurrentValue: true},
+		},
+		Participants: []controlprompt.AgentParticipantSnapshot{
+			{Label: "@side", Kind: "acp", Role: "sidecar", Source: "slash_profile_breeze"},
+			{Label: "@research", Kind: "acp", Role: "sidecar", Source: "slash_profile_breeze"},
+			{Label: "@shared", Kind: "acp", Role: "sidecar", Source: "slash_profile_breeze"},
+			{Label: "@shared", Kind: "acp", Role: "sidecar", Source: "slash_profile_orbit"},
+			{Label: "@compact", Kind: "acp", Role: "sidecar", Source: "slash_profile_breeze"},
+		},
+	}
+	router := controlprompt.New(controlprompt.RouterConfig{Service: s})
+	check := func(cmd, args, want string) {
+		t.Helper()
+		catalog := agentSlashSnapshot(t.Context(), s, DefaultCommands())
+		if !slices.Contains(catalog.Commands, cmd) {
+			t.Fatalf("%q missing from menu %v", cmd, catalog.Commands)
+		}
+		s.effect = ""
+		result, err := router.Route(t.Context(), controlprompt.Request{Submission: controlprompt.Submission{Text: "/" + cmd + " " + args}})
+		if err != nil || !result.Handled || s.effect != want {
+			t.Fatalf("/%s effect = %q, result = %+v, err = %v, want %q", cmd, s.effect, result, err, want)
+		}
+	}
+	check("research", "inspect", "start research")
+	check("breeze(research)", "inspect", "continue breeze(research)")
+	check("side", "inspect", "continue side")
+	check("breeze(side)", "inspect", "continue breeze(side)")
+	check("agent:breeze(side)", "inspect", "prompt epoch /breeze(side) inspect")
+	check("orbit", "inspect", "start orbit")
+	check("breeze", "inspect", "prompt epoch /breeze inspect")
+	check("shared", "inspect", "prompt epoch /shared inspect")
+	check("agent:orbit", "inspect", "prompt epoch /orbit inspect")
+	check("agent:research", "inspect", "prompt epoch /research inspect")
+	check("agent:side", "inspect", "prompt epoch /side inspect")
+	check("config:research", "true", "config epoch research true")
+	check("config:side", "true", "config epoch side true")
+	catalog := agentSlashSnapshot(t.Context(), s, DefaultCommands())
+	if slices.Contains(catalog.Commands, "compact") || catalog.Details["agent:research"] != "Remote research" || catalog.Details["side"] != "Continue /breeze as side" ||
+		catalog.controllerConfig["config:side"].Option.ID != "side" || catalog.controllerConfig["side"].Option.ID != "" {
+		t.Fatalf("wrong command or config menu ownership: %+v", catalog)
+	}
+	s.status.Participants = nil
+	s.bindingStatus.Handles = nil
+	check("side", "true", "config epoch side true")
+	check("research", "true", "config epoch research true")
+	check("orbit", "inspect", "prompt epoch /orbit inspect")
+	check("breeze(side)", "inspect", "prompt epoch /breeze(side) inspect")
+	catalog = agentSlashSnapshot(t.Context(), s, DefaultCommands())
+	if slices.Contains(catalog.Commands, "agent:orbit") || slices.Contains(catalog.Commands, "config:research") {
+		t.Fatalf("stale Host collisions in menu %v", catalog.Commands)
 	}
 }

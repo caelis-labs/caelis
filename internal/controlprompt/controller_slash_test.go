@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
-
+	"strings"
 	"testing"
 
 	"github.com/caelis-labs/caelis/control/appserver"
@@ -14,6 +14,38 @@ type configSlashTestService struct {
 	fakeService
 	configured appserver.SessionControllerModeRequest
 	fail       error
+}
+
+type failingACPStatusService struct {
+	fakeService
+	err error
+}
+
+func (s *failingACPStatusService) AgentStatus(context.Context) (AgentStatusSnapshot, error) {
+	return s.agentStatus, s.err
+}
+
+func TestCompactStatusFailureDoesNotSubmitOrCompact(t *testing.T) {
+	statusErr := errors.New("controller status unavailable")
+	service := &failingACPStatusService{err: statusErr}
+	service.agentStatus = AgentStatusSnapshot{
+		SessionID: "session", ControllerEpoch: "epoch", ControllerKind: "acp", ControllerCommands: []string{"compact"},
+	}
+	var beforeCalls int
+	router := New(RouterConfig{Service: service})
+	route := func(text string) (Result, error) {
+		return router.Route(t.Context(), Request{
+			Submission:    Submission{Text: text},
+			BeforeCommand: func(context.Context) error { beforeCalls++; return nil },
+		})
+	}
+	if _, err := route("/compact"); !errors.Is(err, statusErr) || !strings.Contains(err.Error(), "cannot determine whether to run /compact") ||
+		service.compacted || service.submitted.Text != "" || beforeCalls != 0 {
+		t.Fatalf("compact error = %v, local=%v, submitted=%+v, hooks=%d", err, service.compacted, service.submitted, beforeCalls)
+	}
+	if _, err := route("/unknown   verbatim"); err != nil || service.submitted.Text != "/unknown   verbatim" || service.submitted.ExpectedControllerEpoch != "" {
+		t.Fatalf("unknown slash error = %v, submitted=%+v", err, service.submitted)
+	}
 }
 
 func (s *configSlashTestService) ConfigureControllerOption(_ context.Context, req appserver.SessionControllerModeRequest) (AgentStatusSnapshot, error) {
@@ -58,7 +90,7 @@ func TestConfiguredAndAnnouncedACPSlashCollisions(t *testing.T) {
 	send := func(text string) (Result, error) {
 		return router.Route(t.Context(), Request{Submission: Submission{Text: text}})
 	}
-	names := AppendControllerSlash([]string{"status", "model", "compact"}, service.agentStatus)
+	names := AppendControllerSlash([]string{"status", "model", "compact"}, service.agentStatus, HostAgentSlashes{})
 	for _, name := range []string{"model", "acp-model", "agent:model", "mode", "agent:mode", "agent:status", "config:status", "priority", "fast", "compact"} {
 		if !slices.Contains(names, name) {
 			t.Fatalf("missing %s from %v", name, names)

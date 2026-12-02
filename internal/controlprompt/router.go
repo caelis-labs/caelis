@@ -7,7 +7,6 @@ import (
 	"unicode"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 )
@@ -52,13 +51,22 @@ func (r router) Route(ctx context.Context, req Request) (Result, error) {
 			return result, err
 		}
 		status, statusErr := r.service.AgentStatus(ctx)
-		if config, found := controllerConfigCommand(ControllerConfigCommands(status), cmd); found {
+		if statusErr != nil {
+			if cmd == "compact" {
+				return Result{}, fmt.Errorf("cannot determine whether to run /compact: %w", statusErr)
+			}
+			status = AgentStatusSnapshot{}
+		}
+		host := ReadHostAgentSlashes(ctx, r.service, status, func(name string) bool {
+			return r.dynamicSlashAllowed(ctx, name)
+		})
+		if config, found := controllerConfigCommand(ControllerConfigCommands(status, host), cmd); found {
 			if err := req.beforeCommand(ctx); err != nil {
 				return Result{}, err
 			}
 			return r.configureController(ctx, status, config, args)
 		}
-		if remote := ControllerAgentSlashes(status)[cmd]; remote != "" {
+		if remote := ControllerAgentSlashes(status, host)[cmd]; remote != "" {
 			if strings.HasPrefix(cmd, agentSlashPrefix) {
 				// Replace only the disambiguating prefix. Keep arguments and attachment offsets.
 				line := []rune(req.Submission.Text)
@@ -77,11 +85,13 @@ func (r router) Route(ctx context.Context, req Request) (Result, error) {
 			return r.submit(ctx, req)
 		}
 		activeACP := status.ControllerKind == string(session.ControllerKindACP)
-		if (cmd != "compact" || (!activeACP && statusErr == nil)) && r.shouldDispatchSlash(ctx, cmd) {
+		if (cmd != "compact" || !activeACP) && r.shouldDispatchSlash(ctx, cmd, host) {
 			if err := req.beforeCommand(ctx); err != nil {
 				return Result{}, err
 			}
-			return r.dispatchSlash(ctx, cmd, args, argsStart, text, req)
+			// A bound role starts work even when a participant shares its bare
+			// handle. A qualified run name still continues that participant.
+			return r.dispatchSlash(ctx, cmd, args, argsStart, text, req, !host.starts(cmd) && host.continues(cmd))
 		}
 		// ACP compaction without an announcement is ordinary input.
 		if cmd != "compact" {
@@ -113,26 +123,11 @@ func (req Request) beforeCommand(ctx context.Context) error {
 	return nil
 }
 
-func (r router) shouldDispatchSlash(ctx context.Context, cmd string) bool {
-	cmd = strings.ToLower(strings.TrimSpace(cmd))
-	if cmd == "" {
+func (r router) shouldDispatchSlash(ctx context.Context, cmd string, host HostAgentSlashes) bool {
+	if IsSharedKnown(cmd) && !r.coreSlashAllowed(ctx, cmd) {
 		return false
 	}
-	if IsSharedKnown(cmd) {
-		if !r.coreSlashAllowed(ctx, cmd) {
-			return false
-		}
-		if r.coreCommandAllowed != nil {
-			return true
-		}
-		return true
-	}
-	// Configured role commands always start new work, even when a participant
-	// has the same handle. The qualified run name remains unambiguous.
-	if r.isConfiguredDirectHandle(ctx, cmd) {
-		return r.dynamicSlashAllowed(ctx, cmd)
-	}
-	return r.isDirectAgentRun(ctx, cmd)
+	return (IsSharedKnown(cmd) && hostSlash(cmd)) || host.starts(cmd) || host.continues(cmd)
 }
 
 func (r router) dispatchPrivateSlash(ctx context.Context, req PrivateSlashRequest) (Result, bool, error) {
@@ -184,29 +179,6 @@ func (r router) slashResult(result SlashCommandResult) Result {
 		SlashResult:         &result,
 		SuppressTurnDivider: true,
 	}
-}
-
-func (r router) isDirectAgentRun(ctx context.Context, name string) bool {
-	status, err := r.service.AgentStatus(contextOrBackground(ctx))
-	if err != nil {
-		return false
-	}
-	return controlagents.RunNameAllowed(directAgentRuns(status), name, func(agent string) bool {
-		return r.dynamicSlashAllowed(ctx, agent)
-	})
-}
-
-func (r router) isConfiguredDirectHandle(ctx context.Context, name string) bool {
-	handle := agentbinding.NormalizeHandle(agentbinding.Handle(name))
-	bindings, ok := r.service.(agentbinding.Service)
-	if !ok {
-		return agentbinding.IsDirectRun(handle)
-	}
-	status, err := bindings.AgentBindingStatus(contextOrBackground(ctx))
-	if err != nil {
-		return false
-	}
-	return agentbinding.IsBoundDirectHandle(status, handle)
 }
 
 func directAgentRuns(status AgentStatusSnapshot) []controlagents.Run {

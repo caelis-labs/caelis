@@ -60,6 +60,16 @@ func TestValidateCustomHandleRejectsReservedProductCommands(t *testing.T) {
 	}
 }
 
+func TestCreateRoleAllowsUnreservedACPConfigHandle(t *testing.T) {
+	config, err := CreateRole(Configuration{}, Role{Handle: "acp-config", Description: "Prepare configuration."}, Binding{}, testProfiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := LookupRole(config, "acp-config"); !ok {
+		t.Fatalf("role missing from %#v", config)
+	}
+}
+
 func TestBindingSetSaveApplyAndUnavailableStatusAreAtomic(t *testing.T) {
 	profiles := testProfiles()
 	current, err := CreateRole(Configuration{}, Role{

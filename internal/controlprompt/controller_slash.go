@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/agentbinding"
+	"github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver"
 )
 
@@ -16,7 +18,7 @@ const agentSlashPrefix = "agent:"
 const configSlashPrefix = "config:"
 
 func hostSlash(name string) bool {
-	return name != "compact" && (IsKnown(name) || name == "theme" || name == "btw")
+	return !agentbinding.IsDirectRun(agentbinding.Handle(name)) && (IsKnown(name) || name == "theme" || name == "btw")
 }
 
 func slashName(name string) bool {
@@ -32,7 +34,7 @@ type ControllerConfigCommand struct {
 }
 
 // ControllerConfigCommands maps supported Agent options to unique Slash names.
-func ControllerConfigCommands(status AgentStatusSnapshot) []ControllerConfigCommand {
+func ControllerConfigCommands(status AgentStatusSnapshot, host HostAgentSlashes) []ControllerConfigCommand {
 	if status.ControllerKind != string(session.ControllerKindACP) {
 		return nil
 	}
@@ -68,7 +70,7 @@ func ControllerConfigCommands(status AgentStatusSnapshot) []ControllerConfigComm
 		counts[entry.Name]++
 	}
 	for i, entry := range commands {
-		if !slashName(entry.Name) || hostSlash(entry.Name) || entry.Name == "compact" ||
+		if !slashName(entry.Name) || host.reserves(entry.Name) ||
 			strings.Contains(entry.Name, ":") || counts[entry.Name] > 1 {
 			commands[i].Name = configSlashPrefix + strings.ToLower(url.QueryEscape(entry.Option.ID))
 		}
@@ -85,19 +87,21 @@ func controllerConfigCommand(commands []ControllerConfigCommand, name string) (C
 }
 
 // ControllerAgentSlashes maps displayed Slash names to the announced wire names.
-func ControllerAgentSlashes(status AgentStatusSnapshot) map[string]string {
+func ControllerAgentSlashes(status AgentStatusSnapshot, host HostAgentSlashes) map[string]string {
 	if status.ControllerKind != string(session.ControllerKindACP) {
 		return nil
 	}
-	configs := ControllerConfigCommands(status)
+	configs := ControllerConfigCommands(status, host)
 	out := make(map[string]string, len(status.ControllerCommands))
 	for _, remote := range status.ControllerCommands {
 		name := strings.ToLower(remote)
 		if !slashName(name) {
-			continue
+			if _, _, runName := agents.ParseRunName(name); !runName || agents.NormalizeName(name) != name {
+				continue
+			}
 		}
 		_, config := controllerConfigCommand(configs, name)
-		if hostSlash(name) || config || strings.HasPrefix(name, configSlashPrefix) || strings.HasPrefix(name, agentSlashPrefix) {
+		if (name != "compact" && host.reserves(name)) || config || strings.HasPrefix(name, configSlashPrefix) || strings.HasPrefix(name, agentSlashPrefix) {
 			name = agentSlashPrefix + name
 		}
 		out[name] = remote
@@ -107,12 +111,12 @@ func ControllerAgentSlashes(status AgentStatusSnapshot) map[string]string {
 
 // AppendControllerSlash replaces native compaction with the current Agent's
 // declared commands and configuration entries.
-func AppendControllerSlash(commands []string, status AgentStatusSnapshot) []string {
+func AppendControllerSlash(commands []string, status AgentStatusSnapshot, host HostAgentSlashes) []string {
 	if status.ControllerKind != string(session.ControllerKindACP) {
 		return commands
 	}
 	commands = WithoutNames(commands, "compact")
-	remotes := ControllerAgentSlashes(status)
+	remotes := ControllerAgentSlashes(status, host)
 	for _, name := range status.ControllerCommands {
 		bare := strings.ToLower(name)
 		if remotes[bare] != name {
@@ -122,7 +126,7 @@ func AppendControllerSlash(commands []string, status AgentStatusSnapshot) []stri
 			commands = append(commands, bare)
 		}
 	}
-	for _, config := range ControllerConfigCommands(status) {
+	for _, config := range ControllerConfigCommands(status, host) {
 		if !slices.Contains(commands, config.Name) {
 			commands = append(commands, config.Name)
 		}
@@ -211,7 +215,7 @@ func (r router) configureController(ctx context.Context, status AgentStatusSnaps
 	if err != nil {
 		return Result{}, FriendlyCommandError("configure ACP session", err)
 	}
-	for _, current := range ControllerConfigCommands(confirmed) {
+	for _, current := range ControllerConfigCommands(confirmed, HostAgentSlashes{}) {
 		if current.Option.ID == option.ID && current.LegacyMode == command.LegacyMode {
 			result := r.noticeResult(firstNonEmpty(current.Option.Name, option.ID) + " · " + ControllerConfigLabel(current.Option))
 			result.RefreshCommands, result.RefreshStatus = true, true

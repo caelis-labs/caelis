@@ -457,7 +457,8 @@ and shows the current value. A setting is displayed as changed after the Agent
 confirms it. Legacy modes supply `/mode` when there is no standard mode option.
 On name collisions, use `/agent:<command>` for the Agent command or
 `/config:<id>` for a setting that collides with a host command or another
-setting. `/model` selects Caelis model profiles, including a native provider
+setting. Bound roles and addressable participants keep their host routes.
+`/model` selects Caelis model profiles, including a native provider
 profile for a return to Caelis. `/connect`, `/disconnect`, and `/resume` also
 remain host commands. Shift+Tab selects Caelis **Auto Review** or **Manual**
 independently of the Agent's mode.

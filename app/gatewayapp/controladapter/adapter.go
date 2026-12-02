@@ -261,7 +261,7 @@ func (d *assembler) AgentStatus(ctx context.Context) (controlprompt.AgentStatusS
 	if state.Controller.Kind == session.ControllerKindACP {
 		if controllerStatus, ok, err := d.activeACPControllerStatus(ctx); err != nil {
 			return controlprompt.AgentStatusSnapshot{}, err
-		} else if ok && (controllerStatus.EpochID == "" || controllerStatus.EpochID == status.ControllerEpoch) {
+		} else if ok && status.ControllerEpoch != "" && controllerStatus.EpochID == status.ControllerEpoch {
 			status.ControllerModel = strings.TrimSpace(controllerStatus.Model)
 			status.ControllerReasoningEffort = strings.TrimSpace(controllerStatus.ReasoningEffort)
 			status.ControllerCommands, status.ControllerCommandDetails = controllerCommandsPresentation(controllerStatus.Commands)

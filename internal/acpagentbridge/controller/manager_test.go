@@ -1498,7 +1498,25 @@ func TestManagerActivateKeepsControllerProcessAfterHandoffContextCancel(t *testi
 	}
 }
 
-func TestManagerRunTurnReconnectReappliesSelectedModelAndEffort(t *testing.T) {
+func TestControllerStatusReturnsBindingEpochAndHandlesNilRun(t *testing.T) {
+	var run *controllerRun
+	ref := session.SessionRef{SessionID: "parent"}
+	if status := run.controllerStatusLocked(ref); status.EpochID != "" || status.SessionRef.SessionID != "" {
+		t.Fatalf("nil controller status = %#v", status)
+	}
+	run = &controllerRun{binding: session.ControllerBinding{EpochID: "bound-epoch"}}
+	if status := run.controllerStatusLocked(ref); status.EpochID != "bound-epoch" || status.SessionRef.SessionID != "parent" {
+		t.Fatalf("bound controller status = %#v", status)
+	}
+}
+
+func TestManagerRunTurnReconnectReappliesConfirmedConfigAfterFailures(t *testing.T) {
+	t.Run("connection startup", func(t *testing.T) { testManagerRunTurnReconnectReappliesConfirmedConfig(t, true) })
+	t.Run("config replay", func(t *testing.T) { testManagerRunTurnReconnectReappliesConfirmedConfig(t, false) })
+}
+
+func testManagerRunTurnReconnectReappliesConfirmedConfig(t *testing.T, failStartup bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	registry, err := subagent.NewRegistry([]subagent.AgentConfig{{
@@ -1506,7 +1524,8 @@ func TestManagerRunTurnReconnectReappliesSelectedModelAndEffort(t *testing.T) {
 		Command: os.Args[0],
 		Args:    []string{"-test.run=TestManagerACPControllerReapplyHelperProcess", "--"},
 		Env: map[string]string{
-			"CAELIS_ACP_HELPER": "controller-reapply",
+			"CAELIS_ACP_HELPER":         "controller-reapply",
+			"CAELIS_ACP_REAPPLY_OPTION": "1",
 		},
 	}})
 	if err != nil {
@@ -1521,6 +1540,11 @@ func TestManagerRunTurnReconnectReappliesSelectedModelAndEffort(t *testing.T) {
 	}
 	baseStart := manager.startClient
 	starts := 0
+	startFailure := errors.New("forced reconnect startup failure")
+	var connectionUpdates []func(client.UpdateEnvelope)
+	advertise := func(name string) client.UpdateEnvelope {
+		return client.UpdateEnvelope{Update: client.AvailableCommandsUpdate{AvailableCommands: []acpsdk.AvailableCommand{{Name: name}}}}
+	}
 	manager.startClient = func(
 		ctx context.Context,
 		cwd string,
@@ -1530,7 +1554,24 @@ func TestManagerRunTurnReconnectReappliesSelectedModelAndEffort(t *testing.T) {
 		onPermission func(context.Context, client.RequestPermissionRequest) (client.RequestPermissionResponse, error),
 	) (*client.Client, string, controllerClientState, error) {
 		starts++
-		return baseStart(ctx, cwd, cfg, resumeRemoteSessionID, onUpdate, onPermission)
+		connectionUpdates = append(connectionUpdates, onUpdate)
+		if starts == 2 && failStartup {
+			onUpdate(advertise("failed-start"))
+			return nil, "", controllerClientState{}, startFailure
+		}
+		if starts == 2 {
+			cfg.Env = map[string]string{"CAELIS_ACP_HELPER": "controller-reapply", "CAELIS_ACP_REAPPLY_OPTION": "1", "CAELIS_ACP_FAIL_EFFORT": "1"}
+		}
+		peer, id, state, err := baseStart(ctx, cwd, cfg, resumeRemoteSessionID, onUpdate, onPermission)
+		if err == nil {
+			switch starts {
+			case 1:
+				onUpdate(advertise("previous"))
+			case 2:
+				onUpdate(advertise("failed-replay"))
+			}
+		}
+		return peer, id, state, err
 	}
 	parentSession := session.Session{
 		SessionRef: session.SessionRef{
@@ -1541,11 +1582,12 @@ func TestManagerRunTurnReconnectReappliesSelectedModelAndEffort(t *testing.T) {
 	t.Cleanup(func() {
 		_ = manager.Deactivate(context.Background(), parentSession.SessionRef)
 	})
-	if _, err := manager.Activate(ctx, controller.HandoffRequest{
+	binding, err := manager.Activate(ctx, controller.HandoffRequest{
 		Session: parentSession,
 		Agent:   "helper",
 		Source:  "test",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Activate() error = %v", err)
 	}
 	status, err := manager.SetControllerModel(ctx, SetControllerModelRequest{
@@ -1559,21 +1601,54 @@ func TestManagerRunTurnReconnectReappliesSelectedModelAndEffort(t *testing.T) {
 	if status.Model != "gpt-next" || status.ReasoningEffort != "high" {
 		t.Fatalf("status model/effort = %q/%q, want gpt-next/high", status.Model, status.ReasoningEffort)
 	}
-	closeActiveControllerClient(t, manager, parentSession.SessionID)
-	turn, err := manager.RunTurn(ctx, controller.TurnRequest{
-		SessionRef:   parentSession.SessionRef,
-		Session:      parentSession,
-		TurnID:       "turn-reapply",
-		ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "hello"}},
+	status, err = manager.SetControllerMode(ctx, SetControllerModeRequest{
+		SessionRef: parentSession.SessionRef, ConfigID: "priority", Value: "elevated",
 	})
-	if err != nil {
-		t.Fatalf("RunTurn() error = %v", err)
+	if err != nil || controllerOptionByID(status.ConfigOptions, "priority").CurrentValue != "elevated" ||
+		len(status.Commands) != 1 || status.Commands[0].Name != "previous" {
+		t.Fatalf("confirmed config and original directory = %#v, %v", status, err)
 	}
-	if eventErr := turn.WaitCompletion(context.Background()); eventErr != nil {
-		t.Fatalf("turn event error = %v", eventErr)
+	closeActiveControllerClient(t, manager, parentSession.SessionID)
+	prompt := func(id string) error {
+		turn, err := manager.RunTurn(ctx, controller.TurnRequest{
+			SessionRef: parentSession.SessionRef, Session: parentSession, TurnID: id,
+			ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "hello"}},
+		})
+		if err != nil {
+			return err
+		}
+		return turn.WaitCompletion(ctx)
 	}
-	if starts != 2 {
-		t.Fatalf("client starts = %d, want activate plus reconnect", starts)
+	err = prompt("turn-failed")
+	if failStartup {
+		if !errors.Is(err, startFailure) {
+			t.Fatalf("first reconnect error = %v, want forced startup failure", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "effort failed after model commit") {
+		t.Fatalf("first reconnect error = %v, want forced effort failure", err)
+	}
+	status, found, err := manager.ControllerStatus(ctx, parentSession.SessionRef)
+	if err != nil || !found || status.EpochID != binding.EpochID || len(status.Commands) != 0 || len(status.ConfigOptions) != 0 {
+		t.Fatalf("status after failed reconnect = %#v, found=%v, err=%v", status, found, err)
+	}
+	if err := prompt("turn-recovered"); err != nil {
+		t.Fatalf("recovered prompt error = %v", err)
+	}
+	status, found, err = manager.ControllerStatus(ctx, parentSession.SessionRef)
+	if err != nil || !found || status.EpochID != binding.EpochID || status.Model != "gpt-next" || status.ReasoningEffort != "high" ||
+		controllerOptionByID(status.ConfigOptions, "priority").CurrentValue != "elevated" || len(status.Commands) != 0 {
+		t.Fatalf("recovered controller = %#v, found=%v, err=%v", status, found, err)
+	}
+	if starts != 3 {
+		t.Fatalf("client starts = %d, want activate plus two attempts", starts)
+	}
+	connectionUpdates[2](advertise("current"))
+	for _, update := range connectionUpdates[:2] {
+		update(advertise("late"))
+	}
+	status, _, err = manager.ControllerStatus(ctx, parentSession.SessionRef)
+	if err != nil || len(status.Commands) != 1 || status.Commands[0].Name != "current" {
+		t.Fatalf("catalog after retired connections announced late = %#v, %v", status.Commands, err)
 	}
 }
 
@@ -2771,8 +2846,10 @@ func TestManagerACPControllerReapplyHelperProcess(t *testing.T) {
 	if os.Getenv("CAELIS_ACP_HELPER") != "controller-reapply" {
 		return
 	}
+	priority := "normal"
+	checkPriority := os.Getenv("CAELIS_ACP_REAPPLY_OPTION") == "1"
 	modelConfig := func(current string) []client.SessionConfigOption {
-		return []client.SessionConfigOption{{
+		options := []client.SessionConfigOption{{
 			ID:           "model",
 			Name:         "Model",
 			Category:     "model",
@@ -2783,6 +2860,13 @@ func TestManagerACPControllerReapplyHelperProcess(t *testing.T) {
 				{Value: "gpt-next", Name: "GPT Next"},
 			},
 		}}
+		if checkPriority {
+			options = append(options, client.SessionConfigOption{
+				ID: "priority", Name: "Priority", Type: "select", CurrentValue: priority,
+				Options: []client.SessionConfigSelectOption{{Value: "normal", Name: "Normal"}, {Value: "elevated", Name: "Elevated"}},
+			})
+		}
+		return options
 	}
 	configWithEffort := func(model string, effort string) []client.SessionConfigOption {
 		return append(modelConfig(model), client.SessionConfigOption{
@@ -2851,6 +2935,12 @@ func TestManagerACPControllerReapplyHelperProcess(t *testing.T) {
 				}
 				effortApplied = true
 				return client.SetSessionConfigOptionResponse{ConfigOptions: configWithEffort("gpt-next", "high")}, nil
+			case "priority":
+				if !checkPriority || req.ValueId.Value != "elevated" || !effortApplied {
+					return nil, &jsonrpc.RPCError{Code: -32602, Message: "unexpected priority value"}
+				}
+				priority = "elevated"
+				return client.SetSessionConfigOptionResponse{ConfigOptions: configWithEffort("gpt-next", "high")}, nil
 			default:
 				return nil, &jsonrpc.RPCError{Code: -32602, Message: "unexpected config id"}
 			}
@@ -2862,7 +2952,7 @@ func TestManagerACPControllerReapplyHelperProcess(t *testing.T) {
 			if !sawResume {
 				os.Exit(0)
 			}
-			if req.SessionID != "remote-reapply" || len(req.Prompt) == 0 || !modelApplied || !effortApplied {
+			if req.SessionID != "remote-reapply" || len(req.Prompt) == 0 || !modelApplied || !effortApplied || (checkPriority && priority != "elevated") {
 				return nil, &jsonrpc.RPCError{Code: -32602, Message: "prompt before reapplying model/effort"}
 			}
 			return client.PromptResponse{StopReason: string(acpsdk.StopReasonEndTurn)}, nil

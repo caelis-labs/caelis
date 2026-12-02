@@ -97,6 +97,8 @@ type controllerRun struct {
 	commands            []ControllerCommand
 	configOptions       []ControllerConfigOption
 	configUpdates       uint64
+	reconnectConfig     *controllerReconnectConfig
+	updateGeneration    uint64
 	models              *client.SessionModelState
 	mode                string
 	legacyMode          string
@@ -551,7 +553,15 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 	previousRemoteSessionID := strings.TrimSpace(run.remoteSessionID)
 	contextSyncSeq := run.binding.ContextSyncSeq
 	binding := session.CloneControllerBinding(run.binding)
-	desired := controllerReconnectConfigFromState(run.configOptions, run.models, run.mode, run.modeOptions)
+	// Keep the last confirmed selection until a connection and its config
+	// replay both succeed. The next attempt must not use a failed peer's defaults.
+	if run.reconnectConfig == nil {
+		desired := controllerReconnectConfigFromState(run.configOptions, run.models, run.mode)
+		run.reconnectConfig = &desired
+	}
+	desired := *run.reconnectConfig
+	run.updateGeneration++
+	generation := run.updateGeneration
 	oldClient := run.client
 	run.mu.Unlock()
 	if strings.TrimSpace(cfg.Command) == "" && strings.TrimSpace(cfg.HostedAdapterID) == "" {
@@ -594,7 +604,7 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 	run.mu.Unlock()
 	acpClient, remoteSessionID, state, err := m.startClient(withDraftPermissionHandler(ctx, run.draftPermissionHandler), cwd, cfg, resumeRemoteSessionID,
 		func(env client.UpdateEnvelope) {
-			run.handleUpdate(m.clock, env)
+			run.handleConnectionUpdate(generation, m.clock, env)
 		},
 		func(ctx context.Context, in client.RequestPermissionRequest) (client.RequestPermissionResponse, error) {
 			return run.permissionHandler(ctx, in)
@@ -607,7 +617,6 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 		_ = acpClient.Close(context.WithoutCancel(ctx))
 		return false, fmt.Errorf("internal/acpagentbridge/controller: controller run is no longer active")
 	}
-	remote := controllerReconnectConfigFromState(state.configOptions, state.models, state.mode, state.modeOptions)
 	fresh := retired || (previousRemoteSessionID != "" && !strings.EqualFold(strings.TrimSpace(remoteSessionID), previousRemoteSessionID))
 	if fresh {
 		contextSyncSeq = 0
@@ -619,11 +628,13 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 		run.mu.Unlock()
 	}
 	run.applyStartupStateLocked(acpClient, remoteSessionID, state, contextSyncSeq)
-	if desired.needsRemoteReapply(remote) {
-		if err := run.reapplyControllerRemoteConfig(ctx, desired, m.clock); err != nil {
-			return fresh, fmt.Errorf("reapply controller config: %w", err)
-		}
+	if err := run.reapplyControllerRemoteConfig(ctx, desired, m.clock); err != nil {
+		_ = acpClient.Close(context.WithoutCancel(ctx))
+		return fresh, fmt.Errorf("reapply controller config: %w", err)
 	}
+	run.mu.Lock()
+	run.reconnectConfig = nil
+	run.mu.Unlock()
 	return fresh, nil
 }
 
@@ -666,26 +677,17 @@ func (m *Manager) shutdownControllerRunLocked(ctx context.Context, run *controll
 }
 
 type controllerReconnectConfig struct {
-	model            string
-	reasoningEffort  string
-	mode             string
-	modeConfigurable bool
+	model           string
+	reasoningEffort string
+	mode            string
+	options         []controllerReconnectOption
 }
 
-func (c controllerReconnectConfig) needsRemoteReapply(remote controllerReconnectConfig) bool {
-	if c.model != "" && !strings.EqualFold(c.model, remote.model) {
-		return true
-	}
-	if c.reasoningEffort != "" && !strings.EqualFold(c.reasoningEffort, remote.reasoningEffort) {
-		return true
-	}
-	if c.mode != "" && !strings.EqualFold(c.mode, remote.mode) && remote.modeConfigurable {
-		return true
-	}
-	return false
+type controllerReconnectOption struct {
+	id, kind, value string
 }
 
-func controllerReconnectConfigFromState(options []ControllerConfigOption, models *client.SessionModelState, mode string, modeOptions []ControllerMode) controllerReconnectConfig {
+func controllerReconnectConfigFromState(options []ControllerConfigOption, models *client.SessionModelState, mode string) controllerReconnectConfig {
 	model := currentModelFromConfigOptions(options)
 	var effort string
 	if effortOption, ok := pickEffortConfigOption(options); ok && effortOption != nil {
@@ -703,19 +705,34 @@ func controllerReconnectConfigFromState(options []ControllerConfigOption, models
 	if modeFromConfig != "" {
 		mode = modeFromConfig
 	}
+	modelOption, _ := pickModelConfigOption(options)
+	effortOption, _ := pickEffortConfigOption(options)
+	modeOption, _ := pickModeConfigOption(options)
+	var other []controllerReconnectOption
+	for _, option := range options {
+		if (modelOption != nil && option.ID == modelOption.ID) ||
+			(effortOption != nil && option.ID == effortOption.ID) ||
+			(modeOption != nil && option.ID == modeOption.ID) {
+			continue
+		}
+		if option.ID != "" && option.CurrentValue != "" && (option.Type == "select" || option.Type == "boolean") {
+			other = append(other, controllerReconnectOption{id: option.ID, kind: option.Type, value: option.CurrentValue})
+		}
+	}
 	return controllerReconnectConfig{
-		model:            strings.TrimSpace(model),
-		reasoningEffort:  strings.TrimSpace(effort),
-		mode:             strings.TrimSpace(mode),
-		modeConfigurable: len(controllerModesFromConfigOptions(options)) > 0 || len(modeOptions) > 0,
+		model:           strings.TrimSpace(model),
+		reasoningEffort: strings.TrimSpace(effort),
+		mode:            strings.TrimSpace(mode),
+		options:         other,
 	}
 }
 
 func (r *controllerRun) reapplyControllerRemoteConfig(ctx context.Context, desired controllerReconnectConfig, clock func() time.Time) error {
-	if r == nil {
-		return nil
-	}
-	if desired.model != "" || desired.reasoningEffort != "" {
+	r.mu.Lock()
+	remote := controllerReconnectConfigFromState(r.configOptions, r.models, r.mode)
+	r.mu.Unlock()
+	if (desired.model != "" && !strings.EqualFold(desired.model, remote.model)) ||
+		(desired.reasoningEffort != "" && !strings.EqualFold(desired.reasoningEffort, remote.reasoningEffort)) {
 		if _, err := r.setControllerModel(ctx, SetControllerModelRequest{
 			SessionRef:      session.SessionRef{SessionID: strings.TrimSpace(r.parentSessionID)},
 			Model:           desired.model,
@@ -724,10 +741,31 @@ func (r *controllerRun) reapplyControllerRemoteConfig(ctx context.Context, desir
 			return err
 		}
 	}
-	if desired.mode != "" {
+	r.mu.Lock()
+	currentMode, modeConfigurable := r.mode, len(r.modeOptions) > 0
+	r.mu.Unlock()
+	if desired.mode != "" && modeConfigurable && !strings.EqualFold(desired.mode, currentMode) {
 		if _, err := r.setControllerMode(ctx, SetControllerModeRequest{
 			SessionRef: session.SessionRef{SessionID: strings.TrimSpace(r.parentSessionID)},
 			Mode:       desired.mode,
+		}, clock); err != nil {
+			return err
+		}
+	}
+	for _, option := range desired.options {
+		r.mu.Lock()
+		current := controllerOptionByID(r.configOptions, option.id)
+		r.mu.Unlock()
+		if current.Type != option.kind || current.CurrentValue == option.value ||
+			(current.Type == "select" && !slices.ContainsFunc(current.Options, func(choice ControllerConfigChoice) bool {
+				return choice.Value == option.value
+			})) {
+			continue
+		}
+		if _, err := r.setControllerOption(ctx, SetControllerModeRequest{
+			SessionRef: session.SessionRef{SessionID: r.parentSessionID},
+			ConfigID:   option.id,
+			Value:      option.value,
 		}, clock); err != nil {
 			return err
 		}
@@ -1396,12 +1434,20 @@ func composeACPContextPrompt(prompt []json.RawMessage, contextTransfer session.C
 }
 
 func (r *controllerRun) handleUpdate(clock func() time.Time, env client.UpdateEnvelope) {
+	r.handleConnectionUpdate(0, clock, env)
+}
+
+func (r *controllerRun) handleConnectionUpdate(generation uint64, clock func() time.Time, env client.UpdateEnvelope) {
 	if r == nil {
 		return
 	}
 	env.Update = acputil.StripTerminalConsoleFenceUpdate(env.Update)
 	env.Update = normalizeACPToolDisplayUpdate(env.Update)
 	r.mu.Lock()
+	if generation != r.updateGeneration {
+		r.mu.Unlock()
+		return
+	}
 	r.applySessionUpdateLocked(clock, env.Update)
 	if r.turnID == "" {
 		r.mu.Unlock()
@@ -1476,25 +1522,28 @@ func (r *controllerRun) applySessionUpdateLocked(clock func() time.Time, update 
 
 func (r *controllerRun) controllerStatusLocked(ref session.SessionRef) ControllerStatus {
 	if r == nil {
-		return ControllerStatus{
-			EpochID: r.binding.EpochID}
+		return ControllerStatus{}
+	}
+	status := ControllerStatus{
+		EpochID:         r.binding.EpochID,
+		SessionRef:      session.NormalizeSessionRef(ref),
+		Agent:           strings.TrimSpace(r.agent),
+		RemoteSessionID: strings.TrimSpace(r.remoteSessionID),
+		RemoteTitle:     strings.TrimSpace(r.remoteTitle),
+		UpdatedAt:       r.updatedAt,
+	}
+	if r.reconnectConfig != nil {
+		return status
 	}
 	modelOption, _ := pickModelConfigOption(r.configOptions)
 	effortOption, _ := pickEffortConfigOption(r.configOptions)
 	_, standardMode := pickModeConfigOption(r.configOptions)
-	status := ControllerStatus{
-		SupportsSteering: r.supportsSteering,
-		SessionRef:       session.NormalizeSessionRef(ref),
-		Agent:            strings.TrimSpace(r.agent),
-		RemoteSessionID:  strings.TrimSpace(r.remoteSessionID),
-		RemoteTitle:      strings.TrimSpace(r.remoteTitle),
-		Commands:         cloneControllerCommands(r.commands),
-		ConfigOptions:    cloneControllerConfigOptions(r.configOptions),
-		Mode:             strings.TrimSpace(r.mode),
-		LegacyMode:       !standardMode,
-		ModeOptions:      cloneControllerModes(r.modeOptions),
-		UpdatedAt:        r.updatedAt,
-	}
+	status.SupportsSteering = r.supportsSteering
+	status.Commands = cloneControllerCommands(r.commands)
+	status.ConfigOptions = cloneControllerConfigOptions(r.configOptions)
+	status.Mode = strings.TrimSpace(r.mode)
+	status.LegacyMode = !standardMode
+	status.ModeOptions = cloneControllerModes(r.modeOptions)
 	if modelOption != nil {
 		status.Model = strings.TrimSpace(modelOption.CurrentValue)
 		status.ModelOptions = cloneControllerConfigChoices(modelOption.Options)

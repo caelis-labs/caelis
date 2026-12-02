@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -755,45 +756,34 @@ func agentSlashSnapshot(ctx context.Context, service controlprompt.RouterService
 	}
 	details := map[string]string{}
 	configs := map[string]controlprompt.ControllerConfigCommand{}
-	if bindings, ok := service.(agentbinding.Service); ok {
-		if status, err := bindings.AgentBindingStatus(ctx); err == nil {
-			bound := agentCommandBindings(status)
-			commands = agentbinding.ProjectBoundDirectNames(commands, bound)
-			for _, handle := range bound.Handles {
-				if agentbinding.IsDirectRunDefinition(handle.Definition) && agentbinding.IsBound(handle) {
-					details[string(handle.Definition.Handle)] = agentProfileCommandDetail(handle)
-				}
-			}
-		}
-	}
 	if service == nil {
 		return SetCommandsMsg{Commands: commands, Details: details, controllerConfig: configs, catalogSequence: sequence}
 	}
 	status, err := service.AgentStatus(ctx)
+	if err != nil {
+		status = controlprompt.AgentStatusSnapshot{}
+	}
+	host := controlprompt.ReadHostAgentSlashes(ctx, service, status, nil)
+	commands = host.AppendTo(commands)
+	for _, handle := range host.Bound {
+		details[string(handle.Definition.Handle)] = agentProfileCommandDetail(handle)
+	}
+	for _, name := range host.RunNames {
+		agent, handle, ok := controlagents.ParseRunName(name)
+		if !ok {
+			continue
+		}
+		details[name] = fmt.Sprintf("Continue /%s as %s", agent, handle)
+		if _, configured := details[handle]; !configured && slices.Contains(host.RunNames, handle) && !controlprompt.IsKnown(handle) {
+			details[handle] = details[name]
+		}
+	}
 	if err == nil {
-		commands = controlprompt.AppendControllerSlash(commands, status)
-		runs := make([]controlagents.Run, 0, len(status.Participants))
-		for _, participant := range status.Participants {
-			runs = append(runs, controlagents.DirectRunFromParticipant(participant.Label, participant.Kind, participant.Role, participant.Source))
-		}
-		commands = controlagents.AppendRunNames(commands, runs, nil)
-		for _, run := range runs {
-			if !run.Addressable {
-				continue
-			}
-			agent, handle, ok := controlagents.ParseRunName(run.Name)
-			if !ok {
-				continue
-			}
-			details[run.Name] = fmt.Sprintf("Continue /%s as %s", agent, handle)
-			if _, configured := details[handle]; !configured && !controlprompt.IsKnown(handle) && controlagents.RunNameAllowed(runs, handle) {
-				details[handle] = details[run.Name]
-			}
-		}
-		for name, wire := range controlprompt.ControllerAgentSlashes(status) {
+		commands = controlprompt.AppendControllerSlash(commands, status, host)
+		for name, wire := range controlprompt.ControllerAgentSlashes(status, host) {
 			details[name] = compactSingleLine(status.ControllerCommandDetails[wire])
 		}
-		for _, config := range controlprompt.ControllerConfigCommands(status) {
+		for _, config := range controlprompt.ControllerConfigCommands(status, host) {
 			configs[config.Name] = config
 			label := firstNonEmpty(config.Option.Name, config.Option.ID)
 			if current := controlprompt.ControllerConfigLabel(config.Option); current != "" {

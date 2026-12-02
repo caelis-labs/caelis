@@ -1026,7 +1026,7 @@ func TestRouterAdvertisedACPSlashCommandUsesPromptPath(t *testing.T) {
 		t.Fatalf("reserved Host status route=%+v prompt=%+v err=%v", result, svc.submitted, err)
 	}
 	svc.agentStatus.ControllerCommands = []string{"status", "renamed"}
-	commands := AppendControllerSlash([]string{"help", "compact", "status"}, svc.agentStatus)
+	commands := AppendControllerSlash([]string{"help", "compact", "status"}, svc.agentStatus, HostAgentSlashes{})
 	if strings.Join(commands, " ") != "help status agent:status renamed" {
 		t.Fatalf("latest command catalog = %v", commands)
 	}
