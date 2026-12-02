@@ -3,11 +3,12 @@ package client
 import "github.com/caelis-labs/caelis/internal/jsonvalue"
 
 const (
-	displayMetaRootKey        = "caelis"
-	displayMetaVersionKey     = "version"
-	displayMetaSectionKey     = "display"
-	displayMetaToolInputKey   = "tool_input"
-	displayMetaExplorationKey = "exploration_verb"
+	displayMetaRootKey          = "caelis"
+	displayMetaVersionKey       = "version"
+	displayMetaSectionKey       = "display"
+	displayMetaToolInputKey     = "tool_input"
+	displayMetaExplorationKey   = "exploration_verb"
+	displayMetaCollaborationKey = "collaboration_tool"
 )
 
 func withDisplayExplorationVerb(meta map[string]any, verb string) map[string]any {

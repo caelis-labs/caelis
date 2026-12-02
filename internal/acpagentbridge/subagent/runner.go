@@ -933,7 +933,7 @@ func (r *Runner) permissionCallback(spawn taskapi.SpawnContext, cfg AgentConfig,
 				return selected, nil
 			}
 		}
-		return acputil.RejectOnce(), nil
+		return client.DenyPermission(req), nil
 	}
 }
 

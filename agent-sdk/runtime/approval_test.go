@@ -72,8 +72,8 @@ func TestApprovalReviewFinalSettlementReachesModel(t *testing.T) {
 				// The controller permission bridge preserves an endpoint's empty
 				// option set and still uses the same durable settlement as tool policy.
 				scope := lifecycleScopeFromContext(ctx)
-				bridge := controllerApprovalRequester{runtime: rt, requester: requester, session: active, sessionRef: active.SessionRef, runID: scope.runID, turnID: scope.turnID}
-				decision, err := bridge.RequestControllerApproval(ctx, controller.ApprovalRequest{
+				bridge := controllerApprovalRequester{runtime: rt, requester: requester, guard: session.RuntimeMutationGuard(ctx), session: active, sessionRef: active.SessionRef, runID: scope.runID, turnID: scope.turnID}
+				decision, err := bridge.RequestControllerApproval(t.Context(), controller.ApprovalRequest{
 					EndpointSessionID: "fixture-endpoint",
 					Approval:          &session.ProtocolApproval{Options: tc.options, ToolCall: session.ProtocolToolCall{ID: call.ID, Name: call.Name}},
 				})

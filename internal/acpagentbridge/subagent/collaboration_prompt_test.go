@@ -245,7 +245,7 @@ func assertCollaborationSlice(t *testing.T, raw string, slice collaboration.Prom
 	if !strings.Contains(raw, "caelis_collaboration") || !strings.Contains(raw, identity) {
 		t.Fatalf("ACP prompt missing Control identity slice %q: %s", identity, raw)
 	}
-	for _, name := range []string{"caelis-collaboration", "SendMessage", "ReadMessages"} {
+	for _, name := range []string{`search for \"caelis\"`, "SendMessage", "ReadMessages"} {
 		if present := strings.Contains(raw, name); present != (len(slice.Tools) > 0) {
 			t.Fatalf("ACP prompt mentions %q = %t for tools %v: %s", name, present, slice.Tools, raw)
 		}

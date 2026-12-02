@@ -11,6 +11,9 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
+// MCPServerName is the registered discovery name of the Host-injected server.
+const MCPServerName = "caelis"
+
 // Request is shared by native tools and the authenticated MCP bridge.
 type Request struct {
 	Tool      string          `json:"tool"`

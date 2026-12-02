@@ -3,7 +3,13 @@ package tuiapp
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/caelis-labs/caelis/control/display"
 )
+
+func collaborationMCPTool(meta map[string]any) string {
+	return display.MetaString(meta, "caelis", "display", "collaboration_tool")
+}
 
 // Collaboration observations remain model-visible; only their TUI panels are hidden.
 func collaborationObservationTool(name string) bool {

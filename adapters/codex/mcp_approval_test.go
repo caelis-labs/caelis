@@ -52,7 +52,7 @@ func TestMCPToolApprovalUsesACPDecision(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			route := &sessionRoute{agent: a, state: &sessionState{threadID: "thread"}}
-			raw := `{"serverName":"caelis-collaboration","message":"Create a collaborator","mode":"` + tc.mode + `","requestedSchema":` + tc.schema + `,"_meta":{` + tc.meta + `,"tool_params":{"agent":"breeze"}}}`
+			raw := `{"serverName":"caelis","message":"Create a collaborator","mode":"` + tc.mode + `","requestedSchema":` + tc.schema + `,"_meta":{` + tc.meta + `,"tool_params":{"agent":"breeze"}}}`
 			result, err := route.handleRequest(ctx, appserver.Request{ID: json.RawMessage(`7`), Method: "mcpServer/elicitation/request", Params: json.RawMessage(raw)})
 			if err != nil || result.(map[string]any)["action"] != tc.want {
 				t.Fatalf("approval = %#v, %v", result, err)
@@ -62,7 +62,7 @@ func TestMCPToolApprovalUsesACPDecision(t *testing.T) {
 					t.Fatalf("missing scoped ACP decision: %#v", recorder.request)
 				}
 				input := recorder.request.ToolCall.RawInput.(map[string]any)
-				if input["mcp_server"] != "caelis-collaboration" || input["arguments"].(map[string]any)["agent"] != "breeze" {
+				if input["mcp_server"] != "caelis" || input["arguments"].(map[string]any)["agent"] != "breeze" {
 					t.Fatalf("approval lost invocation: %#v", input)
 				}
 			} else if tc.name != "cancel" && recorder.request != nil {

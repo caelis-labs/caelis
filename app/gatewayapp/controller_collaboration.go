@@ -42,7 +42,7 @@ func (s *runtimeComposition) controllerCollaboration(ctx context.Context, ref se
 	}
 	grant := service.Prepare(collaboration.Identity{Session: ref.SessionID, Member: "parent"}, binding.EpochID)
 	cfg.MCPGrant = grant
-	cfg.MCPServers = []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "caelis-collaboration", Command: command, Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{
+	cfg.MCPServers = []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: collaboration.MCPServerName, Command: command, Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{
 		{Name: "CAELIS_COLLABORATION_URL", Value: process.childControlURL}, {Name: "CAELIS_COLLABORATION_TOKEN", Value: grant.Token()}, {Name: "CAELIS_COLLABORATION_TOOLS", Value: string(definitions)},
 	}}}}
 	return cfg, nil

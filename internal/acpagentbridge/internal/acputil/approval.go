@@ -21,10 +21,6 @@ func SelectedOutcome(
 	return selectedOutcome(optionID), true
 }
 
-func RejectOnce() client.RequestPermissionResponse {
-	return selectedOutcome("reject_once")
-}
-
 func selectedOutcome(optionID string) client.RequestPermissionResponse {
 	return client.RequestPermissionResponse{
 		Outcome: acpsdk.NewRequestPermissionOutcomeSelected(acpsdk.PermissionOptionId(strings.TrimSpace(optionID))),

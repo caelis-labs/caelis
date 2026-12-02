@@ -376,3 +376,72 @@ func testPermissionRequest(sessionID string) client.RequestPermissionRequest {
 		}},
 	}
 }
+
+func TestControllerPermissionUsesOriginalOutcomeAndEndsWithTurn(t *testing.T) {
+	request := testPermissionRequest("remote")
+	request.ToolCall.Name = new("mcp_caelis_ListThreads")
+	request.Options = []acpsdk.PermissionOption{
+		{OptionId: "allow", Name: "Allow", Kind: acpsdk.PermissionOptionKindAllowOnce},
+		{OptionId: "deny", Name: "Deny", Kind: acpsdk.PermissionOptionKindRejectOnce},
+	}
+	for _, tc := range []struct {
+		name, outcome, option string
+		interrupt             bool
+	}{
+		{name: "allow", outcome: "selected", option: "allow"},
+		{name: "deny", outcome: "selected", option: "deny"},
+		{name: "cancelled decision", outcome: "cancelled"},
+		{name: "turn interrupted while waiting", interrupt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turnCtx, stop := context.WithCancel(t.Context())
+			defer stop()
+			entered := make(chan struct{})
+			run := &controllerRun{remoteSessionID: "remote", handle: newTurnHandle(turnCtx, stop, nil)}
+			run.approvalRequester = controllerApprovalFunc(func(ctx context.Context, req controller.ApprovalRequest) (controller.ApprovalResponse, error) {
+				if req.EndpointSessionID != "remote" || req.ToolCall.Name != *request.ToolCall.Name || req.ToolCall.ID != "call-1" {
+					t.Errorf("approval identity = %#v", req)
+				}
+				close(entered)
+				if tc.interrupt {
+					<-ctx.Done()
+					return controller.ApprovalResponse{}, ctx.Err()
+				}
+				return controller.ApprovalResponse{Outcome: tc.outcome, OptionID: tc.option}, nil
+			})
+			result := make(chan error, 1)
+			go func() {
+				got, err := run.permissionHandler(t.Context(), request)
+				if err == nil && tc.option != "" && (got.Outcome.Selected == nil || string(got.Outcome.Selected.OptionId) != tc.option) {
+					err = errors.New("did not return original option ID")
+				}
+				if err == nil && tc.option == "" && got.Outcome.Cancelled == nil {
+					err = errors.New("did not return cancelled outcome")
+				}
+				result <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("request did not reach review")
+			}
+			if tc.interrupt {
+				run.handle.Cancel()
+			}
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("request remained pending")
+			}
+		})
+	}
+}
+
+type controllerApprovalFunc func(context.Context, controller.ApprovalRequest) (controller.ApprovalResponse, error)
+
+func (f controllerApprovalFunc) RequestControllerApproval(ctx context.Context, req controller.ApprovalRequest) (controller.ApprovalResponse, error) {
+	return f(ctx, req)
+}

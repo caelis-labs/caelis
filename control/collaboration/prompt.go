@@ -53,7 +53,7 @@ func IdentityInstructions(handle, role string) string {
 
 // DiscoveryInstruction supplies a stable MCP search key without listing schemas.
 func DiscoveryInstruction() string {
-	return `If collaboration tools are not visible, search for "caelis-collaboration".`
+	return `If collaboration tools are not visible, search for "` + MCPServerName + `" and the collaboration tool name.`
 }
 
 // ControllerInstructions describes how to use the installed collaboration tools.

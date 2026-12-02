@@ -105,7 +105,7 @@ func (d *draftClient) projectUpdate(raw json.RawMessage, update v2.SessionUpdate
 		return
 	}
 	for _, update := range updates {
-		d.client.cfg.OnUpdate(UpdateEnvelope{SessionID: envelope.SessionID, Update: NormalizeInboundUpdate(update), Raw: append(json.RawMessage(nil), normalized...)})
+		d.client.cfg.OnUpdate(UpdateEnvelope{SessionID: envelope.SessionID, Update: d.client.normalizeCollaborationDisplay(envelope.SessionID, NormalizeInboundUpdate(update)), Raw: append(json.RawMessage(nil), normalized...)})
 	}
 }
 

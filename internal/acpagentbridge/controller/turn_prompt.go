@@ -35,7 +35,7 @@ func (m *Manager) promptControllerRun(
 		return err
 	}
 	run.mu.Lock()
-	ready := run.client == nil || run.client.CollaborationReady()
+	ready := run.client == nil || (!run.client.PromptRouteRetired() && run.client.CollaborationReady())
 	run.mu.Unlock()
 	if !ready {
 		if err := reconnect(); err != nil {

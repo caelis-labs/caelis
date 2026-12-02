@@ -101,7 +101,7 @@ func (r *Runtime) executeACPControllerTurn(
 		ContentParts: parts,
 
 		Mode:              r.policyMode(req.AgentSpec),
-		ApprovalRequester: controllerApprovalRequester{runtime: r, requester: req.ApprovalRequester, sessionRef: ref, session: activeSession, runID: runID, turnID: turnID},
+		ApprovalRequester: controllerApprovalRequester{runtime: r, requester: req.ApprovalRequester, guard: session.RuntimeMutationGuard(ctx), sessionRef: ref, session: activeSession, runID: runID, turnID: turnID},
 		CommitBinding: func(commitCtx context.Context) error {
 			return r.commitControllerBinding(commitCtx, ref)
 		},

@@ -55,6 +55,9 @@ func TestControllerCollaborationPublishesConfiguredDelegationCatalog(t *testing.
 		t.Fatal(err)
 	}
 	defer cfg.MCPGrant.Close()
+	if len(cfg.MCPServers) != 1 || cfg.MCPServers[0].Stdio == nil || cfg.MCPServers[0].Stdio.Name != "caelis" {
+		t.Fatal("controller did not register the Caelis collaboration MCP server as caelis")
+	}
 	var definitions []tool.Definition
 	for _, variable := range cfg.MCPServers[0].Stdio.Env {
 		if variable.Name == "CAELIS_COLLABORATION_TOOLS" {

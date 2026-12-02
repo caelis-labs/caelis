@@ -256,12 +256,9 @@ func (r *clientSessionReconnect) SubmitApproval(ctx context.Context, decision co
 	if active := current.Approval.Active; active != nil && active.RequestID == decision.RequestID && active.Target.HandleID != "" {
 		target = active.Target
 	}
-	epoch, err := r.observedControllerEpoch(state, current)
-	if err != nil {
-		return err
-	}
-	base := appserver.WriteBase{OperationID: "reconnect-approval-" + uuid.NewString(), SessionID: state.SessionID,
-		ExpectedRevision: &current.Revision, ExpectedControllerEpoch: epoch}
+	// Approval belongs to the admitted Turn and request. Its controller
+	// epoch can change when that same Turn rehydrates the remote Session.
+	base := appserver.WriteBase{OperationID: "reconnect-approval-" + uuid.NewString(), SessionID: state.SessionID}
 	_, err = r.client.ResolveApproval(ctx, appserver.ResolveApprovalRequest{
 		WriteBase:         base,
 		Target:            target,

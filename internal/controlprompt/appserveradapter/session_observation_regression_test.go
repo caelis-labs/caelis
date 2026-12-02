@@ -115,10 +115,11 @@ func TestSessionObservationRefreshesEpochForLaterTurn(t *testing.T) {
 	if err := adapter.InterruptSession(context.Background(), "s"); err != nil {
 		t.Fatal(err)
 	}
-	for name, base := range map[string]appserver.WriteBase{"approval": client.approval.WriteBase, "interrupt": client.interrupt.WriteBase} {
-		if base.ExpectedControllerEpoch != "e2" || base.ExpectedRevision == nil || *base.ExpectedRevision != 20 {
-			t.Errorf("%s wrote stale controller state: %#v", name, base)
-		}
+	if got := client.approval; got.Target != reconnectTarget(client.state) || got.ExpectedControllerEpoch != "" || got.ExpectedRevision != nil {
+		t.Errorf("approval did not use the new Turn target: %#v", got)
+	}
+	if base := client.interrupt.WriteBase; base.ExpectedControllerEpoch != "e2" || base.ExpectedRevision == nil || *base.ExpectedRevision != 20 {
+		t.Errorf("interrupt wrote stale controller state: %#v", base)
 	}
 	if steer := client.steer; steer.ExpectedControllerEpoch != "e2" || steer.ExpectedRevision != nil ||
 		steer.Target != (appserver.TurnTarget{HandleID: "h2", RunID: "r2", TurnID: "t2"}) {
@@ -200,5 +201,24 @@ func TestIdleSessionReconnectResolvesBackgroundApprovalTarget(t *testing.T) {
 	}
 	if client.approval.Target != target {
 		t.Fatalf("approval used foreground target: %#v", client.approval)
+	}
+}
+
+func TestSessionObserverResolvesApprovalAfterControllerRehydration(t *testing.T) {
+	target := appserver.TurnTarget{HandleID: "handle", RunID: "run", TurnID: "turn"}
+	run := appserver.RunState{Active: true, HandleID: target.HandleID, RunID: target.RunID, TurnID: target.TurnID}
+	client := &sessionClientAdapterTestClient{
+		state: appserver.SessionState{SessionID: "s", Run: run, Revision: 5, Controller: session.ControllerBinding{EpochID: "rehydrated"},
+			Approval: appserver.ApprovalState{Active: &appserver.ActiveApproval{RequestID: "permission", Target: target}}},
+	}
+	reconnect := &clientSessionReconnect{client: client,
+		state: appserver.SessionState{SessionID: "s", Run: run, Revision: 4, Controller: session.ControllerBinding{EpochID: "before-admission"}}}
+	if err := reconnect.SubmitApproval(t.Context(), controlprompt.ApprovalDecision{RequestID: "permission", Outcome: "selected", OptionID: "deny"}); err != nil {
+		t.Fatal(err)
+	}
+	got := client.approval
+	if got.Target != target || got.ApprovalRequestID != "permission" || got.OptionID != "deny" ||
+		got.ExpectedControllerEpoch != "" || got.ExpectedRevision != nil {
+		t.Fatalf("approval was not bound to the admitted request and Turn: %#v", got)
 	}
 }

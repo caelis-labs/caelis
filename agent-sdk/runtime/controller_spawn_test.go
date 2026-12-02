@@ -67,7 +67,16 @@ func testControllerSpawn(t *testing.T, recoverController bool) {
 	defer func() {
 		_ = store.ReleaseSessionFence(context.WithoutCancel(ctx), session.SessionFenceReleaseRequest(fence))
 	}()
-	run, err := r.Run(session.ContextWithRuntimeFence(ctx, fence), agent.RunRequest{SessionRef: active.SessionRef, Input: "delegate"})
+	observations := make(chan *session.Event, 4)
+	run, err := r.Run(session.ContextWithRuntimeFence(ctx, fence), agent.RunRequest{
+		SessionRef: active.SessionRef, Input: "delegate",
+		SourceObserver: agent.SourceEventObserverFunc(func(_ context.Context, event agent.SourceEvent) error {
+			if event.Canonical != nil && event.Canonical.Tool != nil && event.Canonical.Tool.ID == "external-spawn" {
+				observations <- event.Canonical
+			}
+			return nil
+		}),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +98,14 @@ func testControllerSpawn(t *testing.T, recoverController bool) {
 	result, err := r.CallControllerSpawn(ctx, active.SessionRef, epoch, base, call)
 	if err != nil {
 		t.Fatalf("Spawn: %#v %v", result, err)
+	}
+	if len(observations) != 2 {
+		t.Fatalf("live Spawn facts before MCP reply = %d, want start and result", len(observations))
+	}
+	callFact, resultFact := <-observations, <-observations
+	if callFact.Type != session.EventTypeToolCall || resultFact.Type != session.EventTypeToolResult ||
+		callFact.Seq == 0 || resultFact.Seq <= callFact.Seq || resultFact.Tool.Status != "completed" {
+		t.Fatalf("live Spawn facts = %#v, %#v", callFact, resultFact)
 	}
 	entries, err := r.tasks.store.ListSession(ctx, active.SessionRef)
 	if err != nil || len(entries) != 1 {

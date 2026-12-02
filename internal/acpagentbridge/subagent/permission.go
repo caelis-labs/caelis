@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
-	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acputil"
 )
 
 var errACPPermissionSessionMismatchChild = fmt.Errorf("ACP permission Session does not match bound child")
@@ -32,7 +31,7 @@ func boundChildPermissionHandler(run *childRun, next PermissionHandler) client.P
 			return client.RequestPermissionResponse{}, errACPPermissionSessionMismatchChild
 		}
 		if next == nil || observationOnly {
-			return acputil.RejectOnce(), nil
+			return client.DenyPermission(req), nil
 		}
 		return next(ctx, req)
 	}

@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1320,117 +1319,128 @@ func TestManagerRunTurnReportsUnknownAfterPossiblePromptSubmissionAndRecoversNex
 	}
 }
 
-func TestManagerRunTurnCancelAfterPromptSubmissionReportsUnknownAndKeepsAdmissionOpen(t *testing.T) {
-	clientSide, peerSide := net.Pipe()
-	firstPromptReceived := make(chan struct{})
-	releaseFirstPrompt := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseFirst := func() {
-		releaseOnce.Do(func() { close(releaseFirstPrompt) })
-	}
-	var promptCalls atomic.Int32
-	peer := jsonrpc.New(peerSide, peerSide)
-	peerCtx, cancelPeer := context.WithCancel(context.Background())
-	peerDone := make(chan error, 1)
-	go func() {
-		peerDone <- peer.Serve(peerCtx, func(_ context.Context, msg jsonrpc.Message) (any, *jsonrpc.RPCError) {
-			if msg.Method != client.MethodSessionPrompt {
-				return nil, &jsonrpc.RPCError{Code: -32601, Message: "method not found"}
-			}
-			if promptCalls.Add(1) == 1 {
-				close(firstPromptReceived)
-				<-releaseFirstPrompt
-			}
-			return client.PromptResponse{StopReason: string(acpsdk.StopReasonEndTurn)}, nil
-		}, nil)
-	}()
-	acpClient, err := client.NewStreamClient(clientSide, clientSide, client.Config{})
+func TestManagerRetiresUnconfirmedCancelledPromptBeforeNextTurn(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	registry, err := subagent.NewRegistry([]subagent.AgentConfig{{Name: "helper", Command: "helper-acp"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		releaseFirst()
-		cancelPeer()
-		_ = acpClient.Close(context.Background())
-		_ = peer.Close()
-		_ = clientSide.Close()
-		_ = peerSide.Close()
-		select {
-		case <-peerDone:
-		case <-time.After(time.Second):
-			t.Error("ACP test peer did not stop")
-		}
-	})
-
-	registry, err := subagent.NewRegistry([]subagent.AgentConfig{{Name: "helper", Command: "helper-acp"}})
-	if err != nil {
-		t.Fatalf("NewRegistry() error = %v", err)
-	}
 	manager, err := NewManager(Config{Registry: registry})
 	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
+		t.Fatal(err)
 	}
-	manager.startClient = func(
-		context.Context,
-		string,
-		subagent.AgentConfig,
-		string,
-		func(client.UpdateEnvelope),
-		func(context.Context, client.RequestPermissionRequest) (client.RequestPermissionResponse, error),
-	) (*client.Client, string, controllerClientState, error) {
-		return acpClient, "remote-1", controllerClientState{}, nil
-	}
-	parentSession := session.Session{
-		SessionRef: session.SessionRef{AppName: "caelis", UserID: "u", SessionID: "cancel-after-submit", WorkspaceKey: "ws"},
-		CWD:        t.TempDir(),
-	}
-	if _, err := manager.Activate(context.Background(), controller.HandoffRequest{
-		Session: parentSession,
-		Agent:   "helper",
-		Source:  "test",
-	}); err != nil {
-		t.Fatalf("Activate() error = %v", err)
+	defer func() { _ = manager.Quiesce(context.WithoutCancel(ctx)) }()
+
+	firstPromptReceived := make(chan struct{})
+	releaseFirstPrompt := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseFirstPrompt) }) }
+	defer releaseFirst()
+	var firstPeer *jsonrpc.Conn
+	var firstClient *client.Client
+	var starts int
+	secondPrompt := make(chan client.PromptRequest, 1)
+	finishSecond := make(chan struct{}, 1)
+	defer close(finishSecond)
+	manager.startClient = func(_ context.Context, _ string, _ subagent.AgentConfig, resume string, onUpdate func(client.UpdateEnvelope), onPermission func(context.Context, client.RequestPermissionRequest) (client.RequestPermissionResponse, error)) (*client.Client, string, controllerClientState, error) {
+		starts++
+		if resume != "" {
+			return nil, "", controllerClientState{}, fmt.Errorf("attempted to resume unconfirmed remote Session %q", resume)
+		}
+		start := starts
+		local, remote := net.Pipe()
+		peer := jsonrpc.New(remote, remote)
+		connection, err := client.NewStreamClient(local, local, client.Config{OnUpdate: onUpdate, OnPermissionRequest: onPermission})
+		if err != nil {
+			_ = local.Close()
+			_ = remote.Close()
+			return nil, "", controllerClientState{}, err
+		}
+		t.Cleanup(func() { _ = remote.Close() })
+		go func() {
+			_ = peer.Serve(ctx, func(_ context.Context, msg jsonrpc.Message) (any, *jsonrpc.RPCError) {
+				switch msg.Method {
+				case client.MethodSessionCancel:
+					return nil, nil
+				case client.MethodSessionPrompt:
+					if start == 1 {
+						close(firstPromptReceived)
+						<-releaseFirstPrompt
+					} else {
+						var prompt client.PromptRequest
+						if err := json.Unmarshal(msg.Params, &prompt); err != nil {
+							return nil, acpsdk.NewInvalidParams(nil)
+						}
+						secondPrompt <- prompt
+						<-finishSecond
+					}
+					return client.PromptResponse{StopReason: string(acpsdk.StopReasonEndTurn)}, nil
+				default:
+					return nil, acpsdk.NewMethodNotFound(msg.Method)
+				}
+			}, nil)
+		}()
+		if start == 1 {
+			firstPeer, firstClient = peer, connection
+		}
+		return connection, fmt.Sprintf("remote-%d", start), controllerClientState{}, nil
 	}
 
-	first, err := manager.RunTurn(context.Background(), controller.TurnRequest{
-		SessionRef:   parentSession.SessionRef,
-		Session:      parentSession,
-		TurnID:       "turn-cancelled-after-submit",
-		ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "first input"}},
-	})
+	parent := session.Session{SessionRef: session.SessionRef{AppName: "caelis", UserID: "u", SessionID: "cancel-after-submit", WorkspaceKey: "ws"}, CWD: t.TempDir()}
+	if _, err := manager.Activate(ctx, controller.HandoffRequest{Session: parent, Agent: "helper"}); err != nil {
+		t.Fatal(err)
+	}
+	req := controller.TurnRequest{SessionRef: parent.SessionRef, Session: parent, TurnID: "first", ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "first input"}}}
+	first, err := manager.RunTurn(ctx, req)
 	if err != nil {
-		t.Fatalf("RunTurn(first) error = %v", err)
+		t.Fatal(err)
 	}
 	select {
 	case <-firstPromptReceived:
-	case <-time.After(time.Second):
+	case <-ctx.Done():
 		t.Fatal("first prompt was not submitted")
 	}
-	if got := first.Cancel().Status; got != controller.CancelStatusCancelled {
-		t.Fatalf("Cancel() status = %q, want %q", got, controller.CancelStatusCancelled)
+	first.Cancel()
+	if err := first.WaitCompletion(ctx); !errorcode.Is(err, errorcode.UnknownOutcome) {
+		t.Fatalf("first Turn error = %v, want unknown_outcome", err)
 	}
-	firstErr := first.WaitCompletion(context.Background())
-	if !errorcode.Is(firstErr, errorcode.UnknownOutcome) {
-		t.Fatalf("first Turn error = %v, want unknown_outcome", firstErr)
+	if !firstClient.PromptRouteRetired() {
+		t.Fatal("unconfirmed prompt left the old connection usable")
 	}
 
-	releaseFirst()
-	secondCtx, cancelSecond := context.WithTimeout(context.Background(), time.Second)
-	defer cancelSecond()
-	second, err := manager.RunTurn(secondCtx, controller.TurnRequest{
-		SessionRef:   parentSession.SessionRef,
-		Session:      parentSession,
-		TurnID:       "turn-after-unknown",
-		ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "new input"}},
+	req.TurnID = "second"
+	req.ContentParts = []model.ContentPart{{Type: model.ContentPartText, Text: "new input"}}
+	req.FreshContext = session.ContextTransfer{Summary: "fresh context"}
+	req.Context = session.ContextTransfer{Summary: "only a delta"}
+	req.ApprovalRequester = controllerApprovalFunc(func(context.Context, controller.ApprovalRequest) (controller.ApprovalResponse, error) {
+		t.Error("the old route reached the next Turn's approval requester")
+		return controller.ApprovalResponse{}, nil
 	})
+	second, err := manager.RunTurn(ctx, req)
 	if err != nil {
-		t.Fatalf("RunTurn(second) error = %v", err)
+		t.Fatal(err)
 	}
-	if eventErr := second.WaitCompletion(context.Background()); eventErr != nil {
-		t.Fatalf("second Turn event error = %v", eventErr)
+	select {
+	case got := <-secondPrompt:
+		if got.SessionID != "remote-2" {
+			t.Fatalf("second prompt used the wrong remote Session: %s", got.SessionID)
+		}
+		raw, _ := json.Marshal(got.Prompt)
+		if !strings.Contains(string(raw), "fresh context") || strings.Contains(string(raw), "only a delta") {
+			t.Fatalf("second prompt did not bootstrap fresh context: %s", raw)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	if got := promptCalls.Load(); got != 2 {
-		t.Fatalf("prompt calls = %d, want two independently admitted Turns", got)
+	if err := firstPeer.Call(ctx, client.MethodSessionReqPermission, testPermissionRequest("remote-1"), nil); err == nil {
+		t.Fatal("retired remote could still send an approval request")
+	}
+	finishSecond <- struct{}{}
+	if err := second.WaitCompletion(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

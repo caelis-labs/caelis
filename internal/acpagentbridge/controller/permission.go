@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+
 	"fmt"
 	"strings"
 
@@ -19,9 +21,11 @@ func (r *controllerRun) permissionHandler(ctx context.Context, req client.Reques
 	r.mu.Lock()
 	remoteID := r.remoteSessionID
 	mode := strings.TrimSpace(r.turnMode)
-	requester := r.approvalRequester
+	requester, handle := r.approvalRequester, r.handle
 	agent := strings.TrimSpace(r.agent)
 	r.mu.Unlock()
+	ctx, stop := bindPermissionToTurn(ctx, handle)
+	defer stop()
 	return dispatchBoundEndpointPermission(ctx, remoteID, agent, mode, requester, req)
 }
 
@@ -32,9 +36,11 @@ func (r *participantRun) permissionHandler(ctx context.Context, req client.Reque
 	r.mu.Lock()
 	remoteID := r.remoteSessionID
 	mode := strings.TrimSpace(r.turnMode)
-	requester := r.approvalRequester
+	requester, handle := r.approvalRequester, r.handle
 	agent := strings.TrimSpace(r.agent)
 	r.mu.Unlock()
+	ctx, stop := bindPermissionToTurn(ctx, handle)
+	defer stop()
 	return dispatchBoundEndpointPermission(ctx, remoteID, agent, mode, requester, req)
 }
 
@@ -55,6 +61,11 @@ func dispatchBoundEndpointPermission(
 	if boundID == "" || boundID != string(req.SessionId) {
 		return client.RequestPermissionResponse{}, errACPPermissionSessionMismatchEndpoint
 	}
+	select {
+	case <-ctx.Done():
+		return client.CancelledPermission(), nil
+	default:
+	}
 	if requester != nil {
 		approvalReq, err := translateApprovalRequest(agent, mode, req)
 		if err != nil {
@@ -63,11 +74,39 @@ func dispatchBoundEndpointPermission(
 		approvalReq.EndpointSessionID = boundID
 		resp, err := requester.RequestControllerApproval(ctx, approvalReq)
 		if err != nil {
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return client.CancelledPermission(), nil
+			}
 			return client.RequestPermissionResponse{}, err
 		}
+		if resp.Outcome == "cancelled" {
+			return client.CancelledPermission(), nil
+		}
 		if selected, ok := acputil.SelectedOutcome(resp.Outcome, resp.OptionID); ok {
-			return selected, nil
+			for _, option := range req.Options {
+				if option.OptionId == selected.Outcome.Selected.OptionId {
+					return selected, nil
+				}
+			}
+			return client.RequestPermissionResponse{}, fmt.Errorf("selected ACP permission option was not offered")
 		}
 	}
-	return acputil.RejectOnce(), nil
+	return client.DenyPermission(req), nil
+}
+
+// bindPermissionToTurn keeps the inbound RPC context (including request
+// correlation) while ending the review with its owning Turn.
+func bindPermissionToTurn(ctx context.Context, handle *turnHandle) (context.Context, func()) {
+	if handle == nil {
+		return ctx, func() {}
+	}
+	requestCtx, cancel := context.WithCancel(ctx)
+	if handle.ctx.Err() != nil {
+		cancel()
+	}
+	stop := context.AfterFunc(handle.ctx, cancel)
+	return requestCtx, func() {
+		stop()
+		cancel()
+	}
 }
