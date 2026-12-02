@@ -136,7 +136,6 @@ func assembleHostControlServices(stack *Stack, cfg Config, storeDir string, curs
 		MCPStatus:              stack.applicationMCPStatus,
 		ConfigurationCommitted: stack.applicationConfigurationCommitted,
 		ReviewerState:          stack.composition.applicationReviewerState,
-		ApplicationACP:         true,
 		NativeExecution:        validateApplicationExecutionPlatform("workspace-write") == nil,
 		NativeProfileChildren:  true,
 		NativePlugins:          true,
@@ -178,7 +177,7 @@ func activateHostRuntime(stack *Stack, assembly hostControlAssembly) error {
 	inputRouter := &hostedChildInputRouter{}
 	attachmentReader, _ := stack.composition.sessions.(model.AttachmentReader)
 	attachmentWriter, _ := stack.composition.sessions.(model.AttachmentWriter)
-	mailboxes, mailErr := collaboration.OpenWithAttachments(filepath.Join(stack.composition.authorities.storeDir, "control", "control.sqlite"), &collaborationBackend{sessions: stack.composition.sessions, tasks: stack.composition.authorities.taskStore, router: inputRouter}, attachmentReader, attachmentWriter)
+	mailboxes, mailErr := collaboration.OpenWithAttachments(filepath.Join(stack.composition.authorities.storeDir, "control", "control.sqlite"), &collaborationBackend{sessions: stack.composition.sessions, profiles: stack.composition.authorities.sessionProfiles, tasks: stack.composition.authorities.taskStore, router: inputRouter}, attachmentReader, attachmentWriter)
 	if mailErr != nil {
 		stack.lifecycleCancel()
 		return mailErr

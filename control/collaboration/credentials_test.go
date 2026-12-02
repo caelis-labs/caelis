@@ -2,7 +2,6 @@ package collaboration
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -140,36 +139,40 @@ func TestGrantSurvivesDiscoveryFailure(t *testing.T) {
 	}
 }
 
-func TestControllerToolGrantUsesOnlySelectedDirectoryAndEpoch(t *testing.T) {
-	backend := &credentialBackend{threads: []Thread{{ID: "epoch", Handle: "parent", SessionID: "remote"}}}
-	service, err := Open(filepath.Join(t.TempDir(), "control.sqlite"), backend)
+type controllerPolicyBackend struct {
+	credentialBackend
+	policyErr error
+}
+
+func (b *controllerPolicyBackend) AuthorizeController(context.Context, Identity) error {
+	return b.policyErr
+}
+
+func TestControllerGrantCannotOutliveCollaborationPolicy(t *testing.T) {
+	b := &controllerPolicyBackend{credentialBackend: credentialBackend{threads: []Thread{{ID: "epoch", Handle: "parent", SessionID: "remote"}}}}
+	s, err := Open(filepath.Join(t.TempDir(), "control.sqlite"), b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer service.Close()
-	var calls int
-	grant := service.PrepareControllerTools(Identity{Session: "work", Member: "parent"}, "epoch", func(_ context.Context, req Request) (json.RawMessage, error) {
-		if req.Tool != "selected" {
-			return nil, errors.New("unknown selected tool")
-		}
-		calls++
-		return json.RawMessage(`{"ok":true}`), nil
-	})
+	defer s.Close()
+	grant := s.Prepare(Identity{Session: "session", Member: "parent"}, "epoch")
 	if err := grant.Bind("remote"); err != nil {
 		t.Fatal(err)
 	}
 	call := func(name string) error {
-		_, err := service.CallAuthenticated(t.Context(), grant.Token(), Request{Tool: name, Arguments: json.RawMessage(`{}`)})
+		_, err := s.CallAuthenticated(t.Context(), grant.Token(), Request{Tool: name, Arguments: []byte(`{}`)})
 		return err
 	}
-	if err := call("ListThreads"); err == nil {
-		t.Fatal("tool credential inherited collaboration authority")
+	if err := call("ListThreads"); err != nil {
+		t.Fatalf("declared collaboration call rejected: %v", err)
 	}
-	if err := call("selected"); err != nil || calls != 1 {
-		t.Fatalf("selected tool calls = %d, err = %v", calls, err)
+	for _, name := range []string{"bot_tasks", "js_exec", "desktop_world", "other__lookup"} {
+		if err := call(name); err == nil {
+			t.Fatalf("unlisted tool %q succeeded through the collaboration credential", name)
+		}
 	}
-	backend.threads[0].ID = "next-epoch"
-	if err := call("selected"); err == nil || calls != 1 {
-		t.Fatalf("stale tool credential calls = %d, err = %v", calls, err)
+	b.policyErr = errors.New("collaboration disabled")
+	if err := call("ListThreads"); !errors.Is(err, b.policyErr) {
+		t.Fatalf("retained credential bypassed policy: %v", err)
 	}
 }

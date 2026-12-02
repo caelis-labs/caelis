@@ -55,11 +55,12 @@ type Config struct {
 // subprocess. JSON-RPC ordering, request lifecycle, and process waiting stay
 // owned by acp-go-sdk.
 type Client struct {
-	conn   *acpsdk.Connection
-	proc   *sdkstdio.Process
-	stream *endpoint.Stream
-	cfg    Config
-	draft  *draftClient
+	conn            *acpsdk.Connection
+	proc            *sdkstdio.Process
+	stream          *endpoint.Stream
+	cfg             Config
+	draft           *draftClient
+	mcpCapabilities acpsdk.McpCapabilities
 
 	stderrMu    sync.Mutex
 	stderrBuf   bytes.Buffer
@@ -200,7 +201,12 @@ func (c *Client) usingV2() bool {
 	return c != nil && c.draft != nil && c.draft.peer.ProtocolVersion() == v2.ProtocolVersionNumber
 }
 
-func (c *Client) Initialize(ctx context.Context) (InitializeResponse, error) {
+func (c *Client) Initialize(ctx context.Context) (result InitializeResponse, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			c.mcpCapabilities = result.AgentCapabilities.McpCapabilities
+		}
+	}()
 	if c.cfg.StableACP {
 		return c.initializeStable(ctx)
 	}
@@ -214,7 +220,6 @@ func (c *Client) Initialize(ctx context.Context) (InitializeResponse, error) {
 	if c.cfg.TerminalAuth {
 		request.Capabilities.Auth = &v2.ClientAuthCapabilities{Terminal: &v2.TerminalAuthCapabilities{}}
 	}
-	var result InitializeResponse
 	_, err := c.draft.peer.Negotiate(ctx, request, func(response v2.NegotiatedInitializeResponse) error {
 		if response.V2 == nil {
 			return json.Unmarshal(response.V1, &result)
@@ -269,9 +274,24 @@ func (c *Client) Authenticate(ctx context.Context, methodID string) error {
 	return err
 }
 
+func (c *Client) validateStableMCPServers() error {
+	for _, server := range c.cfg.MCPServers {
+		if server.Http != nil && !c.mcpCapabilities.Http {
+			return fmt.Errorf("acp v1: peer does not support HTTP MCP server %q", server.Http.Name)
+		}
+		if server.Sse != nil && !c.mcpCapabilities.Sse {
+			return fmt.Errorf("acp v1: peer does not support SSE MCP server %q", server.Sse.Name)
+		}
+	}
+	return nil
+}
+
 func (c *Client) NewSession(ctx context.Context, cwd string, meta map[string]any) (NewSessionResponse, error) {
 	if c.usingV2() {
 		return c.draft.newSession(ctx, cwd)
+	}
+	if err := c.validateStableMCPServers(); err != nil {
+		return NewSessionResponse{}, err
 	}
 	rawMeta, err := rawMessagesFromValues(meta)
 	if err != nil {
@@ -308,6 +328,9 @@ func (c *Client) LoadSessionWithReplayEnd(ctx context.Context, sessionID string,
 	if c == nil || c.conn == nil {
 		return LoadSessionResponse{}, errors.New("acp client is unavailable")
 	}
+	if err := c.validateStableMCPServers(); err != nil {
+		return LoadSessionResponse{}, err
+	}
 	rawMeta, err := rawMessagesFromValues(meta)
 	if err != nil {
 		return LoadSessionResponse{}, err
@@ -332,6 +355,9 @@ func (c *Client) LoadSessionWithReplayEnd(ctx context.Context, sessionID string,
 func (c *Client) ResumeSession(ctx context.Context, sessionID string, cwd string, meta map[string]any) (ResumeSessionResponse, error) {
 	if c.usingV2() {
 		return c.draft.resumeSession(ctx, sessionID, cwd)
+	}
+	if err := c.validateStableMCPServers(); err != nil {
+		return ResumeSessionResponse{}, err
 	}
 	rawMeta, err := rawMessagesFromValues(meta)
 	if err != nil {
@@ -434,11 +460,26 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, text string, meta
 }
 
 func (c *Client) PromptParts(ctx context.Context, sessionID string, prompt []json.RawMessage, meta map[string]any) (PromptResponse, error) {
+	return c.PromptPartsGuarded(ctx, sessionID, prompt, meta, nil)
+}
+
+// PromptPartsGuarded holds the caller's admission guard only through dispatch.
+func (c *Client) PromptPartsGuarded(ctx context.Context, sessionID string, prompt []json.RawMessage, meta map[string]any, guard func(context.Context) (func(), error)) (PromptResponse, error) {
 	call, err := c.PreparePromptParts(sessionID, prompt, meta)
 	if err != nil {
 		return PromptResponse{}, err
 	}
-	if err := call.Dispatch(ctx); err != nil {
+	release := func() {}
+	if guard != nil {
+		release, err = guard(ctx)
+		if err != nil {
+			call.Abandon()
+			return PromptResponse{}, &promptGuardRejection{err: err}
+		}
+	}
+	err = call.Dispatch(ctx)
+	release()
+	if err != nil {
 		call.Abandon()
 		if call.draft == nil && ctx.Err() != nil && DispatchMayHaveCommitted(err) {
 			err = c.retirePromptRoute(ctx, err)
@@ -552,7 +593,12 @@ func (c *PromptCall) Wait(ctx context.Context) (PromptResponse, error) {
 	if c == nil || c.inner == nil {
 		return PromptResponse{}, errors.New("acp prompt call is unavailable")
 	}
-	return c.inner.Wait(ctx)
+	result, err := c.inner.Wait(ctx)
+	switch result.StopReason {
+	case "end_turn", "max_tokens", "max_turn_requests", "refusal":
+		result.Accepted = err == nil
+	}
+	return result, err
 }
 
 func (c *PromptCall) Abandon() {
@@ -820,10 +866,19 @@ func PromptOutcomeUnknown(err error) bool {
 	return !SubmissionProvenNotStarted(err)
 }
 
-// SubmissionProvenNotStarted reports the SDK's positive proof that the
-// transport writer was never invoked and can no longer be invoked. A false
-// result is not retry-safe: it includes Possible, Pending, and unknown errors.
+type promptGuardRejection struct{ err error }
+
+func (e *promptGuardRejection) Error() string { return e.err.Error() }
+func (e *promptGuardRejection) Unwrap() error { return e.err }
+
+// SubmissionProvenNotStarted reports positive proof that a prompt's transport
+// writer was never invoked and can no longer be invoked. A false result is not
+// retry-safe: it includes Possible, Pending, and unknown errors.
 func SubmissionProvenNotStarted(err error) bool {
+	var rejected *promptGuardRejection
+	if errors.As(err, &rejected) {
+		return true
+	}
 	state, ok := acpsdk.RequestSubmissionStateOf(err)
 	return ok && state == acpsdk.RequestSubmissionNotStarted
 }

@@ -70,3 +70,41 @@ func TestIdleRequestAdmissionUsesJobWithoutCompletedTurn(t *testing.T) {
 	req.JobID = ""
 	assertError(t, store.AdmitRequest(t.Context(), owner.Scope, binding.SessionID, req), ErrInvalid)
 }
+
+func TestAcceptedControllerPromptRetainsDispatchedProfileRevision(t *testing.T) {
+	store, _ := testStore(t)
+	owner := testOwner(t, store, 1)
+	binding := testBinding(t, store, owner, "controller-session")
+	old := admittedRequest(1, binding.Profile, "acp-turn-1", "acp-turn-1")
+	release, err := store.GuardConfiguration(t.Context(), owner.Scope, binding.SessionID, old.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	next, err := store.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{
+		OperationID: "changed-profile", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("new")},
+	}, nil)
+	if err != nil || next.LastRequest != nil || next.Revision != 2 {
+		t.Fatalf("unaccepted prompt changed the receipt: %+v %v", next, err)
+	}
+	_, err = store.GuardConfiguration(t.Context(), owner.Scope, binding.SessionID, old.Revision)
+	assertError(t, err, ErrConfigurationStale)
+	if err := store.RecordControllerPrompt(t.Context(), owner.Scope, binding.SessionID, old); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.Configuration(t.Context(), owner.Scope, binding.SessionID)
+	if err != nil || current.Revision != 2 || current.LastRequest == nil || *current.LastRequest != old {
+		t.Fatalf("accepted prompt lost dispatched revision: %+v %v", current, err)
+	}
+	newRequest := admittedRequest(2, next.Profile, "native-request-2", "turn-2")
+	if err := store.AdmitRequest(t.Context(), owner.Scope, binding.SessionID, newRequest); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordControllerPrompt(t.Context(), owner.Scope, binding.SessionID, old); err != nil {
+		t.Fatal(err)
+	}
+	current, err = store.Configuration(t.Context(), owner.Scope, binding.SessionID)
+	if err != nil || current.LastRequest == nil || *current.LastRequest != newRequest {
+		t.Fatalf("old controller receipt displaced the native driver: %+v %v", current, err)
+	}
+}

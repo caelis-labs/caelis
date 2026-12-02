@@ -115,7 +115,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err := sessionprofile.ValidateProfile(configuration.Profile); err != nil {
 		return nil, err
 	}
-	if !applicationACPModel(configuration.Profile.Model) {
+	if !isACPModelProfile(configuration.Profile.Model) {
 		if _, err := resolver.resolveProfileModel(ctx, configuration.Profile); err != nil {
 			return nil, err
 		}
@@ -173,7 +173,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 		ChildApprovalRequester:  backgroundChildApprovalRequester{composition: &instance.runtimeComposition},
 		ControllerContextRouter: contextRouter, ControllerEventForwarder: acpbridge.NewControllerForwarder(sessions),
 	}
-	localConfig, childPlane, err := injectACPControlPlane(localConfig, assembly.ResolvedAssembly{Agents: agents}, resolver.resolveACPEndpoint, resolver.prepareACPEndpoint, children, activity.retainWork, resolver.configureACPTools)
+	localConfig, childPlane, err := injectACPControlPlane(localConfig, assembly.ResolvedAssembly{Agents: agents}, resolver.resolveACPEndpoint, resolver.prepareACPEndpoint, children, activity.retainWork, instance.controllerCollaboration)
 	if err != nil {
 		return nil, err
 	}

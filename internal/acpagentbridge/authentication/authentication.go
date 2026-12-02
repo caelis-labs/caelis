@@ -283,6 +283,13 @@ func ResumeSession(
 	})
 }
 
+// LoadSession restores an existing ACP Session through declared authentication.
+func LoadSession(ctx context.Context, config RecoveryConfig, sessionID, cwd string) (RecoveryResult[client.LoadSessionResponse], error) {
+	return recoverCall(ctx, config, func(callCtx context.Context, activeClient *client.Client) (client.LoadSessionResponse, error) {
+		return activeClient.LoadSession(callCtx, strings.TrimSpace(sessionID), strings.TrimSpace(cwd), nil)
+	})
+}
+
 // RecoverConfiguredCall executes one authenticated runtime operation and
 // retries it at most once after a persisted agent-managed authentication
 // method succeeds. Persisted terminal methods direct the user through

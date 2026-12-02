@@ -22,22 +22,11 @@ type Grant struct {
 	active        bool
 	confirmed     bool
 	revoked       bool
-	invoke        Invoke
 }
 
 // Prepare creates a short-lived pending grant. Only a successful Bind extends
 // its lifetime; tool calls cannot renew it. A new activation gets a new grant.
 func (s *Service) Prepare(identity Identity, threadID string) *Grant {
-	return s.prepare(identity, threadID, nil)
-}
-
-// PrepareControllerTools carries a Host-selected tool directory on the same
-// controller credential. This credential grants only that tool directory.
-func (s *Service) PrepareControllerTools(identity Identity, epoch string, invoke Invoke) *Grant {
-	return s.prepare(identity, epoch, invoke)
-}
-
-func (s *Service) prepare(identity Identity, threadID string, invoke Invoke) *Grant {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -46,7 +35,7 @@ func (s *Service) prepare(identity Identity, threadID string, invoke Invoke) *Gr
 			delete(s.credentials, token)
 		}
 	}
-	g := &Grant{service: s, token: uuid.NewString() + uuid.NewString(), identity: identity, threadID: threadID, expires: now.Add(2 * time.Minute), invoke: invoke}
+	g := &Grant{service: s, token: uuid.NewString() + uuid.NewString(), identity: identity, threadID: threadID, expires: now.Add(2 * time.Minute)}
 	s.credentials[g.token] = g
 	return g
 }
@@ -110,6 +99,15 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Identity, tim
 		}
 		identity, threadID, remote, expires, confirmed := g.identity, g.threadID, g.remoteSession, g.expires, g.confirmed
 		s.mu.Unlock()
+		if identity.Member == "parent" {
+			if policy, ok := s.backend.(interface {
+				AuthorizeController(context.Context, Identity) error
+			}); ok {
+				if err := policy.AuthorizeController(ctx, identity); err != nil {
+					return Identity{}, time.Time{}, err
+				}
+			}
+		}
 		threads, err := s.backend.List(ctx, identity.Session)
 		if err != nil {
 			// Failed discovery does not establish that the participant detached.
@@ -169,16 +167,5 @@ func (s *Service) CallAuthenticated(ctx context.Context, token string, req Reque
 	}
 	ctx, cancel := context.WithDeadline(context.WithValue(ctx, credentialContextKey{}, token), expires)
 	defer cancel()
-	s.mu.Lock()
-	grant := s.credentials[token]
-	if grant == nil || grant.revoked || grant.identity != identity {
-		s.mu.Unlock()
-		return nil, errors.New("collaboration grant revoked")
-	}
-	invoke := grant.invoke
-	s.mu.Unlock()
-	if invoke != nil {
-		return invoke(ctx, req)
-	}
 	return s.Call(ctx, identity, req)
 }

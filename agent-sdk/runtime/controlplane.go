@@ -95,10 +95,11 @@ func (r *Runtime) executeACPControllerTurn(
 		return
 	}
 	turnReq := controller.TurnRequest{
-		SessionRef:   ref,
-		Session:      activeSession,
-		TurnID:       turnID,
-		ContentParts: parts,
+		SessionRef:      ref,
+		Session:         activeSession,
+		TurnID:          turnID,
+		ContentParts:    parts,
+		PromptAdmission: req.ControllerPrompt,
 
 		Mode:              r.policyMode(req.AgentSpec),
 		ApprovalRequester: controllerApprovalRequester{runtime: r, requester: req.ApprovalRequester, guard: session.RuntimeMutationGuard(ctx), sessionRef: ref, session: activeSession, runID: runID, turnID: turnID},

@@ -133,14 +133,14 @@ func (c *draftPromptCall) wait(ctx context.Context) (PromptResponse, error) {
 			return c.settledResult()
 		default:
 		}
-		return PromptResponse{}, &draftInsertionOutcomeError{err: ctx.Err()}
+		return PromptResponse{Accepted: true}, &draftInsertionOutcomeError{err: ctx.Err()}
 	case <-c.owner.client.conn.Done():
 		select {
 		case <-c.done:
 			return c.settledResult()
 		default:
 		}
-		return PromptResponse{}, &draftInsertionOutcomeError{err: errors.Join(fmt.Errorf("connection lost before Activity settlement: %w", acpsdk.ErrConnectionClosed), c.owner.failureCause())}
+		return PromptResponse{Accepted: true}, &draftInsertionOutcomeError{err: errors.Join(fmt.Errorf("connection lost before Activity settlement: %w", acpsdk.ErrConnectionClosed), c.owner.failureCause())}
 	}
 
 }
@@ -188,6 +188,7 @@ func (c *draftPromptCall) settledResult() (PromptResponse, error) {
 	if session := c.owner.sessionLocked(c.sessionID); session.prompt == c {
 		session.prompt = nil
 	}
+	c.result.Accepted = true
 	var settled *draftActivityError
 	if c.err != nil && !errors.As(c.err, &settled) {
 		return c.result, &draftInsertionOutcomeError{err: c.err}

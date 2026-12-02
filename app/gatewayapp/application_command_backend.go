@@ -89,12 +89,12 @@ func (b *controlCommandBackend) createProfileSession(ctx context.Context, princi
 		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 	}
 	controller := initialKernelControllerBinding("application")
-	if applicationACPModel(profile.Model) {
-		frozen, err := b.composition.applicationACPPlacement(ctx, profile)
+	if isACPModelProfile(profile.Model) {
+		frozen, err := b.composition.resolveProfileACPController(ctx, profile)
 		if err != nil {
 			return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 		}
-		controller = dormantACPControllerBinding(frozen, "application_profile", time.Now())
+		controller = dormantACPControllerBinding(frozen, "session_profile", time.Now())
 	}
 	active, err := b.composition.sessions.StartSession(ctx, session.StartSessionRequest{
 		AppName: b.composition.authorities.appName, UserID: scope.PrincipalID,

@@ -59,7 +59,7 @@ func (s *runtimeComposition) applicationRuntimeState(ctx context.Context, bindin
 	if err != nil {
 		return SessionRuntimeState{}, err
 	}
-	if applicationACPModel(configuration.Profile.Model) {
+	if isACPModelProfile(configuration.Profile.Model) {
 		return SessionRuntimeState{
 			ModelID: configuration.Profile.Model, ModelAlias: configuration.Profile.Model,
 			ReasoningEffort: configuration.Profile.ReasoningEffort, FastMode: configuration.Profile.ServiceTier == "priority",

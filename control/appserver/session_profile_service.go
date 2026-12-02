@@ -13,11 +13,9 @@ import (
 // SessionProfileServiceConfig binds explicit profile features to the
 // existing Session command and observation owners.
 type SessionProfileServiceConfig struct {
-	// ApplicationACP enables the Host-owned profile controller and tool bridge.
-	ApplicationACP bool
-	Store          *sessionprofile.Store
-	Commands       *CommandService
-	Sessions       Service
+	Store    *sessionprofile.Store
+	Commands *CommandService
+	Sessions Service
 	// ValidateProfile checks provider capabilities without modifying Host settings.
 	// Configuration updates are unavailable unless this admission owner is bound.
 	ValidateProfile func(context.Context, sessionprofile.Profile) error

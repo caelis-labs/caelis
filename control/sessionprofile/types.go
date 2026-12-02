@@ -14,9 +14,6 @@ import (
 // Capability identifies explicit Session profile support in Host discovery.
 const Capability = "session-profiles-v1"
 
-// CapabilityApplicationACP identifies Hosts that can admit an external ACP main model on a profile Session.
-const CapabilityApplicationACP = "application-acp-model-v1"
-
 // StateKey is the retained storage marker for explicit profiles. Its spelling
 // preserves existing Sessions; it is not an authentication or protocol scope.
 const StateKey = "control_application_v1"

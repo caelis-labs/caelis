@@ -16,12 +16,14 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/collaboration"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
 type collaborationBackend struct {
 	sessions session.Service
+	profiles *sessionprofile.Store
 	tasks    task.Store
 	router   *hostedChildInputRouter
 }

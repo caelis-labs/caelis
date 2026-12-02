@@ -221,13 +221,13 @@ revisions remain readable. Nonempty `tools` is rejected in new writes.
 
 Configuration revision is separate from native history revision. The immutable
 creation profile/revision remains evidence; `configuration.profile` is the sole
-current desired configuration. `last_request` records the revision and native
+current desired configuration. `last_request` records the revision and
 request/Turn identity actually admitted. Rejected updates alter neither desired
 configuration nor an already issued request. A successful update affects the next
 model request, including a continuation in the same Turn, subject to the pinned
 Skill metadata described below. Already admitted work keeps its original snapshot.
 
-Application Sessions discover Skills in Core's workspace and global directories.
+With a native driver, a profiled Session discovers Skills in Core's workspace and global directories.
 They also load the Host MCP catalog and MCP files in a trusted workspace. Use
 `skill_dirs` to add absolute directory paths. A directory containing `SKILL.md`
 selects that Skill, and other directories are scanned for immediate child Skills.
@@ -259,23 +259,39 @@ remain visible rather than being silently replaced by ambient capabilities.
 
 ## External ACP main models
 
-A managed Host advertising `application-acp-model-v1` accepts a configured ACP
-ModelProfile ID such as `acp:antigravity:…` in `profile.model` and the model
-configuration patch. Select reasoning effort and speed from that profile's
-advertised choices. An unavailable explicit choice fails admission. The next
-Turn uses the selected standard ACP controller on the same application-owned
-Session, with normal ACP option readback and remote Session recovery. Provider
-model selection retains its normal request-level behavior.
+Use the public Session profile capability and the Host's ModelProfile catalog
+to select an external ACP driver. For example, set `profile.model` to the
+catalog's Antigravity profile ID and choose one of its supported efforts.
+Core resolves the driver and options, with the usual ACP readback, permission
+requests and same-Session recovery. An unresolved explicit model or
+unrepresentable service fails without falling back to a different driver.
 
-ACP main models use a standard `workspace-write` profile. Core exports the
-Session's application tools over MCP through a credential bound to the live
-controller epoch and remote Session. Tool execution uses the owning Runtime,
-including its tool policy, sandbox, approval queue and canonical facts. Native
-tools of the external Agent follow its own permissions and standard ACP
-permission requests. Auto Review requires a usable provider model explicitly
-bound to the Runtime Guardian. Native application child Sessions continue to
-use configured provider placements. Disconnecting the Agent leaves its
-explicit selection unavailable until the application changes it.
+A native driver connects the authorized `mcp_servers` entries in Core.
+For a local external ACP driver, Session new, load or resume carries exactly
+those explicit declarations through ACP `mcpServers`. The Agent owns the
+connections, tool discovery and execution. Stdio requires the Session working
+directory and a locally resolvable executable. HTTP and SSE require protocol
+and Agent support. Core sends no profile-level headers, environment or project files.
+Conflicting names are rejected. Children do not inherit the main driver's
+declarations. An explicit profile requiring declared servers or Thread
+collaboration must use a local executable launcher. The host's ambient MCP
+directory, plugins, native tool sets and instruction assembly apply to the
+native driver.
+
+The Session's collaboration policy controls the separate `caelis` MCP server.
+A profile that excludes collaboration receives neither the server nor a
+Thread credential. Enabled Sessions use the ordinary ACP Thread tools and
+current Session/epoch authorization. Agent permissions follow standard ACP,
+including the configured Guardian for Auto Review. An Agent's project
+configuration and native tools remain under that Agent's own control.
+Bot-specific functions require an explicitly authorized integration; the
+shared collaboration server provides Thread tools.
+
+For an ACP main driver, `last_request` identifies one accepted ACP prompt by
+its Core Turn ID and dispatched profile revision. It does not observe the
+Agent's internal model calls. A rejected or unconfirmed prompt leaves the
+previous entry intact. ACP v1 supplies positive evidence with a normal
+terminal prompt response, and v2 supplies a message insertion receipt.
 
 ## Native plugin selection
 

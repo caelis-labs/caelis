@@ -178,7 +178,7 @@ func (c *applicationChildren) handles(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var result []string
-	if !applicationACPModel(configuration.Profile.Model) {
+	if !isACPModelProfile(configuration.Profile.Model) {
 		result = append(result, "self")
 	}
 	for _, binding := range agentbinding.NormalizeConfiguration(snapshot.placement.Bindings).Bindings {
@@ -276,24 +276,32 @@ func (c *applicationChildren) tools(ctx context.Context) ([]tool.Tool, error) {
 	if sessionvisibility.IsSpawnedSubagentSession(c.active) {
 		return c.leaseTools(result), nil
 	}
-	handles, err := c.handles(ctx)
+	spawnTool, err := c.spawnTool(ctx)
 	if err != nil {
 		return nil, err
+	}
+	return append(c.leaseTools(result), spawnTool), nil
+}
+
+func (c *applicationChildren) spawnTool(ctx context.Context) (spawn.Tool, error) {
+	handles, err := c.handles(ctx)
+	if err != nil {
+		return spawn.Tool{}, err
 	}
 	agents := make([]taskapi.DelegationAgent, 0, len(handles))
 	targets := make(map[string]taskapi.Target, len(handles))
 	for _, handle := range handles {
 		frozen, err := c.placement(ctx, agentbinding.Handle(handle))
 		if err != nil {
-			return nil, err
+			return spawn.Tool{}, err
 		}
 		agents = append(agents, taskapi.DelegationAgent{Name: handle, Description: "Independent child using this Application profile"})
 		targets[handle] = taskapi.Target{Selector: handle, Placement: frozen}
 	}
-	return append(c.leaseTools(result), spawn.NewWithTargets(agents, targets).WithAdmission(func(ctx context.Context) error {
+	return spawn.NewWithTargets(agents, targets).WithAdmission(func(ctx context.Context) error {
 		_, err := c.source(ctx)
 		return err
-	})), nil
+	}), nil
 }
 
 func (c *applicationChildren) leaseTools(tools []tool.Tool) []tool.Tool {

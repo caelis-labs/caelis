@@ -27,9 +27,6 @@ func (s *SessionProfileService) Capabilities() []string {
 		sessionprofile.CapabilityBackgroundActivation, CapabilityTurnSteering, CapabilitySessionProfileControl,
 		CapabilityExecutionConfiguration,
 	}
-	if s.config.ApplicationACP {
-		out = append(out, sessionprofile.CapabilityApplicationACP)
-	}
 	if s.config.ModelImageInput != nil {
 		out = append(out, sessionprofile.CapabilityModelCapabilities)
 	}
