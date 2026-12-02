@@ -84,6 +84,8 @@ func (s *runtimeComposition) configureSessionControllerMode(ctx context.Context,
 		SessionRef:              active.SessionRef,
 		ExpectedControllerEpoch: req.ExpectedControllerEpoch,
 		Mode:                    strings.TrimSpace(req.Mode),
+		ConfigID:                strings.TrimSpace(req.ConfigID),
+		Value:                   strings.TrimSpace(req.Value),
 	})
 	if err != nil {
 		if controller.ConfigurationEffectStarted(err) {
@@ -97,7 +99,9 @@ func (s *runtimeComposition) configureSessionControllerMode(ctx context.Context,
 			next = map[string]any{}
 		}
 		next[stateControllerConfigEpoch] = strings.TrimSpace(active.Controller.EpochID)
-		next[stateControllerConfigMode] = strings.TrimSpace(req.Mode)
+		if req.Mode != "" {
+			next[stateControllerConfigMode] = strings.TrimSpace(req.Mode)
+		}
 		next[stateControllerConfigOperationID] = strings.TrimSpace(req.OperationID)
 		return next, nil
 	})

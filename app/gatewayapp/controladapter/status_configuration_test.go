@@ -3,9 +3,11 @@ package controladapter
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/controller"
 )
@@ -129,6 +131,44 @@ func TestStatusProjectsACPServiceTier(t *testing.T) {
 			status, err := driver.LightweightStatus(t.Context())
 			if err != nil || status.ModelStatus.FastMode != (value == "fast" || value == "priority") {
 				t.Fatalf("ACP speed status = %#v, %v", status.ModelStatus, err)
+			}
+		})
+	}
+}
+
+func TestAgentStatusAcceptsOnlyMatchingNonemptyControllerEpoch(t *testing.T) {
+	for _, tc := range []struct {
+		name, bindingEpoch, liveEpoch string
+		want                          bool
+	}{
+		{name: "matching", bindingEpoch: "current", liveEpoch: "current", want: true},
+		{name: "stale", bindingEpoch: "current", liveEpoch: "previous"},
+		{name: "no live epoch", bindingEpoch: "current"},
+		{name: "no binding epoch", liveEpoch: "current"},
+		{name: "both absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding := session.ControllerBinding{Kind: session.ControllerKindACP, AgentName: "helper", EpochID: tc.bindingEpoch}
+			active := session.Session{SessionRef: session.SessionRef{SessionID: "work"}, Controller: binding}
+			driver, err := NewAgentAssemblerForSession(t.Context(), AgentAssemblyDeps{Agent: AgentRuntimeDeps{
+				SessionStateFn: func(context.Context, session.SessionRef) (appserver.SessionState, error) {
+					return appserver.SessionState{Controller: binding}, nil
+				},
+				ControllerStatusFn: func(context.Context, session.SessionRef) (controller.ControllerStatus, bool, error) {
+					return controller.ControllerStatus{
+						EpochID: tc.liveEpoch, Commands: []controller.ControllerCommand{{Name: "compact"}},
+						ConfigOptions: []controller.ControllerConfigOption{{ID: "fast", Type: "boolean", CurrentValue: "true"}},
+					}, true, nil
+				},
+			}}, active, "test", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := driver.AgentStatus(t.Context())
+			if err != nil || status.ControllerEpoch != tc.bindingEpoch ||
+				slices.Contains(status.ControllerCommands, "compact") != tc.want ||
+				(len(status.ControllerConfigOptions) != 0) != tc.want {
+				t.Fatalf("AgentStatus() = %#v, %v", status, err)
 			}
 		})
 	}

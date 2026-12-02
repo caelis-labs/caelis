@@ -87,6 +87,9 @@ type AgentStatusSnapshot struct {
 	ControllerEpoch           string                     `json:"controller_epoch,omitempty"`
 	ControllerModel           string                     `json:"controller_model,omitempty"`
 	ControllerReasoningEffort string                     `json:"controller_reasoning_effort,omitempty"`
+	ControllerConfigOptions   []PresentationConfigOption `json:"controller_config_options,omitempty"`
+	ControllerLegacyMode      *PresentationModeState     `json:"controller_legacy_mode,omitempty"`
+	ControllerCommandDetails  map[string]string          `json:"controller_command_details,omitempty"`
 	ControllerCommands        []string                   `json:"controller_commands,omitempty"`
 	ControllerModels          []SlashArgCandidate        `json:"controller_models,omitempty"`
 	ControllerEfforts         []SlashArgCandidate        `json:"controller_efforts,omitempty"`

@@ -105,8 +105,10 @@ func (m *Model) observeSubagentOutputEvents(events []TranscriptEvent) bool {
 			// history and reconnect. Projecting both creates a second Turn.
 			continue
 		}
+		// An external MCP call uses a different ID from the native StartThread
+		// it invokes. The native call alone owns the directory relation.
 		if event.Scope == ACPProjectionMain && event.Kind == TranscriptEventTool &&
-			event.ToolName == surfaceToolSpawn {
+			event.ToolName == surfaceToolSpawn && collaborationMCPTool(event.Meta) != surfaceToolSpawn {
 			m.observeSubagentOutputOwner(event)
 			changed = true
 			continue

@@ -35,7 +35,9 @@ func (e *RunConflictError) ErrorCode() errorcode.Code { return errorcode.Conflic
 
 // RunRequest binds one prompt or Agent communication batch to an existing Session.
 type RunRequest struct {
-	SessionRef session.SessionRef `json:"session_ref"`
+	// ControllerTargetSessionID requests one raw dispatch to an active remote Session.
+	ControllerTargetSessionID string             `json:"-"`
+	SessionRef                session.SessionRef `json:"session_ref"`
 	// TurnID is the trusted caller's semantic Turn identity. When omitted,
 	// Runtime allocates it. Live observation and durable replay share this ID.
 	TurnID string `json:"turn_id,omitempty"`

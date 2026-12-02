@@ -88,7 +88,7 @@ func (m *Model) syncSlashInputOverlayState() bool {
 		return false
 	}
 	raw := m.textarea.Value()
-	if command, _, ok := slashArgQueryAtEnd([]rune(raw)); ok {
+	if command, _, ok := m.slashArgQueryForInput(raw); ok {
 		return m.activateSlashArgPickerStateFromInput(command)
 	}
 	if m.slashArgActive && !m.isWizardActive() {
@@ -118,12 +118,15 @@ func (m *Model) currentSlashArgCompletionTarget() (command string, query string,
 		}
 		return command, wizardQueryAtCursor(m.input, m.cursor), true
 	}
-	parsedCommand, query, ok := slashArgQueryAtEnd([]rune(m.textarea.Value()))
+	parsedCommand, query, ok := m.slashArgQueryForInput(m.textarea.Value())
 	if !ok {
 		return "", "", false
 	}
 	if parsedCommand == command {
 		return command, query, true
+	}
+	if _, config := m.acpConfigCommand(command); config && strings.HasPrefix(parsedCommand, command+" ") {
+		return parsedCommand, query, true
 	}
 	if isExactModelCompletionCommand(command, parsedCommand, query) {
 		return command, "", true
@@ -161,8 +164,14 @@ func (m *Model) dropStaleSlashArgCandidates() {
 }
 
 func (m *Model) applySlashArgCandidates(command string, query string, candidates []SlashArgCandidate, err error) {
-	if command == "model" {
+	_, config := m.acpConfigCommand(command)
+	if command == "model" && !config {
 		m.updateModelPickerCandidates(candidates, err)
+	}
+	var selectedValue string
+	if config && command == m.slashArgCandidateCommand && query == m.slashArgQuery &&
+		m.slashArgIndex >= 0 && m.slashArgIndex < len(m.slashArgCandidates) {
+		selectedValue = m.slashArgCandidates[m.slashArgIndex].Value
 	}
 	m.slashArgCandidateCommand = strings.TrimSpace(command)
 	m.slashArgCompletionSettled = err == nil
@@ -182,6 +191,14 @@ func (m *Model) applySlashArgCandidates(command string, query string, candidates
 	m.slashArgIndex = normalizeFilteredSelection(m.slashArgIndex, query, m.slashArgQuery, len(filtered))
 	m.slashArgQuery = query
 	m.slashArgCandidates = filtered
+	if selectedValue != "" {
+		for index, candidate := range filtered {
+			if candidate.Value == selectedValue {
+				m.slashArgIndex = index
+				break
+			}
+		}
+	}
 	if m.isModelPicker() && m.modelPicker != nil {
 		m.restoreModelPickerSelection(filtered)
 	}
@@ -518,6 +535,18 @@ func (m *Model) applySlashArgCompletion() tea.Cmd {
 	}
 	// Non-wizard: fill and close.
 	command := strings.TrimSpace(m.slashArgCommand)
+	if _, config := m.acpConfigCommand(command); config {
+		line := "/" + command + " " + choice
+		if selected.acpGroup {
+			m.slashArgCommand = command + " " + choice
+			m.setInputText(line + " ")
+			m.syncTextareaFromInput()
+			return m.requestCurrentSlashArgCompletion()
+		}
+		m.clearSlashArg()
+		m.setInputText(line)
+		return nil
+	}
 	switch command {
 	case "plugin":
 		if choice == "manage" {
@@ -754,6 +783,19 @@ func (m *Model) handleSlashArgKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 		line := strings.TrimSpace(m.textarea.Value())
+		if _, config := m.acpConfigCommand(m.slashArgCommand); config {
+			if candidate, ok := m.currentSlashArgCandidate(); ok {
+				cmd := m.applySlashArgCompletion()
+				m.syncTextareaFromInput()
+				if candidate.acpGroup {
+					return true, cmd
+				}
+				line = strings.TrimSpace(m.textarea.Value())
+			}
+			m.clearSlashArg()
+			_, cmd := m.submitLine(line)
+			return true, cmd
+		}
 		if !m.isWizardActive() && len(m.slashArgCandidates) == 0 {
 			if !m.slashArgCompletionSettledForCurrentTarget() {
 				return true, m.requestCurrentSlashArgCompletion()
@@ -892,7 +934,7 @@ func (m *Model) visibleSlashArgCandidates() []SlashArgCandidate {
 	if m.isWizardActive() {
 		return m.slashArgCandidates
 	}
-	command, query, ok := slashArgQueryAtEnd([]rune(m.textarea.Value()))
+	command, query, ok := m.slashArgQueryForInput(m.textarea.Value())
 	if !ok {
 		return m.slashArgCandidates
 	}

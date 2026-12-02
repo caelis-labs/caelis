@@ -4,6 +4,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"maps"
 )
 
@@ -25,6 +26,11 @@ type sessionHistoryBuild struct {
 
 func (m *Model) beginSessionHistory(start sessionViewStartMsg) tea.Cmd {
 	m.cancelEarlierHistory("")
+	if m.cfg.ControlService != nil && start.state.SessionID != m.currentSessionID {
+		m.cfg.controllerConfig, m.cfg.controllerEpoch = nil, ""
+		m.cfg.CommandDetails = nil
+		m.setCommands(controlprompt.WithoutNames(DefaultCommands(), "compact"))
+	}
 	cfg := m.cfg
 	cfg.ProgramSender, cfg.TaskStreams, cfg.ControlService = nil, nil, nil
 	cfg.NoAnimation, cfg.ShowWelcomeCard = true, false
@@ -157,7 +163,7 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	m.syncViewportContent()
 	m.reconcileSubagentDirectoryViews()
 	m.reconcileSubagentOutputTaskStreams()
-	commands := []tea.Cmd{cmd, m.ensureSubagentDirectoryWatch()}
+	commands := []tea.Cmd{cmd, m.ensureSubagentDirectoryWatch(), m.refreshAgentSlashCommandsCmd()}
 	for _, notice := range build.mcpNotices {
 		commands = append(commands, m.showMCPStartupHint(notice))
 	}

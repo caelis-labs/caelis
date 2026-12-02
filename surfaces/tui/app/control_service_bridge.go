@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
-	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver"
@@ -295,8 +295,10 @@ func ConfigFromControlService(service ControlServices, sender *ProgramSender, ba
 		base.ProgramSender = sender
 		sender.resumeSession = service.ResumeSession
 	}
-	base.Commands = appendAgentSlashCommandsWithContext(ctx, service, base.Commands)
-	for name, detail := range profileCommandDetailsWithContext(ctx, service) {
+	initial := agentSlashSnapshot(ctx, service, base.Commands)
+	base.Commands = initial.Commands
+	base.controllerConfig, base.controllerEpoch = initial.controllerConfig, initial.controllerEpoch
+	for name, detail := range initial.Details {
 		if base.CommandDetails == nil {
 			base.CommandDetails = map[string]string{}
 		}
@@ -587,6 +589,12 @@ func executeLineViaControlServiceWithContextResult(ctx context.Context, service 
 			Attachments: convertAttachments(sub.Attachments),
 		},
 		NewSessionWorkspace: sub.newSessionWorkspace,
+		BeforeCommand: func(context.Context) error {
+			if sender != nil && sub.controlCommandEcho != "" {
+				sender.sessionSend(sub.viewGeneration)(localSlashEchoMsg(sub.controlCommandEcho))
+			}
+			return nil
+		},
 		Progress: func(text string) {
 			if send := sender.sendFunc(); send != nil {
 				send(SlashNoticeMsg{Text: text})
@@ -731,79 +739,68 @@ func executeControlPromptResult(ctx context.Context, service ControlServices, se
 // ---------------------------------------------------------------------------
 
 func appendAgentSlashCommandsWithContext(ctx context.Context, service controlprompt.RouterService, commands []string) []string {
+	return agentSlashSnapshot(ctx, service, commands).Commands
+}
+
+func profileCommandDetailsWithContext(ctx context.Context, service controlprompt.RouterService) map[string]string {
+	return agentSlashSnapshot(ctx, service, nil).Details
+}
+
+var slashSnapshotSequence atomic.Uint64
+
+func agentSlashSnapshot(ctx context.Context, service controlprompt.RouterService, commands []string) SetCommandsMsg {
+	sequence := slashSnapshotSequence.Add(1)
 	ctx = contextOrBackground(ctx)
 	if len(commands) == 0 {
 		commands = DefaultCommands()
 	}
-	var bindingStatus agentbinding.Status
-	if bindings, ok := service.(agentbinding.Service); ok {
-		bindingStatus, _ = bindings.AgentBindingStatus(ctx)
+	details := map[string]string{}
+	configs := map[string]controlprompt.ControllerConfigCommand{}
+	if service == nil {
+		return SetCommandsMsg{Commands: commands, Details: details, controllerConfig: configs, catalogSequence: sequence}
 	}
-	commands = agentbinding.ProjectBoundDirectNames(commands, agentCommandBindings(bindingStatus))
 	status, err := service.AgentStatus(ctx)
-	if err == nil {
-		if strings.EqualFold(strings.TrimSpace(status.ControllerKind), string(session.ControllerKindACP)) {
-			commands = controlprompt.WithoutNames(commands, "compact")
+	if err != nil {
+		status = controlprompt.AgentStatusSnapshot{}
+	}
+	host := controlprompt.ReadHostAgentSlashes(ctx, service, status, nil)
+	commands = host.AppendTo(commands)
+	for _, handle := range host.Bound {
+		details[string(handle.Definition.Handle)] = agentProfileCommandDetail(handle)
+	}
+	for _, name := range host.RunNames {
+		agent, handle, ok := controlagents.ParseRunName(name)
+		if !ok {
+			continue
 		}
-		commands = controlagents.AppendRunNames(commands, tuiDirectAgentRuns(status), nil)
+		details[name] = fmt.Sprintf("Continue /%s as %s", agent, handle)
+		if _, configured := details[handle]; !configured && slices.Contains(host.RunNames, handle) && !controlprompt.IsKnown(handle) {
+			details[handle] = details[name]
+		}
 	}
-	return commands
-}
-
-func tuiDirectAgentRuns(status controlprompt.AgentStatusSnapshot) []controlagents.Run {
-	runs := make([]controlagents.Run, 0, len(status.Participants))
-	for _, participant := range status.Participants {
-		runs = append(runs, controlagents.DirectRunFromParticipant(participant.Label, participant.Kind, participant.Role, participant.Source))
+	if err == nil {
+		commands = controlprompt.AppendControllerSlash(commands, status, host)
+		for name, wire := range controlprompt.ControllerAgentSlashes(status, host) {
+			details[name] = compactSingleLine(status.ControllerCommandDetails[wire])
+		}
+		for _, config := range controlprompt.ControllerConfigCommands(status, host) {
+			configs[config.Name] = config
+			label := firstNonEmpty(config.Option.Name, config.Option.ID)
+			if current := controlprompt.ControllerConfigLabel(config.Option); current != "" {
+				label += " · " + current
+			}
+			details[config.Name] = label
+		}
+	} else {
+		commands = controlprompt.WithoutNames(commands, "compact")
 	}
-	return runs
+	return SetCommandsMsg{Commands: commands, Details: details, controllerConfig: configs, controllerEpoch: status.ControllerEpoch, catalogSequence: sequence}
 }
 
 func refreshAgentSlashCommandsViaSendWithContext(ctx context.Context, service controlprompt.RouterService, send func(tea.Msg)) {
-	if send == nil {
-		return
+	if send != nil {
+		send(agentSlashSnapshot(ctx, service, nil))
 	}
-	send(SetCommandsMsg{
-		Commands: appendAgentSlashCommandsWithContext(ctx, service, DefaultCommands()),
-		Details:  profileCommandDetailsWithContext(ctx, service),
-	})
-}
-
-func profileCommandDetailsWithContext(ctx context.Context, service controlprompt.RouterService) map[string]string {
-	if service == nil {
-		return nil
-	}
-	ctx = contextOrBackground(ctx)
-	details := map[string]string{}
-	if bindings, ok := service.(agentbinding.Service); ok {
-		if status, err := bindings.AgentBindingStatus(ctx); err == nil {
-			for _, handle := range agentCommandBindings(status).Handles {
-				if !agentbinding.IsDirectRunDefinition(handle.Definition) || !agentbinding.IsBound(handle) {
-					continue
-				}
-				details[string(handle.Definition.Handle)] = agentProfileCommandDetail(handle)
-			}
-		}
-	}
-	if status, err := service.AgentStatus(ctx); err == nil {
-		runs := tuiDirectAgentRuns(status)
-		for _, run := range runs {
-			if !run.Addressable {
-				continue
-			}
-			agent, handle, ok := controlagents.ParseRunName(run.Name)
-			if !ok {
-				continue
-			}
-			details[run.Name] = fmt.Sprintf("Continue /%s as %s", agent, handle)
-			if _, configured := details[handle]; !configured && !controlprompt.IsKnown(handle) && controlagents.RunNameAllowed(runs, handle) {
-				details[handle] = details[run.Name]
-			}
-		}
-	}
-	if len(details) == 0 {
-		return nil
-	}
-	return details
 }
 
 func sendStatusUpdate(send func(tea.Msg), status controlstatus.StatusSnapshot) {

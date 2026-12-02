@@ -1007,3 +1007,27 @@ func (t *fakeTurn) Close() error                                           { ret
 
 var _ RouterService = (*fakeService)(nil)
 var _ Turn = (*fakeTurn)(nil)
+
+func TestRouterAdvertisedACPSlashCommandUsesPromptPath(t *testing.T) {
+	svc := &fakeService{agentStatus: AgentStatusSnapshot{
+		ControllerKind:     string(session.ControllerKindACP),
+		ControllerCommands: []string{"compact", "status", "planning"},
+	}}
+	router := New(RouterConfig{Service: svc})
+	for _, text := range []string{"/compact", "/planning preserve this input"} {
+		_, err := router.Route(t.Context(), Request{Submission: Submission{Text: text}})
+		if err != nil || svc.compacted || svc.submitted.Text != text {
+			t.Fatalf("ACP command = %q dispatch=%+v local compact=%v err=%v", text, svc.submitted, svc.compacted, err)
+		}
+	}
+	svc.submitted = Submission{}
+	result, err := router.Route(t.Context(), Request{Submission: Submission{Text: "/status"}})
+	if err != nil || svc.submitted.Text != "" || result.SlashResult == nil || result.SlashResult.Kind != SlashCommandResultStatus {
+		t.Fatalf("reserved Host status route=%+v prompt=%+v err=%v", result, svc.submitted, err)
+	}
+	svc.agentStatus.ControllerCommands = []string{"status", "renamed"}
+	commands := AppendControllerSlash([]string{"help", "compact", "status"}, svc.agentStatus, HostAgentSlashes{})
+	if strings.Join(commands, " ") != "help status agent:status renamed" {
+		t.Fatalf("latest command catalog = %v", commands)
+	}
+}

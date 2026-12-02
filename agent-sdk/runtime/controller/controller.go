@@ -136,16 +136,17 @@ type RecoveryCoordinator interface {
 
 // TurnRequest runs one turn through the active ACP controller.
 type TurnRequest struct {
-	SessionRef        session.SessionRef        `json:"session_ref,omitempty"`
-	Session           session.Session           `json:"session,omitempty"`
-	TurnID            string                    `json:"turn_id,omitempty"`
-	ContentParts      []model.ContentPart       `json:"content_parts,omitempty"`
-	Context           session.ContextTransfer   `json:"context,omitempty"`
-	FreshContext      session.ContextTransfer   `json:"fresh_context,omitempty"`
-	ContextSyncSeq    uint64                    `json:"context_sync_seq,omitempty"`
-	Mode              string                    `json:"mode,omitempty"`
-	ApprovalRequester ApprovalRequester         `json:"-"`
-	Observer          agent.SourceEventObserver `json:"-"`
+	ControllerTargetSessionID string                    `json:"-"`
+	SessionRef                session.SessionRef        `json:"session_ref,omitempty"`
+	Session                   session.Session           `json:"session,omitempty"`
+	TurnID                    string                    `json:"turn_id,omitempty"`
+	ContentParts              []model.ContentPart       `json:"content_parts,omitempty"`
+	Context                   session.ContextTransfer   `json:"context,omitempty"`
+	FreshContext              session.ContextTransfer   `json:"fresh_context,omitempty"`
+	ContextSyncSeq            uint64                    `json:"context_sync_seq,omitempty"`
+	Mode                      string                    `json:"mode,omitempty"`
+	ApprovalRequester         ApprovalRequester         `json:"-"`
+	Observer                  agent.SourceEventObserver `json:"-"`
 	// CommitBinding persists the BindingProvider's exact remote Session identity
 	// under the admitted Turn's Runtime fence. Backends call it before each
 	// prompt, including reconnect retries, and must not submit on failure. It

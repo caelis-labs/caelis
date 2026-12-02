@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"strings"
 	"sync"
 
@@ -19,10 +20,12 @@ import (
 // text and inline images; filesystem attachment resolution remains a Surface
 // concern.
 type SessionTurnStartRequest struct {
-	SessionID    string
-	Input        string
-	DisplayInput string
-	ContentParts []model.ContentPart
+	// ExpectedControllerEpoch keeps a command on the controller that announced it.
+	ExpectedControllerEpoch string
+	SessionID               string
+	Input                   string
+	DisplayInput            string
+	ContentParts            []model.ContentPart
 }
 
 // ApprovalResolution is the client-selected response for one permission
@@ -113,6 +116,20 @@ func (c *SessionTurnClient) Start(
 	if err != nil {
 		return nil, err
 	}
+	if expected := strings.TrimSpace(request.ExpectedControllerEpoch); expected != "" && expected != strings.TrimSpace(reconnected.State.Controller.EpochID) {
+		stopFeed()
+		_ = reconnected.Subscription.Close()
+		return nil, errors.New("the ACP controller changed before the command could be sent")
+	}
+	var remoteSession string
+	if request.ExpectedControllerEpoch != "" {
+		remoteSession = reconnected.State.Controller.RemoteSessionID
+		if reconnected.State.Controller.Kind != session.ControllerKindACP || remoteSession == "" {
+			stopFeed()
+			_ = reconnected.Subscription.Close()
+			return nil, errors.New("the announcing ACP Session is unavailable")
+		}
+	}
 	revision := reconnected.State.Revision
 	result, err := c.client.Prompt(ctx, PromptRequest{
 		WriteBase: WriteBase{
@@ -121,9 +138,10 @@ func (c *SessionTurnClient) Start(
 			ExpectedRevision:        &revision,
 			ExpectedControllerEpoch: strings.TrimSpace(reconnected.State.Controller.EpochID),
 		},
-		Input:        input,
-		DisplayInput: displayInput,
-		ContentParts: append([]model.ContentPart(nil), request.ContentParts...),
+		ExpectedRemoteSessionID: remoteSession,
+		Input:                   input,
+		DisplayInput:            displayInput,
+		ContentParts:            append([]model.ContentPart(nil), request.ContentParts...),
 	})
 	turn, err := admitObservedTurn(c.client, sessionID, reconnected, feedCtx, stopFeed, result, err, func(turn *sessionTurn) {
 		turn.steerFn = func(steerCtx context.Context, input, displayInput string, contentParts []model.ContentPart) error {

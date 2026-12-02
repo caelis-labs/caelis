@@ -146,10 +146,6 @@ func (d *assembler) currentSession() (session.Session, bool) {
 	return d.session, true
 }
 
-func isProcessOwnedSessionMode(mode string) bool {
-	return strings.EqualFold(strings.TrimSpace(mode), processOwnedFullAccessSessionMode)
-}
-
 func (d *assembler) activeACPControllerStatus(ctx context.Context) (controller.ControllerStatus, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -265,10 +261,11 @@ func (d *assembler) AgentStatus(ctx context.Context) (controlprompt.AgentStatusS
 	if state.Controller.Kind == session.ControllerKindACP {
 		if controllerStatus, ok, err := d.activeACPControllerStatus(ctx); err != nil {
 			return controlprompt.AgentStatusSnapshot{}, err
-		} else if ok {
+		} else if ok && status.ControllerEpoch != "" && controllerStatus.EpochID == status.ControllerEpoch {
 			status.ControllerModel = strings.TrimSpace(controllerStatus.Model)
 			status.ControllerReasoningEffort = strings.TrimSpace(controllerStatus.ReasoningEffort)
-			status.ControllerCommands = controllerCommandNames(controllerStatus.Commands)
+			status.ControllerCommands, status.ControllerCommandDetails = controllerCommandsPresentation(controllerStatus.Commands)
+			status.ControllerConfigOptions, status.ControllerLegacyMode = controllerOptionsPresentation(controllerStatus)
 			status.ControllerModels = controllerChoicesToSlashCandidates(controllerStatus.ModelOptions, "remote ACP model", "", 0)
 			status.ControllerEfforts = controllerChoicesToSlashCandidates(controllerStatus.EffortOptions, "remote ACP reasoning effort", "", 0)
 		}

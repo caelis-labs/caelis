@@ -3,6 +3,7 @@ package collaboration
 import (
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -46,15 +47,36 @@ func TestToolResultsKeepMailReferencesAndObservationCursors(t *testing.T) {
 	if err := json.Unmarshal(call("a", "SendMessage", `{"to":"b","message":"Review complete."}`), &receipt); err != nil || len(receipt) != 2 || receipt["status"] != "queued" {
 		t.Fatalf("receipt = %#v, %v", receipt, err)
 	}
+	var replyPattern *regexp.Regexp
+	for _, definition := range Definitions(true) {
+		if definition.Name == "SendMessage" {
+			reply := definition.InputSchema["properties"].(map[string]any)["reply_to"].(map[string]any)
+			replyPattern = regexp.MustCompile(reply["pattern"].(string))
+		}
+	}
+	if replyPattern == nil || !replyPattern.MatchString(receipt["id"].(string)) {
+		t.Fatalf("returned message UUID does not satisfy the advertised reply_to schema: %v", receipt)
+	}
+	replyArgs, _ := json.Marshal(map[string]any{"to": "a", "message": "Progress update.", "reply_to": receipt["id"]})
 	var received struct {
+		ID       string           `json:"id"`
 		Messages []map[string]any `json:"messages"`
 	}
-	if err := json.Unmarshal(call("b", "SendMessage", `{"to":"a","message":"Progress update."}`), &received); err != nil || len(received.Messages) != 1 {
+	if err := json.Unmarshal(call("b", "SendMessage", string(replyArgs)), &received); err != nil || len(received.Messages) != 1 {
 		t.Fatalf("received mail = %#v, %v", received, err)
 	}
 	mail := received.Messages[0]
 	if mail["id"] != receipt["id"] || mail["from"] != "a" || mail["message"] != "Review complete." || mail["to"] != nil {
 		t.Fatalf("mail = %#v", mail)
+	}
+	if !replyPattern.MatchString(received.ID) {
+		t.Fatalf("returned reply UUID does not satisfy the advertised schema: %q", received.ID)
+	}
+	replyArgs, _ = json.Marshal(map[string]any{"to": "b", "message": "Acknowledged.", "reply_to": received.ID})
+	call("a", "SendMessage", string(replyArgs))
+	mailbox, err := s.Receive(t.Context(), Identity{"work", "b"})
+	if err != nil || len(mailbox) != 1 || mailbox[0].ReplyTo != received.ID {
+		t.Fatalf("bidirectional reply = %+v, %v", mailbox, err)
 	}
 	args, _ := json.Marshal(map[string]any{"to": "@parent", "message": "Thanks.", "reply_to": receipt["id"]})
 	call("b", "SendMessage", string(args))

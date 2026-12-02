@@ -363,20 +363,23 @@ type AgentRequest struct {
 }
 
 type AgentStatusSnapshot struct {
-	ActiveTurnKind            *string                    `json:"active_turn_kind,omitempty"`
-	AvailableAgents           *AgentCandidateList        `json:"available_agents,omitempty"`
-	ControllerCommands        []string                   `json:"controller_commands,omitempty"`
-	ControllerEfforts         *SlashArgCandidateList     `json:"controller_efforts,omitempty"`
-	ControllerEpoch           *string                    `json:"controller_epoch,omitempty"`
-	ControllerKind            *string                    `json:"controller_kind,omitempty"`
-	ControllerLabel           *string                    `json:"controller_label,omitempty"`
-	ControllerModel           *string                    `json:"controller_model,omitempty"`
-	ControllerModels          *SlashArgCandidateList     `json:"controller_models,omitempty"`
-	ControllerReasoningEffort *string                    `json:"controller_reasoning_effort,omitempty"`
-	DelegatedParticipants     []AgentParticipantSnapshot `json:"delegated_participants,omitempty"`
-	HasActiveTurn             *bool                      `json:"has_active_turn,omitempty"`
-	Participants              []AgentParticipantSnapshot `json:"participants,omitempty"`
-	SessionId                 *string                    `json:"session_id,omitempty"`
+	ActiveTurnKind            *string                       `json:"active_turn_kind,omitempty"`
+	AvailableAgents           *AgentCandidateList           `json:"available_agents,omitempty"`
+	ControllerCommandDetails  map[string]any                `json:"controller_command_details,omitempty"`
+	ControllerCommands        []string                      `json:"controller_commands,omitempty"`
+	ControllerConfigOptions   *PresentationConfigOptionList `json:"controller_config_options,omitempty"`
+	ControllerEfforts         *SlashArgCandidateList        `json:"controller_efforts,omitempty"`
+	ControllerEpoch           *string                       `json:"controller_epoch,omitempty"`
+	ControllerKind            *string                       `json:"controller_kind,omitempty"`
+	ControllerLabel           *string                       `json:"controller_label,omitempty"`
+	ControllerLegacyMode      *PresentationModeState        `json:"controller_legacy_mode,omitempty"`
+	ControllerModel           *string                       `json:"controller_model,omitempty"`
+	ControllerModels          *SlashArgCandidateList        `json:"controller_models,omitempty"`
+	ControllerReasoningEffort *string                       `json:"controller_reasoning_effort,omitempty"`
+	DelegatedParticipants     []AgentParticipantSnapshot    `json:"delegated_participants,omitempty"`
+	HasActiveTurn             *bool                         `json:"has_active_turn,omitempty"`
+	Participants              []AgentParticipantSnapshot    `json:"participants,omitempty"`
+	SessionId                 *string                       `json:"session_id,omitempty"`
 }
 
 type ApprovalField struct {
@@ -1351,6 +1354,8 @@ type PresentationModelState struct {
 
 type PresentationSelectOption struct {
 	Description *string `json:"description,omitempty"`
+	GroupId     *string `json:"group_id,omitempty"`
+	GroupName   *string `json:"group_name,omitempty"`
 	Name        string  `json:"name"`
 	Value       string  `json:"value"`
 }
@@ -1395,6 +1400,7 @@ type PromptRequest struct {
 	ContentParts            []PromptContentPart `json:"content_parts,omitempty"`
 	DisplayInput            *string             `json:"display_input,omitempty"`
 	ExpectedControllerEpoch *string             `json:"expected_controller_epoch,omitempty"`
+	ExpectedRemoteSessionId *string             `json:"expected_remote_session_id,omitempty"`
 	ExpectedRevision        *Uint64Decimal      `json:"expected_revision,omitempty"`
 	GrantId                 *string             `json:"grant_id,omitempty"`
 	Input                   *string             `json:"input,omitempty"`
@@ -1692,11 +1698,13 @@ type SessionContentToolDefinition struct {
 }
 
 type SessionControllerModeRequest struct {
+	ConfigId                *string        `json:"config_id,omitempty"`
 	ExpectedControllerEpoch *string        `json:"expected_controller_epoch,omitempty"`
 	ExpectedRevision        *Uint64Decimal `json:"expected_revision,omitempty"`
-	Mode                    string         `json:"mode"`
+	Mode                    *string        `json:"mode,omitempty"`
 	OperationId             *string        `json:"operation_id,omitempty"`
 	SessionId               *string        `json:"session_id,omitempty"`
+	Value                   *string        `json:"value,omitempty"`
 }
 
 type SessionFeedDelivery struct {

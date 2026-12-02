@@ -25,6 +25,13 @@ func (m *Model) requestCurrentSlashArgCompletion() tea.Cmd {
 	if m == nil {
 		return nil
 	}
+	if config, found := m.acpConfigCommand(m.slashArgCommand); found && !m.isWizardActive() {
+		if command, query, ok := m.currentSlashArgCompletionTarget(); ok {
+			m.slashArgCommand = command
+			m.applySlashArgCandidates(command, query, acpConfigCandidates(config, command), nil)
+		}
+		return nil
+	}
 	command := m.currentSlashArgCompletionCommand()
 	if isAsyncSlashArgCommand(command) {
 		return m.beginSlashArgLoad()
@@ -33,6 +40,11 @@ func (m *Model) requestCurrentSlashArgCompletion() tea.Cmd {
 }
 
 func (m *Model) requestSlashArgCompletion() tea.Cmd {
+	if m != nil && !m.isWizardActive() {
+		if _, found := m.acpConfigCommand(m.slashArgCommand); found {
+			return m.requestCurrentSlashArgCompletion()
+		}
+	}
 	if m == nil || !m.slashArgActive || !m.hasSlashArgCompleter() || m.turnRunning() {
 		return nil
 	}

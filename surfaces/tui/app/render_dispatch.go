@@ -51,7 +51,7 @@ func renderEventPolicyFor(msg tea.Msg) (renderEventPolicy, bool) {
 		SetStatusMsg, StatusRefreshResultMsg, SetCommandsMsg, AttachmentCountMsg,
 		RunningInterruptResultMsg, SandboxProgressMsg, statusRefreshRequestMsg:
 		return renderEventPolicy{lane: renderLaneUIState}, true
-	case ClearHistoryMsg, SessionReconnectMsg, UserMessageMsg, TaskResultMsg:
+	case ClearHistoryMsg, SessionReconnectMsg, UserMessageMsg, localSlashEchoMsg, TaskResultMsg:
 		return renderEventPolicy{lane: renderLaneLifecycle, flushSmoothing: true, flushLogChunks: true, dismissHints: true}, true
 	case BTWOverlayMsg:
 		return renderEventPolicy{lane: renderLaneOverlay}, true
@@ -272,6 +272,10 @@ func (m *Model) dispatchRenderEvent(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		return m, tea.Batch(policyCmd, cmd), true
 	case UserMessageMsg:
 		return m.handleUserMessageMsg(typed), policyCmd, true
+	case localSlashEchoMsg:
+		m.appendLocalSlashEcho(string(typed), time.Now())
+		m.syncViewportContent()
+		return m, policyCmd, true
 	case TaskResultMsg:
 		model, cmd := m.handleTaskResultMsg(typed)
 		return model, tea.Batch(policyCmd, cmd), true
@@ -470,8 +474,30 @@ func (m *Model) observeStatusUsageIdentity(controllerEpoch string) bool {
 }
 
 func (m *Model) handleSetCommandsMsg(msg SetCommandsMsg) tea.Model {
+	if msg.viewGeneration != 0 && msg.viewGeneration != m.viewGeneration {
+		return m
+	}
+	if msg.catalogSequence != 0 {
+		if msg.catalogSequence < m.slashCatalogSequence {
+			return m
+		}
+		m.slashCatalogSequence = msg.catalogSequence
+	}
 	if msg.Details != nil {
 		m.cfg.CommandDetails = maps.Clone(msg.Details)
+	}
+	if msg.controllerConfig != nil {
+		_, configPicker := m.acpConfigCommand(m.slashArgCommand)
+		previousEpoch := m.cfg.controllerEpoch
+		m.cfg.controllerConfig, m.cfg.controllerEpoch = msg.controllerConfig, msg.controllerEpoch
+		if configPicker {
+			config, present := m.acpConfigCommand(m.slashArgCommand)
+			if !present || previousEpoch != msg.controllerEpoch {
+				m.clearSlashArg()
+			} else if command, query, ok := m.currentSlashArgCompletionTarget(); ok {
+				m.applySlashArgCandidates(command, query, acpConfigCandidates(config, command), nil)
+			}
+		}
 	}
 	m.setCommands(msg.Commands)
 	return m
@@ -506,6 +532,11 @@ func (m *Model) handleBTWErrorMsg(msg BTWErrorMsg) tea.Model {
 
 func (m *Model) handleStatusTickMsg() (tea.Model, tea.Cmd) {
 	cmds := []tea.Cmd{tickStatusCmd(), m.probeClipboardImage()}
+	if m.currentSessionID != "" && !m.turnRunning() && !m.isWizardActive() {
+		if _, open := slashCommandQueryAtCursor(m.input, m.cursor); open || m.slashArgActive {
+			cmds = append(cmds, m.refreshAgentSlashCommandsCmd())
+		}
+	}
 	if cmd := m.beginStatusRefreshCmd(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}

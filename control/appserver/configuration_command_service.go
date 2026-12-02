@@ -226,7 +226,11 @@ func validateSessionControllerModeRequest(req SessionControllerModeRequest) erro
 	if strings.TrimSpace(req.ExpectedControllerEpoch) == "" {
 		return errors.New("controlclient: external controller mode requires expected_controller_epoch")
 	}
-	if strings.TrimSpace(req.Mode) == "" {
+	if req.ConfigID != "" || req.Value != "" {
+		if req.Mode != "" || strings.TrimSpace(req.ConfigID) == "" || strings.TrimSpace(req.Value) == "" {
+			return errors.New("controlclient: controller config requires an option ID and value without a legacy mode")
+		}
+	} else if strings.TrimSpace(req.Mode) == "" {
 		return errors.New("controlclient: external controller mode is required")
 	}
 	return nil

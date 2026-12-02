@@ -11,7 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/control/display"
 )
 
-func (r router) dispatchSlash(ctx context.Context, cmd, args string, argsStart int, fullText string, req Request) (Result, error) {
+func (r router) dispatchSlash(ctx context.Context, cmd, args string, argsStart int, fullText string, req Request, continueRun bool) (Result, error) {
 	attachments := req.Submission.Attachments
 	switch strings.ToLower(strings.TrimSpace(cmd)) {
 	case "help":
@@ -33,7 +33,7 @@ func (r router) dispatchSlash(ctx context.Context, cmd, args string, argsStart i
 	case "compact":
 		return r.dispatchCompact(ctx, args)
 	}
-	return r.dispatchAgentRun(ctx, cmd, args, AttachmentsForPromptRange(attachments, argsStart, len([]rune(strings.TrimSpace(fullText)))))
+	return r.dispatchAgentRun(ctx, cmd, args, AttachmentsForPromptRange(attachments, argsStart, len([]rune(strings.TrimSpace(fullText)))), continueRun)
 }
 
 func (r router) dispatchReview(ctx context.Context, args string, argsStart int, fullText string, attachments []Attachment) (Result, error) {
@@ -172,16 +172,13 @@ func (r router) dispatchCompact(ctx context.Context, args string) (Result, error
 	return result, nil
 }
 
-func (r router) dispatchAgentRun(ctx context.Context, command string, promptText string, attachments []Attachment) (Result, error) {
+func (r router) dispatchAgentRun(ctx context.Context, command string, promptText string, attachments []Attachment, continueRun bool) (Result, error) {
 	command = strings.ToLower(strings.TrimSpace(command))
 	promptText = strings.TrimSpace(promptText)
 	if promptText == "" && len(attachments) == 0 {
-		if r.isConfiguredDirectHandle(ctx, command) || r.isDirectAgentRun(ctx, command) {
-			return r.noticeResult(fmt.Sprintf("usage: /%s <prompt>", command)), nil
-		}
-		return r.noticeResult(fmt.Sprintf("Unknown command: /%s", command)), nil
+		return r.noticeResult(fmt.Sprintf("usage: /%s <prompt>", command)), nil
 	}
-	if !r.isConfiguredDirectHandle(ctx, command) && r.isDirectAgentRun(ctx, command) {
+	if continueRun {
 		turn, err := r.service.ContinueAgentRun(ctx, command, promptText, attachments)
 		if err != nil {
 			return Result{}, FriendlyCommandError("/"+command, err)

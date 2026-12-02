@@ -534,6 +534,10 @@ type draftReceiptRouterService struct {
 	effects     int
 }
 
+func (*draftReceiptRouterService) AgentStatus(context.Context) (controlprompt.AgentStatusSnapshot, error) {
+	return controlprompt.AgentStatusSnapshot{}, nil
+}
+
 func (s *draftReceiptRouterService) Status(context.Context) (controlstatus.StatusSnapshot, error) {
 	s.effects++
 	return controlstatus.StatusSnapshot{}, s.dispatchErr

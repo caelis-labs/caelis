@@ -18,6 +18,14 @@ func (m *Model) handleACPEventEnvelope(env eventstream.Envelope) (tea.Model, tea
 	if isMCPStartupNotice(env) {
 		return m, m.showMCPStartupHint(env)
 	}
+	if !m.historyBuilding && (env.Scope == "" || env.Scope == eventstream.ScopeMain) {
+		switch eventstream.UpdateType(env.Update) {
+		case eventstream.UpdateAvailableCmds:
+			return m, m.refreshAgentSlashCommandsCmd()
+		case eventstream.UpdateConfigOption, eventstream.UpdateCurrentMode:
+			return m, tea.Batch(m.statusRefreshCmd(), m.refreshAgentSlashCommandsCmd())
+		}
+	}
 	m.observeTaskStreamSession(env)
 	currentActivity := m.observeLiveActivityTurn(env)
 	if approvalSettled(env) {

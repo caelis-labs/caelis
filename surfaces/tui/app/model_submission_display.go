@@ -30,6 +30,14 @@ func (m *Model) slashCommandEcho(execLine, displayLine string) string {
 	return ""
 }
 
+type localSlashEchoMsg string
+
+func (m *Model) appendLocalSlashEcho(text string, at time.Time) {
+	m.appendUserNarrativeBlock(NewUserNarrativeBlock(text))
+	m.runningHintTracker.setFocus(runningPhaseCommand, "", "slash-command", at)
+	m.refreshRunningActivity()
+}
+
 // appendUserNarrativeBlock appends a user line to the transcript.
 func (m *Model) appendUserNarrativeBlock(block *UserNarrativeBlock) {
 	if renderableTextHasContent(block.Raw) {
@@ -228,7 +236,7 @@ func (m *Model) tryOpenSlashArgPicker(line string) (bool, tea.Cmd) {
 			return false, nil
 		}
 		// Check registered wizards first, then well-known simple commands.
-		if m.findWizard(cmd) != nil || slashCommandCanOpenArgPicker(cmd) {
+		if _, config := m.acpConfigCommand(cmd); config || m.findWizard(cmd) != nil || slashCommandCanOpenArgPicker(cmd) {
 			loadCmd := m.openSlashArgPicker(cmd)
 			return m.slashArgActive, loadCmd
 		}

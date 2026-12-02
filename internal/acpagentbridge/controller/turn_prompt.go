@@ -35,7 +35,7 @@ func (m *Manager) promptControllerRun(
 		return err
 	}
 	run.mu.Lock()
-	ready := run.client == nil || (!run.client.PromptRouteRetired() && run.client.CollaborationReady())
+	ready := run.reconnectConfig == nil && (run.client == nil || (!run.client.PromptRouteRetired() && run.client.CollaborationReady()))
 	current := run.cfg.SessionSetupCurrent
 	run.mu.Unlock()
 	if current != nil && ready {
@@ -46,6 +46,9 @@ func (m *Manager) promptControllerRun(
 		}
 	}
 	if !ready {
+		if req.ControllerTargetSessionID != "" {
+			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, fmt.Errorf("the announcing ACP Session is unavailable")
+		}
 		if err := reconnect(); err != nil {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 		}
@@ -66,6 +69,10 @@ func (m *Manager) promptControllerRun(
 				}
 			}
 		}
+		if req.ControllerTargetSessionID != "" {
+			result, err := run.promptParts(ctx, prompt, guard, accept, req.ControllerTargetSessionID)
+			return result.Accepted, err
+		}
 		result, err := run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext), guard, accept)
 		return result.Accepted, err
 	}
@@ -73,7 +80,7 @@ func (m *Manager) promptControllerRun(
 		if client.DispatchMayHaveCommitted(err) {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
 		}
-		if accepted || !isACPClientConnectionError(err) {
+		if req.ControllerTargetSessionID != "" || accepted || !isACPClientConnectionError(err) {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 		}
 		if !client.SubmissionProvenNotStarted(err) {

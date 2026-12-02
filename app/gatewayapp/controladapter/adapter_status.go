@@ -75,13 +75,10 @@ func (d *assembler) status(ctx context.Context, includeDiagnostics bool) (contro
 	if sandboxStatus.FullAccessMode {
 		sessionMode = processOwnedFullAccessSessionMode
 	}
-	processOwnedSessionMode := isProcessOwnedSessionMode(sessionMode)
 	acpStatus, activeACP, acpStatusErr := d.activeACPControllerStatus(ctx)
 	if acpStatusErr != nil {
 		return controlstatus.StatusSnapshot{}, acpStatusErr
 	}
-	acpModeID := ""
-	acpModeLabel := ""
 	acpModelText := ""
 	if activeACP {
 		acpModelText = acpControllerModelText(acpStatus, activeSession)
@@ -93,8 +90,6 @@ func (d *assembler) status(ctx context.Context, includeDiagnostics bool) (contro
 				fastMode = option.CurrentValue == "fast" || option.CurrentValue == "priority"
 			}
 		}
-		acpModeID = strings.TrimSpace(acpStatus.Mode)
-		acpModeLabel = acpControllerModeDisplay(acpStatus)
 	}
 	sandboxType = firstNonEmpty(sandboxStatus.ResolvedBackend, sandboxStatus.RequestedBackend, sandboxType)
 	route := sandboxStatus.Route
@@ -264,12 +259,6 @@ func (d *assembler) status(ctx context.Context, includeDiagnostics bool) (contro
 		status.ModelStatus.Display = formatReasoningModelDisplay(rawModelText, strings.TrimSpace(acpStatus.ReasoningEffort))
 		status.ModelStatus.ReasoningEffort = strings.TrimSpace(acpStatus.ReasoningEffort)
 		status.ModelStatus.FastMode = fastMode
-		if acpModeID != "" && !processOwnedSessionMode {
-			status.Session.SessionMode = acpModeID
-		}
-		if !processOwnedSessionMode && (acpModeLabel != "" || acpModeID != "") {
-			status.Session.ModeLabel = firstNonEmpty(acpModeLabel, acpModeID)
-		}
 		status.ModelStatus.Provider = "acp"
 		status.ModelStatus.Name = rawModelText
 		status.ModelStatus.MissingAPIKey = false

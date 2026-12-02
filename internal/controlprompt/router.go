@@ -4,8 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
-	"github.com/caelis-labs/caelis/control/agentbinding"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 )
@@ -49,18 +50,62 @@ func (r router) Route(ctx context.Context, req Request) (Result, error) {
 		}); handled || err != nil {
 			return result, err
 		}
-		if r.shouldDispatchSlash(ctx, cmd) {
+		status, statusErr := r.service.AgentStatus(ctx)
+		if statusErr != nil {
+			if cmd == "compact" {
+				return Result{}, fmt.Errorf("cannot determine whether to run /compact: %w", statusErr)
+			}
+			status = AgentStatusSnapshot{}
+		}
+		host := ReadHostAgentSlashes(ctx, r.service, status, func(name string) bool {
+			return r.dynamicSlashAllowed(ctx, name)
+		})
+		if config, found := controllerConfigCommand(ControllerConfigCommands(status, host), cmd); found {
 			if err := req.beforeCommand(ctx); err != nil {
 				return Result{}, err
 			}
-			return r.dispatchSlash(ctx, cmd, args, argsStart, text, req)
+			return r.configureController(ctx, status, config, args)
 		}
-		if result, handled, err := r.dispatchDirectSkill(ctx, cmd, args, argsStart, req); handled || err != nil {
-			return result, err
+		if remote := ControllerAgentSlashes(status, host)[cmd]; remote != "" {
+			if strings.HasPrefix(cmd, agentSlashPrefix) {
+				// Replace only the disambiguating prefix. Keep arguments and attachment offsets.
+				line := []rune(req.Submission.Text)
+				start := 0
+				for start < len(line) && unicode.IsSpace(line[start]) {
+					start++
+				}
+				offset := len([]rune(agentSlashPrefix))
+				req.Submission.Text = string(line[:start+1]) + string(line[start+1+offset:])
+				for i := range req.Submission.Attachments {
+					req.Submission.Attachments[i].Offset -= offset
+				}
+			}
+			req.Submission.ExpectedSessionID = status.SessionID
+			req.Submission.ExpectedControllerEpoch = status.ControllerEpoch
+			return r.submit(ctx, req)
+		}
+		activeACP := status.ControllerKind == string(session.ControllerKindACP)
+		if (cmd != "compact" || !activeACP) && r.shouldDispatchSlash(ctx, cmd, host) {
+			if err := req.beforeCommand(ctx); err != nil {
+				return Result{}, err
+			}
+			// A bound role starts work even when a participant shares its bare
+			// handle. A qualified run name still continues that participant.
+			return r.dispatchSlash(ctx, cmd, args, argsStart, text, req, !host.starts(cmd) && host.continues(cmd))
+		}
+		// ACP compaction without an announcement is ordinary input.
+		if cmd != "compact" {
+			if result, handled, err := r.dispatchDirectSkill(ctx, cmd, args, argsStart, req); handled || err != nil {
+				return result, err
+			}
 		}
 		// Best-effort: slash-like prose that does not exactly resolve a
 		// configured command or skill is an ordinary prompt.
 	}
+	return r.submit(ctx, req)
+}
+
+func (r router) submit(ctx context.Context, req Request) (Result, error) {
 	turn, err := r.service.Submit(ctx, req.Submission)
 	if err != nil {
 		return Result{}, FriendlyCommandError("submit", err)
@@ -78,26 +123,11 @@ func (req Request) beforeCommand(ctx context.Context) error {
 	return nil
 }
 
-func (r router) shouldDispatchSlash(ctx context.Context, cmd string) bool {
-	cmd = strings.ToLower(strings.TrimSpace(cmd))
-	if cmd == "" {
+func (r router) shouldDispatchSlash(ctx context.Context, cmd string, host HostAgentSlashes) bool {
+	if IsSharedKnown(cmd) && !r.coreSlashAllowed(ctx, cmd) {
 		return false
 	}
-	if IsSharedKnown(cmd) {
-		if !r.coreSlashAllowed(ctx, cmd) {
-			return false
-		}
-		if r.coreCommandAllowed != nil {
-			return true
-		}
-		return true
-	}
-	// Configured role commands always start new work, even when a participant
-	// has the same handle. The qualified run name remains unambiguous.
-	if r.isConfiguredDirectHandle(ctx, cmd) {
-		return r.dynamicSlashAllowed(ctx, cmd)
-	}
-	return r.isDirectAgentRun(ctx, cmd)
+	return (IsSharedKnown(cmd) && hostSlash(cmd)) || host.starts(cmd) || host.continues(cmd)
 }
 
 func (r router) dispatchPrivateSlash(ctx context.Context, req PrivateSlashRequest) (Result, bool, error) {
@@ -149,29 +179,6 @@ func (r router) slashResult(result SlashCommandResult) Result {
 		SlashResult:         &result,
 		SuppressTurnDivider: true,
 	}
-}
-
-func (r router) isDirectAgentRun(ctx context.Context, name string) bool {
-	status, err := r.service.AgentStatus(contextOrBackground(ctx))
-	if err != nil {
-		return false
-	}
-	return controlagents.RunNameAllowed(directAgentRuns(status), name, func(agent string) bool {
-		return r.dynamicSlashAllowed(ctx, agent)
-	})
-}
-
-func (r router) isConfiguredDirectHandle(ctx context.Context, name string) bool {
-	handle := agentbinding.NormalizeHandle(agentbinding.Handle(name))
-	bindings, ok := r.service.(agentbinding.Service)
-	if !ok {
-		return agentbinding.IsDirectRun(handle)
-	}
-	status, err := bindings.AgentBindingStatus(contextOrBackground(ctx))
-	if err != nil {
-		return false
-	}
-	return agentbinding.IsBoundDirectHandle(status, handle)
 }
 
 func directAgentRuns(status AgentStatusSnapshot) []controlagents.Run {
