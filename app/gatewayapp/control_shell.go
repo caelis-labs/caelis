@@ -12,6 +12,6 @@ func newControlShell(principal, store, helper, authority string) *appserver.Shel
 		return nil
 	}
 	return appserver.NewShellService(principal, func(ctx context.Context, req appserver.ShellRequest) (appserver.ShellResult, error) {
-		return shellproc.Run(ctx, req, store, helper, authority)
+		return shellproc.Run(ctx, req, store, helper, authority, runtimeCommandEnvironment())
 	})
 }

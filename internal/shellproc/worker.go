@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -19,12 +20,18 @@ import (
 // WorkerArgument selects the private one-request stdio entry point.
 const WorkerArgument = "--control-shell-worker"
 
-const maxWorkerReply = 1 << 20
+const (
+	// Allow for a 6 MiB launch environment after base64 encoding and the JSON envelope.
+	maxWorkerRequest = 9 << 20
+	maxWorkerReply   = 1 << 20
+)
 
 type workerRequest struct {
 	Shell  appserver.ShellRequest
 	Store  string
 	Helper string
+	// NUL-separated environment strings retain their exact bytes over JSON.
+	Environment []byte
 }
 
 type workerReply struct {
@@ -41,10 +48,10 @@ func Supported() bool {
 // this process and is observed by the supervising Control Host.
 func WorkerMain(stdin io.Reader, stdout io.Writer) int {
 	var req workerRequest
-	if !Supported() || runtime.GOOS == "windows" || json.NewDecoder(io.LimitReader(stdin, 512<<10)).Decode(&req) != nil {
+	if !Supported() || runtime.GOOS == "windows" || json.NewDecoder(io.LimitReader(stdin, maxWorkerRequest)).Decode(&req) != nil {
 		return 2
 	}
-	result, err := execute(context.Background(), req.Shell, req.Store, req.Helper, "")
+	result, err := execute(context.Background(), req.Shell, req.Store, req.Helper, "", strings.Split(string(req.Environment), "\x00"))
 	reply := workerReply{}
 	if err != nil {
 		reply.Code = errorcode.CodeOf(err)
@@ -62,23 +69,32 @@ func WorkerMain(stdin io.Reader, stdout io.Writer) int {
 
 // Run executes one request with platform-owned process-tree cleanup. Unix uses
 // a private worker process group, while Windows uses the SDK Job Object paths.
-func Run(ctx context.Context, request appserver.ShellRequest, store, helper, authority string) (appserver.ShellResult, error) {
+// baseEnv is the Host's filtered command environment.
+func Run(ctx context.Context, request appserver.ShellRequest, store, helper, authority string, baseEnv []string) (appserver.ShellResult, error) {
 	if runtime.GOOS == "windows" {
-		return execute(ctx, request, store, helper, authority)
+		return execute(ctx, request, store, helper, authority, baseEnv)
 	}
 	var zero appserver.ShellResult
 	executable, err := os.Executable()
 	if err != nil {
 		return zero, errorcode.Wrap(errorcode.Unavailable, "Shell worker executable is unavailable", err)
 	}
-	raw, err := json.Marshal(workerRequest{Shell: request, Store: store, Helper: helper})
+	raw, err := json.Marshal(workerRequest{
+		Shell: request, Store: store, Helper: helper,
+		Environment: []byte(strings.Join(baseEnv, "\x00")),
+	})
 	if err != nil {
 		return zero, err
+	}
+	if len(raw) > maxWorkerRequest {
+		return zero, errorcode.New(errorcode.ResourceExhausted, "Shell worker request exceeded its byte limit")
 	}
 	cmd := exec.CommandContext(ctx, executable, WorkerArgument)
 	configureGroup(cmd)
 	cmd.Cancel = func() error { return stopGroup(cmd) }
 	cmd.WaitDelay = 500 * time.Millisecond
+	// The unsandboxed supervisor only needs a system PATH to find platform
+	// launchers. The SDK applies the Host environment to the confined command.
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "GOMAXPROCS=2", "GORACE=atexit_sleep_ms=0 halt_on_error=1"}
 	cmd.Stdin = bytes.NewReader(raw)
 	var reply replyBuffer
