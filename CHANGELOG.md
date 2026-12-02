@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.92.0](https://github.com/caelis-labs/caelis/compare/v0.91.1...v0.92.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **control:** Core v0.91.1 is the last release that writes client-authored profile.instructions. Core v0.92.0 stops writing that field and retains historical profiles and operation receipts. Supply task-specific constraints in the ordinary user prompt.
+
+### Features
+
+* **control:** support external ACP models in public Session profiles ([#344](https://github.com/caelis-labs/caelis/issues/344)) ([c483b69](https://github.com/caelis-labs/caelis/commit/c483b69bde9403c4e50320c3230ee7907d950bec))
+
+
+### Bug Fixes
+
+* **acp:** restore collaboration approvals and native TUI rendering ([#342](https://github.com/caelis-labs/caelis/issues/342)) ([392b7c4](https://github.com/caelis-labs/caelis/commit/392b7c47233e81b170cb73f0569f0b06160c0433))
+
 ## [0.91.1](https://github.com/caelis-labs/caelis/compare/v0.91.0...v0.91.1) (2026-12-01)
 
 
