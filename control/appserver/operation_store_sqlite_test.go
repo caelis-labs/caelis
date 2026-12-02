@@ -38,6 +38,48 @@ func TestSQLiteOperationStorePersistsImmutableResultAcrossRestart(t *testing.T) 
 	}
 }
 
+func TestSQLiteOperationStoreCloseWhileCompleting(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "control.sqlite")
+	store := newTestSQLiteOperationStore(t, path, OperationRetentionConfig{})
+	db := store.db
+	intent := operationStoreTestIntent("sqlite-shutdown", "digest-a")
+	if _, created, err := store.Begin(ctx, intent); err != nil || !created {
+		t.Fatalf("Begin() = created %v, error %v", created, err)
+	}
+	want := operationStoreTestResult(intent, OutcomeCommitted)
+	start := make(chan struct{})
+	completed := make(chan error, 1)
+	go func() {
+		<-start
+		_, err := store.Complete(ctx, intent, want)
+		completed <- err
+	}()
+	close(start)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	completeErr := <-completed
+	if store.db != db {
+		t.Fatal("Close changed the database handle used by in-flight commands")
+	}
+	if lease, err := store.AcquireExecution(ctx, intent); err == nil {
+		lease.Release()
+		t.Fatal("closed store admitted operation execution")
+	}
+	reopened := newTestSQLiteOperationStore(t, path, OperationRetentionConfig{})
+	got, created, err := reopened.Begin(ctx, intent)
+	if err != nil || created {
+		t.Fatalf("Begin(after shutdown) = created %v, error %v", created, err)
+	}
+	if got.Result != nil && !sameCommandResult(*got.Result, want) {
+		t.Fatalf("receipt changed during shutdown: %#v", got.Result)
+	}
+	if completeErr == nil && got.Result == nil {
+		t.Fatal("successful completion was lost")
+	}
+}
+
 func TestSQLiteOperationStoreConcurrentBeginAcrossInstances(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "control.sqlite")
 	first := newTestSQLiteOperationStore(t, path, OperationRetentionConfig{})
