@@ -125,7 +125,7 @@ func TestControllerAndParticipantRunsRetainConnectionSteeringCapability(t *testi
 	}, subagent.AgentConfig{Name: "helper"}, controller.AttachRequest{
 		Agent:     "helper",
 		Placement: mustParticipantPlacement(t, "helper"),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,9 +21,17 @@ func TestCollaborationMCPRendersNativeLifecycleLiveAndReplay(t *testing.T) {
 		return eventstream.Envelope{Kind: eventstream.KindSessionUpdate, SessionID: "session-1",
 			TurnID: "turn-1", Scope: eventstream.ScopeMain, Update: update}
 	}
+	// The ingress-resolved display hint is the only identity on a sparse
+	// ACP patch. Live delivery and retained history both carry it.
+	patch := func(id, toolName, status, output string) eventstream.Envelope {
+		meta := map[string]any{"caelis": map[string]any{"display": map[string]any{"collaboration_tool": toolName}}}
+		return eventstream.Envelope{Kind: eventstream.KindSessionUpdate, SessionID: "session-1", TurnID: "turn-1", Scope: eventstream.ScopeMain,
+			Update: eventstream.ToolCallUpdate{SessionUpdate: eventstream.UpdateToolCallInfo, ToolCallID: id, Status: &status, Meta: meta,
+				Content: []eventstream.ToolCallContent{{Type: "content", Content: eventstream.TextContent{Type: "text", Text: output}}}}}
+	}
 	events := []eventstream.Envelope{
 		tool("list-1", "mcp_caelis_ListThreads", "ListThreads", "in_progress", nil, ""),
-		tool("list-1", "mcp_caelis_ListThreads", "ListThreads", "completed", nil, `[{"handle":"parent"}]`),
+		patch("list-1", "ListThreads", "completed", `[{"handle":"parent"}]`),
 		tool("spawn-1", "mcp_caelis_StartThread", "StartThread", "in_progress",
 			map[string]any{"agent": "breeze", "handle": "leaf", "prompt": "Say hello"}, ""),
 		tool("spawn-1", "mcp_caelis_StartThread", "StartThread", "completed",
@@ -33,7 +41,8 @@ func TestCollaborationMCPRendersNativeLifecycleLiveAndReplay(t *testing.T) {
 		tool("spawn-failed", "mcp_caelis_StartThread", "StartThread", "failed", nil, "Spawn was blocked upstream"),
 		tool("send-1", "mcp_caelis_SendMessage", "SendMessage", "completed",
 			map[string]any{"to": "leaf", "message": "A note from parent"}, `{"id":"sent-1","status":"queued","messages":[]}`),
-		tool("list-failed", "mcp_caelis_ListThreads", "ListThreads", "failed", nil, "Permission rejected"),
+		tool("list-failed", "mcp_caelis_ListThreads", "ListThreads", "in_progress", nil, ""),
+		patch("list-failed", "ListThreads", "failed", "Permission rejected"),
 		tool("legacy", "mcp_caelis-collaboration_ListThreads", "", "failed", nil, "Legacy diagnosis"),
 		tool("other", "mcp_other_SendMessage", "", "completed", map[string]any{"to": "leaf", "message": "Third-party text"}, ""),
 	}

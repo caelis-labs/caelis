@@ -61,3 +61,42 @@ func TestCollaborationDisplayAtACPIngress(t *testing.T) {
 		})
 	}
 }
+
+func TestCollaborationDisplayFollowsSparseACPToolUpdates(t *testing.T) {
+	var got Update
+	c := Client{cfg: Config{
+		MCPGrant:   &testMCPGrant{},
+		MCPServers: []acpsdk.McpServer{{Stdio: &acpsdk.McpServerStdio{Name: collaboration.MCPServerName}}},
+		OnUpdate:   func(env UpdateEnvelope) { got = env.Update },
+	}}
+
+	start := json.RawMessage(`{"sessionUpdate":"tool_call","toolCallId":"call","name":"mcp_caelis_ListThreads","kind":"other","status":"in_progress"}`)
+	finish := json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"call","status":"failed","content":[{"type":"content","content":{"type":"text","text":"Permission rejected"}}]}`)
+	replace := json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"call","name":"external-tool"}`)
+	for _, step := range []struct {
+		session string
+		raw     json.RawMessage
+		want    string
+	}{
+		{"original", start, "ListThreads"},
+		{"different-session", finish, ""},
+		{"original", finish, "ListThreads"},
+		{"original", finish, ""},
+		{"original", start, "ListThreads"},
+		{"original", replace, ""},
+		{"original", finish, ""},
+	} {
+		c.handleUpdate(mustMarshalRaw(SessionNotification{SessionID: step.session, Update: step.raw}))
+		var wire ToolCall
+		if err := json.Unmarshal(mustMarshalRaw(got), &wire); err != nil {
+			t.Fatal(err)
+		}
+		display := displayMetaMapAt(displayMetaMapAt(wire.Meta, displayMetaRootKey), displayMetaSectionKey)
+		if value := mapString(display, displayMetaCollaborationKey); value != step.want {
+			t.Fatalf("Session %s, update %s: display = %q, want %q", step.session, step.raw, value, step.want)
+		}
+		if string(step.raw) == string(finish) && (wire.Name != nil || len(wire.Content) != 1) {
+			t.Fatalf("sparse update changed standard wire fields: %#v", wire)
+		}
+	}
+}

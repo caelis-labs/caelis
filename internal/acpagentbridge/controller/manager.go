@@ -545,7 +545,7 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 	run.mu.Lock()
 	cfg := run.cfg
 	cwd := strings.TrimSpace(run.cwd)
-	resumeRemoteSessionID := strings.TrimSpace(run.remoteSessionID)
+	previousRemoteSessionID := strings.TrimSpace(run.remoteSessionID)
 	contextSyncSeq := run.binding.ContextSyncSeq
 	binding := session.CloneControllerBinding(run.binding)
 	desired := controllerReconnectConfigFromState(run.configOptions, run.models, run.mode, run.modeOptions)
@@ -570,6 +570,15 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 		run.cfg = cfg
 		run.mu.Unlock()
 	}
+	resumeRemoteSessionID := previousRemoteSessionID
+	retired := oldClient.PromptRouteRetired()
+	if retired {
+		resumeRemoteSessionID = ""
+		// A fresh connection has no bound permission Session until setup finishes.
+		run.mu.Lock()
+		run.remoteSessionID = ""
+		run.mu.Unlock()
+	}
 	acpClient, remoteSessionID, state, err := m.startClient(withDraftPermissionHandler(ctx, run.draftPermissionHandler), cwd, cfg, resumeRemoteSessionID,
 		func(env client.UpdateEnvelope) {
 			run.handleUpdate(m.clock, env)
@@ -586,7 +595,7 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 		return false, fmt.Errorf("internal/acpagentbridge/controller: controller run is no longer active")
 	}
 	remote := controllerReconnectConfigFromState(state.configOptions, state.models, state.mode, state.modeOptions)
-	fresh := resumeRemoteSessionID != "" && !strings.EqualFold(strings.TrimSpace(remoteSessionID), resumeRemoteSessionID)
+	fresh := retired || (previousRemoteSessionID != "" && !strings.EqualFold(strings.TrimSpace(remoteSessionID), previousRemoteSessionID))
 	if fresh {
 		contextSyncSeq = 0
 		run.mu.Lock()
@@ -783,6 +792,7 @@ func (m *Manager) Attach(ctx context.Context, req controller.AttachRequest) (ses
 	if strings.TrimSpace(req.Session.SessionID) == "" {
 		return session.ParticipantBinding{}, fmt.Errorf("internal/acpagentbridge/controller: session id is required")
 	}
+	var retired *participantRun
 	if id := strings.TrimSpace(req.Binding.ID); id != "" {
 		key := participantKey(req.Session.SessionID, id)
 		m.mu.RLock()
@@ -796,14 +806,17 @@ func (m *Manager) Attach(ctx context.Context, req controller.AttachRequest) (ses
 			if expected := strings.TrimSpace(req.Binding.AttachmentGeneration); expected != "" && expected != strings.TrimSpace(live.AttachmentGeneration) {
 				return session.ParticipantBinding{}, fmt.Errorf("internal/acpagentbridge/controller: participant %q attachment generation changed", id)
 			}
-			return run.refreshBinding(req.Binding), nil
+			if !run.client.PromptRouteRetired() {
+				return run.refreshBinding(req.Binding), nil
+			}
+			retired = run
 		}
 	}
 	cfg, err := m.registry.Resolve(req.Agent)
 	if err != nil {
 		return session.ParticipantBinding{}, err
 	}
-	run, err := m.startParticipant(ctx, req.Session, cfg, req)
+	run, err := m.startParticipant(ctx, req.Session, cfg, req, retired)
 	if err != nil {
 		return session.ParticipantBinding{}, err
 	}
@@ -892,6 +905,7 @@ func (m *Manager) startParticipant(
 	parentSession session.Session,
 	cfg subagent.AgentConfig,
 	req controller.AttachRequest,
+	retired *participantRun,
 ) (*participantRun, error) {
 	var run *participantRun
 	existing := session.CloneParticipantBinding(req.Binding)
@@ -915,6 +929,9 @@ func (m *Manager) startParticipant(
 		return nil, err
 	}
 	resumeRemoteSessionID := strings.TrimSpace(existing.SessionID)
+	if retired != nil {
+		resumeRemoteSessionID = ""
+	}
 	client, remoteSessionID, state, err := m.startClient(withDraftPermissionHandler(ctx, func(ctx context.Context, req v2.RequestPermissionRequest) (v2.RequestPermissionResponse, error) {
 		return run.draftPermissionHandler(ctx, req)
 	}), parentSession.CWD, cfg, resumeRemoteSessionID, func(env client.UpdateEnvelope) {
@@ -956,7 +973,7 @@ func (m *Manager) startParticipant(
 		attachedAt = m.clock()
 	}
 	contextSyncSeq := existing.ContextSyncSeq
-	if resumeRemoteSessionID != "" && !strings.EqualFold(strings.TrimSpace(remoteSessionID), resumeRemoteSessionID) {
+	if retired != nil || (resumeRemoteSessionID != "" && !strings.EqualFold(strings.TrimSpace(remoteSessionID), resumeRemoteSessionID)) {
 		contextSyncSeq = 0
 	}
 	attachmentGeneration, err := newParticipantAttachmentGeneration()
@@ -995,15 +1012,17 @@ func (m *Manager) startParticipant(
 	}
 	key := participantKey(parentSession.SessionID, id)
 	m.mu.Lock()
-	if current := m.participants[key]; current != nil {
-		currentBinding := current.bindingSnapshot()
+	if current := m.participants[key]; current != retired {
 		m.mu.Unlock()
 		_ = run.closeClient(ctx)
-		if strings.TrimSpace(currentBinding.DelegationID) == strings.TrimSpace(run.binding.DelegationID) &&
-			strings.TrimSpace(currentBinding.AttachmentGeneration) == strings.TrimSpace(run.binding.AttachmentGeneration) {
-			return current, nil
+		if current != nil {
+			currentBinding := current.bindingSnapshot()
+			if strings.TrimSpace(currentBinding.DelegationID) == strings.TrimSpace(run.binding.DelegationID) &&
+				strings.TrimSpace(currentBinding.AttachmentGeneration) == strings.TrimSpace(run.binding.AttachmentGeneration) {
+				return current, nil
+			}
 		}
-		return nil, fmt.Errorf("internal/acpagentbridge/controller: participant %q was attached concurrently", id)
+		return nil, fmt.Errorf("internal/acpagentbridge/controller: participant %q was changed concurrently", id)
 	}
 	m.participants[key] = run
 	m.mu.Unlock()

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
@@ -66,6 +67,9 @@ type Client struct {
 	closeErr    error
 	releaseOnce sync.Once
 	release     func()
+
+	promptRouteRetired           atomic.Bool
+	pendingCollaborationDisplays map[collaborationCall]string
 }
 
 func Start(ctx context.Context, cfg Config) (started *Client, startErr error) {
@@ -436,24 +440,46 @@ func (c *Client) PromptParts(ctx context.Context, sessionID string, prompt []jso
 	}
 	if err := call.Dispatch(ctx); err != nil {
 		call.Abandon()
+		if call.draft == nil && ctx.Err() != nil && DispatchMayHaveCommitted(err) {
+			err = c.retirePromptRoute(ctx, err)
+		}
 		return PromptResponse{}, err
 	}
 	response, err := call.Wait(ctx)
-	if call.draft == nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+	if call.draft == nil && ctx.Err() != nil && PromptOutcomeUnknown(err) {
+		if !errors.Is(err, context.Cause(ctx)) {
+			call.Abandon()
+			return PromptResponse{}, c.retirePromptRoute(ctx, err)
+		}
 		// A canceled wait does not cancel or join the remote prompt. Keep
 		// observing its terminal response while permission callbacks settle.
 		cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), DefaultProcessExitGrace)
 		defer stop()
 		if cancelErr := c.Cancel(cancelCtx, sessionID); cancelErr != nil {
 			call.Abandon()
-			return PromptResponse{}, errors.Join(err, cancelErr)
+			return PromptResponse{}, c.retirePromptRoute(ctx, errors.Join(err, cancelErr))
 		}
 		response, err = call.Wait(cancelCtx)
+		if PromptOutcomeUnknown(err) {
+			call.Abandon()
+			return PromptResponse{}, c.retirePromptRoute(ctx, err)
+		}
 	}
 	if err != nil {
 		call.Abandon()
 	}
 	return response, err
+}
+
+// PromptRouteRetired reports whether an unconfirmed cancellation made this
+// connection and its previously bound remote Session unsafe for another Turn.
+func (c *Client) PromptRouteRetired() bool {
+	return c != nil && c.promptRouteRetired.Load()
+}
+
+func (c *Client) retirePromptRoute(ctx context.Context, cause error) error {
+	c.promptRouteRetired.Store(true)
+	return errors.Join(cause, c.Close(context.WithoutCancel(ctx)))
 }
 
 // PromptCall transfers response ownership from request admission to the Turn
@@ -469,6 +495,9 @@ func (c *Client) PreparePromptParts(sessionID string, prompt []json.RawMessage, 
 	}
 	if c == nil || c.conn == nil {
 		return nil, errors.New("acp client is unavailable")
+	}
+	if c.PromptRouteRetired() {
+		return nil, acpsdk.ErrConnectionClosed
 	}
 	_ = meta
 	call, err := acpsdk.PrepareRequest[PromptResponse](c.conn, MethodSessionPrompt, PromptRequest{
@@ -673,6 +702,9 @@ func (c *Client) handleRequest(ctx context.Context, method string, params json.R
 		if err := validatePermissionRequest(req); err != nil {
 			return nil, acpsdk.NewInvalidParams(map[string]any{"error": err.Error()})
 		}
+		if c.PromptRouteRetired() {
+			return CancelledPermission(), nil
+		}
 		if c.cfg.OnPermissionRequest != nil {
 			resp, err := c.cfg.OnPermissionRequest(ctx, req)
 			if err != nil {
@@ -697,7 +729,7 @@ func (c *Client) handleNotification(method string, params json.RawMessage) (any,
 }
 
 func (c *Client) handleUpdate(params json.RawMessage) {
-	if c == nil || c.cfg.OnUpdate == nil {
+	if c == nil || c.cfg.OnUpdate == nil || c.PromptRouteRetired() {
 		return
 	}
 	var note SessionNotification
@@ -708,9 +740,10 @@ func (c *Client) handleUpdate(params json.RawMessage) {
 	if err != nil || update == nil {
 		return
 	}
+	sessionID := strings.TrimSpace(note.SessionID)
 	c.cfg.OnUpdate(UpdateEnvelope{
-		SessionID: strings.TrimSpace(note.SessionID),
-		Update:    c.normalizeCollaborationDisplay(NormalizeInboundUpdate(update)),
+		SessionID: sessionID,
+		Update:    c.normalizeCollaborationDisplay(sessionID, NormalizeInboundUpdate(update)),
 		Raw:       append(json.RawMessage(nil), note.Update...),
 	})
 }
