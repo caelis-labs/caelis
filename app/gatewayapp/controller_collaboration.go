@@ -14,7 +14,9 @@ import (
 	"github.com/caelis-labs/caelis/control/collaboration"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/control/placement"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/subagent"
+	"github.com/caelis-labs/caelis/internal/workspaceidentity"
 	"github.com/google/uuid"
 )
 
@@ -22,10 +24,57 @@ func (s *runtimeComposition) controllerCollaboration(ctx context.Context, ref se
 	if cfg.BuiltinRuntime {
 		return cfg, nil
 	}
+	cfg.MCPServers, cfg.MCPGrant, cfg.SessionSetupCurrent = nil, nil, nil
+	if store := s.authorities.sessionProfiles; store != nil {
+		owner, err := store.BindingForSession(ctx, ref.SessionID)
+		switch {
+		case errors.Is(err, sessionprofile.ErrNotFound):
+			// Ordinary Sessions use the existing collaboration policy.
+		case err != nil:
+			return cfg, err
+		case owner.Child != nil:
+			return cfg, nil
+		default:
+			current, err := store.Configuration(ctx, owner.Scope, ref.SessionID)
+			if err != nil {
+				return cfg, err
+			}
+			collaborationEnabled := current.Profile.HasToolSet(sessionprofile.ToolSetCollaboration)
+			if cfg.HostedAdapterID != "" && (len(current.Profile.MCPServers) != 0 || collaborationEnabled) {
+				return cfg, errors.New("Session MCP declarations and Thread collaboration require a local external ACP launcher")
+			}
+			active, err := s.sessions.Session(ctx, ref)
+			if err != nil {
+				return cfg, err
+			}
+			cfg.MCPServers, err = sessionACPDeclarations(current.Profile.MCPServers, active.CWD)
+			if err != nil {
+				return cfg, err
+			}
+			for _, declaration := range cfg.MCPServers {
+				if declaration.Stdio != nil && cfg.WorkDir != "" {
+					launcherDir, err := workspaceidentity.CanonicalDirectory(cfg.WorkDir)
+					if err != nil || launcherDir != active.CWD {
+						return cfg, errors.New("ACP launcher working directory conflicts with the Session stdio MCP working directory")
+					}
+				}
+			}
+			cfg.SessionSetupCurrent = func(ctx context.Context) (bool, error) {
+				next, err := store.Configuration(ctx, owner.Scope, ref.SessionID)
+				return next.Revision == current.Revision, err
+			}
+			if !collaborationEnabled {
+				return cfg, nil
+			}
+		}
+	}
 	service := s.authorities.collaboration
 	process := s.runtimeProcessSnapshot()
 	if service == nil || process.childControlURL == "" {
-		// Embeddings without an HTTP control endpoint cannot offer MCP tools.
+		if cfg.SessionSetupCurrent != nil {
+			return cfg, errors.New("external ACP collaboration requires a managed Host endpoint")
+		}
+		// Ordinary embedded clients can operate without collaboration.
 		return cfg, nil
 	}
 	command, err := os.Executable()
@@ -42,10 +91,33 @@ func (s *runtimeComposition) controllerCollaboration(ctx context.Context, ref se
 	}
 	grant := service.Prepare(collaboration.Identity{Session: ref.SessionID, Member: "parent"}, binding.EpochID)
 	cfg.MCPGrant = grant
-	cfg.MCPServers = []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: collaboration.MCPServerName, Command: command, Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{
+	cfg.MCPServers = append(cfg.MCPServers, acp.McpServer{Stdio: &acp.McpServerStdio{Name: collaboration.MCPServerName, Command: command, Args: []string{"collaboration", "mcp", "--stdio"}, Env: []acp.EnvVariable{
 		{Name: "CAELIS_COLLABORATION_URL", Value: process.childControlURL}, {Name: "CAELIS_COLLABORATION_TOKEN", Value: grant.Token()}, {Name: "CAELIS_COLLABORATION_TOOLS", Value: string(definitions)},
-	}}}}
+	}}})
 	return cfg, nil
+}
+
+// AuthorizeController fences retained ACP credentials against the live Session policy.
+func (b *collaborationBackend) AuthorizeController(ctx context.Context, identity collaboration.Identity) error {
+	store := b.profiles
+	if store == nil {
+		return nil
+	}
+	owner, err := store.BindingForSession(ctx, identity.Session)
+	if errors.Is(err, sessionprofile.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	current, err := store.Configuration(ctx, owner.Scope, identity.Session)
+	if err != nil {
+		return err
+	}
+	if owner.Child != nil || !current.Profile.HasToolSet(sessionprofile.ToolSetCollaboration) {
+		return errors.New("Session collaboration is disabled")
+	}
+	return nil
 }
 
 func (b *collaborationBackend) Start(ctx context.Context, identity collaboration.Identity, expected string, args json.RawMessage) (json.RawMessage, error) {
@@ -85,6 +157,9 @@ func (b *collaborationBackend) Start(ctx context.Context, identity collaboration
 
 // Discovery and execution use the same activation-scoped delegation catalog.
 func (s *runtimeComposition) controllerSpawnTool(ctx context.Context, frozen sdkplacement.Placement) (spawn.Tool, error) {
+	if s.applicationChildren != nil {
+		return s.applicationChildren.spawnTool(ctx)
+	}
 	selected := placement.SessionContext{ProfileID: frozen.ProfileID, Effort: frozen.ReasoningEffort}
 	snapshot, err := s.placementSnapshot(ctx)
 	if err != nil {

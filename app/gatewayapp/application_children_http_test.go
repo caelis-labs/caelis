@@ -175,7 +175,7 @@ func TestApplicationProfileChildHTTPIsolationAndRecovery(t *testing.T) {
 	if err != nil || bound.Child == nil || bound.Child.ParentSessionID != created.SessionID || bound.Child.RootSessionID != created.SessionID || bound.Child.ParentTaskID != task || bound.PrincipalID != connection.PrincipalID || bound.Child.Source != (sessionprofile.Source{Kind: "user", OperationID: "profile-child"}) {
 		t.Fatalf("durable child relation: %+v %v", bound, err)
 	}
-	if bound.Profile.Instructions != profile.Instructions || bound.Profile.Execution != profile.Execution || len(bound.Profile.Tools) != 0 || len(bound.Profile.MCPServers) != 1 || len(bound.Profile.SkillRoots) != 1 {
+	if bound.Profile.Execution != profile.Execution || len(bound.Profile.Tools) != 0 || len(bound.Profile.MCPServers) != 1 || len(bound.Profile.SkillRoots) != 1 {
 		t.Fatalf("profile inherited incorrectly: %+v", bound.Profile)
 	}
 	childBytes := []byte("CHILD_RESOURCE_BYTES")
@@ -283,7 +283,7 @@ func TestApplicationProfileChildHTTPIsolationAndRecovery(t *testing.T) {
 		}
 	}
 	model.mu.Unlock()
-	if !strings.Contains(raw, "child-only-input") || !strings.Contains(raw, profile.Instructions) || !strings.Contains(raw, "profile-child-skill") {
+	if !strings.Contains(raw, "child-only-input") || !strings.Contains(raw, "profile-child-skill") {
 		t.Fatalf("child imported ambient/nested tools: %s", raw)
 	}
 	host.close(t)

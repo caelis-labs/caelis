@@ -2,6 +2,7 @@ package sessionprofile
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -21,7 +22,7 @@ func testStore(t *testing.T) (*Store, string) {
 	return s, path
 }
 func testProfile() Profile {
-	return Profile{Version: "v1", Instructions: "Use the Session capabilities.", Model: "test/model", ToolsVersion: "tools-v1", Execution: "tools-only"}
+	return Profile{Version: "v1", Model: "test/model", ToolsVersion: "tools-v1", Execution: "tools-only"}
 }
 
 type testPrincipal struct{ Scope }
@@ -42,6 +43,40 @@ func assertError(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
+	}
+}
+
+func TestLegacyProfileInstructionsAreReadableWithoutAuthority(t *testing.T) {
+	store, path := testStore(t)
+	owner := testOwner(t, store, 1)
+	binding := testBinding(t, store, owner, "legacy-instructions")
+	for _, table := range []string{"session_profiles", "session_configurations"} {
+		if _, err := store.db.ExecContext(t.Context(), "UPDATE "+table+
+			" SET body=json_set(body, '$.profile.instructions', 'legacy marker') WHERE session=?", binding.SessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	loaded, err := reopened.GetBinding(t.Context(), owner.Scope, binding.SessionID)
+	if err != nil || loaded.CreationDigest != binding.CreationDigest || loaded.Profile.Model != binding.Profile.Model {
+		t.Fatalf("legacy binding = %+v, %v", loaded, err)
+	}
+	configuration, err := reopened.ConfigurationRevision(t.Context(), owner.Scope, binding.SessionID, 1)
+	if err != nil || configuration.Profile.Model != binding.Profile.Model {
+		t.Fatalf("legacy configuration = %+v, %v", configuration, err)
+	}
+	for _, value := range []any{loaded, configuration} {
+		raw, err := json.Marshal(value)
+		if err != nil || bytes.Contains(raw, []byte(`"instructions"`)) {
+			t.Fatalf("legacy field returned on readback: %s, %v", raw, err)
+		}
 	}
 }
 

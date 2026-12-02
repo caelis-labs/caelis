@@ -2,7 +2,6 @@
   "operation_id": "create-reviewed-1",
   "profile": {
     "version": "reviewed-role/1",
-    "instructions": "Use configured Session capabilities.",
     "model": "configured-main-model",
     "tools_version": "reviewed-tools/1",
     "execution": "tools-only",

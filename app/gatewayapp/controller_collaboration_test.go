@@ -2,6 +2,7 @@ package gatewayapp
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,9 +13,43 @@ import (
 	"github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/control/placement"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/subagent"
 	"github.com/caelis-labs/caelis/internal/controlassembly"
 )
+
+func TestProfiledControllerKeepsSessionMCPAuthorityOffHostedAdapters(t *testing.T) {
+	store, err := sessionprofile.Open(filepath.Join(t.TempDir(), "profiles.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	runtime := runtimeComposition{authorities: runtimeHostAuthorities{sessionProfiles: store}}
+	for _, tt := range []struct {
+		name    string
+		tools   []sessionprofile.ToolSet
+		servers []sessionprofile.MCPServer
+	}{
+		{name: "thread", tools: []sessionprofile.ToolSet{sessionprofile.ToolSetCollaboration}},
+		{name: "explicit-mcp", tools: []sessionprofile.ToolSet{}, servers: []sessionprofile.MCPServer{
+			{Name: "private", Transport: "streamable_http", URL: "https://example.invalid/mcp"},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			binding := sessionprofile.Binding{
+				Scope: sessionprofile.PrincipalScope("owner"), SessionID: tt.name, CreationDigest: "create",
+				Profile: sessionprofile.Profile{Version: "role/1", Model: "model", Execution: "tools-only", ToolsVersion: "tools/1", ToolSets: tt.tools, MCPServers: tt.servers},
+			}
+			if err := store.PutBinding(t.Context(), binding); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := runtime.controllerCollaboration(t.Context(), session.SessionRef{SessionID: tt.name}, session.ControllerBinding{}, subagent.AgentConfig{HostedAdapterID: "fixture"})
+			if err == nil || !strings.Contains(err.Error(), "local external ACP launcher") || cfg.MCPGrant != nil || len(cfg.MCPServers) != 0 {
+				t.Fatalf("hosted ACP setup = %+v, %v", cfg, err)
+			}
+		})
+	}
+}
 
 func TestControllerCollaborationPublishesConfiguredDelegationCatalog(t *testing.T) {
 	host := newStackForToolTestWithoutProfiles(t, controlassembly.ResolvedAssembly{})

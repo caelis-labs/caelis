@@ -36,7 +36,15 @@ func (m *Manager) promptControllerRun(
 	}
 	run.mu.Lock()
 	ready := run.client == nil || (!run.client.PromptRouteRetired() && run.client.CollaborationReady())
+	current := run.cfg.SessionSetupCurrent
 	run.mu.Unlock()
+	if current != nil && ready {
+		var err error
+		ready, err = current(ctx)
+		if err != nil {
+			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
+		}
+	}
 	if !ready {
 		if err := reconnect(); err != nil {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
@@ -47,11 +55,25 @@ func (m *Manager) promptControllerRun(
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 		}
 	}
-	if _, err := run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext)); err != nil {
+	submit := func() (bool, error) {
+		var guard func(context.Context) (func(), error)
+		var accept func() error
+		if admission := req.PromptAdmission; admission != nil {
+			guard = admission.Guard
+			if admission.Accepted != nil {
+				accept = func() error {
+					return admission.Accepted(context.WithoutCancel(ctx), req.TurnID)
+				}
+			}
+		}
+		result, err := run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext), guard, accept)
+		return result.Accepted, err
+	}
+	if accepted, err := submit(); err != nil {
 		if client.DispatchMayHaveCommitted(err) {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
 		}
-		if !isACPClientConnectionError(err) {
+		if accepted || !isACPClientConnectionError(err) {
 			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 		}
 		if !client.SubmissionProvenNotStarted(err) {
@@ -65,8 +87,8 @@ func (m *Manager) promptControllerRun(
 				return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 			}
 		}
-		_, err = run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext))
-		if err != nil && (client.DispatchMayHaveCommitted(err) || !client.SubmissionProvenNotStarted(err)) {
+		accepted, err = submit()
+		if err != nil && (client.DispatchMayHaveCommitted(err) || (!accepted && !client.SubmissionProvenNotStarted(err))) {
 			err = errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: retried controller prompt outcome cannot be proven", err)
 		}
 		return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err

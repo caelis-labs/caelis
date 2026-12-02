@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -87,9 +88,17 @@ func (b *controlCommandBackend) createProfileSession(ctx context.Context, princi
 	if err != nil {
 		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 	}
+	controller := initialKernelControllerBinding("application")
+	if isACPModelProfile(profile.Model) {
+		frozen, err := b.composition.resolveProfileACPController(ctx, profile)
+		if err != nil {
+			return appserver.CommandResult{}, classifyControlPreDispatchError(err)
+		}
+		controller = dormantACPControllerBinding(frozen, "session_profile", time.Now())
+	}
 	active, err := b.composition.sessions.StartSession(ctx, session.StartSessionRequest{
 		AppName: b.composition.authorities.appName, UserID: scope.PrincipalID,
-		PreferredSessionID: id, Title: req.Title, Workspace: workspace, Controller: initialKernelControllerBinding("application"),
+		PreferredSessionID: id, Title: req.Title, Workspace: workspace, Controller: controller,
 		ExecutionConfig: profile.ExecutionConfig,
 		Metadata: map[string]any{
 			sessionvisibility.MetadataSystemManagedAgent: sessionvisibility.SystemManagedAgentApplication,

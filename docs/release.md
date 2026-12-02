@@ -70,8 +70,9 @@ activity read followed by shutdown. See [replacement](control-client-schema.md#m
 prove that the selected Host has changed.
 
 CWD, execution and permissions remain bound at Session creation.
-Model, reasoning effort, supported service tier, instructions and tools can
-change at the next unissued model request, including within a Turn. A provider's
+Model, reasoning effort, supported service tier and tools can change at the next
+unissued native model request, including within a Turn. External ACP applies
+model and effort before prompt dispatch. A provider's
 support for priority is not a promise that every model supports Fast. Synthetic
 provider checks cannot establish real-model or Fast service behavior. Release
 notes must distinguish actual model requests from deterministic recovery tests

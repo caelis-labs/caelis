@@ -57,8 +57,17 @@ type RunRequest struct {
 	Request           ModelRequestOptions             `json:"request,omitempty"`
 	ApprovalRequester approval.Requester              `json:"-"`
 	SourceObserver    SourceEventObserver             `json:"-"`
+	ControllerPrompt  *ControllerPromptAdmission      `json:"-"`
 	Agent             Agent                           `json:"-"`
 	AgentSpec         AgentSpec                       `json:"-"`
+}
+
+// ControllerPromptAdmission fences dispatch and records positively accepted
+// external prompts. The Host can attribute the actual Turn without observing
+// the Agent's internal model calls.
+type ControllerPromptAdmission struct {
+	Guard    func(context.Context) (func(), error)
+	Accepted func(context.Context, string) error
 }
 
 // RunResult is one runtime execution result.

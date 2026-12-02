@@ -58,9 +58,6 @@ func (s *Store) ConfigurationRevision(ctx context.Context, scope Scope, session 
 }
 
 func applyConfigurationPatch(p Profile, patch ConfigurationPatch) (Profile, error) {
-	if patch.Instructions != nil {
-		p.Instructions = *patch.Instructions
-	}
 	if patch.Model != nil {
 		p.Model = *patch.Model
 	}
@@ -235,6 +232,20 @@ func (s *Store) UpdateConfiguration(ctx context.Context, scope Scope, session st
 // mutex used for configuration CAS, and records its revision and canonical IDs.
 // A stale snapshot is never silently admitted under a newer profile.
 func (s *Store) AdmitRequest(ctx context.Context, scope Scope, session string, request RequestConfiguration) error {
+	return s.recordRequest(ctx, scope, session, request, false)
+}
+
+// RecordControllerPrompt records a guarded ACP dispatch after the remote
+// proves acceptance. A concurrent desired edit can advance the profile while
+// the prompt is in flight; its receipt still belongs to the dispatched revision.
+func (s *Store) RecordControllerPrompt(ctx context.Context, scope Scope, session string, request RequestConfiguration) error {
+	if request.TurnID == "" || request.JobID != "" {
+		return ErrInvalid
+	}
+	return s.recordRequest(ctx, scope, session, request, true)
+}
+
+func (s *Store) recordRequest(ctx context.Context, scope Scope, session string, request RequestConfiguration, controller bool) error {
 	validTurn := validID(request.TurnID) && request.JobID == ""
 	validJob := validID(request.JobID) && request.TurnID == ""
 	if request.Revision == 0 || !validID(request.RequestID) || (!validTurn && !validJob) || !validID(request.Model) || !validID(request.ToolsVersion) {
@@ -256,10 +267,21 @@ func (s *Store) AdmitRequest(ctx context.Context, scope Scope, session string, r
 	if err != nil {
 		return err
 	}
+	dispatched := config
 	if config.Revision != request.Revision {
-		return ErrConfigurationStale
+		if !controller || request.Revision > config.Revision {
+			return ErrConfigurationStale
+		}
+		if config.LastRequest != nil && config.LastRequest.Revision > request.Revision {
+			return nil
+		}
+		dispatched, err = s.configuration(ctx, session, request.Revision)
+		if err != nil {
+			return err
+		}
 	}
-	if request.ToolsVersion != config.Profile.ToolsVersion || request.ServiceTier != config.Profile.ServiceTier || (config.Profile.ReasoningEffort != "" && request.ReasoningEffort != config.Profile.ReasoningEffort) {
+	profile := dispatched.Profile
+	if request.ToolsVersion != profile.ToolsVersion || request.ServiceTier != profile.ServiceTier || (profile.ReasoningEffort != "" && request.ReasoningEffort != profile.ReasoningEffort) {
 		return ErrConflict
 	}
 	config.LastRequest = &request
@@ -267,6 +289,6 @@ func (s *Store) AdmitRequest(ctx context.Context, scope Scope, session string, r
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE session_configurations SET body=? WHERE session=? AND revision=?`, body, session, request.Revision)
+	_, err = s.db.ExecContext(ctx, `UPDATE session_configurations SET body=? WHERE session=? AND revision=?`, body, session, config.Revision)
 	return err
 }

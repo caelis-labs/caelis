@@ -522,7 +522,7 @@ func stringPointer(value string) *string { return &value }
 
 func TestApplicationRequestAndResponseJSONConformsToOpenAPI(t *testing.T) {
 	profile := sessionprofile.Profile{
-		Version: "example-role/1", Instructions: "Use the configured capabilities.", Model: "configured-model",
+		Version: "example-role/1", Model: "configured-model",
 		ToolsVersion: "example-tools/1", Execution: "tools-only",
 		MCPServers: []sessionprofile.MCPServer{{Name: "documents", Transport: "stdio", Command: "synthetic-mcp", WorkDir: "/tmp"}},
 		SkillDirs:  []string{"/tmp/selected-skills"}, SkillRoots: []string{"/tmp/selected-skill"},

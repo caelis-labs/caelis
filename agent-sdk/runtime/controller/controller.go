@@ -150,7 +150,8 @@ type TurnRequest struct {
 	// under the admitted Turn's Runtime fence. Backends call it before each
 	// prompt, including reconnect retries, and must not submit on failure. It
 	// does not acknowledge context delivery; a fresh remote has checkpoint zero.
-	CommitBinding func(context.Context) error `json:"-"`
+	CommitBinding   func(context.Context) error      `json:"-"`
+	PromptAdmission *agent.ControllerPromptAdmission `json:"-"`
 }
 
 // ParticipantPromptRequest sends one bounded prompt to an attached ACP

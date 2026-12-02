@@ -471,10 +471,10 @@ return {mcp:document.text, skill:skill.text, marker:"TOOL_SETS_" + "RECOVERED"};
 	if calls := strings.Count(atomicAudit(audit), "documents:call:"); calls != 1 {
 		t.Fatalf("MCP calls = %d, want exactly one", calls)
 	}
-	instructions := "The empty selection must survive this patch."
+	toolsVersion := "tool-sets/2"
 	same, err := configurationResult(client.UpdateSessionConfiguration(ctx, configurationCommand(sid, sessionprofile.UpdateConfigurationRequest{
 		OperationID: "patch-without-tool-sets", ExpectedConfigurationRevision: 2,
-		Patch: sessionprofile.ConfigurationPatch{Instructions: &instructions},
+		Patch: sessionprofile.ConfigurationPatch{ToolsVersion: &toolsVersion},
 	})))
 	if err != nil || same.Revision != 3 || same.Profile.ToolSets == nil || len(same.Profile.ToolSets) != 0 {
 		t.Fatalf("patch omitting tool sets = %+v, %v", same, err)

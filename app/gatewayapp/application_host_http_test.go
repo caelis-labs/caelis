@@ -247,8 +247,8 @@ func profilePointer(p sessionprofile.Profile) *sessionprofile.Profile { return &
 
 func applicationHTTPProfile() sessionprofile.Profile {
 	return sessionprofile.Profile{
-		Version: "lookup/1", Instructions: "APPLICATION_INSTRUCTION_SENTINEL: use the available Session tools.",
-		Model: "custom/gpt-4.1", ToolsVersion: "empty-tools/1", Execution: "tools-only",
+		Version: "lookup/1",
+		Model:   "custom/gpt-4.1", ToolsVersion: "empty-tools/1", Execution: "tools-only",
 	}
 }
 
@@ -410,7 +410,7 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 	prompt := func(client *httpclient.Client, id, op string) {
 		t.Helper()
 		out, err := client.Prompt(ctx, appserver.PromptRequest{
-			WriteBase: appserver.WriteBase{SessionID: id, OperationID: op}, Input: "Look up one value.", SourceKind: "user",
+			WriteBase: appserver.WriteBase{SessionID: id, OperationID: op}, Input: "## Task constraints\nUse only the supplied evidence.\n\n## Request\nLook up one value.", SourceKind: "user",
 		})
 		if err != nil || (out.Outcome != appserver.OutcomeCommitted && out.Outcome != appserver.OutcomeAccepted) {
 			operation, operationErr := client.Operation(ctx, op)
@@ -474,10 +474,30 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 	before := provider.snapshotFrom(0)
 	beforeCount := provider.requestCount()
 	beforeSystem, _ := applicationHTTPPrefix(t, provider.requestAt(0))
-	for _, sentinel := range []string{"APPLICATION_INSTRUCTION_SENTINEL", "APPLICATION_RESULT_SENTINEL"} {
-		if !strings.Contains(before, sentinel) {
-			t.Fatalf("provider request missing %s: %s", sentinel, before)
+	if !strings.Contains(before, "APPLICATION_RESULT_SENTINEL") {
+		t.Fatalf("provider request missing the tool result: %s", before)
+	}
+	const constraints = "Use only the supplied evidence."
+	var initialRequest struct {
+		Messages []struct {
+			Role    string
+			Content json.RawMessage
 		}
+	}
+	if err := json.Unmarshal(provider.requestAt(0), &initialRequest); err != nil {
+		t.Fatal(err)
+	}
+	foundConstraints := false
+	for _, message := range initialRequest.Messages {
+		if strings.Contains(string(message.Content), constraints) {
+			if message.Role != "user" {
+				t.Fatalf("client task constraints used role %q", message.Role)
+			}
+			foundConstraints = true
+		}
+	}
+	if !foundConstraints {
+		t.Fatal("ordinary user input lost the client task constraints")
 	}
 	for _, sentinel := range []string{"WORKSPACE_INSTRUCTION_LEAK_SENTINEL", "MODEL_CREDENTIAL_LEAK_SENTINEL", "FORGED_ROUTE_SENTINEL"} {
 		if strings.Contains(before, sentinel) {
@@ -494,7 +514,7 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 	}
 	appA = host.app(string(firstSecret))
 	binding, err := appA.SessionProfile(ctx, sessionA)
-	if err != nil || binding.Profile.Instructions != applicationHTTPProfile().Instructions || binding.PrincipalID != connectionA.PrincipalID {
+	if err != nil || binding.Profile.Version != applicationHTTPProfile().Version || binding.PrincipalID != connectionA.PrincipalID {
 		t.Fatalf("reopened binding = %#v, %v", binding, err)
 	}
 	reopenedHistory := applicationHTTPHistory(t, ctx, appA, sessionA)
@@ -514,7 +534,7 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 	prompt(appA, sessionA, "prompt-after-restart")
 	waitApplicationHTTPIdle(t, ctx, appA, sessionA)
 	after := provider.snapshotFrom(beforeCount)
-	if after == "" || !strings.Contains(after, "APPLICATION_INSTRUCTION_SENTINEL") || !strings.Contains(after, "APPLICATION_RESULT_SENTINEL") || strings.Contains(after, "WORKSPACE_INSTRUCTION_LEAK_SENTINEL") || strings.Contains(after, "MODEL_CREDENTIAL_LEAK_SENTINEL") {
+	if after == "" || !strings.Contains(after, "APPLICATION_RESULT_SENTINEL") || strings.Contains(after, "WORKSPACE_INSTRUCTION_LEAK_SENTINEL") || strings.Contains(after, "MODEL_CREDENTIAL_LEAK_SENTINEL") {
 		t.Fatalf("reopened provider context lost prefix or leaked workspace/credential: %s", after)
 	}
 	afterSystem, _ := applicationHTTPPrefix(t, provider.requestAt(beforeCount))

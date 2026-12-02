@@ -572,6 +572,9 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 	}
 	resumeRemoteSessionID := previousRemoteSessionID
 	retired := oldClient.PromptRouteRetired()
+	if retired && cfg.SessionSetupCurrent != nil {
+		return false, errors.New("the configured ACP Session cannot resume after an unconfirmed prompt cancellation")
+	}
 	if retired {
 		resumeRemoteSessionID = ""
 		// A fresh connection has no bound permission Session until setup finishes.
@@ -722,7 +725,7 @@ func (r *controllerRun) reapplyControllerRemoteConfig(ctx context.Context, desir
 	return nil
 }
 
-func (r *controllerRun) promptParts(ctx context.Context, prompt []json.RawMessage) (client.PromptResponse, error) {
+func (r *controllerRun) promptParts(ctx context.Context, prompt []json.RawMessage, guard func(context.Context) (func(), error), accept func() error) (client.PromptResponse, error) {
 	if r == nil {
 		return client.PromptResponse{}, fmt.Errorf("internal/acpagentbridge/controller: controller run is unavailable")
 	}
@@ -739,16 +742,25 @@ func (r *controllerRun) promptParts(ctx context.Context, prompt []json.RawMessag
 	if remoteSessionID == "" {
 		return client.PromptResponse{}, fmt.Errorf("internal/acpagentbridge/controller: remote session id is unavailable")
 	}
-	return authentication.RecoverConfiguredCall(
+	var acceptedErr error
+	response, err := authentication.RecoverConfiguredCall(
 		ctx,
 		acpClient,
 		methods,
 		agentID,
 		configured,
 		func(callCtx context.Context, activeClient *client.Client) (client.PromptResponse, error) {
-			return activeClient.PromptParts(callCtx, remoteSessionID, prompt, nil)
+			result, err := activeClient.PromptPartsGuarded(callCtx, remoteSessionID, prompt, nil, guard, accept)
+			if result.Accepted {
+				// A later settlement or admission-write error cannot be an
+				// authentication rejection of the already admitted input.
+				acceptedErr = err
+				return result, nil
+			}
+			return result, err
 		},
 	)
+	return response, errors.Join(err, acceptedErr)
 }
 
 func (r *participantRun) promptParts(ctx context.Context, prompt []json.RawMessage) (client.PromptResponse, error) {
@@ -1040,6 +1052,7 @@ func (m *Manager) startACPClient(
 	if err := ctx.Err(); err != nil {
 		return nil, "", controllerClientState{}, err
 	}
+	var replaying atomic.Bool
 	acpClient, err := client.Start(context.WithoutCancel(ctx), client.Config{
 		StableACP:       cfg.StableACP,
 		HostedAdapterID: cfg.HostedAdapterID,
@@ -1052,7 +1065,11 @@ func (m *Manager) startACPClient(
 		Env:              maps.Clone(cfg.Env),
 		WorkDir:          pickWorkDir(cfg.WorkDir, cwd),
 		ClientInfo:       m.clientInfo,
-		OnUpdate:         onUpdate,
+		OnUpdate: func(update client.UpdateEnvelope) {
+			if !replaying.Load() && onUpdate != nil {
+				onUpdate(update)
+			}
+		},
 		OnPermissionRequest: func(ctx context.Context, req client.RequestPermissionRequest) (client.RequestPermissionResponse, error) {
 			return onPermission(ctx, req)
 		},
@@ -1087,8 +1104,21 @@ func (m *Manager) startACPClient(
 		Authentication: cfg.Authentication,
 	}
 	remoteSessionID := strings.TrimSpace(resumeRemoteSessionID)
-	if remoteSessionID != "" && acpSessionCapability(initResp, "resume") {
-		recovered, err := authentication.ResumeSession(ctx, recovery, remoteSessionID, cwd, nil)
+	canResume := acpSessionCapability(initResp, "resume")
+	canLoad := initResp.AgentCapabilities.LoadSession
+	if remoteSessionID != "" && (canResume || canLoad) {
+		var recovered authentication.RecoveryResult[client.ResumeSessionResponse]
+		var err error
+		if canResume {
+			recovered, err = authentication.ResumeSession(ctx, recovery, remoteSessionID, cwd, nil)
+		} else {
+			replaying.Store(true)
+			loaded, loadErr := authentication.LoadSession(ctx, recovery, remoteSessionID, cwd)
+			replaying.Store(false)
+			err = loadErr
+			recovered.Client = loaded.Client
+			recovered.Value = client.ResumeSessionResponse(loaded.Value)
+		}
 		if err == nil {
 			configured, configureErr := m.configureSession(ctx, recovered.Client, remoteSessionID, sessionconfig.State{
 				ConfigOptions: recovered.Value.ConfigOptions,
@@ -1113,7 +1143,7 @@ func (m *Manager) startACPClient(
 			}
 			return acpClient, remoteSessionID, state, nil
 		}
-		if authentication.IsRecoveryError(err) {
+		if cfg.SessionSetupCurrent != nil || authentication.IsRecoveryError(err) {
 			_ = acpClient.Close(context.WithoutCancel(ctx))
 			return nil, "", controllerClientState{}, err
 		}
@@ -1121,6 +1151,10 @@ func (m *Manager) startACPClient(
 			_ = acpClient.Close(ctx)
 			return nil, "", controllerClientState{}, err
 		}
+	}
+	if remoteSessionID != "" && cfg.SessionSetupCurrent != nil {
+		_ = acpClient.Close(context.WithoutCancel(ctx))
+		return nil, "", controllerClientState{}, errors.New("peer cannot restore the configured ACP Session")
 	}
 	recovered, err := authentication.OpenNewSession(ctx, recovery, cwd, nil)
 	if err != nil {

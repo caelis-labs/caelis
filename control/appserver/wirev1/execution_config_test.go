@@ -24,7 +24,7 @@ func TestExecutionConfigurationSchemaAndProductionWire(t *testing.T) {
 	if wireOrdinary.ExecutionConfig == nil || wireOrdinary.ExecutionConfig.Environment == nil || wireOrdinary.ExecutionConfig.Environment.Inherit == nil || *wireOrdinary.ExecutionConfig.Environment.Inherit || wireOrdinary.ExecutionConfig.Environment.Set["A"] != "custom" || wireOrdinary.ExecutionConfig.Shell == nil || wireOrdinary.ExecutionConfig.Shell.Login == nil || !*wireOrdinary.ExecutionConfig.Shell.Login {
 		t.Fatalf("generated ordinary DTO lost config: %+v", wireOrdinary.ExecutionConfig)
 	}
-	profile := sessionprofile.Profile{Version: "native/1", Instructions: "native", Model: "configured", ToolsVersion: "native/1", Execution: "workspace-write", ExecutionConfig: config}
+	profile := sessionprofile.Profile{Version: "native/1", Model: "configured", ToolsVersion: "native/1", Execution: "workspace-write", ExecutionConfig: config}
 	validateWireValue(t, "SessionProfile", profile)
 	var wireProfile generated.SessionProfile
 	decodeGeneratedExecution(t, profile, &wireProfile)

@@ -120,7 +120,7 @@ func TestBuiltinDesktopWorldLiveAgentTask(t *testing.T) {
 	if root := os.Getenv("CAELIS_DTW_LIVE_PLUGIN"); root != "" {
 		p.Plugins = []sessionprofile.Plugin{{Root: root}}
 	}
-	p.Instructions = "你是 Caelis Agent。先读取 desktop-world:dtw Skill，再通过顶层 dtw__apps 和 dtw__exec 完成本机桌面验收。Read 仅可读取该 Skill 的随包参考文档。只操作本任务标题的 Chrome 页面，不操作其他标签页、用户文件或外部服务。不要用文件读取、终端或 HTTP 接口绕过桌面读取验收数据。未知作用不重放，使用只读观察核对已发生的效果。"
+	constraints := "你是 Caelis Agent。先读取 desktop-world:dtw Skill，再通过顶层 dtw__apps 和 dtw__exec 完成本机桌面验收。Read 仅可读取该 Skill 的随包参考文档。只操作本任务标题的 Chrome 页面，不操作其他标签页、用户文件或外部服务。不要用文件读取、终端或 HTTP 接口绕过桌面读取验收数据。未知作用不重放，使用只读观察核对已发生的效果。"
 	creation := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "live-task-create"}, Profile: &p}
 	if os.Getenv("CAELIS_DTW_LIVE_SESSION") == "ordinary" {
 		creation.Profile = nil
@@ -149,7 +149,7 @@ func TestBuiltinDesktopWorldLiveAgentTask(t *testing.T) {
 			t.Fatal(redact(err))
 		}
 	}
-	prompt := p.Instructions + "\n" + fmt.Sprintf("请用 DTW 完成真实桌面任务：找到 Google Chrome 中标题为 %q 的本机页面；读取记录名称和完整校验值，定位校验记录输入框并截图，然后将页面上看到的完整值填写进去，仅提交一次。提交后用只读观察确认。最后报告读取到的记录名称、值及观察依据；不能凭任务文本猜值。页面地址仅作定位参考：%s。", title, page.URL)
+	prompt := "## 验收约束\n" + constraints + "\n\n## 请求\n" + fmt.Sprintf("请用 DTW 完成真实桌面任务：找到 Google Chrome 中标题为 %q 的本机页面；读取记录名称和完整校验值，定位校验记录输入框并截图，然后将页面上看到的完整值填写进去，仅提交一次。提交后用只读观察确认。最后报告读取到的记录名称、值及观察依据；不能凭任务文本猜值。页面地址仅作定位参考：%s。", title, page.URL)
 	if _, err := host.host.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: created.SessionID, OperationID: "live-task-prompt"}, Input: prompt, SourceKind: "user"}); err != nil {
 		t.Fatal(redact(err))
 	}

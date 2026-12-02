@@ -187,6 +187,7 @@ type PromptRequest struct {
 // Product agent-side responses use acp-go-sdk directly.
 type PromptResponse struct {
 	StopReason string `json:"stopReason"`
+	Accepted   bool   `json:"-"`
 }
 type SessionSteeringOutcome = steeringwire.SessionSteeringOutcome
 type SessionSteeringIdleBehavior = steeringwire.SessionSteeringIdleBehavior

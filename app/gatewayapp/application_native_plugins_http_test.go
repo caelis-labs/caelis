@@ -254,7 +254,6 @@ func TestSessionNativePluginsHTTPBridgeChildrenAndIsolation(t *testing.T) {
 	}
 	selected := nativeProfilePackageHTTP(t, "0.5.1")
 	profile := applicationHTTPProfile()
-	profile.Instructions = "Use the selected synthetic plugin."
 	profile.Tools = nil
 	profile.Plugins = []sessionprofile.Plugin{{Root: selected, MCPServers: []sessionprofile.MCPServer{{Name: "desktop-world", Transport: "stdio", Command: os.Args[0], Args: []string{"-test.run=^TestNativeProfilePluginMCPHelper$", "--", "native-profile-plugin-helper", audit}, WorkDir: selected}}}}
 	// Generated client values must carry the same selection through public JSON.

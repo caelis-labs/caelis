@@ -1,6 +1,7 @@
 package controlassembly
 
 import (
+	"context"
 	"maps"
 	"strings"
 
@@ -25,6 +26,8 @@ const (
 type AgentConfig struct {
 	// MCPServers are activation-scoped caller-provided tool connections.
 	MCPServers []acp.McpServer
+	// SessionSetupCurrent fences Host-owned setup across profile revisions.
+	SessionSetupCurrent func(context.Context) (bool, error)
 	// MCPGrant is the Host-owned lifetime of injected collaboration authority.
 	MCPGrant interface {
 		Bind(string) error

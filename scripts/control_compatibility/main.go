@@ -64,7 +64,7 @@ func main() {
 		connected, err := host.ConnectModel(ctx, appserver.ConnectModelRequest{WriteBase: appserver.WriteBase{OperationID: "connect", ExpectedRevision: &status.Configuration.Revision}, Config: appserver.ConnectConfig{Provider: "custom", Model: "matrix", BaseURL: provider + "/v1", APIKey: "synthetic-matrix-only", ContextWindowTokens: 32768, MaxOutputTokens: 1024}})
 		must(err)
 		check(connected.Outcome == appserver.OutcomeCommitted, fmt.Sprintf("connect: %+v", connected))
-		profile := sessionprofile.Profile{Version: "matrix/1", Instructions: "Use Code Mode once.", Model: "custom/matrix", ToolsVersion: "matrix/1", Execution: "tools-only"}
+		profile := sessionprofile.Profile{Version: "matrix/1", Model: "custom/matrix", ToolsVersion: "matrix/1", Execution: "tools-only"}
 		create := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create"}, Profile: &profile}
 		receipt.Create, err = client.CreateSession(ctx, create)
 		must(err)
@@ -73,8 +73,8 @@ func main() {
 		must(err)
 		check(reflect.DeepEqual(duplicate, receipt.Create), "creation receipt changed")
 		id := receipt.Create.SessionID
-		instructions := "MATRIX_CONFIG: use Code Mode once."
-		update := appserver.UpdateSessionConfigurationRequest{WriteBase: appserver.WriteBase{OperationID: "configure", SessionID: id}, ExpectedConfigurationRevision: 1, Patch: sessionprofile.ConfigurationPatch{Instructions: &instructions}}
+		toolsVersion := "matrix/2"
+		update := appserver.UpdateSessionConfigurationRequest{WriteBase: appserver.WriteBase{OperationID: "configure", SessionID: id}, ExpectedConfigurationRevision: 1, Patch: sessionprofile.ConfigurationPatch{ToolsVersion: &toolsVersion}}
 		configured, err := client.UpdateSessionConfiguration(ctx, update)
 		must(err)
 		check(configured.Outcome == appserver.OutcomeCommitted && configured.Configuration != nil, "configuration receipt missing")
@@ -98,7 +98,7 @@ func main() {
 		must(err)
 		_, err = host.InspectSession(ctx, appserver.StateRequest{SessionID: receipt.Native.SessionID})
 		must(err)
-		receipt.Prompt, err = client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "prompt", SessionID: id}, Input: "Look up one synthetic value.", SourceKind: "user"})
+		receipt.Prompt, err = client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "prompt", SessionID: id}, Input: "## Task constraints\nMATRIX_CONFIG: use Code Mode once.\n\n## Request\nLook up one synthetic value.", SourceKind: "user"})
 		must(err)
 		must(waitTranscript(ctx, client, id, receipt.Prompt.Target, &receipt.Terminal))
 		write(saved, receipt)

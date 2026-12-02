@@ -138,11 +138,12 @@ choices in one Session owner. Updating an ignored native model field on an
 explicit-profile Session is rejected; use its configuration patch.
 
 Creation requires `version`, `model`, `tools_version` and `execution`. It may
-supply instructions, selected MCP servers and Skill roots,
-workspace access, permissions and process configuration. Workspace instructions
-stay outside Profile assembly. A Bot can provide its private memory through an
-explicit MCP or Skill integration. Control still owns history, tools, approvals,
-sandbox policy and recovery.
+select MCP servers, Skill directories, workspace access, permissions and
+process configuration. Core owns native request guidance. Clients can put
+task-specific constraints in the ordinary user prompt, for example in a short
+labeled section before the user's input. The section has user-message authority.
+A Bot can provide private memory through an explicit MCP or Skill integration.
+Control owns history, tools, approvals, sandbox policy and recovery.
 
 `execution: tools-only` exposes selected extensions and coordination tools without native
 file/command tools. `workspace-write` uses the ordinary native sandbox and
@@ -203,7 +204,7 @@ See [Execution Configuration](execution-configuration.md) for shell and
 environment behavior.
 
 `POST .../configuration` requires `expected_configuration_revision` and `patch`.
-Instructions, model, effort, tier, tool sets, native tools, MCP servers and
+Model, effort, tier, tool sets, native tools, MCP servers and
 Skill selections can change. Omitted fields preserve values and null is rejected.
 A supplied `tool_sets` array replaces the stored selection. Use an empty array
 to clear optional sets. The update attaches or releases the Session's Desktop
@@ -221,13 +222,13 @@ revisions remain readable. Nonempty `tools` is rejected in new writes.
 
 Configuration revision is separate from native history revision. The immutable
 creation profile/revision remains evidence; `configuration.profile` is the sole
-current desired configuration. `last_request` records the revision and native
+current desired configuration. `last_request` records the revision and
 request/Turn identity actually admitted. Rejected updates alter neither desired
 configuration nor an already issued request. A successful update affects the next
 model request, including a continuation in the same Turn, subject to the pinned
 Skill metadata described below. Already admitted work keeps its original snapshot.
 
-Application Sessions discover Skills in Core's workspace and global directories.
+With a native driver, a profiled Session discovers Skills in Core's workspace and global directories.
 They also load the Host MCP catalog and MCP files in a trusted workspace. Use
 `skill_dirs` to add absolute directory paths. A directory containing `SKILL.md`
 selects that Skill, and other directories are scanned for immediate child Skills.
@@ -256,6 +257,43 @@ and the Desktop World application scope.
 There is no Bot-specific MCP permission owner. Status reads do not activate
 Runtime, start servers or scan new directories. Failed selected roots/servers
 remain visible rather than being silently replaced by ambient capabilities.
+
+## External ACP main models
+
+Use the public Session profile capability and the Host's ModelProfile catalog
+to select an external ACP driver. For example, set `profile.model` to the
+catalog's Antigravity profile ID and choose one of its supported efforts.
+Core resolves the driver and options, with the usual ACP readback, permission
+requests and same-Session recovery. An unresolved explicit model or
+unrepresentable service fails without falling back to a different driver.
+
+A native driver connects the authorized `mcp_servers` entries in Core.
+For a local external ACP driver, Session new, load or resume carries exactly
+those explicit declarations through ACP `mcpServers`. The Agent owns the
+connections, tool discovery and execution. Stdio requires the Session working
+directory and a locally resolvable executable. HTTP and SSE require protocol
+and Agent support. Core sends no profile-level headers, environment or project files.
+Conflicting names are rejected. Children do not inherit the main driver's
+declarations. An explicit profile requiring declared servers or Thread
+collaboration must use a local executable launcher. The host's ambient MCP
+directory, plugins, native tool sets and instruction assembly apply to the
+native driver.
+
+The Session's collaboration policy controls the separate `caelis` MCP server.
+A profile that excludes collaboration receives neither the server nor a
+Thread credential. Enabled Sessions use the ordinary ACP Thread tools and
+current Session/epoch authorization. Agent permissions follow standard ACP,
+including the configured Guardian for Auto Review. An Agent's project
+configuration and native tools remain under that Agent's own control.
+Bot-specific functions require an explicitly authorized integration; the
+shared collaboration server provides Thread tools.
+
+For an ACP main driver, `last_request` identifies one accepted ACP prompt by
+its Core Turn ID and dispatched profile revision. It does not observe the
+Agent's internal model calls. A rejected or unconfirmed prompt leaves the
+previous entry intact. ACP v1 supplies positive evidence with a normal
+terminal prompt response. ACP v2 records the insertion receipt while the Turn
+is still running. Activity settlement does not write another admission.
 
 ## Native plugin selection
 

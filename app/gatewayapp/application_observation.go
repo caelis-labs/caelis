@@ -59,6 +59,13 @@ func (s *runtimeComposition) applicationRuntimeState(ctx context.Context, bindin
 	if err != nil {
 		return SessionRuntimeState{}, err
 	}
+	if isACPModelProfile(configuration.Profile.Model) {
+		return SessionRuntimeState{
+			ModelID: configuration.Profile.Model, ModelAlias: configuration.Profile.Model,
+			ReasoningEffort: configuration.Profile.ReasoningEffort, FastMode: configuration.Profile.ServiceTier == "priority",
+			SessionMode: sessionprofile.EffectiveApprovalMode(binding.Profile), PolicyProfile: applicationPolicyMode(binding.Profile),
+		}, nil
+	}
 	doc, err := s.authorities.store.LoadContext(ctx)
 	if err != nil {
 		return SessionRuntimeState{}, err

@@ -583,6 +583,17 @@ func TestCatalogCollisionOwnerDoesNotTransferAfterRemoval(t *testing.T) {
 func TestCatalogModernHTTPDoesNotReuseIndependentPageCache(t *testing.T) {
 	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "modern", Version: "1"}, nil)
 	catalogTool(server, "a", "a", nil)
+	subscribed := make(chan struct{})
+	var subscriptionOnce sync.Once
+	server.AddSendingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+		return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+			result, err := next(ctx, method, req)
+			if method == "notifications/subscriptions/acknowledged" && err == nil {
+				subscriptionOnce.Do(func() { close(subscribed) })
+			}
+			return result, err
+		}
+	})
 	var lists atomic.Int32
 	server.AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 		return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
@@ -616,6 +627,13 @@ func TestCatalogModernHTTPDoesNotReuseIndependentPageCache(t *testing.T) {
 	}
 	if lists.Load() <= before {
 		t.Fatal("explicit refresh reused SDK page cache")
+	}
+	// Discovery opens the subscription asynchronously. Wait for its registration
+	// before mutating the directory so the server can deliver the notification.
+	select {
+	case <-subscribed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tools/list_changed subscription was not acknowledged")
 	}
 	catalogTool(server, "b", "b", nil)
 	awaitCatalog(t, func() bool { return len(mgr.Tools()) == 2 && catalogClean(mgr) })

@@ -20,7 +20,7 @@ func TestConfigurationCheckpointGuardOrdersUpdateWithoutAdmission(t *testing.T) 
 	}
 	changed := make(chan error, 1)
 	go func() {
-		_, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "during-checkpoint", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("new instructions")}}, nil)
+		_, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "during-checkpoint", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("new instructions")}}, nil)
 		changed <- err
 	}()
 	select {
@@ -75,7 +75,7 @@ func TestConfigurationHostGuardWaitsAndRejectsChangedRevision(t *testing.T) {
 	if err := <-waited; err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "replace-before-host", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("new")}}, nil)
+	_, err = s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "replace-before-host", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("new")}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

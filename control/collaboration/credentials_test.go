@@ -138,3 +138,41 @@ func TestGrantSurvivesDiscoveryFailure(t *testing.T) {
 		})
 	}
 }
+
+type controllerPolicyBackend struct {
+	credentialBackend
+	policyErr error
+}
+
+func (b *controllerPolicyBackend) AuthorizeController(context.Context, Identity) error {
+	return b.policyErr
+}
+
+func TestControllerGrantCannotOutliveCollaborationPolicy(t *testing.T) {
+	b := &controllerPolicyBackend{credentialBackend: credentialBackend{threads: []Thread{{ID: "epoch", Handle: "parent", SessionID: "remote"}}}}
+	s, err := Open(filepath.Join(t.TempDir(), "control.sqlite"), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	grant := s.Prepare(Identity{Session: "session", Member: "parent"}, "epoch")
+	if err := grant.Bind("remote"); err != nil {
+		t.Fatal(err)
+	}
+	call := func(name string) error {
+		_, err := s.CallAuthenticated(t.Context(), grant.Token(), Request{Tool: name, Arguments: []byte(`{}`)})
+		return err
+	}
+	if err := call("ListThreads"); err != nil {
+		t.Fatalf("declared collaboration call rejected: %v", err)
+	}
+	for _, name := range []string{"bot_tasks", "js_exec", "desktop_world", "other__lookup"} {
+		if err := call(name); err == nil {
+			t.Fatalf("unlisted tool %q succeeded through the collaboration credential", name)
+		}
+	}
+	b.policyErr = errors.New("collaboration disabled")
+	if err := call("ListThreads"); !errors.Is(err, b.policyErr) {
+		t.Fatalf("retained credential bypassed policy: %v", err)
+	}
+}

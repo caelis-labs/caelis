@@ -32,7 +32,7 @@ func TestConfigurationCASDoesNotBlockAdmissionDuringValidation(t *testing.T) {
 	var stale error
 	go func() {
 		defer wg.Done()
-		_, stale = s.UpdateConfiguration(mutationContext(context.Background()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "first", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("first")}}, func(context.Context, Profile) error {
+		_, stale = s.UpdateConfiguration(mutationContext(context.Background()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "first", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("first")}}, func(context.Context, Profile) error {
 			close(entered)
 			<-proceed
 			return nil
@@ -42,7 +42,7 @@ func TestConfigurationCASDoesNotBlockAdmissionDuringValidation(t *testing.T) {
 	if err := s.AdmitRequest(t.Context(), owner.Scope, binding.SessionID, admittedRequest(1, binding.Profile, "request", "turn")); err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "second", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Instructions: pointer("second")}}, nil)
+	second, err := s.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{OperationID: "second", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{Model: pointer("second")}}, nil)
 	if err != nil || second.LastRequest == nil || second.Revision != 2 {
 		t.Fatalf("admission lost during validation %+v %v", second, err)
 	}
@@ -69,4 +69,42 @@ func TestIdleRequestAdmissionUsesJobWithoutCompletedTurn(t *testing.T) {
 	req.TurnID = ""
 	req.JobID = ""
 	assertError(t, store.AdmitRequest(t.Context(), owner.Scope, binding.SessionID, req), ErrInvalid)
+}
+
+func TestAcceptedControllerPromptRetainsDispatchedProfileRevision(t *testing.T) {
+	store, _ := testStore(t)
+	owner := testOwner(t, store, 1)
+	binding := testBinding(t, store, owner, "controller-session")
+	old := admittedRequest(1, binding.Profile, "acp-turn-1", "acp-turn-1")
+	release, err := store.GuardConfiguration(t.Context(), owner.Scope, binding.SessionID, old.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	next, err := store.UpdateConfiguration(mutationContext(t.Context()), owner.Scope, binding.SessionID, UpdateConfigurationRequest{
+		OperationID: "changed-profile", ExpectedConfigurationRevision: 1, Patch: ConfigurationPatch{ToolsVersion: pointer("next-tools")},
+	}, nil)
+	if err != nil || next.LastRequest != nil || next.Revision != 2 {
+		t.Fatalf("unaccepted prompt changed the receipt: %+v %v", next, err)
+	}
+	_, err = store.GuardConfiguration(t.Context(), owner.Scope, binding.SessionID, old.Revision)
+	assertError(t, err, ErrConfigurationStale)
+	if err := store.RecordControllerPrompt(t.Context(), owner.Scope, binding.SessionID, old); err != nil {
+		t.Fatal(err)
+	}
+	current, err := store.Configuration(t.Context(), owner.Scope, binding.SessionID)
+	if err != nil || current.Revision != 2 || current.LastRequest == nil || *current.LastRequest != old {
+		t.Fatalf("accepted prompt lost dispatched revision: %+v %v", current, err)
+	}
+	newRequest := admittedRequest(2, next.Profile, "native-request-2", "turn-2")
+	if err := store.AdmitRequest(t.Context(), owner.Scope, binding.SessionID, newRequest); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordControllerPrompt(t.Context(), owner.Scope, binding.SessionID, old); err != nil {
+		t.Fatal(err)
+	}
+	current, err = store.Configuration(t.Context(), owner.Scope, binding.SessionID)
+	if err != nil || current.LastRequest == nil || *current.LastRequest != newRequest {
+		t.Fatalf("old controller receipt displaced the native driver: %+v %v", current, err)
+	}
 }

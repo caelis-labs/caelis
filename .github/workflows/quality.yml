@@ -158,6 +158,11 @@ jobs:
           CAELIS_TEST_APPLICATION_NATIVE: '1'
         run: bash scripts/go_test_nonempty.sh ./app/gatewayapp '^Test(Application(Native|DirectoryBindings|ResourceBridge|PublishArtifact|ReadResource|ArtifactChanged|ReviewerNative|ExecutionEnvironmentAfterHostApproval)|SessionRuntimeClosurePreventsDelayedNativeEffects|SessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool|ExternalExecutionClientHTTP|SharedWorkerNativeHTTP)' linux-application-native -count=1
 
+      - name: ACP v2 Profile admission and recovery
+        env:
+          CAELIS_TEST_APPLICATION_NATIVE: '1'
+        run: bash scripts/go_test_nonempty.sh ./app/gatewayapp '^TestSessionProfileACPV2AdmissionAndRecovery$' linux-acp-profile-admission -count=1
+
   quality:
     needs: [changes, govulncheck, go-quality, linux-sandbox]
     if: always()

@@ -469,10 +469,10 @@ func TestApplicationAtomicSkillFailureIsolationHTTP(t *testing.T) {
 	if byPath[dir].Status != "ready" || byPath[healthy].Status != "ready" || byPath[body].Status != "ready" || byPath[corrupt].Status != "failed" || byPath[missing].Status != "failed" || byPath[vanishedDir].Status != "failed" || byPath[corrupt].Warning == "" || byPath[missing].Warning == "" || byPath[vanishedDir].Warning == "" {
 		t.Fatalf("per-Skill failure was hidden or healthy Skills lost: %+v", status.Skills)
 	}
-	invalidInstructions := "Cannot commit while selected Skill metadata is broken."
+	invalidToolsVersion := "broken-skill/2"
 	if _, err := configurationResult(client.UpdateSessionConfiguration(ctx, configurationCommand(created.SessionID, sessionprofile.UpdateConfigurationRequest{
 		OperationID: "skill-isolation-reject-invalid", ExpectedConfigurationRevision: 1,
-		Patch: sessionprofile.ConfigurationPatch{Instructions: &invalidInstructions},
+		Patch: sessionprofile.ConfigurationPatch{ToolsVersion: &invalidToolsVersion},
 	}))); err == nil {
 		t.Fatal("deterministically invalid Skill metadata was committed")
 	}
@@ -533,10 +533,10 @@ func TestApplicationAtomicSkillFailureIsolationHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instructions := "Refresh authorized Skill metadata after restoring files."
+	toolsVersion := "recovered-skill/2"
 	updated, err := configurationResult(client.UpdateSessionConfiguration(ctx, configurationCommand(created.SessionID, sessionprofile.UpdateConfigurationRequest{
 		OperationID: "skill-isolation-refresh", ExpectedConfigurationRevision: configuration.Revision,
-		Patch: sessionprofile.ConfigurationPatch{Instructions: &instructions},
+		Patch: sessionprofile.ConfigurationPatch{ToolsVersion: &toolsVersion},
 	})))
 	if err != nil || updated.Revision != 2 {
 		t.Fatalf("explicit recovery revision = %+v, %v", updated, err)
@@ -686,10 +686,10 @@ func TestApplicationAtomicMCPRevisionLifecycleHTTP(t *testing.T) {
 	}
 	const cycles = 2
 	for i := range cycles {
-		instructions := fmt.Sprintf("revision %d", i)
+		toolsVersion := fmt.Sprintf("lifecycle/%d", i)
 		configuration, err = configurationResult(client.UpdateSessionConfiguration(ctx, configurationCommand(session, sessionprofile.UpdateConfigurationRequest{
-			OperationID: fmt.Sprintf("lifecycle-instructions-%d", i), ExpectedConfigurationRevision: configuration.Revision,
-			Patch: sessionprofile.ConfigurationPatch{Instructions: &instructions},
+			OperationID: fmt.Sprintf("lifecycle-metadata-%d", i), ExpectedConfigurationRevision: configuration.Revision,
+			Patch: sessionprofile.ConfigurationPatch{ToolsVersion: &toolsVersion},
 		})))
 		if err != nil {
 			t.Fatal(err)

@@ -74,9 +74,6 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 	if configuration, ok := request.(appserver.UpdateSessionConfigurationRequest); ok {
 		return s.updateSessionConfiguration(ctx, principal, configuration)
 	}
-	if create, ok := request.(appserver.CreateSessionRequest); ok && create.Profile != nil {
-		return s.createProfileSession(ctx, principal, create)
-	}
 	if create, ok := request.(appserver.CreateSessionRequest); ok && create.Model != "" {
 		return s.createSessionWithModel(ctx, principal, create)
 	}
@@ -134,6 +131,9 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 	}
 	runtimes := s.runtimeRegistry()
 	if runtimes == nil {
+		if create, ok := request.(appserver.CreateSessionRequest); ok && create.Profile != nil {
+			return s.createProfileSession(ctx, principal, create)
+		}
 		result, commandErr := s.composition.executeControlCommand(ctx, principal, action, request)
 		if action == appserver.ActionSessionClose && commandErr == nil && result.Outcome == appserver.OutcomeCommitted {
 			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlFeedPublishTimeout)
@@ -150,6 +150,9 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 				classifyControlPreDispatchError(err)
 		}
 		defer unlock()
+		if create.Profile != nil {
+			return s.createProfileSession(activationCtx, principal, create)
+		}
 		workspace, err := runtimes.resolveCreateWorkspaceLocked(
 			activationCtx,
 			principal,
@@ -437,6 +440,12 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 		active, err := s.checkControlCommandCAS(ctx, req.WriteBase)
 		if err != nil {
 			return sessionCommandResult(active), classifyControlBackendError(err)
+		}
+		if resolver := s.applicationResolver; resolver != nil {
+			active, err = resolver.selectProfileController(ctx, active)
+			if err != nil {
+				return sessionCommandResult(active), classifyControlPreDispatchError(err)
+			}
 		}
 		observer, releaseTurn := s.controlMainTurnObserver(active.SessionRef, req.OperationID)
 		turn := kernelimpl.BeginTurnRequest{

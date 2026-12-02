@@ -3,13 +3,14 @@ package gatewayapp
 import (
 	"context"
 	"crypto/rand"
-	"fmt"
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/modelprofile"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
 // initialSessionController freezes an ACP-backed Host default into a dormant
@@ -32,21 +33,40 @@ func (s *runtimeComposition) initialSessionController(ctx context.Context) (sess
 	if !ok || profile.Kind() != modelprofile.BackendACP {
 		return session.ControllerBinding{}, nil
 	}
-	frozen, err := s.resolveModelProfilePlacement(ctx, profile.ID, runtimeCfg.ModelProfileEffort)
+	frozen, err := s.resolveACPController(ctx, profile.ID, runtimeCfg.ModelProfileEffort, runtimeCfg.ModelFastMode)
 	if err != nil {
-		return session.ControllerBinding{}, fmt.Errorf("gatewayapp: resolve initial ACP controller: %w", err)
-	}
-	if _, standard := profile.WireSpeed("standard"); runtimeCfg.ModelFastMode || standard {
-		speed := "standard"
-		if runtimeCfg.ModelFastMode {
-			speed = "fast"
-		}
-		frozen, err = profile.ApplySpeed(frozen, speed)
-		if err != nil {
-			return session.ControllerBinding{}, err
-		}
+		return session.ControllerBinding{}, err
 	}
 	return dormantACPControllerBinding(frozen, "default_profile", time.Now()), nil
+}
+
+func isACPModelProfile(selector string) bool {
+	return strings.HasPrefix(modelprofile.NormalizeID(selector), "acp:")
+}
+
+func (s *runtimeComposition) resolveACPController(ctx context.Context, selector, effort string, fast bool) (placement.Placement, error) {
+	selected, found, err := s.resolveSessionModelProfile(ctx, selector, effort)
+	if err != nil {
+		return placement.Placement{}, err
+	}
+	if !found || selected.Profile.Kind() != modelprofile.BackendACP {
+		return placement.Placement{}, errorcode.New(errorcode.InvalidArgument, "ACP model is not configured on this Host")
+	}
+	if _, standard := selected.Profile.WireSpeed("standard"); fast || standard {
+		speed := "standard"
+		if fast {
+			speed = "fast"
+		}
+		return selected.Profile.ApplySpeed(selected.Placement, speed)
+	}
+	return selected.Placement, nil
+}
+
+func (s *runtimeComposition) resolveProfileACPController(ctx context.Context, profile sessionprofile.Profile) (placement.Placement, error) {
+	if profile.ServiceTier != "" && profile.ServiceTier != "priority" {
+		return placement.Placement{}, errorcode.New(errorcode.Unsupported, "unsupported ACP Session service tier")
+	}
+	return s.resolveACPController(ctx, profile.Model, profile.ReasoningEffort, profile.ServiceTier == "priority")
 }
 
 func dormantACPControllerBinding(frozen placement.Placement, source string, now time.Time) session.ControllerBinding {

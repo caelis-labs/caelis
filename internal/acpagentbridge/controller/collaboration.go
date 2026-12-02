@@ -38,12 +38,12 @@ func (r *controllerRun) collaborationPrompt(ctx context.Context, prompt []json.R
 	return append(result, acputil.BuildPromptParts(text, nil)...), grant, nil
 }
 
-func (r *controllerRun) promptWithCollaboration(ctx context.Context, prompt []json.RawMessage) (client.PromptResponse, error) {
+func (r *controllerRun) promptWithCollaboration(ctx context.Context, prompt []json.RawMessage, guard func(context.Context) (func(), error), accept func() error) (client.PromptResponse, error) {
 	prompt, grant, err := r.collaborationPrompt(ctx, prompt)
 	if err != nil {
 		return client.PromptResponse{}, err
 	}
-	response, err := r.promptParts(ctx, prompt)
+	response, err := r.promptParts(ctx, prompt, guard, accept)
 	if err != nil && grant != nil && client.SubmissionProvenNotStarted(err) {
 		_ = grant.ForgetPrompt(context.WithoutCancel(ctx))
 	}

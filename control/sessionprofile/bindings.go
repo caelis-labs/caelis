@@ -60,7 +60,7 @@ func ValidateProfile(p Profile) error {
 	if err := validateReviewer(p); err != nil {
 		return err
 	}
-	if len(p.Instructions) > 1<<20 || len(p.MCPServers) > 16 || len(p.Plugins) > 16 || len(p.SkillDirs)+len(p.SkillRoots) > 64 {
+	if len(p.MCPServers) > 16 || len(p.Plugins) > 16 || len(p.SkillDirs)+len(p.SkillRoots) > 64 {
 		return fmt.Errorf("%w: profile size limit", ErrInvalid)
 	}
 	if err := validatePlugins(p.Plugins); err != nil {

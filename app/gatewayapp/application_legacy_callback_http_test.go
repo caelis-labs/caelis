@@ -61,8 +61,8 @@ func TestApplicationCallbackRetirementHTTP(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 
-	// Exercise the same explicit JSON array sent by Bot. The Go profile encoder
-	// omits empty catalogs, so a typed round trip alone would miss this case.
+	// Exercise the legacy Bot create shape. The retired instructions arrive as
+	// an ignored wire field and the explicit empty callback catalog is valid.
 	status, raw := rawRequest(http.MethodPost, "/sessions", "create-empty", `{"operation_id":"create-empty","profile":{"version":"bot/v1","instructions":"fixture","model":"custom/gpt-4.1","execution":"tools-only","tools_version":"bot-empty","tools":[]}}`)
 	var created appserver.CommandResult
 	if err := wirev1.Unmarshal(raw, &created); status != http.StatusOK || err != nil || created.SessionID == "" {

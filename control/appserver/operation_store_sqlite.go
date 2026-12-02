@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/caelis-labs/caelis/control/internal/operationreceipt"
@@ -28,6 +29,7 @@ const (
 type SQLiteOperationStore struct {
 	path               string
 	db                 *sql.DB
+	closed             atomic.Bool
 	now                func() time.Time
 	retention          normalizedOperationRetentionConfig
 	retentionExplicit  bool
@@ -146,7 +148,7 @@ func (s *SQLiteOperationStore) EffectiveTerminalRetention(ctx context.Context) (
 }
 
 func (s *SQLiteOperationStore) ensureRetentionPolicy(ctx context.Context) (time.Duration, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.closed.Load() {
 		return 0, errors.New("controlclient: operation store database is unavailable")
 	}
 	ctx = contextOrBackground(ctx)
@@ -199,7 +201,7 @@ WHERE id = ?`, int64(terminal), operationPolicyRowID); err != nil {
 }
 
 func (s *SQLiteOperationStore) AcquireExecution(ctx context.Context, intent OperationIntent) (OperationExecutionLease, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.db == nil || s.closed.Load() {
 		return nil, errors.New("controlclient: operation store database is unavailable")
 	}
 	key := "sqlite:" + s.path + ":" + operationKey(intent.PrincipalID, intent.OperationID)
@@ -599,9 +601,10 @@ func (s *SQLiteOperationStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
-	err := s.db.Close()
-	s.db = nil
-	return err
+	// In-flight commands may still be finishing a receipt. Keep the handle
+	// stable and let database/sql coordinate closure with their queries.
+	s.closed.Store(true)
+	return s.db.Close()
 }
 
 var _ DurableOperationStore = (*SQLiteOperationStore)(nil)

@@ -322,6 +322,17 @@ func (r *applicationTurnResolver) liveSkillCatalog(ctx context.Context) (skill.C
 }
 
 func (r *applicationTurnResolver) reconcileMCPLocked(ctx context.Context, configuration sessionprofile.Configuration, contributions plugin.Contributions) error {
+	if isACPModelProfile(configuration.Profile.Model) {
+		previous := r.mcpManager
+		r.mcpManager = nil
+		r.declaredMCP = nil
+		r.mcpSelection++
+		r.desiredRevision = configuration.Revision
+		r.failedMCPRevision = 0
+		r.composition.detachMCP(previous)
+		_ = previous.Close()
+		return nil
+	}
 	declared := append(applicationMCPSpecs(configuration.Profile), contributions.MCPServerSpecs...)
 	for i := range declared {
 		if declared[i].PluginID == "application" {

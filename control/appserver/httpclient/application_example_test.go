@@ -39,8 +39,8 @@ func ExampleClient_CreateSession_profile() {
 	request := appserver.CreateSessionRequest{
 		WriteBase: appserver.WriteBase{OperationID: "example-create-1"},
 		Profile: &sessionprofile.Profile{
-			Version: "example-role/1", Instructions: "Answer using only the supplied evidence.",
-			Model: "configured-provider-model-id", ToolsVersion: "example-tools/1",
+			Version: "example-role/1",
+			Model:   "configured-provider-model-id", ToolsVersion: "example-tools/1",
 			Execution: "tools-only",
 		},
 	}

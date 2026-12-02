@@ -15,6 +15,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
+	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
@@ -197,6 +198,11 @@ func (s *controlCommandBackend) reconcileDisconnectedACPBindings(
 	fallback disconnectedACPFallback,
 	configurationRevision uint64,
 ) error {
+	if sessionvisibility.IsApplicationSession(active) {
+		// An explicit profile remains selected and unavailable until the
+		// application changes it. Retire only the disconnected controller.
+		fallback = disconnectedACPFallback{}
+	}
 	if !controllerUsesDisconnectedACP(active.Controller, agentID, removed) &&
 		!sessionHasDisconnectedACPParticipant(active, agentID, removed) {
 		return nil
@@ -378,6 +384,9 @@ func handoffLoadedDisconnectedController(
 		Reason:                  "active ACP model profile was disconnected",
 		StateUpdate:             disconnectedACPStateUpdate(fallback),
 	}
+	if sessionvisibility.IsApplicationSession(active) {
+		req.Reason = "the selected Application ACP model was disconnected"
+	}
 	if fallback.profile.Kind() == modelprofile.BackendACP {
 		req.Kind = session.ControllerKindACP
 		req.Agent = fallback.placement.Agent
@@ -402,13 +411,17 @@ func (s *controlCommandBackend) rebindDormantDisconnectedController(
 	}
 	next := disconnectedACPFallbackController(fallback, time.Now())
 	protocol := session.NewHandoffProtocol(session.ProtocolHandoff{Phase: "activation"})
+	text := "model fallback to " + firstNonEmpty(next.Label, next.ControllerID)
+	if sessionvisibility.IsApplicationSession(active) {
+		text = "the selected Application ACP model was disconnected"
+	}
 	event := &session.Event{
 		IdempotencyKey: fmt.Sprintf("external-agent-disconnect-controller-%d-%s", configurationRevision, active.SessionID),
 		Type:           session.EventTypeHandoff,
 		Visibility:     session.VisibilityCanonical,
 		Time:           time.Now(),
 		Actor:          session.ActorRef{Kind: session.ActorKindSystem, Name: "control"},
-		Text:           "model fallback to " + firstNonEmpty(next.Label, next.ControllerID),
+		Text:           text,
 		Protocol:       &protocol,
 		Scope: &session.EventScope{
 			Source: "external_agent_disconnect",

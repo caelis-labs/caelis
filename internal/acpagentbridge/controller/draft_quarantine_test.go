@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	sdkcontroller "github.com/caelis-labs/caelis/agent-sdk/runtime/controller"
@@ -68,12 +69,23 @@ func TestDraftControllerAcceptedReceiptFailurePreservesUnknownAndApprovalOwner(t
 			})
 			turnCtx, cancelTurn := context.WithTimeout(ctx, 200*time.Millisecond)
 			defer cancelTurn()
-			turn, err := manager.RunTurn(turnCtx, sdkcontroller.TurnRequest{Session: parent, SessionRef: parent.SessionRef, TurnID: "original-turn", ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "original input"}}, ApprovalRequester: requester})
+			var admissions []string
+			turn, err := manager.RunTurn(turnCtx, sdkcontroller.TurnRequest{
+				Session: parent, SessionRef: parent.SessionRef, TurnID: "original-turn",
+				ContentParts: []model.ContentPart{{Type: model.ContentPartText, Text: "original input"}}, ApprovalRequester: requester,
+				PromptAdmission: &agent.ControllerPromptAdmission{Accepted: func(_ context.Context, turnID string) error {
+					admissions = append(admissions, turnID)
+					return nil
+				}},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := turn.WaitCompletion(ctx); !errorcode.Is(err, errorcode.UnknownOutcome) {
 				t.Fatalf("accepted receipt failure = %v, want unknown outcome", err)
+			}
+			if len(admissions) != 1 || admissions[0] != "original-turn" {
+				t.Fatalf("uncertain settlement changed proven insertion: %v", admissions)
 			}
 			var approval sdkcontroller.ApprovalRequest
 			select {

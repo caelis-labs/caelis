@@ -99,6 +99,15 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Identity, tim
 		}
 		identity, threadID, remote, expires, confirmed := g.identity, g.threadID, g.remoteSession, g.expires, g.confirmed
 		s.mu.Unlock()
+		if identity.Member == "parent" {
+			if policy, ok := s.backend.(interface {
+				AuthorizeController(context.Context, Identity) error
+			}); ok {
+				if err := policy.AuthorizeController(ctx, identity); err != nil {
+					return Identity{}, time.Time{}, err
+				}
+			}
+		}
 		threads, err := s.backend.List(ctx, identity.Session)
 		if err != nil {
 			// Failed discovery does not establish that the participant detached.

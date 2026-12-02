@@ -1651,7 +1651,6 @@ type SessionConfiguration struct {
 }
 
 type SessionConfigurationPatch struct {
-	Instructions    *string                 `json:"instructions,omitempty"`
 	McpServers      []SessionMCPServer      `json:"mcp_servers,omitzero"`
 	Model           *string                 `json:"model,omitempty"`
 	NativeTools     []string                `json:"native_tools,omitzero"`
@@ -1848,7 +1847,6 @@ type SessionProfile struct {
 	Execution       string                  `json:"execution"`
 	ExecutionConfig *ExecutionConfig        `json:"execution_config,omitempty"`
 	Inherit         *SessionInheritance     `json:"inherit,omitempty"`
-	Instructions    string                  `json:"instructions"`
 	McpServers      []SessionMCPServer      `json:"mcp_servers,omitempty"`
 	Model           string                  `json:"model"`
 	NativeTools     []string                `json:"native_tools,omitzero"`

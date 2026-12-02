@@ -77,8 +77,8 @@ func TestApplicationConfigurationHostHTTPModelConnectedDuringTurn(t *testing.T) 
 	}
 	oldWireInstructions, _ := requests[0]["instructions"].(string)
 	newWireInstructions, _ := requests[1]["instructions"].(string)
-	assertRevisionPrefix(t, requests[0], oldWireInstructions, "gpt-5.4-mini", "low", "", profile.Instructions)
-	assertRevisionPrefix(t, requests[1], newWireInstructions, "gpt-5.4", "low", "", profile.Instructions)
+	assertRevisionPrefix(t, requests[0], oldWireInstructions, "gpt-5.4-mini", "low", "")
+	assertRevisionPrefix(t, requests[1], newWireInstructions, "gpt-5.4", "low", "")
 	if oldWireInstructions != newWireInstructions {
 		t.Fatal("selecting the newly connected model changed the system instructions")
 	}

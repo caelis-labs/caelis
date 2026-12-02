@@ -14,7 +14,7 @@ import (
 )
 
 func applicationTestProfile() sessionprofile.Profile {
-	return sessionprofile.Profile{Version: "role/1", Instructions: "Only explicit instructions.", Model: "model", ToolsVersion: "tools/1", Execution: "tools-only"}
+	return sessionprofile.Profile{Version: "role/1", Model: "model", ToolsVersion: "tools/1", Execution: "tools-only"}
 }
 func applicationTestStore(t *testing.T) (*sessionprofile.Store, string) {
 	t.Helper()
