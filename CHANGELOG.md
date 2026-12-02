@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.92.1](https://github.com/caelis-labs/caelis/compare/v0.92.0...v0.92.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **acp:** route agent commands and reconcile collaboration in the TUI ([#347](https://github.com/caelis-labs/caelis/issues/347)) ([08e2de0](https://github.com/caelis-labs/caelis/commit/08e2de0c6219a4d676c4d31e182af154a92e1b3e))
+* **control:** inherit the Host command environment for Shell ([#345](https://github.com/caelis-labs/caelis/issues/345)) ([c11e2b5](https://github.com/caelis-labs/caelis/commit/c11e2b5800a1e1079e52ff86f75a3d4101624246))
+
 ## [0.92.0](https://github.com/caelis-labs/caelis/compare/v0.91.1...v0.92.0) (2026-12-02)
 
 
