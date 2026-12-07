@@ -17,7 +17,7 @@ func buildPlatformShellCommand(ctx context.Context, command string, tty bool) (*
 	if tty {
 		return nil, fmt.Errorf("tty mode is not supported by cmdsession on windows")
 	}
-	cmd := exec.CommandContext(ctx, "powershell.exe", winps.ExecArgs(command)...)
+	cmd := winps.CommandContext(ctx, command, winps.Options{SkipModulePrelude: true})
 	configureHiddenConsole(cmd)
 	return cmd, nil
 }

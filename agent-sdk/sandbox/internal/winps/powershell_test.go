@@ -69,13 +69,13 @@ func TestArgsUseEncodedCommand(t *testing.T) {
 	if !strings.Contains(decoded, "$env:PSModulePath = $PSHOME") {
 		t.Fatalf("encoded command = %q, want module prelude by default", decoded)
 	}
-	execArgs := ExecArgs("Write-Output ok")
+	execArgs := Args("Write-Output ok", Options{SkipModulePrelude: true})
 	execDecoded, err := decodeUTF16LEBase64(execArgs[len(execArgs)-1])
 	if err != nil {
 		t.Fatalf("decode exec encoded command: %v", err)
 	}
 	if strings.Contains(execDecoded, "$env:PSModulePath = $PSHOME") {
-		t.Fatalf("ExecArgs() unexpectedly included module prelude: %q", execDecoded)
+		t.Fatalf("Args() unexpectedly included module prelude: %q", execDecoded)
 	}
 }
 

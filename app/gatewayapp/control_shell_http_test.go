@@ -498,7 +498,7 @@ func shellWaitingCommand(work, name, fault string) (string, string) {
 	pids := filepath.Join(work, name+".pids")
 	if runtime.GOOS == "windows" {
 		action := map[string]string{"exit-7": "exit 7", "overflow": "[Console]::WriteLine('x' * 70000); Start-Sleep -Seconds 60", "completed-with-child": "exit 0"}[fault]
-		return pids, fmt.Sprintf(`$ErrorActionPreference='Stop'; $child=Start-Process -NoNewWindow -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60' -PassThru; [IO.File]::WriteAllText(%s+'.tmp', "$PID $($child.Id)"); Move-Item -LiteralPath (%s+'.tmp') -Destination %s; while (!(Test-Path -LiteralPath %s)) {Start-Sleep -Milliseconds 30}; %s`, psQuote(pids), psQuote(pids), psQuote(pids), psQuote(pids+".release"), action)
+		return pids, fmt.Sprintf(`$ErrorActionPreference='Stop'; $child=Start-Process -NoNewWindow -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60' -PassThru; [IO.File]::WriteAllText(%s+'.tmp', "$PID $($child.Id)"); Move-Item -LiteralPath (%s+'.tmp') -Destination %s; while (!(Test-Path -LiteralPath %s)) {Start-Sleep -Milliseconds 30}; %s`, psQuote(pids), psQuote(pids), psQuote(pids), psQuote(pids+".release"), action)
 	}
 	action := map[string]string{"exit-7": "exit 7", "abnormal": "kill -TERM \"$$\"", "overflow": "printf '%070000d' 0; /bin/sleep 60", "completed-with-child": "exit 0"}[fault]
 	local := filepath.Base(pids)

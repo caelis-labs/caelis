@@ -491,11 +491,14 @@ func (r *runtime) SupportedBackends() []sandbox.Backend {
 }
 
 func (r *runtime) restrictedShellCommand(ctx context.Context, req sandbox.CommandRequest, interactive bool, policy workspacePolicy) (*exec.Cmd, win32.Token, error) {
+	cmd := winps.CommandContext(ctx, req.Command, winps.Options{Interactive: interactive})
+	if cmd.Err != nil {
+		return nil, 0, cmd.Err
+	}
 	token, err := win32.RestrictedCurrentProcessTokenWithSIDs(policy.CapabilitySIDs)
 	if err != nil {
 		return nil, 0, fmt.Errorf("impl/sandbox/windows: create restricted token: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "powershell.exe", winps.Args(req.Command, winps.Options{Interactive: interactive})...)
 	dir := strings.TrimSpace(req.Dir)
 	if dir == "" {
 		dir = r.cfg.CWD

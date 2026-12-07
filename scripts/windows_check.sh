@@ -24,7 +24,7 @@ go test -count=1 -p=2 -timeout "${GO_TEST_TIMEOUT:-5m}" \
 # Exercise execution settings through real restricted-token processes, including
 # ConPTY and the Python 3.13+ site customization. Do not enable unrelated E2Es.
 CAELIS_WINDOWS_SANDBOX_E2E=1 bash ./scripts/go_test_nonempty.sh \
-  ./agent-sdk/sandbox/windows '^TestRestrictedToken(ExecutionConfig|PythonEnvironment)E2E$' windows-execution-config -count=1
+  ./agent-sdk/sandbox/windows '^TestRestrictedToken(ExecutionConfig|PowerShellSelection|PythonEnvironment)E2E$' windows-execution-config -count=1
 
 CAELIS_TEST_APPLICATION_NATIVE=1 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
   '^Test(Application(Native|DirectoryBindings|ResourceBridge|PublishArtifact|ReadResource|ArtifactChanged|ReviewerNative|ExecutionEnvironmentAfterHostApproval)|SessionRuntimeClosurePreventsDelayedNativeEffects|SessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool|ExternalExecutionClientHTTP|SharedWorker(NativeHTTP|HTTP))' windows-application-native -count=1

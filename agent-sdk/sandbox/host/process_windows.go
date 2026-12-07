@@ -17,7 +17,7 @@ import (
 const createNoWindow = 0x08000000
 
 func newShellCommand(ctx context.Context, command string, interactive bool, _ *sandbox.ExecutionConfig) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "powershell.exe", winps.Args(command, winps.Options{Interactive: interactive, SkipModulePrelude: true})...)
+	cmd := winps.CommandContext(ctx, command, winps.Options{Interactive: interactive, SkipModulePrelude: true})
 	configureHiddenConsole(cmd)
 	return cmd
 }
@@ -28,6 +28,9 @@ func setProcessGroup(_ *exec.Cmd) {
 func hostTTYSupported() bool { return true }
 
 func startHostTTYCommand(cmd *exec.Cmd) (io.ReadWriteCloser, hostTTYProcess, error) {
+	if cmd.Err != nil {
+		return nil, nil, cmd.Err
+	}
 	process, err := winproc.StartConPTY(winproc.ConPTYConfig{
 		Application: cmd.Path,
 		Args:        append([]string(nil), cmd.Args[1:]...),

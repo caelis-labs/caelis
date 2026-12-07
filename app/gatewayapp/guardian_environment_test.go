@@ -1,7 +1,6 @@
 package gatewayapp
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 
@@ -10,19 +9,27 @@ import (
 )
 
 func TestGuardianEnvironmentMatchesPlatformCapabilities(t *testing.T) {
-	for _, goos := range []string{"windows", "linux", "darwin"} {
+	for _, platform := range []struct{ os, shell string }{
+		{"windows", "Windows PowerShell (powershell.exe)"},
+		{"windows", "PowerShell 7 (pwsh.exe)"},
+		{"linux", "bash"},
+		{"darwin", "bash"},
+	} {
 		for _, network := range []sandbox.Network{sandbox.NetworkEnabled, sandbox.NetworkDisabled} {
-			t.Run(goos+"/"+string(network), func(t *testing.T) {
-				text := guardianEnvironmentContextForOS(goos, network)
-				if goos == "windows" {
-					for _, want := range []string{"Windows PowerShell", "$env:TMPDIR", "<network>enabled; Windows does not enforce network restrictions</network>"} {
+			t.Run(platform.os+"/"+platform.shell+"/"+string(network), func(t *testing.T) {
+				text := guardianEnvironmentContextForOS(platform.os, network, platform.shell)
+				if !strings.Contains(text, "<shell>"+platform.shell+"</shell>") {
+					t.Fatalf("environment missing shell %q: %s", platform.shell, text)
+				}
+				if platform.os == "windows" {
+					for _, want := range []string{"$env:TMPDIR", "<network>enabled; Windows does not enforce network restrictions</network>"} {
 						if !strings.Contains(text, want) {
 							t.Fatalf("environment missing %q: %s", want, text)
 						}
 					}
 				} else {
 					if strings.Contains(text, "Windows") || strings.Contains(text, "PowerShell") || strings.Contains(text, "$env:") {
-						t.Fatalf("Windows capabilities leaked into %s: %s", goos, text)
+						t.Fatalf("Windows capabilities leaked into %s: %s", platform.os, text)
 					}
 					if !strings.Contains(text, "<network>"+string(network)+"</network>") {
 						t.Fatalf("network intent changed: %s", text)
@@ -50,7 +57,7 @@ func TestGuardianEnvironmentReachesModelWithoutOpeningSandbox(t *testing.T) {
 		t.Fatalf("provider calls=%d", len(requests))
 	}
 	text := model.NewMessage(model.RoleSystem, requests[0].Instructions...).TextContent()
-	if !strings.Contains(text, guardianEnvironmentContextForOS(runtime.GOOS, sandbox.NetworkDisabled)) {
+	if !strings.Contains(text, guardianEnvironmentContext(sandbox.NetworkDisabled)) {
 		t.Fatalf("model instructions omitted environment: %s", text)
 	}
 }

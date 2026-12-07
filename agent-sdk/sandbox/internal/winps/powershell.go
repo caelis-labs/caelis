@@ -13,11 +13,6 @@ type Options struct {
 	SkipModulePrelude bool
 }
 
-// ExecArgs returns powershell.exe arguments without reordering PSModulePath.
-func ExecArgs(command string) []string {
-	return Args(command, Options{SkipModulePrelude: true})
-}
-
 func Args(command string, opts Options) []string {
 	args := []string{"-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"}
 	if !opts.TTY && !opts.Interactive {
