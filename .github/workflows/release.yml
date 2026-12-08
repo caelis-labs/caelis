@@ -130,6 +130,8 @@ jobs:
         run: bash scripts/verify_release_archives.sh "${RELEASE_TAG#v}" dist
       - name: Verify embedded DTW in the final Core archives
         run: python3 scripts/prepare_builtin_dtw.py --all --verify-archives dist --core-version "${RELEASE_TAG#v}"
+      - name: Verify embedded MXC in the final Windows archives
+        run: python3 scripts/prepare_builtin_mxc.py --verify-archives dist
       - uses: actions/setup-node@v7
         with:
           node-version: "22.14.0"

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 )
 
 func RegisterBackendFactory(factory BackendFactory) error {
@@ -93,6 +95,10 @@ func New(cfg Config) (Runtime, error) {
 	for _, candidate := range candidates {
 		backendRuntime, buildErr := build(candidate, cfg)
 		if buildErr != nil {
+			if candidate == BackendWindowsMXC && errorcode.CodeOf(buildErr) != errorcode.Unavailable {
+				_ = rt.Close()
+				return nil, &BackendUnavailableError{Backend: candidate, Err: buildErr}
+			}
 			failures = append(failures, fmt.Sprintf("%s: %v", candidate, buildErr))
 			continue
 		}
@@ -123,7 +129,7 @@ func buildResourceLimitedRuntime(backend Backend, cfg Config) (Runtime, error) {
 		return nil, fmt.Errorf("sandbox: mandatory read limits require Seatbelt or Bubblewrap")
 	}
 	switch backend {
-	case BackendSeatbelt, BackendBwrap, BackendWindows:
+	case BackendSeatbelt, BackendBwrap, BackendWindows, BackendWindowsMXC:
 		return buildRegisteredRuntime(backend, cfg)
 	default:
 		return nil, fmt.Errorf("sandbox: mandatory resource limits require Seatbelt, Bubblewrap, or Windows")
@@ -172,7 +178,7 @@ func buildRegisteredRuntime(backend Backend, cfg Config) (Runtime, error) {
 		if err := backendRegistrationError(); err != nil {
 			return nil, fmt.Errorf("ports/sandbox: backend %q is not registered: %w", backend, err)
 		}
-		return nil, fmt.Errorf("ports/sandbox: backend %q is not registered", backend)
+		return nil, errorcode.New(errorcode.Unavailable, fmt.Sprintf("ports/sandbox: backend %q is not registered", backend))
 	}
 	runtime, err := factory.Build(cfg)
 	if err != nil {

@@ -1,0 +1,14 @@
+{
+  "version": "1.2.0",
+  "sha256": "1edb831d38c7743744c0b4eea0e0be6f58de997012afd1aa3424bd5d926914ac",
+  "libraries": {
+    "amd64": {
+      "member": "runtimes/win-x64/native/mxc_ffi.dll",
+      "sha256": "35f0f151b90c53b5a64bf250c7449b6691bcb3c77ccf879fba828f2a9aae65c8"
+    },
+    "arm64": {
+      "member": "runtimes/win-arm64/native/mxc_ffi.dll",
+      "sha256": "4d524a65dc756edcbada1907c634d6065af00fbb280aaf89465665ad40c855b5"
+    }
+  }
+}

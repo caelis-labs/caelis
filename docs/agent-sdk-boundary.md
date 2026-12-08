@@ -847,9 +847,10 @@ transcripts. File observations describe current state rather than historical
 state. These tools use a separate resident restricted sandbox, with a fresh
 temporary working directory per review. It shares the main Agent's network
 intent, not its write capabilities or running processes. macOS uses Seatbelt,
-Linux uses Bubblewrap, and Windows uses its restricted-token sandbox. Windows
-network access remains enabled even when disabled intent is supplied; the
-environment states the actual capability and shell. Runtime/ACL state stays
+Linux uses Bubblewrap, and Windows uses
+[the native sandbox selection](execution-configuration.md#defaults-and-precedence).
+MXC can block network access. The restricted token always permits it. The
+environment describes these capabilities and the shell syntax. Sandbox state stays
 outside the temporary command work directory. There is no Host fallback,
 recursive approval or Agent communication. Simple decisions do not initialize a
 sandbox. Query results are bounded to the remaining model capacity using the

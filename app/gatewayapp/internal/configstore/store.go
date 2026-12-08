@@ -376,7 +376,7 @@ func NormalizeBackend(backend string) (string, error) {
 	switch normalized := sandbox.CanonicalBackend(sandbox.Backend(backend)); normalized {
 	case "":
 		return "auto", nil
-	case sandbox.BackendHost, sandbox.BackendSeatbelt, sandbox.BackendBwrap, sandbox.BackendWindows:
+	case sandbox.BackendHost, sandbox.BackendSeatbelt, sandbox.BackendBwrap, sandbox.BackendWindows, sandbox.BackendWindowsMXC:
 		return string(normalized), nil
 	default:
 		return "", fmt.Errorf("gatewayapp: unknown sandbox backend %q", backend)

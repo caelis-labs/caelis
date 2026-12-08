@@ -43,6 +43,8 @@ const (
 	BackendSeatbelt Backend = "seatbelt"
 	BackendBwrap    Backend = "bwrap"
 	BackendWindows  Backend = "windows"
+	// BackendWindowsMXC selects the native Windows ProcessContainer backend.
+	BackendWindowsMXC Backend = "windows-mxc"
 	// BackendWindowsElevated is a legacy alias normalized to BackendWindows.
 	BackendWindowsElevated Backend = "windows-elevated"
 	BackendCustom          Backend = "custom"
@@ -65,6 +67,8 @@ func CanonicalBackend(backend Backend) Backend {
 		return BackendBwrap
 	case "windows", "windows-restricted-token", "windows_restricted_token", "windows-elevated", "windows_elevated", "windows elevated", "elevated":
 		return BackendWindows
+	case "windows-mxc", "mxc":
+		return BackendWindowsMXC
 	case "custom":
 		return BackendCustom
 	default:

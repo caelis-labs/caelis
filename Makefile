@@ -11,6 +11,8 @@ GO_TEST_TIMEOUT ?= 5m
 ifeq ($(OS),Windows_NT)
 BASH ?= $(shell git --exec-path)/../../../bin/bash.exe
 PYTHON ?= python
+GOFLAGS += -tags=caelis_mxc
+export GOFLAGS
 else
 BASH ?= bash
 PYTHON ?= python3
@@ -152,3 +154,6 @@ release-dry-run: cache-dirs
 .PHONY: prepare-builtin-plugins
 prepare-builtin-plugins:
 	$(PYTHON) scripts/prepare_builtin_dtw.py
+ifeq ($(OS),Windows_NT)
+	$(PYTHON) scripts/prepare_builtin_mxc.py
+endif

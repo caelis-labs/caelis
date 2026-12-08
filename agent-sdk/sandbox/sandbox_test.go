@@ -772,6 +772,47 @@ func TestNewResourceLimitedAutoBackendSkipsUnavailableCandidateWithoutHost(t *te
 	}
 }
 
+func TestWindowsAutoFallbackRequiresUnavailableMXC(t *testing.T) {
+	failed := errors.New("workspace policy could not be compiled")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "unsupported host", err: errorcode.New(errorcode.Unavailable, "native PSEC is unavailable")},
+		{name: "policy setup failed", err: failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backendFactoriesMu.Lock()
+			original := backendFactories
+			backendFactories = map[Backend]BackendFactory{
+				BackendHost:       fakeBackendFactory{backend: BackendHost},
+				BackendWindowsMXC: fakeBackendFactory{backend: BackendWindowsMXC, err: tc.err},
+				BackendWindows:    fakeBackendFactory{backend: BackendWindows},
+			}
+			backendFactoriesMu.Unlock()
+			t.Cleanup(func() {
+				backendFactoriesMu.Lock()
+				backendFactories = original
+				backendFactoriesMu.Unlock()
+			})
+			rt, err := New(Config{BackendCandidates: []Backend{BackendWindowsMXC, BackendWindows}})
+			if errors.Is(tc.err, failed) {
+				if rt != nil || !errors.Is(err, failed) {
+					t.Fatalf("MXC policy failure returned runtime %v and error %v", rt, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.Close() })
+			if selected := SelectionStatus(rt).ResolvedBackend; selected != BackendWindows {
+				t.Fatalf("unsupported MXC selected %q", selected)
+			}
+		})
+	}
+}
+
 func TestNewAutoBackendFailsClosedWithRepairHint(t *testing.T) {
 	candidates := []Backend{Backend("test-failed-backend")}
 

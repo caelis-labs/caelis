@@ -70,8 +70,8 @@ the terminator. Exceeding either command limit returns `400`.
 
 Shell always uses the platform workspace-write sandbox. Seatbelt on macOS
 and Bubblewrap on Linux grant filesystem writes in the requested workspace,
-which also supplies temporary storage. On Windows the restricted token
-uses the native workspace ACLs and Store-managed temporary environment.
+which also supplies temporary storage. On Windows, Shell uses the
+[native sandbox selection](execution-configuration.md#defaults-and-precedence).
 The command inherits the managed Host's user environment, including PATH and
 home and configuration locations, using the
 [ordinary Session process defaults](execution-configuration.md#defaults-and-precedence).
@@ -80,9 +80,11 @@ Host. Connecting to an already running Host retains its launch environment.
 On Unix the command uses the default non-login shell and sets TMPDIR to the
 workspace. Windows uses the ordinary sandbox PowerShell environment. Private
 Core connection variables are filtered, and each Unix worker starts with a
-separate minimal launcher environment. Normal platform read access and
-network access are enabled, including loopback access. Callers should treat
-commands as able to read and transmit data the OS user can access. Shell
+separate minimal launcher environment. MXC limits reads to ProcessContainer's
+platform baseline, workspace, shell, and configured tool and configuration
+directories. Other backends allow normal platform reads. Shell enables network
+access subject to the selected backend's support for host loopback. Callers
+should treat accessible data as available to the command and its network peers. Shell
 scope does not change the default policy for Agent Sessions. Sandbox failure
 is request-local and never falls back to Host execution.
 

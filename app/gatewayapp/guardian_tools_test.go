@@ -116,7 +116,7 @@ func TestGuardianNativeTemporaryWritesAndReadOnlyEvidence(t *testing.T) {
 			"Core":    "PowerShell 7 (pwsh.exe)",
 			"Desktop": "Windows PowerShell (powershell.exe)",
 		}[strings.TrimSpace(query.Stdout)]
-		environment := guardianEnvironmentContext(q.network, q.scratch, q.work)
+		environment := guardianEnvironmentContext(q.network)
 		if shell == "" || !strings.Contains(environment, "<shell>"+shell+"</shell>") {
 			t.Fatalf("Guardian environment disagrees with query output %q: %s", query.Stdout, environment)
 		}

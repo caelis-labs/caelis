@@ -51,7 +51,7 @@ func StartJobProcess(cfg JobProcessConfig) (_ *JobProcess, retErr error) {
 	if err != nil {
 		return nil, err
 	}
-	commandLine, err := jobCommandLine(application, cfg.Args)
+	commandLine, err := CommandLine(application, cfg.Args)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +148,8 @@ func StartJobProcess(cfg JobProcessConfig) (_ *JobProcess, retErr error) {
 	}, nil
 }
 
-// The Win32 limit includes the complete quoted UTF-16 command line and NUL.
-func jobCommandLine(application string, args []string) ([]uint16, error) {
+// CommandLine encodes a command for Win32 and includes the NUL in its length check.
+func CommandLine(application string, args []string) ([]uint16, error) {
 	argv := append([]string{application}, args...)
 	line, err := windows.UTF16FromString(windows.ComposeCommandLine(argv))
 	if err != nil {

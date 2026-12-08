@@ -37,6 +37,12 @@ func ForGOOS(goos string, requested sandbox.Backend) (Route, error) {
 	case "linux":
 		return routeForPlatform(goos, requested, sandbox.BackendBwrap, linuxInstallHint())
 	case "windows":
+		if requested == "" {
+			return Route{Backend: sandbox.BackendWindows, BackendCandidates: []sandbox.Backend{sandbox.BackendWindowsMXC, sandbox.BackendWindows}, InstallHint: windowsInstallHint()}, nil
+		}
+		if requested == sandbox.BackendWindowsMXC {
+			return routeForPlatform(goos, requested, sandbox.BackendWindowsMXC, windowsInstallHint())
+		}
 		return routeForPlatform(goos, requested, sandbox.BackendWindows, windowsInstallHint())
 	default:
 		if requested == sandbox.BackendHost {
