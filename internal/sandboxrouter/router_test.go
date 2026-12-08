@@ -18,6 +18,9 @@ func TestForGOOSWindowsDefaultsToSandbox(t *testing.T) {
 	if route.Backend != sandbox.BackendWindows {
 		t.Fatalf("Backend = %q, want %q", route.Backend, sandbox.BackendWindows)
 	}
+	if cfg := route.Configure(sandbox.Config{}); cfg.RequestedBackend != "" || len(cfg.BackendCandidates) != 1 || cfg.BackendCandidates[0] != sandbox.BackendWindows {
+		t.Fatalf("automatic configuration = %+v, want ordered Windows candidate without a forced backend", cfg)
+	}
 	if strings.TrimSpace(route.InstallHint) == "" {
 		t.Fatal("InstallHint is empty")
 	}
@@ -33,6 +36,9 @@ func TestForGOOSWindowsElevatedAliasResolvesToWindows(t *testing.T) {
 	}
 	if route.Backend != sandbox.BackendWindows {
 		t.Fatalf("Backend = %q, want %q", route.Backend, sandbox.BackendWindows)
+	}
+	if cfg := route.Configure(sandbox.Config{}); cfg.RequestedBackend != sandbox.BackendWindows {
+		t.Fatalf("explicit configuration = %+v, want requested Windows backend", cfg)
 	}
 	if strings.TrimSpace(route.InstallHint) == "" {
 		t.Fatal("InstallHint is empty")

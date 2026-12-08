@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -36,14 +37,14 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 	if err != nil {
 		return appserver.ShellResult{}, err
 	}
-	cfg := sandbox.Config{
-		CWD: workspace, RequestedBackend: route.Backend, HelperPath: helper, BaseEnv: baseEnv,
+	cfg := route.Configure(sandbox.Config{
+		CWD: workspace, HelperPath: helper, BaseEnv: baseEnv,
 		StateDir: store, HostAuthorityDir: authority, WritableRoots: []string{workspace},
-	}
+	})
 	command := sandbox.CommandRequest{
 		Command: req.Command,
 		Constraints: sandbox.Constraints{
-			Route: sandbox.RouteSandbox, Backend: route.Backend, Permission: sandbox.PermissionWorkspaceWrite, Network: sandbox.NetworkEnabled,
+			Route: sandbox.RouteSandbox, Permission: sandbox.PermissionWorkspaceWrite, Network: sandbox.NetworkEnabled,
 		},
 	}
 	if route.Backend == sandbox.BackendWindows {
@@ -65,9 +66,11 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 		return appserver.ShellResult{}, errorcode.Wrap(errorcode.Unavailable, "Control Shell backend is unavailable", err)
 	}
 	defer rt.Close()
-	if status := sandbox.SelectionStatus(rt); status.FallbackToHost || status.ResolvedBackend != route.Backend {
+	selected := sandbox.SelectionStatus(rt)
+	if selected.FallbackToHost || !slices.Contains(route.BackendCandidates, selected.ResolvedBackend) {
 		return appserver.ShellResult{}, errorcode.New(errorcode.Unavailable, "Control Shell backend resolution changed")
 	}
+	command.Constraints.Backend = selected.ResolvedBackend
 	if err := ctx.Err(); err != nil {
 		return appserver.ShellResult{}, err
 	}
@@ -81,7 +84,7 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 	if errorcode.CodeOf(runErr) == errorcode.InvalidArgument {
 		return appserver.ShellResult{}, runErr
 	}
-	if result.Route != sandbox.RouteSandbox || result.Backend != route.Backend ||
+	if result.Route != sandbox.RouteSandbox || result.Backend != selected.ResolvedBackend ||
 		result.ExitCode < 0 || (runErr != nil && !sandbox.IsCommandExit(runErr)) {
 		return appserver.ShellResult{}, errorcode.Wrap(errorcode.Unavailable, "Control Shell ended without an exit receipt", runErr)
 	}

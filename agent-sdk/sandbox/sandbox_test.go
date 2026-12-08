@@ -741,6 +741,37 @@ func TestNewAutoBackendReportsSkippedSandboxCandidate(t *testing.T) {
 	}
 }
 
+func TestNewResourceLimitedAutoBackendSkipsUnavailableCandidateWithoutHost(t *testing.T) {
+	backendFactoriesMu.Lock()
+	original := backendFactories
+	backendFactories = map[Backend]BackendFactory{
+		BackendBwrap:    fakeBackendFactory{backend: BackendBwrap, err: errors.New("native probe failed")},
+		BackendSeatbelt: fakeBackendFactory{backend: BackendSeatbelt},
+	}
+	backendFactoriesMu.Unlock()
+	t.Cleanup(func() {
+		backendFactoriesMu.Lock()
+		backendFactories = original
+		backendFactoriesMu.Unlock()
+	})
+
+	rt, err := New(Config{BackendCandidates: []Backend{BackendBwrap, BackendSeatbelt, BackendHost}, ResourceLimits: &ResourceLimits{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	status := SelectionStatus(rt)
+	if status.ResolvedBackend != BackendSeatbelt || !strings.Contains(status.FallbackReason, "native probe failed") {
+		t.Fatalf("selection = %+v, want Seatbelt and the failed probe", status)
+	}
+	if backends := rt.SupportedBackends(); len(backends) != 1 || backends[0] != BackendSeatbelt {
+		t.Fatalf("SupportedBackends() = %v, want only Seatbelt", backends)
+	}
+	if _, err := rt.Run(t.Context(), CommandRequest{Constraints: Constraints{Route: RouteHost}}); err == nil {
+		t.Fatal("mandatory resource limits allowed Host execution")
+	}
+}
+
 func TestNewAutoBackendFailsClosedWithRepairHint(t *testing.T) {
 	candidates := []Backend{Backend("test-failed-backend")}
 

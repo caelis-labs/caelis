@@ -49,54 +49,49 @@ func New(cfg Config) (Runtime, error) {
 	if cfg.BaseEnv == nil {
 		cfg.BaseEnv = os.Environ()
 	}
-	if cfg.ResourceLimits != nil && cfg.ResourceLimits.ReadPaths != nil && cfg.RequestedBackend != BackendSeatbelt && cfg.RequestedBackend != BackendBwrap {
-		return nil, fmt.Errorf("sandbox: mandatory read limits require Seatbelt or Bubblewrap")
-	}
-	if cfg.ResourceLimits != nil && cfg.RequestedBackend != BackendSeatbelt && cfg.RequestedBackend != BackendBwrap && cfg.RequestedBackend != BackendWindows {
-		return nil, fmt.Errorf("sandbox: mandatory resource limits require Seatbelt, Bubblewrap, or Windows")
-	}
-
+	requested := cfg.RequestedBackend
+	build := buildRegisteredRuntime
 	if cfg.ResourceLimits != nil {
-		return buildRegisteredRuntime(cfg.RequestedBackend, cfg)
-	}
-	hostRuntime, err := buildRegisteredRuntime(BackendHost, cfg)
-	if err != nil {
-		return nil, err
+		if requested != "" || len(cfg.BackendCandidates) == 0 {
+			return buildResourceLimitedRuntime(requested, cfg)
+		}
+		if len(cfg.BackendCandidates) == 1 {
+			return buildResourceLimitedRuntime(cfg.BackendCandidates[0], cfg)
+		}
+		build = buildResourceLimitedRuntime
 	}
 	rt := &compositeRuntime{
-		host:     hostRuntime,
-		backends: map[Backend]Runtime{BackendHost: hostRuntime},
-		status: Status{
-			RequestedBackend: cfg.RequestedBackend,
-			ResolvedBackend:  BackendHost,
-		},
+		backends: map[Backend]Runtime{},
+		status:   Status{RequestedBackend: requested},
 	}
-
-	requested := cfg.RequestedBackend
+	if cfg.ResourceLimits == nil {
+		hostRuntime, err := buildRegisteredRuntime(BackendHost, cfg)
+		if err != nil {
+			return nil, err
+		}
+		rt.host = hostRuntime
+		rt.backends[BackendHost] = hostRuntime
+	}
 	if requested == BackendHost {
-		rt.status.RequestedBackend = BackendHost
 		rt.status.ResolvedBackend = BackendHost
 		return rt, nil
 	}
 
 	candidates, err := candidateBackends(cfg)
 	if err != nil {
-		_ = hostRuntime.Close()
+		_ = rt.Close()
 		return nil, err
 	}
 	if len(candidates) == 0 {
-		_ = hostRuntime.Close()
+		_ = rt.Close()
 		return nil, &BackendUnavailableError{
 			RepairHint: fallbackInstallHint(cfg),
 			Err:        errors.New("no sandbox backend selected"),
 		}
 	}
-	rt.status.RequestedBackend = requested
-	rt.status.ResolvedBackend = candidates[0]
-
 	var failures []string
 	for _, candidate := range candidates {
-		backendRuntime, buildErr := buildRegisteredRuntime(candidate, cfg)
+		backendRuntime, buildErr := build(candidate, cfg)
 		if buildErr != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", candidate, buildErr))
 			continue
@@ -104,7 +99,6 @@ func New(cfg Config) (Runtime, error) {
 		rt.sandbox = backendRuntime
 		rt.backends[candidate] = backendRuntime
 		rt.status.ResolvedBackend = candidate
-		rt.status.FallbackToHost = false
 		rt.status.FallbackReason = strings.Join(failures, "; ")
 		if len(failures) > 0 {
 			rt.status.FallbackInstallHint = fallbackInstallHint(cfg)
@@ -112,7 +106,7 @@ func New(cfg Config) (Runtime, error) {
 		return rt, nil
 	}
 
-	_ = hostRuntime.Close()
+	_ = rt.Close()
 	failedBackend := requested
 	if failedBackend == "" && len(candidates) == 1 {
 		failedBackend = candidates[0]
@@ -121,6 +115,18 @@ func New(cfg Config) (Runtime, error) {
 		Backend:    failedBackend,
 		RepairHint: fallbackInstallHint(cfg),
 		Err:        errors.New(strings.Join(failures, "; ")),
+	}
+}
+
+func buildResourceLimitedRuntime(backend Backend, cfg Config) (Runtime, error) {
+	if cfg.ResourceLimits.ReadPaths != nil && backend != BackendSeatbelt && backend != BackendBwrap {
+		return nil, fmt.Errorf("sandbox: mandatory read limits require Seatbelt or Bubblewrap")
+	}
+	switch backend {
+	case BackendSeatbelt, BackendBwrap, BackendWindows:
+		return buildRegisteredRuntime(backend, cfg)
+	default:
+		return nil, fmt.Errorf("sandbox: mandatory resource limits require Seatbelt, Bubblewrap, or Windows")
 	}
 }
 

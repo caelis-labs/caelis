@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
@@ -13,6 +14,15 @@ type Route struct {
 	Backend           sandbox.Backend
 	BackendCandidates []sandbox.Backend
 	InstallHint       string
+	requested         sandbox.Backend
+}
+
+// Configure applies the platform candidates while preserving an explicit backend choice.
+func (r Route) Configure(cfg sandbox.Config) sandbox.Config {
+	cfg.RequestedBackend = r.requested
+	cfg.BackendCandidates = slices.Clone(r.BackendCandidates)
+	cfg.FallbackInstallHint = r.InstallHint
+	return cfg
 }
 
 func Current(requested sandbox.Backend) (Route, error) {
@@ -30,7 +40,7 @@ func ForGOOS(goos string, requested sandbox.Backend) (Route, error) {
 		return routeForPlatform(goos, requested, sandbox.BackendWindows, windowsInstallHint())
 	default:
 		if requested == sandbox.BackendHost {
-			return Route{Backend: sandbox.BackendHost, InstallHint: genericInstallHint(goos)}, nil
+			return Route{Backend: sandbox.BackendHost, requested: requested, InstallHint: genericInstallHint(goos)}, nil
 		}
 		return Route{}, fmt.Errorf("sandbox router: no supported platform sandbox is available on %s; %s", goos, genericInstallHint(goos))
 	}
@@ -41,10 +51,10 @@ func routeForPlatform(goos string, requested sandbox.Backend, platformBackend sa
 		return Route{Backend: platformBackend, BackendCandidates: []sandbox.Backend{platformBackend}, InstallHint: hint}, nil
 	}
 	if requested == sandbox.BackendHost {
-		return Route{Backend: sandbox.BackendHost, InstallHint: hint}, nil
+		return Route{Backend: sandbox.BackendHost, requested: requested, InstallHint: hint}, nil
 	}
 	if requested == platformBackend {
-		return Route{Backend: requested, BackendCandidates: []sandbox.Backend{requested}, InstallHint: hint}, nil
+		return Route{Backend: requested, requested: requested, BackendCandidates: []sandbox.Backend{requested}, InstallHint: hint}, nil
 	}
 	return Route{}, fmt.Errorf(
 		"sandbox router: backend %q is unsupported on %s; use %q or choose explicit Host execution",
