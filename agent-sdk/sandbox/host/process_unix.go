@@ -18,7 +18,7 @@ const (
 	hostTTYRows    = 24
 )
 
-func newShellCommand(ctx context.Context, command string, _ bool, cfg *sandbox.ExecutionConfig) *exec.Cmd {
+func newShellCommand(ctx context.Context, command string, _ bool, cfg *sandbox.ExecutionConfig, _, _ string) *exec.Cmd {
 	path, args := sandbox.ShellArgs(cfg, command)
 	return exec.CommandContext(ctx, path, args...)
 }

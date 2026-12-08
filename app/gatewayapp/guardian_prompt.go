@@ -4,19 +4,20 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
 )
 
-func guardianEnvironmentContext(network sandbox.Network) string {
+func guardianEnvironmentContext(network sandbox.Network, workdirs ...string) string {
 	shell := "bash"
 	if runtime.GOOS == "windows" {
-		path, err := windows.PowerShellExecutable()
+		path, err := windows.PowerShellExecutable(workdirs...)
 		switch {
 		case err != nil:
 			shell = "PowerShell unavailable"
-		case filepath.Base(path) == "pwsh.exe":
+		case strings.EqualFold(filepath.Base(path), "pwsh.exe"):
 			shell = "PowerShell 7 (pwsh.exe)"
 		default:
 			shell = "Windows PowerShell (powershell.exe)"

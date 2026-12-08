@@ -116,8 +116,9 @@ func TestGuardianNativeTemporaryWritesAndReadOnlyEvidence(t *testing.T) {
 			"Core":    "PowerShell 7 (pwsh.exe)",
 			"Desktop": "Windows PowerShell (powershell.exe)",
 		}[strings.TrimSpace(query.Stdout)]
-		if shell == "" || !strings.Contains(guardianEnvironmentContext(q.network), "<shell>"+shell+"</shell>") {
-			t.Fatalf("Guardian environment disagrees with query output %q: %s", query.Stdout, guardianEnvironmentContext(q.network))
+		environment := guardianEnvironmentContext(q.network, q.scratch, q.work)
+		if shell == "" || !strings.Contains(environment, "<shell>"+shell+"</shell>") {
+			t.Fatalf("Guardian environment disagrees with query output %q: %s", query.Stdout, environment)
 		}
 	}
 	call("RunCommand", map[string]any{"command": guardianNativeTestCommand("printf evidence > \"$TMPDIR/query.txt\"; cat \"$TMPDIR/query.txt\"", "Set-Content -LiteralPath \"$env:TMPDIR/query.txt\" -Value evidence -NoNewline; Get-Content -LiteralPath \"$env:TMPDIR/query.txt\"")})

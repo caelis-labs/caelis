@@ -95,15 +95,17 @@ endpoint processes keep their own configuration contracts.
   to change PATH and other variables. Core does not add a second login shell.
 - Windows command execution uses a compatible standalone PowerShell 7 executable
   from the standard Program Files installation or an absolute Host `PATH` entry.
+  Candidates inside the workspace or command working directory are excluded.
+  A candidate needs readable runtime metadata that identifies a compatible .NET target.
   PowerShell 7.6 MSI and ZIP installations use compatible .NET 10 pipes. The
   write-restricted token cannot open the pipes .NET 11 uses to capture native
   command output. Store package activation can leave descendants outside the
   Windows Job. When no compatible standalone installation is found, command
-  execution uses Windows PowerShell from the Windows system directory. The Host
-  selects one interpreter for its lifetime, independently of command working directories
-  and environment overrides. Launch failures and command exit codes come from that
-  interpreter. The native sandbox adds temporary/cache, Python site customization
-  and system-directory defaults to the inherited base, before configuration and command
+  execution uses Windows PowerShell from the Windows system directory. Interpreter
+  lookup uses the Host environment before launch. Launch failures and exit codes
+  come from the selected interpreter. The native sandbox adds temporary/cache,
+  Python site customization and system-directory defaults to the inherited base,
+  before configuration and command
   overrides. `inherit: false` discards those defaults too. Replacing or unsetting
   `PYTHONPATH` removes the bundled Python site customization; Python 3.13+ temp
   directories can then fail under the Windows restricted token because their

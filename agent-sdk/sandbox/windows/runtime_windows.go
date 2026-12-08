@@ -491,7 +491,7 @@ func (r *runtime) SupportedBackends() []sandbox.Backend {
 }
 
 func (r *runtime) restrictedShellCommand(ctx context.Context, req sandbox.CommandRequest, interactive bool, policy workspacePolicy) (*exec.Cmd, win32.Token, error) {
-	cmd := winps.CommandContext(ctx, req.Command, winps.Options{Interactive: interactive})
+	cmd := winps.CommandContext(ctx, req.Command, winps.Options{Interactive: interactive}, r.cfg.CWD, policy.WorkspaceRoot, req.Dir)
 	if cmd.Err != nil {
 		return nil, 0, cmd.Err
 	}

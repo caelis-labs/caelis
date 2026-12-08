@@ -14,15 +14,12 @@ import (
 
 func TestRestrictedTokenPowerShellSelectionE2E(t *testing.T) {
 	requireRestrictedExecutionConfigE2E(t)
-	executable, err := PowerShellExecutable()
-	if err != nil {
-		t.Fatal(err)
+	// A known installation setup can pin the expected major independently of
+	// the resolver. Otherwise compare the sandbox routes to the actual Host run.
+	version := os.Getenv("CAELIS_TEST_POWERSHELL_MAJOR")
+	if version != "" && version != "5" && version != "7" {
+		t.Fatalf("CAELIS_TEST_POWERSHELL_MAJOR = %q, want 5 or 7", version)
 	}
-	version := "5"
-	if filepath.Base(executable) == "pwsh.exe" {
-		version = "7"
-	}
-	t.Logf("selected PowerShell %s at %s", version, executable)
 	for _, route := range []string{"host", "sandbox", "background"} {
 		t.Run(route, func(t *testing.T) {
 			work := t.TempDir()
@@ -31,12 +28,24 @@ func TestRestrictedTokenPowerShellSelectionE2E(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// A standalone layout inside the workspace is still ineligible even
+			// when the Host PATH (as opposed to the request PATH) includes it.
+			if err := os.WriteFile(filepath.Join(work, "pwsh.runtimeconfig.json"), []byte(`{"runtimeOptions":{"tfm":"net10.0"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			path := work + ";" + os.Getenv("PATH")
+			t.Setenv("PATH", path)
 			req := sandbox.CommandRequest{
-				Command: `$ErrorActionPreference = 'Stop'; $captured = cmd.exe /d /c 'echo native capture'; & { param($text) "$($PSVersionTable.PSVersion.Major)|$text|$captured" } '中文 空格'; Add-Content -LiteralPath '.\runs.txt' -Value ran; cmd.exe /d /c 'exit 37'`,
+				Command: `$ErrorActionPreference = 'Stop'; $captured = cmd.exe /d /c 'echo native capture'; & { param($text) "$($PSVersionTable.PSVersion.Major)|$text|$captured" } '中文 空格'; Add-Content -LiteralPath '.\runs.txt' -Value ran`,
 				Dir:     work, Env: map[string]string{"PATH": path}, Timeout: 30 * time.Second,
 			}
+			if version == "7" {
+				req.Command += ` && cmd.exe /d /c 'exit 37'`
+			} else {
+				req.Command += `; cmd.exe /d /c 'exit 37'`
+			}
 			var result sandbox.CommandResult
+			var err error
 			switch route {
 			case "host":
 				rt, err := host.New(host.Config{CWD: work})
@@ -74,7 +83,12 @@ func TestRestrictedTokenPowerShellSelectionE2E(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if result.ExitCode != 37 || strings.TrimSpace(result.Stdout) != version+"|中文 空格|native capture" {
+			actual, output, _ := strings.Cut(strings.TrimSpace(result.Stdout), "|")
+			if version == "" && route == "host" && (actual == "5" || actual == "7") {
+				version = actual
+			}
+			t.Logf("%s executed PowerShell %s", route, actual)
+			if version == "" || actual != version || result.ExitCode != 37 || output != "中文 空格|native capture" {
 				t.Fatalf("%s command returned %+v, want PowerShell %s output and exit code 37", route, result, version)
 			}
 			data, err := os.ReadFile(filepath.Join(work, "runs.txt"))

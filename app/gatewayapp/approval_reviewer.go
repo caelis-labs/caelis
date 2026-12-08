@@ -288,7 +288,7 @@ func (r *guardianApprovalReviewer) runGuardianAgent(
 		if r.queryTools {
 			tools = queryArgs[0].queries.tools()
 			profile = systemManagedAgentCapabilityReadOnly
-			instructions = guardianEnvironmentContext(queryArgs[0].queries.network)
+			instructions = guardianEnvironmentContext(queryArgs[0].queries.network, queryArgs[0].queries.scratch)
 		}
 	}
 	if instructions != "" {

@@ -10,7 +10,7 @@ import (
 )
 
 // PowerShellExecutable returns an unsupported-platform error outside Windows.
-func PowerShellExecutable() (string, error) {
+func PowerShellExecutable(_ ...string) (string, error) {
 	return "", fmt.Errorf("PowerShell selection requires Windows")
 }
 

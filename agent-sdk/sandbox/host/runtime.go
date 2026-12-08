@@ -121,7 +121,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (sandbox.
 		defer cancel()
 	}
 
-	cmd := newShellCommand(runCtx, req.Command, len(req.Stdin) > 0, r.execution)
+	cmd := newShellCommand(runCtx, req.Command, len(req.Stdin) > 0, r.execution, r.fs.cwd, dir)
 	cmd.Dir = dir
 	cmd.Env = r.env.ForCommand(req)
 	if len(req.Stdin) > 0 {
@@ -178,7 +178,7 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 	if req.Timeout > 0 {
 		cmdCtx, cancel = context.WithTimeout(cmdCtx, req.Timeout)
 	}
-	cmd := newShellCommand(cmdCtx, req.Command, req.TTY, r.execution)
+	cmd := newShellCommand(cmdCtx, req.Command, req.TTY, r.execution, r.fs.cwd, dir)
 	cmd.Dir = dir
 	cmd.Env = r.env.ForCommand(req)
 	if !req.TTY {

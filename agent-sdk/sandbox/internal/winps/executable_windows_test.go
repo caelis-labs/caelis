@@ -9,8 +9,9 @@ import (
 
 func TestFindPowerShell7(t *testing.T) {
 	workspace := t.TempDir()
-	t.Chdir(workspace)
-	cwd, err := os.Stat(workspace)
+	processDir := t.TempDir()
+	t.Chdir(processDir)
+	cwd, err := os.Stat(processDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,10 +21,13 @@ func TestFindPowerShell7(t *testing.T) {
 	onPath := filepath.Join(bin, "pwsh.exe")
 	store := t.TempDir()
 	dotNet11 := t.TempDir()
+	shim := t.TempDir()
+	invalid := t.TempDir()
+	nested := filepath.Join(workspace, "bin")
 	for _, path := range []string{
-		standard, onPath, filepath.Join(workspace, "pwsh.exe"), filepath.Join(workspace, "bin", "pwsh.exe"),
+		standard, onPath, filepath.Join(workspace, "pwsh.exe"), filepath.Join(nested, "pwsh.exe"), filepath.Join(processDir, "pwsh.exe"),
 		filepath.Join(store, "pwsh.exe"), filepath.Join(store, "AppxManifest.xml"),
-		filepath.Join(dotNet11, "pwsh.exe"),
+		filepath.Join(dotNet11, "pwsh.exe"), filepath.Join(shim, "pwsh.exe"), filepath.Join(invalid, "pwsh.exe"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
@@ -32,13 +36,16 @@ func TestFindPowerShell7(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for dir, tfm := range map[string]string{dotNet11: "net11.0", bin: "net10.0"} {
+	for dir, tfm := range map[string]string{
+		dotNet11: "net11.0", bin: "net10.0", filepath.Dir(standard): "net10.0", store: "net10.0",
+		workspace: "net10.0", nested: "net10.0", processDir: "net10.0", invalid: "invalid10.0",
+	} {
 		config := `{"runtimeOptions":{"tfm":"` + tfm + `"}}`
 		if err := os.WriteFile(filepath.Join(dir, "pwsh.runtimeconfig.json"), []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	localEntries := strings.Join([]string{"", ".", "bin", workspace}, ";")
+	localEntries := strings.Join([]string{"", ".", "bin", processDir, workspace, nested}, ";")
 	for _, tc := range []struct {
 		name, programFiles, path, want string
 	}{
@@ -48,9 +55,10 @@ func TestFindPowerShell7(t *testing.T) {
 		{"ignore Store installation", "", store + ";" + bin, onPath},
 		{"prefer compatible runtime", "", dotNet11 + ";" + bin, onPath},
 		{"ignore .NET 11 installation", "", dotNet11, ""},
+		{"require valid runtime metadata", "", strings.Join([]string{shim, invalid, bin}, ";"), onPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := findPowerShell7(tc.programFiles, tc.path, cwd); got != tc.want {
+			if got := findPowerShell7(tc.programFiles, tc.path, cwd, workspace); !strings.EqualFold(got, tc.want) {
 				t.Fatalf("selected %q, want %q", got, tc.want)
 			}
 		})

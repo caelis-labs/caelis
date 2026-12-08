@@ -46,8 +46,12 @@ func CommandWithOptions(command string, opts Options) string {
 		"if ($__caelisScriptBlock.Ast.EndBlock -ne $null) { $__caelisStatements = @($__caelisScriptBlock.Ast.EndBlock.Statements); }; " +
 		"if ($__caelisStatements.Count -gt 0) { " +
 		"$__caelisLastStatement = $__caelisStatements[$__caelisStatements.Count - 1]; " +
-		"if ($__caelisLastStatement -is [System.Management.Automation.Language.PipelineAst] -and $__caelisLastStatement.PipelineElements.Count -gt 0) { " +
-		"$__caelisLastElement = $__caelisLastStatement.PipelineElements[$__caelisLastStatement.PipelineElements.Count - 1]; " +
+		// PowerShell 5.1 lacks PipelineChainAst. Inspect its name only after parsing.
+		"$__caelisIsChain = $__caelisLastStatement.GetType().Name -eq 'PipelineChainAst'; " +
+		"$__caelisLastPipeline = $__caelisLastStatement; " +
+		"if ($__caelisIsChain) { $__caelisLastPipeline = $__caelisLastStatement.RhsPipeline; }; " +
+		"if ($__caelisLastPipeline -is [System.Management.Automation.Language.PipelineAst] -and $__caelisLastPipeline.PipelineElements.Count -gt 0) { " +
+		"$__caelisLastElement = $__caelisLastPipeline.PipelineElements[$__caelisLastPipeline.PipelineElements.Count - 1]; " +
 		"if ($__caelisLastElement -is [System.Management.Automation.Language.CommandAst]) { " +
 		"$__caelisLastCommandName = $__caelisLastElement.GetCommandName(); " +
 		"if (-not [string]::IsNullOrWhiteSpace($__caelisLastCommandName)) { " +
@@ -56,7 +60,14 @@ func CommandWithOptions(command string, opts Options) string {
 		"}; }; }; }; " +
 		"} catch { $__caelisPropagateNativeExit = $false; }; " +
 		"$__caelisStatusSuffix = \"`r`nif (-not `$?) { exit 1 }\"; " +
-		"if ($__caelisPropagateNativeExit) { $__caelisStatusSuffix = \"`r`nif (`$global:LASTEXITCODE -is [int]) { exit `$global:LASTEXITCODE }`r`nif (-not `$?) { exit 1 }\"; }; " +
+		"if ($__caelisPropagateNativeExit) { " +
+		"$__caelisNativeStatus = \"`r`nif (-not `$?) { if (`$global:LASTEXITCODE -is [int] -and `$global:LASTEXITCODE -ne 0) { exit `$global:LASTEXITCODE }; exit 1 }\"; " +
+		// The right-hand pipeline may be short-circuited. Read its native status
+		// inside the branch so a skipped pipeline cannot report an earlier code.
+		"if ($__caelisIsChain -and -not $__caelisLastStatement.Background) { " +
+		"$__caelisEnd = $__caelisLastPipeline.Extent.EndOffset; " +
+		"$__caelisUserCommand = $__caelisUserCommand.Insert($__caelisEnd, $__caelisNativeStatus + \"`n}\").Insert($__caelisLastPipeline.Extent.StartOffset, '. { '); " +
+		"} elseif (-not $__caelisIsChain) { $__caelisStatusSuffix = $__caelisNativeStatus; }; }; " +
 		"$__caelisScriptBlock = [ScriptBlock]::Create($__caelisUserCommand + $__caelisStatusSuffix); " +
 		"& $__caelisScriptBlock; " +
 		"$__caelisCommandSuccess = $?; " +

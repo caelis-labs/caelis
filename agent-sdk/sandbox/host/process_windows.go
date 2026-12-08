@@ -16,8 +16,8 @@ import (
 
 const createNoWindow = 0x08000000
 
-func newShellCommand(ctx context.Context, command string, interactive bool, _ *sandbox.ExecutionConfig) *exec.Cmd {
-	cmd := winps.CommandContext(ctx, command, winps.Options{Interactive: interactive, SkipModulePrelude: true})
+func newShellCommand(ctx context.Context, command string, interactive bool, _ *sandbox.ExecutionConfig, workspace, dir string) *exec.Cmd {
+	cmd := winps.CommandContext(ctx, command, winps.Options{Interactive: interactive, SkipModulePrelude: true}, workspace, dir)
 	configureHiddenConsole(cmd)
 	return cmd
 }

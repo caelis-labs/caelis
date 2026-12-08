@@ -13,11 +13,15 @@ import (
 
 const createNoWindow = 0x08000000
 
-func buildPlatformShellCommand(ctx context.Context, command string, tty bool) (*exec.Cmd, error) {
-	if tty {
+func buildPlatformShellCommand(ctx context.Context, cfg AsyncSessionConfig) (*exec.Cmd, error) {
+	if cfg.TTY {
 		return nil, fmt.Errorf("tty mode is not supported by cmdsession on windows")
 	}
-	cmd := winps.CommandContext(ctx, command, winps.Options{SkipModulePrelude: true})
+	dir := cfg.Dir
+	if dir == "" {
+		dir = "."
+	}
+	cmd := winps.CommandContext(ctx, cfg.Command, winps.Options{SkipModulePrelude: true}, dir)
 	configureHiddenConsole(cmd)
 	return cmd, nil
 }
