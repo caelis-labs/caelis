@@ -65,16 +65,11 @@ func TestAsyncSessionNonTTYClosesStdin(t *testing.T) {
 
 	manager := NewSessionManager(DefaultSessionManagerConfig())
 	t.Cleanup(func() { _ = manager.Close() })
-	session, err := manager.StartSession(AsyncSessionConfig{
-		Command: "read stdin",
-		TTY:     false,
-		BuildCommand: func(ctx context.Context, _ AsyncSessionConfig) (*exec.Cmd, error) {
-			if runtime.GOOS == "windows" {
-				return exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$text = [Console]::In.ReadToEnd(); if ($text.Length -eq 0) { Write-Output 'stdin-eof' } else { Write-Output 'unexpected-input' }; Start-Sleep -Milliseconds 200"), nil
-			}
-			return exec.CommandContext(ctx, "sh", "-c", "if IFS= read -r line; then printf 'unexpected-input'; else printf 'stdin-eof'; fi; sleep 0.2"), nil
-		},
-	})
+	command := "if IFS= read -r line; then printf 'unexpected-input'; else printf 'stdin-eof'; fi; sleep 0.2"
+	if runtime.GOOS == "windows" {
+		command = "$text = [Console]::In.ReadToEnd(); if ($text.Length -eq 0) { Write-Output 'stdin-eof' } else { Write-Output 'unexpected-input' }; Start-Sleep -Milliseconds 200"
+	}
+	session, err := manager.StartSession(AsyncSessionConfig{Command: command})
 	if err != nil {
 		t.Fatalf("StartSession() error = %v", err)
 	}

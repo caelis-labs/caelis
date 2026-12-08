@@ -163,7 +163,7 @@ func (s *AsyncSession) Start() error {
 	}
 	buildFn := s.buildCommand
 	if buildFn == nil {
-		buildFn = buildAsyncSessionCommandFromConfig
+		buildFn = buildPlatformShellCommand
 	}
 	cmd, err := buildFn(s.ctx, cfg)
 	if err != nil {
@@ -510,14 +510,6 @@ func (s *AsyncSession) Status() SessionStatus {
 	}
 
 	return status
-}
-
-func buildAsyncSessionCommand(ctx context.Context, command string, tty bool) (*exec.Cmd, error) {
-	return buildPlatformShellCommand(ctx, command, tty)
-}
-
-func buildAsyncSessionCommandFromConfig(ctx context.Context, cfg AsyncSessionConfig) (*exec.Cmd, error) {
-	return buildAsyncSessionCommand(ctx, cfg.Command, cfg.TTY)
 }
 
 // HasExited returns true if the process has exited.

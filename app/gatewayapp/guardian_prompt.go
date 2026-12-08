@@ -2,24 +2,37 @@ package gatewayapp
 
 import (
 	"fmt"
+	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
 )
 
-func guardianEnvironmentContext(network sandbox.Network) string {
-	return guardianEnvironmentContextForOS(runtime.GOOS, network)
+func guardianEnvironmentContext(network sandbox.Network, workdirs ...string) string {
+	shell := "bash"
+	if runtime.GOOS == "windows" {
+		path, err := windows.PowerShellExecutable(workdirs...)
+		switch {
+		case err != nil:
+			shell = "PowerShell unavailable"
+		case strings.EqualFold(filepath.Base(path), "pwsh.exe"):
+			shell = "PowerShell 7 (pwsh.exe)"
+		default:
+			shell = "Windows PowerShell (powershell.exe)"
+		}
+	}
+	return guardianEnvironmentContextForOS(runtime.GOOS, network, shell)
 }
 
-func guardianEnvironmentContextForOS(goos string, network sandbox.Network) string {
-	shell := "bash"
+func guardianEnvironmentContextForOS(goos string, network sandbox.Network, shell string) string {
 	networkPolicy := "enabled"
 	temporary := "Use $TMPDIR for temporary files."
 	if network == sandbox.NetworkDisabled {
 		networkPolicy = "disabled"
 	}
 	if goos == "windows" {
-		shell = "Windows PowerShell (powershell.exe)"
 		networkPolicy = "enabled; Windows does not enforce network restrictions"
 		temporary = "Use $env:TMPDIR for temporary files; $env:TEMP and $env:TMP are inside that directory."
 	}

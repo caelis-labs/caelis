@@ -105,6 +105,22 @@ func TestGuardianNativeTemporaryWritesAndReadOnlyEvidence(t *testing.T) {
 		}
 		return result
 	}
+	if runtime.GOOS == "windows" {
+		result := call("RunCommand", map[string]any{"command": "$PSVersionTable.PSEdition"})
+		raw, ok := result.Structured()
+		var query struct{ Stdout string }
+		if !ok || json.Unmarshal(raw, &query) != nil {
+			t.Fatalf("PowerShell query result = %s", raw)
+		}
+		shell := map[string]string{
+			"Core":    "PowerShell 7 (pwsh.exe)",
+			"Desktop": "Windows PowerShell (powershell.exe)",
+		}[strings.TrimSpace(query.Stdout)]
+		environment := guardianEnvironmentContext(q.network, q.scratch, q.work)
+		if shell == "" || !strings.Contains(environment, "<shell>"+shell+"</shell>") {
+			t.Fatalf("Guardian environment disagrees with query output %q: %s", query.Stdout, environment)
+		}
+	}
 	call("RunCommand", map[string]any{"command": guardianNativeTestCommand("printf evidence > \"$TMPDIR/query.txt\"; cat \"$TMPDIR/query.txt\"", "Set-Content -LiteralPath \"$env:TMPDIR/query.txt\" -Value evidence -NoNewline; Get-Content -LiteralPath \"$env:TMPDIR/query.txt\"")})
 	if raw, err := os.ReadFile(filepath.Join(q.work, "query.txt")); err != nil || string(raw) != "evidence" {
 		t.Fatalf("temporary write failed: %q %v", raw, err)

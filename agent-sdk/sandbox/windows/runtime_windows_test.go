@@ -286,12 +286,14 @@ func TestNonTTYTimeoutTerminatesContainedDescendant(t *testing.T) {
 	defer rt.Close()
 	pidFile := filepath.Join(workspace, "child.pid")
 	command := `$p=Start-Process powershell.exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru; Set-Content -LiteralPath '` + pidFile + `' -Value $p.Id; Wait-Process -Id $p.Id`
-	session, err := rt.Start(context.Background(), sandbox.CommandRequest{Command: command, Dir: workspace, Timeout: time.Second})
+	// Leave enough time for a cold interpreter to publish the descendant PID
+	// before testing the Job deadline against the still-running child.
+	session, err := rt.Start(context.Background(), sandbox.CommandRequest{Command: command, Dir: workspace, Timeout: 15 * time.Second})
 	if err != nil {
 		t.Fatalf("Start(non-TTY timeout) error = %v", err)
 	}
 	var pid uint64
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		if data, readErr := os.ReadFile(pidFile); readErr == nil {
 			pid, err = strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32)
@@ -305,7 +307,7 @@ func TestNonTTYTimeoutTerminatesContainedDescendant(t *testing.T) {
 	if pid == 0 {
 		t.Fatal("non-TTY command did not publish descendant PID before timeout")
 	}
-	status, err := session.Wait(context.Background(), 10*time.Second)
+	status, err := session.Wait(context.Background(), 20*time.Second)
 	if err != nil {
 		t.Fatalf("Wait() error = %v", err)
 	}

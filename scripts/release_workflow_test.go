@@ -520,11 +520,29 @@ func TestWindowsQualityUsesFocusedNativeGate(t *testing.T) {
 	for _, want := range []string{
 		`"$(go env GOHOSTOS)" != windows`,
 		"CAELIS_WINDOWS_SANDBOX_E2E=1 bash ./scripts/go_test_nonempty.sh",
-		"./agent-sdk/sandbox/windows '^TestRestrictedToken(ExecutionConfig|PythonEnvironment)E2E$' windows-execution-config -count=1",
 		"CGO_ENABLED=0 go build ./...",
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("Windows release configuration check missing %q", want)
+		}
+	}
+	args := regexp.MustCompile(`(?m)^\s*\./agent-sdk/sandbox/windows '([^']+)' windows-execution-config -count=1$`).FindStringSubmatch(gate)
+	if args == nil {
+		t.Fatal("Windows gate is missing the restricted-token execution tests")
+	}
+	selector, err := regexp.Compile(args[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"TestRestrictedTokenExecutionConfigE2E",
+		"TestRestrictedTokenPowerShellSelectionE2E",
+		"TestRestrictedTokenPythonEnvironmentE2E",
+		"TestRuntimeStartRestrictedConPTYE2E",
+		"TestNonTTYTimeoutTerminatesContainedDescendant",
+	} {
+		if !selector.MatchString(name) {
+			t.Errorf("Windows gate selector %q omits %s", args[1], name)
 		}
 	}
 }

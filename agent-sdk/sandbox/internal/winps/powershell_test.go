@@ -69,13 +69,13 @@ func TestArgsUseEncodedCommand(t *testing.T) {
 	if !strings.Contains(decoded, "$env:PSModulePath = $PSHOME") {
 		t.Fatalf("encoded command = %q, want module prelude by default", decoded)
 	}
-	execArgs := ExecArgs("Write-Output ok")
+	execArgs := Args("Write-Output ok", Options{SkipModulePrelude: true})
 	execDecoded, err := decodeUTF16LEBase64(execArgs[len(execArgs)-1])
 	if err != nil {
 		t.Fatalf("decode exec encoded command: %v", err)
 	}
 	if strings.Contains(execDecoded, "$env:PSModulePath = $PSHOME") {
-		t.Fatalf("ExecArgs() unexpectedly included module prelude: %q", execDecoded)
+		t.Fatalf("Args() unexpectedly included module prelude: %q", execDecoded)
 	}
 }
 
@@ -84,6 +84,31 @@ func TestCommandPropagatesFinalNativeExitCode(t *testing.T) {
 	exitCode, stdout, stderr := runEncodedPowerShellCommand(t, "cmd.exe /d /c exit /b 7")
 	if exitCode != 7 {
 		t.Fatalf("exit code = %d stdout=%q stderr=%q, want 7", exitCode, stdout, stderr)
+	}
+}
+
+func TestCommandPropagatesFinalNativeExitCodeInPowerShell7Chain(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "windows" {
+		t.Skip("test uses the native Windows command interpreter")
+	}
+	exe, err := exec.LookPath("pwsh.exe")
+	if err != nil {
+		t.Skipf("pwsh.exe unavailable: %v", err)
+	}
+	for _, tc := range []struct {
+		command string
+		exit    int
+	}{
+		{"Write-Output 'ok' && cmd.exe /d /c exit /b 37", 37},
+		{"cmd.exe /d /c exit /b 8 || cmd.exe /d /c exit /b 37", 37},
+		{"cmd.exe /d /c exit /b 8; Test-Path $null && cmd.exe /d /c exit /b 37", 1},
+		{"Write-Output 'ok' || cmd.exe /d /c exit /b 37", 0},
+	} {
+		code, stdout, stderr := runEncodedCommandWith(t, exe, tc.command)
+		if code != tc.exit {
+			t.Errorf("%s: exit code = %d, want %d; stdout=%q stderr=%q", tc.command, code, tc.exit, stdout, stderr)
+		}
 	}
 }
 
@@ -147,11 +172,16 @@ func runEncodedPowerShellCommand(t *testing.T, command string) (int, string, str
 	if err != nil {
 		t.Skipf("powershell.exe unavailable: %v", err)
 	}
+	return runEncodedCommandWith(t, exe, command)
+}
+
+func runEncodedCommandWith(t *testing.T, exe, command string) (int, string, string) {
+	t.Helper()
 	cmd := exec.Command(exe, Args(command, Options{})...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err = cmd.Run()
+	err := cmd.Run()
 	if err == nil {
 		return 0, stdout.String(), stderr.String()
 	}
@@ -159,7 +189,7 @@ func runEncodedPowerShellCommand(t *testing.T, command string) (int, string, str
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode(), stdout.String(), stderr.String()
 	}
-	t.Fatalf("powershell.exe failed: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	t.Fatalf("%s failed: %v stdout=%q stderr=%q", exe, err, stdout.String(), stderr.String())
 	return 0, "", ""
 }
 
