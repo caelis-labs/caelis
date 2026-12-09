@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -24,7 +25,10 @@ const procThreadAttributeJobList = 0x0002000d
 
 // JobObject owns one kill-on-close Windows Job Object handle.
 type JobObject struct {
-	handle windows.Handle
+	mu      sync.Mutex
+	handle  windows.Handle
+	drainMu sync.Mutex
+	pending map[uint32]windows.Handle
 }
 
 type basicAccountingInformation struct {
@@ -60,21 +64,38 @@ func NewJob() (*JobObject, error) {
 }
 
 func (j *JobObject) Terminate(exitCode uint32) error {
-	if j == nil || j.handle == 0 {
+	if j == nil {
+		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle == 0 {
 		return nil
 	}
 	return windows.TerminateJobObject(j.handle, exitCode)
 }
 
-// WaitEmpty waits until every process in the Job has exited. Waiting only for
-// the root process is insufficient because descendants may outlive it.
-func (j *JobObject) WaitEmpty(ctx context.Context) error {
-	if j == nil || j.handle == 0 {
-		return nil
+func terminateRunningRoot(root windows.Handle, job *JobObject) (bool, error) {
+	if root == 0 || job == nil {
+		return false, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	state, err := windows.WaitForSingleObject(root, 0)
+	if err != nil {
+		return false, err
 	}
+	if state == windows.WAIT_OBJECT_0 {
+		return false, nil
+	}
+	if state != uint32(windows.WAIT_TIMEOUT) {
+		return false, fmt.Errorf("unexpected root wait result %#x", state)
+	}
+	if err := job.Terminate(1); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (j *JobObject) waitEmpty(ctx context.Context) error {
 	for {
 		var info basicAccountingInformation
 		if err := windows.QueryInformationJobObject(j.handle, windows.JobObjectBasicAccountingInformation, uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), nil); err != nil {
@@ -96,41 +117,60 @@ func (j *JobObject) WaitEmpty(ctx context.Context) error {
 // TerminateAndWait snapshots the Job members, terminates the tree, and waits
 // for both Job accounting and every captured process handle to signal.
 func (j *JobObject) TerminateAndWait(ctx context.Context, exitCode uint32) error {
-	if j == nil || j.handle == 0 {
+	if j == nil {
 		return nil
 	}
+	j.drainMu.Lock()
+	defer j.drainMu.Unlock()
+	if j.handle == 0 {
+		return nil
+	}
+	snapshotErr := j.captureProcesses()
+	terminateErr := j.Terminate(exitCode)
+	return errors.Join(snapshotErr, terminateErr, j.waitTreeExit(ctx))
+}
+
+// WaitTreeExit requires both empty Job accounting and signaled process
+// handles, including members captured before an earlier wait timed out.
+func (j *JobObject) WaitTreeExit(ctx context.Context) error {
+	if j == nil {
+		return nil
+	}
+	j.drainMu.Lock()
+	defer j.drainMu.Unlock()
+	if j.handle == 0 {
+		return nil
+	}
+	return errors.Join(j.captureProcesses(), j.waitTreeExit(ctx))
+}
+
+func (j *JobObject) waitTreeExit(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	handles, snapshotErr := j.processHandles()
-	defer func() {
-		for _, handle := range handles {
-			_ = windows.CloseHandle(handle)
-		}
-	}()
-	terminateErr := j.Terminate(exitCode)
-	waitErr := j.WaitEmpty(ctx)
-	var processErrs []error
-	for _, handle := range handles {
+	if err := j.waitEmpty(ctx); err != nil {
+		return err
+	}
+	for pid, handle := range j.pending {
 		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			event, err := windows.WaitForSingleObject(handle, 10)
 			if err != nil {
-				processErrs = append(processErrs, err)
-				break
+				return err
 			}
 			if event == windows.WAIT_OBJECT_0 {
-				break
-			}
-			if err := ctx.Err(); err != nil {
-				processErrs = append(processErrs, err)
+				_ = windows.CloseHandle(handle)
+				delete(j.pending, pid)
 				break
 			}
 		}
 	}
-	return errors.Join(append([]error{snapshotErr, terminateErr, waitErr}, processErrs...)...)
+	return nil
 }
 
-func (j *JobObject) processHandles() ([]windows.Handle, error) {
+func (j *JobObject) captureProcesses() error {
 	buffer := make([]byte, 4096)
 	for {
 		err := windows.QueryInformationJobObject(j.handle, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&buffer[0])), uint32(len(buffer)), nil)
@@ -139,27 +179,29 @@ func (j *JobObject) processHandles() ([]windows.Handle, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		count := *(*uint32)(unsafe.Pointer(&buffer[4]))
 		ids := unsafe.Slice((*uintptr)(unsafe.Pointer(&buffer[8])), int(count))
-		handles := make([]windows.Handle, 0, len(ids))
+		if j.pending == nil && len(ids) != 0 {
+			j.pending = make(map[uint32]windows.Handle, len(ids))
+		}
 		for _, id := range ids {
-			handle, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(id))
+			pid := uint32(id)
+			if _, retained := j.pending[pid]; retained {
+				continue
+			}
+			handle, openErr := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 			if openErr != nil {
 				if errors.Is(openErr, windows.ERROR_INVALID_PARAMETER) {
-					// The member exited between the Job snapshot and OpenProcess;
-					// Job accounting remains the authoritative drain fence.
+					// The member vanished before we could capture its handle.
 					continue
 				}
-				for _, opened := range handles {
-					_ = windows.CloseHandle(opened)
-				}
-				return nil, openErr
+				return openErr
 			}
-			handles = append(handles, handle)
+			j.pending[pid] = handle
 		}
-		return handles, nil
+		return nil
 	}
 }
 
@@ -168,12 +210,25 @@ func (j *JobObject) Handle() uintptr {
 	if j == nil {
 		return 0
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	return uintptr(j.handle)
 }
 
 func (j *JobObject) Close() error {
-	if j == nil || j.handle == 0 {
+	if j == nil {
 		return nil
+	}
+	j.drainMu.Lock()
+	defer j.drainMu.Unlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.handle == 0 {
+		return nil
+	}
+	for pid, handle := range j.pending {
+		_ = windows.CloseHandle(handle)
+		delete(j.pending, pid)
 	}
 	handle := j.handle
 	j.handle = 0

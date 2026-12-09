@@ -170,10 +170,33 @@ func (r *runtimeState) Run(ctx context.Context, req sandbox.CommandRequest) (san
 }
 
 func waitForResult(ctx context.Context, s *session) (sandbox.CommandResult, error) {
+	const cleanupTimeout = 2 * processDrainTimeout
+	waitCtx := ctx
+	if s.timeout > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithDeadline(ctx, s.started.Add(s.timeout).Add(cleanupTimeout))
+		defer cancel()
+	}
 	select {
 	case <-s.done:
 		return s.Result(ctx)
-	case <-ctx.Done():
+	case <-s.rootDone:
+		// The command has exited. Bound the caller's wait independently of
+		// the collector, which still owns the Job and output readers.
+		cleanupCtx, cancel := context.WithTimeout(waitCtx, cleanupTimeout)
+		defer cancel()
+		select {
+		case <-s.done:
+			return s.Result(ctx)
+		case <-cleanupCtx.Done():
+			result, err := s.Result(ctx)
+			return result, errors.Join(ctx.Err(), err)
+		}
+	case <-waitCtx.Done():
+		if ctx.Err() == nil {
+			result, err := s.Result(ctx)
+			return result, errors.Join(waitCtx.Err(), err)
+		}
 		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		err := s.Terminate(cancelCtx)

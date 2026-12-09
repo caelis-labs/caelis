@@ -244,6 +244,13 @@ func (p *ConPTYProcess) Terminate() error {
 	return nil
 }
 
+// TerminateRunningRoot requests termination if the terminal root is still live.
+func (p *ConPTYProcess) TerminateRunningRoot() (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return terminateRunningRoot(p.process, p.job)
+}
+
 // DrainJob terminates descendants that outlive the terminal root and waits
 // until the complete Job tree is empty before its capability fence may be
 // released.
@@ -260,12 +267,12 @@ func (p *ConPTYProcess) DrainJob(ctx context.Context) error {
 	return jobObject.TerminateAndWait(ctx, 1)
 }
 
-// WaitTreeExit waits for the retained Job to report no active processes.
+// WaitTreeExit verifies the retained Job and its captured process handles.
 func (p *ConPTYProcess) WaitTreeExit(ctx context.Context) error {
 	p.mu.Lock()
 	job := p.job
 	p.mu.Unlock()
-	return job.WaitEmpty(ctx)
+	return job.WaitTreeExit(ctx)
 }
 
 // CloseJob releases the kill-on-close Job after the caller finishes draining.

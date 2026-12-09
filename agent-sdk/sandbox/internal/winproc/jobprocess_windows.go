@@ -220,6 +220,13 @@ func (p *JobProcess) Terminate() error {
 	return p.job.Terminate(1)
 }
 
+// TerminateRunningRoot requests termination if the command root is still live.
+func (p *JobProcess) TerminateRunningRoot() (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return terminateRunningRoot(p.process, p.job)
+}
+
 func (p *JobProcess) DrainAndClose(ctx context.Context) error {
 	if p == nil {
 		return nil
@@ -247,14 +254,14 @@ func (p *JobProcess) DrainAndClose(ctx context.Context) error {
 	return p.closeJob()
 }
 
-// WaitTreeExit waits for the retained Job to report no active processes.
+// WaitTreeExit verifies the retained Job and its captured process handles.
 func (p *JobProcess) WaitTreeExit(ctx context.Context) error {
 	p.drainMu.Lock()
 	defer p.drainMu.Unlock()
 	p.mu.Lock()
 	job := p.job
 	p.mu.Unlock()
-	return job.WaitEmpty(ctx)
+	return job.WaitTreeExit(ctx)
 }
 
 // CloseJob releases the kill-on-close Job. Callers needing exit confirmation

@@ -274,11 +274,14 @@ when a yielded Task still has a running durable snapshot; it does not consume
 the model result or finalize that Task. A producer exit becomes observable only
 once process exit, process-tree cleanup, and output completion are confirmed.
 A termination request with pending cleanup keeps the original Task and process
-handle live for observation. A settled backend can report a known launch failure,
-confirmed cancellation, or an unavailable exit receipt without a command exit
-code. A committed terminal Task outcome retains
-precedence over a later process status read, including cancellation and unknown
-outcomes. Observation does not resume a finished Run or invoke the model.
+handle live for observation. Windows MXC retains captured process handles across
+Job drain retries and bounds synchronous callers' wait for cleanup. A cleanup
+request after the command root exits leaves the command's outcome unchanged.
+A settled backend can report a known launch failure, confirmed cancellation, or
+an unavailable exit receipt without a command exit code. A committed terminal
+Task outcome takes precedence over a later process status read, including
+cancellation and unknown outcomes. Observation does not resume a finished Run
+or invoke the model.
 
 Running command Task results may expose a bounded point-in-time output preview
 for explicit model-facing Task control. This is not a Surface stream, child

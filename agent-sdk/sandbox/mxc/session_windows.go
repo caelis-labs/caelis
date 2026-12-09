@@ -32,6 +32,7 @@ type process struct {
 	stderr   io.ReadCloser
 	wait     func() (int, error)
 	stop     func() error
+	cancel   func() (bool, error)
 	drain    func(context.Context) error
 	waitTree func(context.Context) error
 	close    func()
@@ -44,14 +45,14 @@ func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
 		if err != nil {
 			return process{}, err
 		}
-		return process{stdin: p.Input(), stdout: p.Output(), wait: p.Wait, stop: p.Terminate,
+		return process{stdin: p.Input(), stdout: p.Output(), wait: p.Wait, stop: p.Terminate, cancel: p.TerminateRunningRoot,
 			drain: p.DrainJob, waitTree: p.WaitTreeExit, close: p.CloseAfterExit, closeJob: p.CloseJob}, nil
 	}
 	p, err := winproc.StartJobProcess(winproc.JobProcessConfig{Application: cmd.Path, Args: cmd.Args[1:], Dir: cmd.Dir, Env: cmd.Env, Stdin: input})
 	if err != nil {
 		return process{}, err
 	}
-	return process{stdin: p.Input(), stdout: p.Stdout(), stderr: p.Stderr(), wait: p.WaitRoot, stop: p.Terminate,
+	return process{stdin: p.Input(), stdout: p.Stdout(), stderr: p.Stderr(), wait: p.WaitRoot, stop: p.Terminate, cancel: p.TerminateRunningRoot,
 		drain: p.DrainAndClose, waitTree: p.WaitTreeExit, closeJob: p.CloseJob, close: func() {
 			if in := p.Input(); in != nil {
 				_ = in.Close()
@@ -60,30 +61,30 @@ func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
 }
 
 type session struct {
-	ref        sandbox.SessionRef
-	terminal   sandbox.TerminalRef
-	proc       process
-	tty        bool
-	timeout    time.Duration
-	onOutput   func(sandbox.OutputChunk)
-	path       string
-	bounded    bool
-	done       chan struct{}
-	mu         sync.Mutex
-	callbacks  map[uint32]struct{}
-	signal     chan struct{}
-	stdout     []byte
-	stderr     []byte
-	cursor     sandbox.OutputCursor
-	started    time.Time
-	updated    time.Time
-	settled    bool
-	rootExited bool
-	exit       int
-	outcome    sandbox.SessionOutcome
-	err        error
-	cleanup    error
-	stopCause  error
+	ref       sandbox.SessionRef
+	terminal  sandbox.TerminalRef
+	proc      process
+	tty       bool
+	timeout   time.Duration
+	onOutput  func(sandbox.OutputChunk)
+	path      string
+	bounded   bool
+	rootDone  chan struct{}
+	done      chan struct{}
+	mu        sync.Mutex
+	callbacks map[uint32]struct{}
+	signal    chan struct{}
+	stdout    []byte
+	stderr    []byte
+	cursor    sandbox.OutputCursor
+	started   time.Time
+	updated   time.Time
+	settled   bool
+	exit      int
+	outcome   sandbox.SessionOutcome
+	err       error
+	cleanup   error
+	stopCause error
 }
 
 func newSession(id string, req sandbox.CommandRequest, path string, proc process, bounded bool) *session {
@@ -93,7 +94,7 @@ func newSession(id string, req sandbox.CommandRequest, path string, proc process
 		terminal: sandbox.TerminalRef{Backend: sandbox.BackendWindowsMXC, SessionID: id, TerminalID: id},
 		tty:      req.TTY, timeout: req.Timeout, onOutput: req.OnOutput,
 		proc: proc, path: path, bounded: bounded, started: now, updated: now,
-		done: make(chan struct{}), signal: make(chan struct{}), exit: -1,
+		rootDone: make(chan struct{}), done: make(chan struct{}), signal: make(chan struct{}), exit: -1,
 	}
 }
 
@@ -106,12 +107,10 @@ func (s *session) collect() {
 	}
 	var timer *time.Timer
 	if s.timeout > 0 {
-		timer = time.AfterFunc(s.timeout, func() { _ = s.stop(context.DeadlineExceeded) })
+		timer = time.AfterFunc(time.Until(s.started.Add(s.timeout)), func() { _ = s.stop(context.DeadlineExceeded) })
 	}
 	_, waitErr := s.proc.wait()
-	s.mu.Lock()
-	s.rootExited = true
-	s.mu.Unlock()
+	close(s.rootDone)
 	if timer != nil {
 		timer.Stop()
 	}
@@ -330,7 +329,7 @@ func (s *session) AwaitOutput(ctx context.Context, cursor sandbox.OutputCursor) 
 
 func (s *session) statusLocked() sandbox.SessionStatus {
 	return sandbox.SessionStatus{SessionRef: s.ref, Terminal: s.terminal, Running: !s.settled,
-		SupportsInput: s.tty && !s.rootExited && s.stopCause == nil && !s.settled,
+		SupportsInput: s.tty && !s.rootExited() && s.stopCause == nil && !s.settled,
 		ExitCode:      s.exit, Outcome: s.outcome, StartedAt: s.started, UpdatedAt: s.updated}
 }
 
@@ -361,7 +360,9 @@ func (s *session) Result(_ context.Context) (sandbox.CommandResult, error) {
 	result := sandbox.CommandResult{Route: sandbox.RouteSandbox, Backend: sandbox.BackendWindowsMXC, ExitCode: s.exit,
 		Stdout: string(s.stdout), Stderr: string(s.stderr)}
 	if !s.settled {
-		return result, fmt.Errorf("MXC session is still running")
+		err := errors.Join(sandbox.ErrSessionExitPending, s.cleanup)
+		result.Error = err.Error()
+		return result, err
 	}
 	if s.err != nil {
 		result.Error = s.err.Error()
@@ -369,21 +370,43 @@ func (s *session) Result(_ context.Context) (sandbox.CommandResult, error) {
 	return result, s.err
 }
 
+func (s *session) rootExited() bool {
+	select {
+	case <-s.rootDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *session) stop(cause error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.settled {
+	if s.settled || (errors.Is(cause, context.DeadlineExceeded) && s.rootExited()) {
 		return nil
 	}
 	err := s.proc.stop()
-	if s.stopCause == nil && (err == nil || !errors.Is(cause, context.Canceled)) {
+	if s.stopCause == nil {
 		s.stopCause = cause
 	}
 	return err
 }
 
+func (s *session) requestCancel() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rootExited() || errors.Is(s.stopCause, context.Canceled) {
+		return nil
+	}
+	requested, err := s.proc.cancel()
+	if requested && s.stopCause == nil {
+		s.stopCause = context.Canceled
+	}
+	return err
+}
+
 func (s *session) Terminate(ctx context.Context) error {
-	err := s.stop(context.Canceled)
+	err := s.requestCancel()
 	if s.inOutputCallback() {
 		return err
 	}

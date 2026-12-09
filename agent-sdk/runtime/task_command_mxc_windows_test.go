@@ -3,10 +3,12 @@
 package runtime
 
 import (
+	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,24 @@ import (
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 )
+
+type mxcTaskOutputGate struct {
+	sandbox.Runtime
+	started, release chan struct{}
+	startOnce        sync.Once
+}
+
+func (g *mxcTaskOutputGate) Start(ctx context.Context, req sandbox.CommandRequest) (sandbox.Session, error) {
+	forward := req.OnOutput
+	req.OnOutput = func(chunk sandbox.OutputChunk) {
+		g.startOnce.Do(func() { close(g.started) })
+		<-g.release
+		if forward != nil {
+			forward(chunk)
+		}
+	}
+	return g.Runtime.Start(ctx, req)
+}
 
 func runRuntimeSandboxTestHelper(args []string) (int, bool) {
 	if len(args) == 4 && args[0] == "--internal-mxc" && args[1] == "run" {
@@ -50,6 +70,7 @@ func TestRuntimeMXCTaskDistinguishesLaunchOutcomes(t *testing.T) {
 	}{
 		{"start failure", taskapi.StateFailed},
 		{"lost receipt", taskapi.StateUnknownOutcome},
+		{"late cancellation with lost receipt", taskapi.StateUnknownOutcome},
 		{"cancelled", taskapi.StateCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,8 +84,13 @@ func TestRuntimeMXCTaskDistinguishesLaunchOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = backend.Close() })
+			late := tc.name == "late cancellation with lost receipt"
 			if tc.outcome != taskapi.StateCancelled {
-				if err := os.WriteFile(filepath.Join(state, "task-launch-fault"), []byte(tc.name), 0o600); err != nil {
+				fault := tc.name
+				if late {
+					fault = "lost receipt"
+				}
+				if err := os.WriteFile(filepath.Join(state, "task-launch-fault"), []byte(fault), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -72,7 +98,15 @@ func TestRuntimeMXCTaskDistinguishesLaunchOutcomes(t *testing.T) {
 			if tc.outcome == taskapi.StateCancelled {
 				command += `; Start-Sleep -Seconds 60`
 			}
-			req := taskapi.CommandStartRequest{Command: command, OperationID: "native-task-outcome", Workdir: active.CWD}
+			var gate *mxcTaskOutputGate
+			var release sync.Once
+			if late {
+				command += `; Write-Output 'tail'`
+				gate = &mxcTaskOutputGate{Runtime: backend, started: make(chan struct{}), release: make(chan struct{})}
+				backend = gate
+				defer release.Do(func() { close(gate.release) })
+			}
+			req := taskapi.CommandStartRequest{Command: command, OperationID: "native-task-outcome", Workdir: active.CWD, TTY: late}
 			started, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, req)
 			if err != nil || started.Handle == "" {
 				t.Fatalf("start = %+v, %v", started, err)
@@ -91,6 +125,36 @@ func TestRuntimeMXCTaskDistinguishesLaunchOutcomes(t *testing.T) {
 					time.Sleep(20 * time.Millisecond)
 				}
 				callRuntimeTaskTool(t, taskTool, map[string]any{"action": "cancel", "handle": started.Handle})
+			}
+			if late {
+				select {
+				case <-gate.started:
+				case <-time.After(6 * time.Second):
+					t.Fatal("command produced no output to hold")
+				}
+				producer, err := backend.OpenSession(started.Terminal.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(6 * time.Second)
+				for {
+					status, err := producer.Status(t.Context())
+					if err != nil || !status.Running {
+						t.Fatalf("session settled with output still held: %+v, %v", status, err)
+					}
+					if !status.SupportsInput { // The terminal root has exited, with output still held.
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("terminal root did not exit before cancellation")
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				cancelled := callRuntimeTaskTool(t, taskTool, map[string]any{"action": "cancel", "handle": started.Handle})
+				if payload := testToolResultPayload(t, cancelled); payload["state"] != string(taskapi.StateRunning) {
+					t.Fatalf("Task.cancel settled before output completion: %#v", payload)
+				}
+				release.Do(func() { close(gate.release) })
 			}
 			waited := callRuntimeTaskTool(t, taskTool, map[string]any{"action": "wait", "handle": started.Handle, "yield_time_ms": 6000})
 			if payload := testToolResultPayload(t, waited); payload["state"] != string(tc.outcome) {

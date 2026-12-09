@@ -4,6 +4,7 @@ package winproc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +18,37 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestJobRetriesRetainUnsignaledProcessHandle(t *testing.T) {
+	job, err := NewJob()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = job.Close() }()
+	// Model a process already captured from the Job's PID list. The empty
+	// Job supplies real accounting and an Event supplies a delayed signal.
+	member, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.pending = map[uint32]windows.Handle{1: member}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	if err := job.TerminateAndWait(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("initial drain = %v, want unsignaled process timeout", err)
+	}
+	retry, cancelRetry := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancelRetry()
+	if err := job.WaitTreeExit(retry); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("retry with empty Job = %v, want original process signal still pending", err)
+	}
+	if err := windows.SetEvent(member); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.WaitTreeExit(t.Context()); err != nil || len(job.pending) != 0 {
+		t.Fatalf("drain after original process signaled: pending=%d, err=%v", len(job.pending), err)
+	}
+}
 
 func TestStartPipesStdinStdoutAndStderr(t *testing.T) {
 	powershell := powershellPath(t)

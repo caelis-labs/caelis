@@ -91,6 +91,7 @@ func outputCallbackSession(t *testing.T, callback func(*session)) (*session, <-c
 		drain:  func(context.Context) error { return nil },
 		close:  func() {},
 	}
+	proc.cancel = func() (bool, error) { return true, proc.stop() }
 	s := newSession("callback", sandbox.CommandRequest{}, filepath.Join(t.TempDir(), "receipt"), proc, false)
 	s.onOutput = func(sandbox.OutputChunk) { callback(s) }
 	t.Cleanup(func() {
@@ -162,6 +163,7 @@ func TestCanceledRunReclaimsSessionAfterLateExit(t *testing.T) {
 		},
 		close: func() {},
 	}
+	proc.cancel = func() (bool, error) { return true, proc.stop() }
 	s := newSession("late", sandbox.CommandRequest{}, filepath.Join(t.TempDir(), "receipt"), proc, false)
 	r := &runtimeState{sessions: map[string]*session{s.ref.SessionID: s}}
 	go func() { r.collect(s, true); close(reclaimed) }()
@@ -247,7 +249,7 @@ func TestDrainFailureRetainsJobUntilConfirmedExit(t *testing.T) {
 				t.Fatal("session did not settle after exit evidence")
 			}
 			status, _ = s.Status(t.Context())
-			if status.Running || status.Outcome != sandbox.SessionOutcomeCancelled {
+			if status.Running || status.Outcome != sandbox.SessionOutcomeUnknown {
 				t.Fatalf("post-cleanup status = %+v", status)
 			}
 			select {
@@ -256,5 +258,66 @@ func TestDrainFailureRetainsJobUntilConfirmedExit(t *testing.T) {
 				t.Fatal("Job not released after exit proof")
 			}
 		})
+	}
+}
+
+func TestSyncRunBoundsCleanupWithCommandTimeout(t *testing.T) {
+	restored, released, reclaimed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var restore sync.Once
+	defer restore.Do(func() { close(restored) })
+	queryErr := errors.New("Job query unavailable")
+	runs := 0
+	proc := process{
+		wait:  func() (int, error) { runs++; return 0, nil },
+		stop:  func() error { return nil },
+		drain: func(context.Context) error { return queryErr },
+		waitTree: func(context.Context) error {
+			select {
+			case <-restored:
+				return nil
+			default:
+				return queryErr
+			}
+		},
+		closeJob: func() error { close(released); return nil },
+		close:    func() {},
+	}
+	s := newSession("sync-timeout", sandbox.CommandRequest{Timeout: 100 * time.Millisecond}, filepath.Join(t.TempDir(), "receipt"), proc, false)
+	r := &runtimeState{sessions: map[string]*session{s.ref.SessionID: s}}
+	go func() { r.collect(s, true); close(reclaimed) }()
+	waited := make(chan error, 1)
+	go func() {
+		_, err := waitForResult(context.Background(), s) // Run's original caller set only CommandRequest.Timeout.
+		waited <- err
+	}()
+	select {
+	case err := <-waited:
+		if !errors.Is(err, sandbox.ErrSessionExitPending) || !errors.Is(err, queryErr) {
+			t.Fatalf("Run result during Job query failure: %v", err)
+		}
+	case <-time.After(3 * processDrainTimeout):
+		t.Fatal("Run did not return within its cleanup budget")
+	}
+	if original, err := r.OpenSession(s.ref.SessionID); err != nil || original != s {
+		t.Fatalf("original Run session = %v, %v", original, err)
+	}
+	select {
+	case <-released:
+		t.Fatal("Run released the Job before query recovery")
+	default:
+	}
+	restore.Do(func() { close(restored) })
+	select {
+	case <-reclaimed:
+	case <-time.After(time.Second):
+		t.Fatal("original Run session did not settle after query recovery")
+	}
+	select {
+	case <-released:
+	default:
+		t.Fatal("settled Run did not release the Job")
+	}
+	if runs != 1 {
+		t.Fatalf("Run executed %d times, want one", runs)
 	}
 }
