@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.93.1](https://github.com/caelis-labs/caelis/compare/v0.93.0...v0.93.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* keep Windows MXC startup responsive and restore local volume reads ([#360](https://github.com/caelis-labs/caelis/issues/360)) ([2747497](https://github.com/caelis-labs/caelis/commit/274749784bbd809324363e0c5e430968aa6719d0))
+
 ## [0.93.0](https://github.com/caelis-labs/caelis/compare/v0.92.1...v0.93.0) (2026-12-09)
 
 
