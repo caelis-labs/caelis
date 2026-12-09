@@ -28,6 +28,7 @@ type process struct {
 	stop   func() error
 	drain  func(context.Context) error
 	close  func()
+	abort  func() error
 }
 
 func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
@@ -42,7 +43,7 @@ func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
 	if err != nil {
 		return process{}, err
 	}
-	return process{stdin: p.Input(), stdout: p.Stdout(), stderr: p.Stderr(), wait: p.WaitRoot, stop: p.Terminate, drain: p.DrainAndClose, close: func() {
+	return process{stdin: p.Input(), stdout: p.Stdout(), stderr: p.Stderr(), wait: p.WaitRoot, stop: p.Terminate, drain: p.DrainAndClose, abort: p.CloseJob, close: func() {
 		if in := p.Input(); in != nil {
 			_ = in.Close()
 		}
@@ -70,6 +71,7 @@ type session struct {
 	settled   bool
 	exit      int
 	err       error
+	cleanup   error
 	stopCause error
 }
 
@@ -104,18 +106,32 @@ func (s *session) collect() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		drainErr = s.proc.drain(ctx)
 		cancel()
-		if drainErr == nil {
+		if !drainTimedOut(drainErr) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if drainErr != nil {
+		if s.proc.abort != nil {
+			drainErr = errors.Join(drainErr, s.proc.abort())
+		}
+		for _, pipe := range []io.ReadCloser{s.proc.stdout, s.proc.stderr} {
+			if pipe != nil {
+				_ = pipe.Close()
+			}
+		}
 	}
 	s.proc.close()
 	readers.Wait()
 	receipt, err := s.readReceipt(waitErr)
 	s.mu.Lock()
-	if s.stopCause != nil {
+	switch {
+	case drainErr != nil:
+		s.cleanup = fmt.Errorf("MXC process tree cleanup: %w", drainErr)
+		err = errors.Join(s.stopCause, s.cleanup)
+	case s.stopCause != nil:
 		err = errors.Join(s.stopCause, err)
-	} else {
+	default:
 		s.exit = receipt.ExitCode
 	}
 	s.err = err
@@ -126,11 +142,23 @@ func (s *session) collect() {
 	s.mu.Unlock()
 }
 
+func drainTimedOut(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if !drainTimedOut(cause) {
+				return false
+			}
+		}
+		return len(joined.Unwrap()) > 0
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
 func (s *session) readReceipt(waitErr error) (receipt, error) {
 	defer os.Remove(s.path)
-	var result receipt
+	result := receipt{ExitCode: -1}
 	data, err := os.ReadFile(s.path)
-	if err != nil || json.Unmarshal(data, &result) != nil {
+	if err != nil || json.Unmarshal(data, &result) != nil || (result.Error == "" && result.ExitCode < 0) {
 		return receipt{ExitCode: -1}, errors.Join(fmt.Errorf("MXC did not report a command exit"), waitErr)
 	}
 	if result.Error != "" {
@@ -289,7 +317,7 @@ func (s *session) Terminate(ctx context.Context) error {
 	}
 	select {
 	case <-s.done:
-		return nil
+		return s.cleanup
 	case <-ctx.Done():
 		return errors.Join(err, ctx.Err())
 	}

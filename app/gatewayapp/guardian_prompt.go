@@ -18,6 +18,7 @@ func guardianEnvironmentContext(network sandbox.Network) string {
 func guardianEnvironmentContextForOS(goos string, network sandbox.Network, shell string) string {
 	networkPolicy := "enabled"
 	temporary := "Use $TMPDIR for temporary files."
+	files := ""
 	if network == sandbox.NetworkDisabled {
 		networkPolicy = "disabled"
 		if goos == "windows" {
@@ -26,8 +27,12 @@ func guardianEnvironmentContextForOS(goos string, network sandbox.Network, shell
 	}
 	if goos == "windows" {
 		temporary = "Use $env:TMPDIR for temporary files; $env:TEMP and $env:TMP are inside that directory."
+		if network != sandbox.NetworkDisabled {
+			networkPolicy = "enabled; MXC loopback depends on Windows host support"
+		}
+		files = "\n  <file_access>Only the temporary workspace is writable. Read and Grep use the file tools. MXC commands read the workspace and paths allowed by ProcessContainer; restricted-token commands use ambient Windows reads.</file_access>"
 	}
-	return fmt.Sprintf("<environment_context>\n  <os>%s</os>\n  <shell>%s</shell>\n  <network>%s</network>\n  <temporary_files>%s</temporary_files>\n</environment_context>", goos, shell, networkPolicy, temporary)
+	return fmt.Sprintf("<environment_context>\n  <os>%s</os>\n  <shell>%s</shell>\n  <network>%s</network>\n  <temporary_files>%s</temporary_files>%s\n</environment_context>", goos, shell, networkPolicy, temporary, files)
 }
 
 func guardianPolicyCore() string {

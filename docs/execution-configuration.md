@@ -93,14 +93,19 @@ endpoint processes keep their own configuration contracts.
   the shell starts. Shell-native startup rules still apply (including zsh's
   `.zshenv` and Bash's `BASH_ENV`); selecting login initialization allows profiles
   to change PATH and other variables. Core does not add a second login shell.
-- Windows selects the MXC ProcessContainer sandbox when the bundled SDK finds
-  the required Windows support. Otherwise it uses the restricted-token sandbox.
-  An explicit `windows` selection uses the restricted token, and
-  `windows-mxc` selects ProcessContainer. MXC protects read-only paths, Git
+- The Windows Host probes native sandbox support once per process. Automatic
+  selection prefers MXC ProcessContainer. Session activation verifies the
+  workspace policy before binding the backend. If MXC is unavailable for that
+  workspace, activation uses the restricted token for that Session. This
+  includes implicit application workspaces inside the Host Store. Commands use
+  the bound backend for execution, cancellation, and results. An explicit
+  `windows` selection uses the restricted token, and `windows-mxc` selects
+  ProcessContainer. MXC protects read-only paths, Git
   metadata, and known hard-link names of protected files in writable roots when
   preparing the command. File-object-wide protection, including names created
   later, differs between the backends. Missing optional capabilities do not
-  require user intervention. On supported Windows builds, the embedded Microsoft
+  require user intervention. The Host records automatic fallback in sandbox
+  diagnostics. On supported Windows builds, the embedded Microsoft
   SDK collects required diagnostic events about container operations and process
   exits. See [MXC diagnostic data](https://github.com/microsoft/mxc/blob/v1.2.0/docs/telemetry.md)
   and the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement).

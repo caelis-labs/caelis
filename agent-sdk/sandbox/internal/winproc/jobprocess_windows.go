@@ -244,12 +244,24 @@ func (p *JobProcess) DrainAndClose(ctx context.Context) error {
 		p.drainErr = err
 		return err
 	}
+	return p.closeJob()
+}
+
+// CloseJob releases the kill-on-close Job after an unrecoverable drain error.
+// It does not establish that the tree has already exited.
+func (p *JobProcess) CloseJob() error {
+	p.drainMu.Lock()
+	defer p.drainMu.Unlock()
+	return p.closeJob()
+}
+
+func (p *JobProcess) closeJob() error {
 	p.mu.Lock()
-	p.drainErr = jobObject.Close()
-	if p.job == jobObject {
+	defer p.mu.Unlock()
+	if p.job != nil {
+		p.drainErr = p.job.Close()
 		p.job = nil
 	}
-	p.mu.Unlock()
 	p.drainDone = true
 	return p.drainErr
 }

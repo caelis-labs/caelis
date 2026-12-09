@@ -358,8 +358,9 @@ func normalizeTaskWriteInput(input string, appendNewline *bool, backend sandbox.
 	if input == "" {
 		return input
 	}
-	if sandbox.CanonicalBackend(backend) == sandbox.BackendWindows ||
-		(sandbox.CanonicalBackend(backend) == sandbox.BackendHost && stdruntime.GOOS == "windows") {
+	backend = sandbox.CanonicalBackend(backend)
+	if backend == sandbox.BackendWindows || backend == sandbox.BackendWindowsMXC ||
+		(backend == sandbox.BackendHost && stdruntime.GOOS == "windows") {
 		input = strings.TrimSuffix(input, "\n")
 		if strings.HasSuffix(input, "\r") {
 			return input

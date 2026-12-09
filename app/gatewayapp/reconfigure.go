@@ -300,6 +300,9 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		return nil, err
 	}
 	bundle.Exec = sandboxRuntime
+	if !s.passiveServeRoot {
+		logWindowsSandboxFallback(s.authorities.diagnostics, sandboxRuntime)
+	}
 	securityPosture := resolveProcessSecurityPosture(runtimeCfg)
 	effectivePolicyProfile := securityPosture.PolicyMode
 	networkEnabled := configstore.SandboxNetworkEnabled(sandboxCfg)

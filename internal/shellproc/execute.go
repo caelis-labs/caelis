@@ -15,7 +15,7 @@ import (
 	"github.com/caelis-labs/caelis/internal/workspaceidentity"
 )
 
-func execute(ctx context.Context, req appserver.ShellRequest, store, helper, authority string, baseEnv []string) (appserver.ShellResult, error) {
+func execute(ctx context.Context, req appserver.ShellRequest, store, helper, authority string, baseEnv []string) (response appserver.ShellResult, retErr error) {
 	if !filepath.IsAbs(req.Workspace) {
 		return appserver.ShellResult{}, errorcode.New(errorcode.InvalidArgument, "workspace must be an absolute directory")
 	}
@@ -65,7 +65,12 @@ func execute(ctx context.Context, req appserver.ShellRequest, store, helper, aut
 	if err != nil {
 		return appserver.ShellResult{}, errorcode.Wrap(errorcode.Unavailable, "Control Shell backend is unavailable", err)
 	}
-	defer rt.Close()
+	defer func() {
+		if err := rt.Close(); err != nil && retErr == nil {
+			response = appserver.ShellResult{}
+			retErr = errorcode.Wrap(errorcode.Unavailable, "Control Shell process cleanup failed", err)
+		}
+	}()
 	selected := sandbox.SelectionStatus(rt)
 	if selected.FallbackToHost || !slices.Contains(route.BackendCandidates, selected.ResolvedBackend) {
 		return appserver.ShellResult{}, errorcode.New(errorcode.Unavailable, "Control Shell backend resolution changed")

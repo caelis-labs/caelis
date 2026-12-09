@@ -3,6 +3,7 @@ package gatewayapp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -15,6 +16,13 @@ import (
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
 )
+
+func logWindowsSandboxFallback(log *slog.Logger, rt sandbox.Runtime) {
+	selected := sandbox.SelectionStatus(rt)
+	if log != nil && selected.ResolvedBackend == sandbox.BackendWindows && selected.FallbackReason != "" {
+		log.Warn("Windows sandbox selected the restricted token", "reason", selected.FallbackReason)
+	}
+}
 
 func (s *controlCommandBackend) setSandboxBackendAtRevision(ctx context.Context, backend string, expected *uint64) (SandboxStatus, uint64, error) {
 	if s == nil {

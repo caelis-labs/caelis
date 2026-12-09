@@ -3,7 +3,29 @@
 package gatewayapp
 
 import (
+	"log/slog"
+	"sync"
+
 	_ "github.com/caelis-labs/caelis/agent-sdk/sandbox/host"
-	_ "github.com/caelis-labs/caelis/agent-sdk/sandbox/mxc"
-	_ "github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/mxc"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
 )
+
+var windowsHostProbe sync.Once
+
+func probeNativeSandboxHost(log *slog.Logger) {
+	windowsHostProbe.Do(func() {
+		var probes sync.WaitGroup
+		probes.Go(func() {
+			if err := mxc.Probe(); err != nil {
+				log.Warn("Windows MXC host probe unavailable", "error", err)
+			}
+		})
+		probes.Go(func() {
+			if err := windows.Probe(); err != nil {
+				log.Warn("Windows restricted token host probe unavailable", "error", err)
+			}
+		})
+		probes.Wait()
+	})
+}

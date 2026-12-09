@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/backend/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/winproc"
@@ -50,18 +51,28 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	for i, path := range p.WriteOverrides {
 		p.WriteOverrides[i] = policy.ResolveSandboxPath(dir, path)
 	}
-	protected := pathVariants(r.private, r.cfg.StateDir, r.cfg.HostAuthorityDir)
+	privatePaths := pathVariants(r.private, r.cfg.HostAuthorityDir)
+	storePaths := pathVariants(r.cfg.StateDir)
 	for _, root := range pathVariants(p.WritableRoots...) {
 		if filepath.Dir(root) == root {
 			return policy.Policy{}, fmt.Errorf("MXC requires writable directories below the volume root")
 		}
-		for _, path := range protected {
+		for _, path := range privatePaths {
 			if within(root, path) || within(path, root) {
 				return policy.Policy{}, fmt.Errorf("MXC workspace overlaps Host state")
 			}
 		}
+		for _, store := range storePaths {
+			if within(root, store) {
+				return policy.Policy{}, fmt.Errorf("MXC workspace overlaps the Host Store")
+			}
+			if within(store, root) {
+				return policy.Policy{}, errorcode.New(errorcode.Unavailable, "MXC cannot bind a workspace inside the protected Host Store")
+			}
+		}
 	}
-	p.HiddenRoots = append(p.HiddenRoots, protected...)
+	p.HiddenRoots = append(p.HiddenRoots, privatePaths...)
+	p.HiddenRoots = append(p.HiddenRoots, storePaths...)
 	readonly, err := policy.ReadOnlyPaths(p, r.cfg.CWD)
 	if err != nil {
 		return policy.Policy{}, err
@@ -71,20 +82,28 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	return p, nil
 }
 
-func (r *runtimeState) request(req sandbox.CommandRequest) ([]byte, error) {
+func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) ([]byte, error) {
 	dir := sandbox.CommandDirectory(r.cfg.CWD, req.Dir)
 	p, err := r.filesystemPlan(dir, req.Constraints)
 	if err != nil {
 		return nil, err
 	}
 	fs := r.filesystemRequest(dir, p)
-	shell, err := winps.ProcessContainerExecutable(append([]string{r.cfg.CWD, dir}, fs.ReadWrite...)...)
-	if err != nil {
-		return nil, err
-	}
 	system, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
 		return nil, err
+	}
+	var shell string
+	var args []string
+	if workspaceProbe {
+		shell = filepath.Join(system, "System32", "cmd.exe")
+		args = []string{"/d", "/c", "exit", "0"}
+	} else {
+		shell, err = winps.ProcessContainerExecutable(append([]string{r.cfg.CWD, dir}, fs.ReadWrite...)...)
+		if err != nil {
+			return nil, err
+		}
+		args = winps.Args(req.Command, winps.Options{TTY: req.TTY, Interactive: len(req.Stdin) != 0})
 	}
 	inherited := r.baseEnv.ForCommand(sandbox.CommandRequest{})
 	hostPath, _ := envValue(inherited, "PATH")
@@ -95,7 +114,6 @@ func (r *runtimeState) request(req sandbox.CommandRequest) ([]byte, error) {
 			fs.ReadOnly = append(fs.ReadOnly, path)
 		}
 	}
-	args := winps.Args(req.Command, winps.Options{TTY: req.TTY, Interactive: len(req.Stdin) != 0})
 	encoded, err := winproc.CommandLine(shell, args)
 	if err != nil {
 		return nil, err
@@ -115,7 +133,9 @@ func (r *runtimeState) request(req sandbox.CommandRequest) ([]byte, error) {
 	}
 	container := map[string]any{"ui": map[string]string{"isolation": "desktop"}, "capabilities": []string{"registryRead"}}
 	if r.enumerate {
-		container["filesystem"] = map[string][]string{"enumeratePaths": workspaceAncestors(fs.ReadWrite, fs.Denied)}
+		covered := append(append([]string{}, fs.ReadWrite...), fs.ReadOnly...)
+		covered = append(covered, fs.Denied...)
+		container["filesystem"] = map[string][]string{"enumeratePaths": workspaceAncestors(fs.ReadWrite, covered)}
 	}
 	return json.Marshal(map[string]any{
 		"version": "1.0.0", "containment": "processcontainer",
@@ -130,18 +150,18 @@ func (r *runtimeState) request(req sandbox.CommandRequest) ([]byte, error) {
 	})
 }
 
-func workspaceAncestors(writable, denied []string) []string {
+func workspaceAncestors(writable, covered []string) []string {
 	var paths []string
 	// PowerShell checks parent directories during operations such as Move-Item.
 	// Give those lookups directory metadata without granting reads of file contents.
 	for _, root := range writable {
 		for dir := root; filepath.Dir(dir) != dir; {
 			dir = filepath.Dir(dir)
-			hidden := false
-			for _, path := range denied {
-				hidden = hidden || within(path, dir)
+			explicit := false
+			for _, path := range covered {
+				explicit = explicit || within(path, dir)
 			}
-			if !hidden {
+			if !explicit {
 				paths = append(paths, dir)
 			}
 		}

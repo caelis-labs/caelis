@@ -1902,6 +1902,8 @@ func TestNormalizeTaskWriteInputUsesTerminalLineEndingAndExactMode(t *testing.T)
 		{name: "unix default line", input: "demo", backend: sandbox.BackendSeatbelt, want: "demo\n"},
 		{name: "unix explicit line", input: "demo", appendNewline: &appendLine, backend: sandbox.BackendBwrap, want: "demo\n"},
 		{name: "windows default line", input: "demo", backend: sandbox.BackendWindows, want: "demo\r"},
+		{name: "windows MXC default line", input: "demo", backend: sandbox.BackendWindowsMXC, want: "demo\r"},
+		{name: "windows MXC exact line feed", input: "demo\n", appendNewline: &exact, backend: sandbox.BackendWindowsMXC, want: "demo\n"},
 		{name: "windows replaces line feed", input: "demo\n", backend: sandbox.BackendWindows, want: "demo\r"},
 		{name: "windows collapses crlf", input: "demo\r\n", backend: sandbox.BackendWindows, want: "demo\r"},
 		{name: "already terminated", input: "demo\r", backend: sandbox.BackendWindows, want: "demo\r"},

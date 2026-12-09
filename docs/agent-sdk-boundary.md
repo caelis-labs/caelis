@@ -849,8 +849,12 @@ temporary working directory per review. It shares the main Agent's network
 intent, not its write capabilities or running processes. macOS uses Seatbelt,
 Linux uses Bubblewrap, and Windows uses
 [the native sandbox selection](execution-configuration.md#defaults-and-precedence).
-MXC can block network access. The restricted token always permits it. The
-environment describes these capabilities and the shell syntax. Sandbox state stays
+MXC can block network access. MXC can reach Host loopback listeners only on
+Windows builds that support it. Restricted-token network access is always
+enabled. Read and Grep use the SDK filesystem. MXC commands read the workspace
+and paths allowed by ProcessContainer. Restricted-token commands have ambient
+Windows reads. The environment describes these capabilities and the shell syntax.
+Sandbox state stays
 outside the temporary command work directory. There is no Host fallback,
 recursive approval or Agent communication. Simple decisions do not initialize a
 sandbox. Query results are bounded to the remaining model capacity using the
