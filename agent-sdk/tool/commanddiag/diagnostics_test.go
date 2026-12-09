@@ -42,13 +42,14 @@ func TestHintDoesNotLabelNativeOpenSSHPublicKeyFailure(t *testing.T) {
 	}
 }
 
-func TestHintRequiresWindowsSandboxBackend(t *testing.T) {
+func TestSignalPipeHintRequiresRestrictedTokenBackend(t *testing.T) {
 	input := windowsSandboxInput()
-	input.Backend = sandbox.BackendHost
 	input.Stderr = `C:\Program Files\Git\usr\bin\ssh.exe: *** fatal error - couldn't create signal pipe, Win32 error 5`
-
-	if got := Hint(input); got != "" {
-		t.Fatalf("Hint() = %q, want no diagnostic outside Windows sandbox backend", got)
+	for _, backend := range []sandbox.Backend{sandbox.BackendHost, sandbox.BackendWindowsMXC} {
+		input.Backend = backend
+		if got := Hint(input); got != "" {
+			t.Errorf("Hint(%s) = %q, want no restricted-token diagnostic", backend, got)
+		}
 	}
 }
 
@@ -105,6 +106,7 @@ func TestHintDetectsGitIndexLockSandboxDenied(t *testing.T) {
 
 func TestHintDetectsGitIndexLockAfterGlobalOptions(t *testing.T) {
 	input := sandboxInput()
+	input.Backend = sandbox.BackendWindowsMXC
 	input.Command = `git -C C:\repo add .`
 	input.Stderr = "fatal: Unable to create 'C:/repo/.git/index.lock': Access is denied."
 

@@ -272,10 +272,16 @@ result, but it does not retain Surface replay history or understand how a
 consumer resumes it. Bounded terminal inspection reports the producer exit even
 when a yielded Task still has a running durable snapshot; it does not consume
 the model result or finalize that Task. A producer exit becomes observable only
-once the process exited and its output completed; a requested termination alone
-still reads as running. A committed terminal Task outcome retains
-precedence over a later process status read, including cancellation and unknown
-outcomes. Observation does not resume a finished Run or invoke the model.
+once process exit, process-tree cleanup, and output completion are confirmed.
+A termination request with pending cleanup keeps the original Task and process
+handle live for observation. Windows MXC retains captured process handles across
+Job drain retries and bounds synchronous callers' wait for cleanup. A cleanup
+request after the command root exits leaves the command's outcome unchanged.
+A settled backend can report a known launch failure, confirmed cancellation, or
+an unavailable exit receipt without a command exit code. A committed terminal
+Task outcome takes precedence over a later process status read, including
+cancellation and unknown outcomes. Observation does not resume a finished Run
+or invoke the model.
 
 Running command Task results may expose a bounded point-in-time output preview
 for explicit model-facing Task control. This is not a Surface stream, child
@@ -847,9 +853,14 @@ transcripts. File observations describe current state rather than historical
 state. These tools use a separate resident restricted sandbox, with a fresh
 temporary working directory per review. It shares the main Agent's network
 intent, not its write capabilities or running processes. macOS uses Seatbelt,
-Linux uses Bubblewrap, and Windows uses its restricted-token sandbox. Windows
-network access remains enabled even when disabled intent is supplied; the
-environment states the actual capability and shell. Runtime/ACL state stays
+Linux uses Bubblewrap, and Windows uses
+[the native sandbox selection](execution-configuration.md#defaults-and-precedence).
+MXC can block network access. MXC can reach Host loopback listeners only on
+Windows builds that support it. Restricted-token network access is always
+enabled. Read and Grep use the SDK filesystem. MXC commands read the workspace
+and paths allowed by ProcessContainer. Restricted-token commands have ambient
+Windows reads. The environment describes these capabilities and the shell syntax.
+Sandbox state stays
 outside the temporary command work directory. There is no Host fallback,
 recursive approval or Agent communication. Simple decisions do not initialize a
 sandbox. Query results are bounded to the remaining model capacity using the

@@ -93,21 +93,38 @@ endpoint processes keep their own configuration contracts.
   the shell starts. Shell-native startup rules still apply (including zsh's
   `.zshenv` and Bash's `BASH_ENV`); selecting login initialization allows profiles
   to change PATH and other variables. Core does not add a second login shell.
+- The Windows Host probes native sandbox support once per process. Automatic
+  selection prefers MXC ProcessContainer. Session activation verifies the
+  workspace policy before binding the backend. If MXC is unavailable for that
+  workspace, activation uses the restricted token for that Session. This
+  includes implicit application workspaces inside the Host Store. Commands use
+  the bound backend for execution, cancellation, and results. An explicit
+  `windows` selection uses the restricted token, and `windows-mxc` selects
+  ProcessContainer. MXC protects read-only paths, Git
+  metadata, and known hard-link names of protected files in writable roots when
+  preparing the command. File-object-wide protection, including names created
+  later, differs between the backends. Missing optional capabilities do not
+  require user intervention. The Host records automatic fallback in sandbox
+  diagnostics. On supported Windows builds, the embedded Microsoft
+  SDK collects required diagnostic events about container operations and process
+  exits. See [MXC diagnostic data](https://github.com/microsoft/mxc/blob/v1.2.0/docs/telemetry.md)
+  and the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement).
 - Windows command execution uses a compatible standalone PowerShell 7 executable
   from the standard Program Files installation or an absolute Host `PATH` entry.
   Candidates inside the workspace or command working directory are excluded.
   A candidate needs readable runtime metadata that identifies a compatible .NET target.
-  PowerShell 7.6 MSI and ZIP installations use compatible .NET 10 pipes. The
-  write-restricted token cannot open the pipes .NET 11 uses to capture native
-  command output. Store package activation can leave descendants outside the
-  Windows Job. When no compatible standalone installation is found, command
+  The restricted token selects versions targeting .NET 10 or earlier because
+  it cannot open the .NET 11 pipes used to capture native command output.
+  MXC supports native output capture with PowerShell 7.7. Store package
+  activation can leave descendants outside the Windows Job. When no compatible
+  standalone installation is found, command
   execution uses Windows PowerShell from the Windows system directory. Interpreter
   lookup uses the Host environment before launch. Launch failures and exit codes
-  come from the selected interpreter. The native sandbox adds temporary/cache,
-  Python site customization and system-directory defaults to the inherited base,
+  come from the selected interpreter. The restricted-token sandbox adds
+  temporary/cache, Python site customization and system-directory defaults to the inherited base,
   before configuration and command
   overrides. `inherit: false` discards those defaults too. Replacing or unsetting
-  `PYTHONPATH` removes the bundled Python site customization; Python 3.13+ temp
+  `PYTHONPATH` removes the bundled Python site customization. Python 3.13+ temp
   directories can then fail under the Windows restricted token because their
   private DACLs do not grant the sandbox write SID. Overriding temporary/cache
   paths likewise does not grant filesystem access to those paths. Custom shell
@@ -123,8 +140,8 @@ probes. With `inherit: false` on the Windows sandbox, callers must explicitly se
 sandbox-writable directory. These settings do not grant filesystem access or
 change Windows application-control policy. Without writable temporary storage,
 PowerShell can enter constrained language mode; an entirely empty environment
-cannot start Windows PowerShell. The backend passes the supplied environment
-without silently restoring removed variables.
+cannot start Windows PowerShell. MXC supplies the Host values of
+`LOCALAPPDATA` and `SystemDrive` for ProcessContainer startup.
 
 Clients omitting the field inherit the Host user environment and use the default
 non-login shell. This includes application clients: there is no automatic HOME
@@ -132,7 +149,7 @@ redirection or fixed toolchain PATH.
 
 ## Windows sandbox recovery
 
-Windows recovers verifiable interrupted ACL preparation with the ordinary Host
+The restricted-token sandbox recovers verifiable interrupted ACL preparation with the ordinary Host
 token during background maintenance or command admission. When workspace ACL
 repair requires elevation, run `/doctor` in the affected Session or
 `caelis doctor` from the affected workspace. Doctor uses the addressed

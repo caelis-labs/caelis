@@ -43,6 +43,8 @@ const (
 	BackendSeatbelt Backend = "seatbelt"
 	BackendBwrap    Backend = "bwrap"
 	BackendWindows  Backend = "windows"
+	// BackendWindowsMXC selects the native Windows ProcessContainer backend.
+	BackendWindowsMXC Backend = "windows-mxc"
 	// BackendWindowsElevated is a legacy alias normalized to BackendWindows.
 	BackendWindowsElevated Backend = "windows-elevated"
 	BackendCustom          Backend = "custom"
@@ -65,6 +67,8 @@ func CanonicalBackend(backend Backend) Backend {
 		return BackendBwrap
 	case "windows", "windows-restricted-token", "windows_restricted_token", "windows-elevated", "windows_elevated", "windows elevated", "elevated":
 		return BackendWindows
+	case "windows-mxc", "mxc":
+		return BackendWindowsMXC
 	case "custom":
 		return BackendCustom
 	default:
@@ -321,15 +325,26 @@ type TerminalRef struct {
 	TerminalID string  `json:"terminal_id,omitempty"`
 }
 
+// SessionOutcome classifies settled results independently of the command exit
+// code. Ordinary exits and backends reporting the legacy status leave it empty.
+type SessionOutcome string
+
+const (
+	SessionOutcomeFailed    SessionOutcome = "failed"
+	SessionOutcomeCancelled SessionOutcome = "cancelled"
+	SessionOutcomeUnknown   SessionOutcome = "unknown_outcome"
+)
+
 // SessionStatus reports one async execution session state.
 type SessionStatus struct {
 	SessionRef
-	Terminal      TerminalRef `json:"terminal,omitempty"`
-	Running       bool        `json:"running,omitempty"`
-	SupportsInput bool        `json:"supports_input,omitempty"`
-	ExitCode      int         `json:"exit_code,omitempty"`
-	StartedAt     time.Time   `json:"started_at,omitempty"`
-	UpdatedAt     time.Time   `json:"updated_at,omitempty"`
+	Terminal      TerminalRef    `json:"terminal,omitempty"`
+	Running       bool           `json:"running,omitempty"`
+	SupportsInput bool           `json:"supports_input,omitempty"`
+	ExitCode      int            `json:"exit_code,omitempty"`
+	Outcome       SessionOutcome `json:"outcome,omitempty"`
+	StartedAt     time.Time      `json:"started_at,omitempty"`
+	UpdatedAt     time.Time      `json:"updated_at,omitempty"`
 }
 
 // OutputCursor identifies absolute byte offsets in one session's stdout and

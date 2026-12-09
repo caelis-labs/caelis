@@ -46,7 +46,7 @@ func Hint(input Input) string {
 	if isSandboxCacheDenied(input, lower) {
 		return hintSandboxCacheDenied
 	}
-	if !isWindowsSandbox(input) {
+	if !isWindowsRestrictedTokenSandbox(input) {
 		return ""
 	}
 	switch {
@@ -65,7 +65,7 @@ func Hint(input Input) string {
 	}
 }
 
-func isWindowsSandbox(input Input) bool {
+func isWindowsRestrictedTokenSandbox(input Input) bool {
 	return isSandbox(input) && sandbox.CanonicalBackend(input.Backend) == sandbox.BackendWindows
 }
 

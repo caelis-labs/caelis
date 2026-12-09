@@ -101,7 +101,8 @@ func TestGuardianNativeTemporaryWritesAndReadOnlyEvidence(t *testing.T) {
 		raw, _ := json.Marshal(args)
 		result, err := (guardianQueryTool{q, name}).Call(t.Context(), tool.Call{ID: name, Name: name, Input: raw})
 		if err != nil {
-			t.Fatal(err)
+			detail, _ := result.Structured()
+			t.Fatalf("%v: %s", err, detail)
 		}
 		return result
 	}
@@ -112,12 +113,9 @@ func TestGuardianNativeTemporaryWritesAndReadOnlyEvidence(t *testing.T) {
 		if !ok || json.Unmarshal(raw, &query) != nil {
 			t.Fatalf("PowerShell query result = %s", raw)
 		}
-		shell := map[string]string{
-			"Core":    "PowerShell 7 (pwsh.exe)",
-			"Desktop": "Windows PowerShell (powershell.exe)",
-		}[strings.TrimSpace(query.Stdout)]
-		environment := guardianEnvironmentContext(q.network, q.scratch, q.work)
-		if shell == "" || !strings.Contains(environment, "<shell>"+shell+"</shell>") {
+		edition := strings.TrimSpace(query.Stdout)
+		environment := guardianEnvironmentContext(q.network)
+		if (edition != "Core" && edition != "Desktop") || !strings.Contains(environment, "<shell>PowerShell (syntax compatible with Windows PowerShell and PowerShell 7)</shell>") {
 			t.Fatalf("Guardian environment disagrees with query output %q: %s", query.Stdout, environment)
 		}
 	}
@@ -264,12 +262,15 @@ func TestGuardianNativeInheritedNetwork(t *testing.T) {
 		command := guardianNativeTestCommand("curl --noproxy '*' --max-time 2 -fsS "+server.URL, "$client = New-Object System.Net.WebClient; $client.Proxy = $null; $client.DownloadString('"+server.URL+"')")
 		raw, _ := json.Marshal(map[string]any{"command": command})
 		result, err := (guardianQueryTool{q, "RunCommand"}).Call(t.Context(), tool.Call{ID: "network", Input: raw})
+		selected := sandbox.SelectionStatus(q.runtime).ResolvedBackend
 		_ = q.close()
-		if err != nil {
-			t.Fatal(err)
+		if selected == sandbox.BackendWindowsMXC && network == sandbox.NetworkEnabled {
+			// Some PSEC builds support network access without native Host loopback.
+			continue
 		}
 		encoded, _ := json.Marshal(result)
-		if strings.Contains(string(encoded), "network-evidence") != (runtime.GOOS == "windows" || network == sandbox.NetworkEnabled) {
+		readable := selected == sandbox.BackendWindows || network == sandbox.NetworkEnabled
+		if (err != nil && (readable || !tool.HasFailedReply(err))) || strings.Contains(string(encoded), "network-evidence") != readable {
 			t.Fatalf("network=%s result=%s", network, encoded)
 		}
 	}

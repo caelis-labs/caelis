@@ -18,9 +18,19 @@ import (
 
 // Executable selects an absolute PowerShell path outside the supplied working trees.
 func Executable(workdirs ...string) (string, error) {
+	// The restricted-token backend cannot open the .NET 11 pipes used for native output redirection.
+	return executable(10, workdirs...)
+}
+
+// ProcessContainerExecutable selects a standalone interpreter for MXC.
+func ProcessContainerExecutable(workdirs ...string) (string, error) {
+	return executable(0, workdirs...)
+}
+
+func executable(maxRuntime int, workdirs ...string) (string, error) {
 	programFiles, _ := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, windows.KF_FLAG_DEFAULT)
 	cwd, _ := os.Stat(".")
-	if path := findPowerShell7(programFiles, os.Getenv("PATH"), cwd, workdirs...); path != "" {
+	if path := findPowerShell7(programFiles, os.Getenv("PATH"), cwd, maxRuntime, workdirs...); path != "" {
 		return path, nil
 	}
 	systemDir, err := windows.GetSystemDirectory()
@@ -39,7 +49,7 @@ func CommandContext(ctx context.Context, command string, opts Options, workdirs 
 	return exec.CommandContext(ctx, path, Args(command, opts)...)
 }
 
-func findPowerShell7(programFiles, hostPath string, cwd os.FileInfo, workdirs ...string) string {
+func findPowerShell7(programFiles, hostPath string, cwd os.FileInfo, maxRuntime int, workdirs ...string) string {
 	var excluded []string
 	for _, dir := range workdirs {
 		if dir == "" {
@@ -72,7 +82,7 @@ func findPowerShell7(programFiles, hostPath string, cwd os.FileInfo, workdirs ..
 		if info, err := os.Stat(filepath.Dir(path)); err == nil && cwd != nil && os.SameFile(cwd, info) {
 			continue
 		}
-		if compatiblePowerShell(path) {
+		if compatiblePowerShell(path, maxRuntime) {
 			return path
 		}
 	}
@@ -88,7 +98,7 @@ func insideWorkingTree(path string, roots []string) bool {
 	return false
 }
 
-func compatiblePowerShell(path string) bool {
+func compatiblePowerShell(path string, maxRuntime int) bool {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
@@ -100,15 +110,12 @@ func compatiblePowerShell(path string) bool {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
-	return hasCompatibleRuntimeConfig(dir)
+	return hasCompatibleRuntimeConfig(dir, maxRuntime)
 }
 
 var powerShellTFM = regexp.MustCompile(`^net(?:coreapp)?([0-9]+)\.[0-9]+$`)
 
-// .NET 11 uses named pipes for native output redirection that the write-restricted
-// token cannot open. Remove this check when redirected native commands work
-// under that token.
-func hasCompatibleRuntimeConfig(dir string) bool {
+func hasCompatibleRuntimeConfig(dir string, maxRuntime int) bool {
 	data, err := os.ReadFile(filepath.Join(dir, "pwsh.runtimeconfig.json"))
 	if err != nil {
 		return false
@@ -126,5 +133,5 @@ func hasCompatibleRuntimeConfig(dir string) bool {
 		return false
 	}
 	version, err := strconv.Atoi(parts[1])
-	return err == nil && version >= 3 && version < 11
+	return err == nil && version >= 3 && (maxRuntime == 0 || version <= maxRuntime)
 }

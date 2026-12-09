@@ -70,11 +70,11 @@ func newApplicationExecutionRuntime(cwd, storeDir, authorityDir string, profile 
 	// Ordinary native policy: ambient reads and normal approval-based Host
 	// escalation. CWD and explicitly selected read-write directories are the
 	// default write grants; read-only directories add no write authority.
-	rt, err := sandbox.New(sandbox.Config{CWD: securedCWD, StateDir: storeDir,
+	rt, err := sandbox.New(route.Configure(sandbox.Config{CWD: securedCWD, StateDir: storeDir,
 		HostAuthorityDir: authorityDir,
 		Execution:        execution, BaseEnv: runtimeCommandEnvironment(),
-		RequestedBackend: route.Backend, BackendCandidates: route.BackendCandidates,
-		FallbackInstallHint: route.InstallHint, WritableRoots: writable})
+		WritableRoots: writable,
+	}))
 	if err != nil {
 		return nil, err
 	}

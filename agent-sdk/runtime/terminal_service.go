@@ -62,8 +62,10 @@ func (s terminalService) Read(ctx context.Context, ref taskapi.TerminalRef) (tas
 		snapshot.Running = false
 		snapshot.SupportsInput = false
 		snapshot.State = string(stateFromStatus(status))
-		code := status.ExitCode
-		snapshot.ExitCode = &code
+		if status.ExitCode >= 0 || status.Outcome == "" {
+			code := status.ExitCode
+			snapshot.ExitCode = &code
+		}
 	}
 	return snapshot, nil
 }

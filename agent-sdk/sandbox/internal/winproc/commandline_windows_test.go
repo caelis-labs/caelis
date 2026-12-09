@@ -12,12 +12,12 @@ import (
 
 func TestJobCommandLineChecksQuotedUTF16IncludingNUL(t *testing.T) {
 	const application = `C:\Program Files\PowerShell\powershell.exe`
-	empty, err := jobCommandLine(application, []string{"x"})
+	empty, err := CommandLine(application, []string{"x"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	boundary := strings.Repeat("x", 32767-len(empty)+1)
-	line, err := jobCommandLine(application, []string{boundary})
+	line, err := CommandLine(application, []string{boundary})
 	if err != nil || len(line) != 32767 || line[len(line)-1] != 0 {
 		t.Fatalf("boundary = %d UTF-16 units, %v", len(line), err)
 	}
@@ -25,7 +25,7 @@ func TestJobCommandLineChecksQuotedUTF16IncludingNUL(t *testing.T) {
 		{boundary + "x"}, {boundary[:len(boundary)-1] + "😀"}, {boundary + " "},
 		winps.Args(strings.Repeat("x", 20000), winps.Options{}),
 	} {
-		if _, err := jobCommandLine(application, args); errorcode.CodeOf(err) != errorcode.InvalidArgument {
+		if _, err := CommandLine(application, args); errorcode.CodeOf(err) != errorcode.InvalidArgument {
 			t.Fatalf("oversize command = %v", err)
 		}
 	}

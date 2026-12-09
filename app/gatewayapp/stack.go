@@ -363,6 +363,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	}
 	configStore := newAppConfigStore(storeDir)
 	runtimeDiagnostics := newRuntimeDiagnosticsLogger(storeDir)
+	probeNativeSandboxHost(runtimeDiagnostics)
 	doc, err := configStore.Load()
 	if err != nil {
 		return nil, err

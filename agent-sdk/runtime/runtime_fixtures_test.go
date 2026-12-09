@@ -36,6 +36,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if code, handled := runRuntimeSandboxTestHelper(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	if len(os.Args) == 2 && os.Args[1] == gojaexec.WorkerArgument {
 		os.Exit(gojaexec.WorkerMain())
 	}

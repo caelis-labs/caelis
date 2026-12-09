@@ -1,0 +1,81 @@
+//go:build windows
+
+package mxc
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+)
+
+func TestWindowsPolicyPathBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		root, path string
+		want       bool
+	}{
+		{`C:\Host\State`, `c:\HOST\STATE`, true},
+		{`C:\Host\State`, `c:\HOST\STATE\Sessions\Job`, true},
+		{`C:\Host\State`, `c:\HOST\STATE-other\Job`, false},
+		{`C:\Host\State`, `c:\HOST\STATE\..\Job`, false},
+		{`C:\Host\State`, `D:\Host\State\Job`, false},
+		{`\\server\Share\State`, `\\SERVER\SHARE\STATE\Job`, true},
+		{`\\server\Share\State`, `\\SERVER\SHARE2\STATE\Job`, false},
+	} {
+		if got := within(tc.root, tc.path); got != tc.want {
+			t.Errorf("within(%q, %q) = %v, want %v", tc.root, tc.path, got, tc.want)
+		}
+	}
+	if !readGrantOverlaps(`c:\host\STATE\tools`, nil, []string{`C:\HOST\State`}) {
+		t.Fatal("read grant overlaps a differently cased denied root")
+	}
+}
+
+func TestWorkspaceInDifferentlyCasedStoreReturnsUnavailable(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "HostStore")
+	work := filepath.Join(store, "Workspace")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := runtimeState{cfg: sandbox.Config{CWD: work, StateDir: strings.ToUpper(store), WritableRoots: []string{work}}}
+	if _, err := r.filesystemPlan(work, sandbox.Constraints{}); !errorcode.Is(err, errorcode.Unavailable) {
+		t.Fatalf("Store workspace policy error = %v, want unavailable", err)
+	}
+}
+
+func TestRequestDeduplicatesReadOnlyPaths(t *testing.T) {
+	root := t.TempDir()
+	work, tools := filepath.Join(root, "work"), filepath.Join(root, "Tools")
+	for _, dir := range []string{work, tools} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := runtimeState{
+		cfg:     sandbox.Config{CWD: work, WritableRoots: []string{work}, ReadOnlySubpaths: []string{tools}},
+		baseEnv: sandbox.NewEnvironmentSnapshot(nil, []string{"PATH=" + strings.ToUpper(tools), "XDG_CONFIG_HOME=" + tools}),
+	}
+	payload, err := r.request(sandbox.CommandRequest{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Filesystem filesystemRequest
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, path := range request.Filesystem.ReadOnly {
+		if strings.EqualFold(path, tools) {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("read-only tools directory appeared %d times in %v", count, request.Filesystem.ReadOnly)
+	}
+}

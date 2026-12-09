@@ -283,26 +283,26 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		bundle.Close()
 		return nil, err
 	}
-	sandboxPortConfig := sandbox.Config{
+	sandboxPortConfig := route.Configure(sandbox.Config{
 		SkipAvailabilityProbe: s.passiveServeRoot,
 		CWD:                   s.workspace.CWD,
 		Execution:             sandbox.CloneExecutionConfig(s.executionConfig),
 		BaseEnv:               runtimeCommandEnvironment(),
-		RequestedBackend:      route.Backend,
-		BackendCandidates:     route.BackendCandidates,
-		FallbackInstallHint:   route.InstallHint,
 		HelperPath:            sandboxCfg.HelperPath,
 		StateDir:              s.authorities.storeDir,
 		HostAuthorityDir:      s.authorities.sandboxHostAuthorityDir,
 		WritableRoots:         append([]string(nil), sandboxCfg.WritableRoots...),
 		ReadOnlySubpaths:      append([]string(nil), sandboxCfg.ReadOnlySubpaths...),
-	}
+	})
 	sandboxRuntime, err := sandbox.New(sandboxPortConfig)
 	if err != nil {
 		bundle.Close()
 		return nil, err
 	}
 	bundle.Exec = sandboxRuntime
+	if !s.passiveServeRoot {
+		logWindowsSandboxFallback(s.authorities.diagnostics, sandboxRuntime)
+	}
 	securityPosture := resolveProcessSecurityPosture(runtimeCfg)
 	effectivePolicyProfile := securityPosture.PolicyMode
 	networkEnabled := configstore.SandboxNetworkEnabled(sandboxCfg)

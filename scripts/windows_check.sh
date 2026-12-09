@@ -17,7 +17,7 @@ go test -count=1 -p=2 -timeout "${GO_TEST_TIMEOUT:-5m}" \
   ./agent-sdk/sandbox/internal/winps ./agent-sdk/sandbox/internal/executil \
   ./agent-sdk/sandbox ./agent-sdk/sandbox/host ./agent-sdk/sandbox/backend/cmdsession \
   ./agent-sdk/sandbox/backend/fsboundary ./agent-sdk/sandbox/backend/policyfs \
-  ./agent-sdk/sandbox/windows/... \
+  ./agent-sdk/sandbox/mxc ./agent-sdk/sandbox/windows/... \
   ./control/workspacetrust ./control/modelconfig/credentialstore \
   ./app/gatewayapp/internal/configstore ./app/gatewayapp/internal/adapterhost
 

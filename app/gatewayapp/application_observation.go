@@ -43,6 +43,9 @@ func (a *workspaceConfigAssembler) assembleObservationSnapshot(ctx context.Conte
 			return nil, err
 		}
 		backend = string(route.Backend)
+		if len(route.BackendCandidates) > 1 {
+			backend = "auto"
+		}
 	}
 	process := a.deps.processConfig.snapshot().runtime
 	return &sessionRuntimeInstance{runtimeComposition: runtimeComposition{

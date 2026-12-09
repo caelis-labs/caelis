@@ -22,7 +22,11 @@ func TestGuardianEnvironmentMatchesPlatformCapabilities(t *testing.T) {
 					t.Fatalf("environment missing shell %q: %s", platform.shell, text)
 				}
 				if platform.os == "windows" {
-					for _, want := range []string{"$env:TMPDIR", "<network>enabled; Windows does not enforce network restrictions</network>"} {
+					networkPolicy := "enabled; MXC loopback depends on Windows host support"
+					if network == sandbox.NetworkDisabled {
+						networkPolicy = "disabled with MXC; available with the restricted token"
+					}
+					for _, want := range []string{"$env:TMPDIR", "<network>" + networkPolicy + "</network>", "Read and Grep use the file tools"} {
 						if !strings.Contains(text, want) {
 							t.Fatalf("environment missing %q: %s", want, text)
 						}

@@ -138,6 +138,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	compaction.EstimatedPromptPrefixTokens = estimateModelPromptPrefixTokens(nil, estimateTools) + estimatePromptTextTokens(guidance)
 	var sandboxPolicy sandbox.PolicySnapshot
 	if execRuntime != nil {
+		logWindowsSandboxFallback(a.deps.authorities.diagnostics, execRuntime.Runtime)
 		writable, _, err := applicationWorkspaceAccess(binding.Profile.Workspace.Access, workspace.CWD)
 		if err != nil {
 			return nil, err

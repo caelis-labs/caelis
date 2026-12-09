@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
-	"strings"
-	"sync"
-	"testing"
-	"time"
+	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 )
 
 type failFromPutTaskStore struct {
@@ -927,6 +929,50 @@ func TestCommandCancelClaimPreventsRepeatedTerminate(t *testing.T) {
 	}
 }
 
+func TestTaskCancelKeepsOriginalCommandUntilExitConfirmed(t *testing.T) {
+	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
+	store := newSagaTaskStore()
+	rt.tasks.store = store
+	running := true
+	handle := &commandTerminateProbeSession{
+		yieldProbeSandboxSession: &yieldProbeSandboxSession{
+			statusRunning: &running, result: sandbox.CommandResult{ExitCode: -1},
+		},
+		err: sandbox.ErrSessionExitPending,
+	}
+	backend := newCommandStartProbe(handle, nil)
+	req := taskapi.CommandStartRequest{Command: "fixture", OperationID: "pending-tree"}
+	started, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskTool := runtimeTaskTool{base: tasktool.New(), sessionRef: active.SessionRef, tasks: rt.tasks}
+	for _, action := range []string{"cancel", "wait", "cancel"} {
+		args := map[string]any{"action": action, "handle": started.Handle}
+		if action == "wait" {
+			args["yield_time_ms"] = 0
+		}
+		result := callRuntimeTaskTool(t, taskTool, args)
+		state := testToolResultPayload(t, result)["state"]
+		if state != string(taskapi.StateRunning) && state != "in_progress" {
+			t.Fatalf("Task.%s settled before process exit: %v", action, state)
+		}
+		entry, err := store.Get(t.Context(), started.Ref.TaskID)
+		if err != nil || !entry.Running || entry.State != taskapi.StateRunning || entry.Terminal != started.Terminal {
+			t.Fatalf("Task.%s durable entry = %+v, %v", action, entry, err)
+		}
+	}
+	running = false // The original producer now has process-tree exit evidence.
+	waited := callRuntimeTaskTool(t, taskTool, map[string]any{"action": "wait", "handle": started.Handle, "yield_time_ms": 0})
+	if got := testToolResultPayload(t, waited)["state"]; got != string(taskapi.StateCancelled) {
+		t.Fatalf("Task.wait after process exit = %v", got)
+	}
+	again, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, req)
+	if err != nil || again.Ref != started.Ref || again.State != taskapi.StateCancelled || backend.startCalls() != 1 || handle.terminateCalls() != 1 {
+		t.Fatalf("same operation = %+v, %v, starts=%d cancels=%d", again, err, backend.startCalls(), handle.terminateCalls())
+	}
+}
+
 func TestCommandCancelClaimSurvivesTerminateErrorWithoutRepeatingEffect(t *testing.T) {
 	t.Parallel()
 
@@ -961,7 +1007,7 @@ func TestCommandCancelClaimSurvivesTerminateErrorWithoutRepeatingEffect(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if taskStringValue(entry.Metadata["command_phase"]) != commandPhaseCancelUnknown {
+	if !entry.Running || entry.State != taskapi.StateRunning || taskStringValue(entry.Metadata["command_phase"]) != commandPhaseCancelUnknown {
 		t.Fatalf("durable command phase = %#v, want uncertain cancel effect retained", entry.Metadata["command_phase"])
 	}
 }
@@ -1005,8 +1051,8 @@ func TestCommandCancelClaimRollsForwardAfterCacheLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handle.terminateCalls() != 1 || snapshot.Running || snapshot.State == taskapi.StateRunning {
-		t.Fatalf("Cancel() = %#v terminate=%d; want claimed effect rolled forward without unknown->running regression", snapshot, handle.terminateCalls())
+	if handle.terminateCalls() != 1 || snapshot.Running || snapshot.State != taskapi.StateCompleted {
+		t.Fatalf("Cancel() = %#v terminate=%d; want the confirmed exit after sending the claimed cancellation", snapshot, handle.terminateCalls())
 	}
 }
 
@@ -1902,6 +1948,8 @@ func TestNormalizeTaskWriteInputUsesTerminalLineEndingAndExactMode(t *testing.T)
 		{name: "unix default line", input: "demo", backend: sandbox.BackendSeatbelt, want: "demo\n"},
 		{name: "unix explicit line", input: "demo", appendNewline: &appendLine, backend: sandbox.BackendBwrap, want: "demo\n"},
 		{name: "windows default line", input: "demo", backend: sandbox.BackendWindows, want: "demo\r"},
+		{name: "windows MXC default line", input: "demo", backend: sandbox.BackendWindowsMXC, want: "demo\r"},
+		{name: "windows MXC exact line feed", input: "demo\n", appendNewline: &exact, backend: sandbox.BackendWindowsMXC, want: "demo\n"},
 		{name: "windows replaces line feed", input: "demo\n", backend: sandbox.BackendWindows, want: "demo\r"},
 		{name: "windows collapses crlf", input: "demo\r\n", backend: sandbox.BackendWindows, want: "demo\r"},
 		{name: "already terminated", input: "demo\r", backend: sandbox.BackendWindows, want: "demo\r"},

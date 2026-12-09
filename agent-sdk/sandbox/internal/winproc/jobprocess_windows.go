@@ -51,7 +51,7 @@ func StartJobProcess(cfg JobProcessConfig) (_ *JobProcess, retErr error) {
 	if err != nil {
 		return nil, err
 	}
-	commandLine, err := jobCommandLine(application, cfg.Args)
+	commandLine, err := CommandLine(application, cfg.Args)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +148,8 @@ func StartJobProcess(cfg JobProcessConfig) (_ *JobProcess, retErr error) {
 	}, nil
 }
 
-// The Win32 limit includes the complete quoted UTF-16 command line and NUL.
-func jobCommandLine(application string, args []string) ([]uint16, error) {
+// CommandLine encodes a command for Win32 and includes the NUL in its length check.
+func CommandLine(application string, args []string) ([]uint16, error) {
 	argv := append([]string{application}, args...)
 	line, err := windows.UTF16FromString(windows.ComposeCommandLine(argv))
 	if err != nil {
@@ -220,6 +220,13 @@ func (p *JobProcess) Terminate() error {
 	return p.job.Terminate(1)
 }
 
+// TerminateRunningRoot requests termination if the command root is still live.
+func (p *JobProcess) TerminateRunningRoot() (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return terminateRunningRoot(p.process, p.job)
+}
+
 func (p *JobProcess) DrainAndClose(ctx context.Context) error {
 	if p == nil {
 		return nil
@@ -244,12 +251,34 @@ func (p *JobProcess) DrainAndClose(ctx context.Context) error {
 		p.drainErr = err
 		return err
 	}
+	return p.closeJob()
+}
+
+// WaitTreeExit verifies the retained Job and its captured process handles.
+func (p *JobProcess) WaitTreeExit(ctx context.Context) error {
+	p.drainMu.Lock()
+	defer p.drainMu.Unlock()
 	p.mu.Lock()
-	p.drainErr = jobObject.Close()
-	if p.job == jobObject {
+	job := p.job
+	p.mu.Unlock()
+	return job.WaitTreeExit(ctx)
+}
+
+// CloseJob releases the kill-on-close Job. Callers needing exit confirmation
+// must obtain it before releasing the Job.
+func (p *JobProcess) CloseJob() error {
+	p.drainMu.Lock()
+	defer p.drainMu.Unlock()
+	return p.closeJob()
+}
+
+func (p *JobProcess) closeJob() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.job != nil {
+		p.drainErr = p.job.Close()
 		p.job = nil
 	}
-	p.mu.Unlock()
 	p.drainDone = true
 	return p.drainErr
 }

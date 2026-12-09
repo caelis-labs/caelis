@@ -16,12 +16,10 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	sdkruntime "github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox/bwrap"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox/seatbelt"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/filesystem"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/toolutil"
+	"github.com/caelis-labs/caelis/internal/sandboxrouter"
 )
 
 // guardianQueries is one exclusively leased resident execution environment.
@@ -126,19 +124,16 @@ func (q *guardianQueries) open() error {
 		}
 	}
 	cfg := sandbox.Config{CWD: scratch, BaseEnv: runtimeCommandEnvironment(), ResourceLimits: &sandbox.ResourceLimits{WritePaths: []string{scratch}, Network: q.network}}
-	var rt sandbox.Runtime
-	switch runtime.GOOS {
-	case "darwin":
-		rt, err = seatbelt.New(cfg)
-	case "linux":
-		rt, err = bwrap.New(cfg)
-	case "windows":
+	if runtime.GOOS == "windows" {
 		cfg.StateDir = filepath.Join(root, "state")
 		cfg.HostAuthorityDir = filepath.Join(root, "authority")
-		rt, err = windows.New(cfg)
-	default:
-		err = fmt.Errorf("guardian evidence sandbox is unavailable on %s", runtime.GOOS)
 	}
+	route, err := sandboxrouter.Current("")
+	if err != nil {
+		os.RemoveAll(root)
+		return err
+	}
+	rt, err := sandbox.New(route.Configure(cfg))
 	if err != nil {
 		os.RemoveAll(root)
 		return err

@@ -1,6 +1,7 @@
 package sandboxrouter
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,11 +13,15 @@ func TestForGOOSWindowsDefaultsToSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForGOOS(windows, auto) error = %v", err)
 	}
-	if len(route.BackendCandidates) != 1 || route.BackendCandidates[0] != sandbox.BackendWindows {
-		t.Fatalf("BackendCandidates = %v, want [%s]", route.BackendCandidates, sandbox.BackendWindows)
+	want := []sandbox.Backend{sandbox.BackendWindowsMXC, sandbox.BackendWindows}
+	if !slices.Equal(route.BackendCandidates, want) {
+		t.Fatalf("BackendCandidates = %v, want %v", route.BackendCandidates, want)
 	}
 	if route.Backend != sandbox.BackendWindows {
 		t.Fatalf("Backend = %q, want %q", route.Backend, sandbox.BackendWindows)
+	}
+	if cfg := route.Configure(sandbox.Config{}); cfg.RequestedBackend != "" || !slices.Equal(cfg.BackendCandidates, want) {
+		t.Fatalf("automatic configuration = %+v, want ordered Windows candidate without a forced backend", cfg)
 	}
 	if strings.TrimSpace(route.InstallHint) == "" {
 		t.Fatal("InstallHint is empty")
@@ -33,6 +38,9 @@ func TestForGOOSWindowsElevatedAliasResolvesToWindows(t *testing.T) {
 	}
 	if route.Backend != sandbox.BackendWindows {
 		t.Fatalf("Backend = %q, want %q", route.Backend, sandbox.BackendWindows)
+	}
+	if cfg := route.Configure(sandbox.Config{}); cfg.RequestedBackend != sandbox.BackendWindows {
+		t.Fatalf("explicit configuration = %+v, want requested Windows backend", cfg)
 	}
 	if strings.TrimSpace(route.InstallHint) == "" {
 		t.Fatal("InstallHint is empty")
@@ -62,16 +70,17 @@ func TestForGOOSRejectsUnsupportedBackend(t *testing.T) {
 	}
 }
 
-func TestForGOOSUsesOneRequiredBackendPerPlatform(t *testing.T) {
+func TestForGOOSUsesNativeBackendCandidates(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		goos string
-		want sandbox.Backend
+		goos       string
+		want       sandbox.Backend
+		candidates []sandbox.Backend
 	}{
-		{goos: "darwin", want: sandbox.BackendSeatbelt},
-		{goos: "linux", want: sandbox.BackendBwrap},
-		{goos: "windows", want: sandbox.BackendWindows},
+		{goos: "darwin", want: sandbox.BackendSeatbelt, candidates: []sandbox.Backend{sandbox.BackendSeatbelt}},
+		{goos: "linux", want: sandbox.BackendBwrap, candidates: []sandbox.Backend{sandbox.BackendBwrap}},
+		{goos: "windows", want: sandbox.BackendWindows, candidates: []sandbox.Backend{sandbox.BackendWindowsMXC, sandbox.BackendWindows}},
 	}
 	for _, tt := range tests {
 		tt := tt
@@ -82,8 +91,8 @@ func TestForGOOSUsesOneRequiredBackendPerPlatform(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ForGOOS(%s, %q) error = %v", tt.goos, legacy, err)
 				}
-				if route.Backend != tt.want || len(route.BackendCandidates) != 1 || route.BackendCandidates[0] != tt.want {
-					t.Fatalf("ForGOOS(%s, %q) route = %#v, want only %q", tt.goos, legacy, route, tt.want)
+				if route.Backend != tt.want || !slices.Equal(route.BackendCandidates, tt.candidates) {
+					t.Fatalf("ForGOOS(%s, %q) route = %#v, want %v", tt.goos, legacy, route, tt.candidates)
 				}
 				if hint := strings.ToLower(strings.TrimSpace(route.InstallHint)); hint == "" || strings.Contains(hint, "fall back") {
 					t.Fatalf("ForGOOS(%s, %q) repair hint = %q, want non-fallback guidance", tt.goos, legacy, route.InstallHint)

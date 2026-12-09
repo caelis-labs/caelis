@@ -371,7 +371,6 @@ func (s *AsyncSession) enforceTimeouts() {
 
 			// Absolute timeout
 			if s.timeout > 0 && time.Since(s.StartTime) > s.timeout {
-				s.state.Store(SessionStateTerminated)
 				_ = s.Terminate()
 				return
 			}
@@ -380,7 +379,6 @@ func (s *AsyncSession) enforceTimeouts() {
 			if s.idleTimeout > 0 {
 				last := time.Unix(0, s.lastActivity.Load())
 				if time.Since(last) > s.idleTimeout {
-					s.state.Store(SessionStateTerminated)
 					_ = s.Terminate()
 					return
 				}
@@ -548,17 +546,17 @@ func (s *AsyncSession) Terminate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.exited.Load() {
+	if s.exited.Load() || s.state.Load() == SessionStateTerminated {
 		return nil
 	}
 
+	// Stop the process group before cancelling the command context, which
+	// can also cause os/exec to kill the root process.
+	if err := executil.KillProcess(s.cmd); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
 	s.state.Store(SessionStateTerminated)
 	s.cancel()
-
-	if s.cmd != nil && s.cmd.Process != nil {
-		return executil.KillProcess(s.cmd)
-	}
-
 	return nil
 }
 

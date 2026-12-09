@@ -358,8 +358,9 @@ func normalizeTaskWriteInput(input string, appendNewline *bool, backend sandbox.
 	if input == "" {
 		return input
 	}
-	if sandbox.CanonicalBackend(backend) == sandbox.BackendWindows ||
-		(sandbox.CanonicalBackend(backend) == sandbox.BackendHost && stdruntime.GOOS == "windows") {
+	backend = sandbox.CanonicalBackend(backend)
+	if backend == sandbox.BackendWindows || backend == sandbox.BackendWindowsMXC ||
+		(backend == sandbox.BackendHost && stdruntime.GOOS == "windows") {
 		input = strings.TrimSuffix(input, "\n")
 		if strings.HasSuffix(input, "\r") {
 			return input
@@ -375,6 +376,14 @@ func normalizeTaskWriteInput(input string, appendNewline *bool, backend sandbox.
 func stateFromStatus(status sandbox.SessionStatus) taskapi.State {
 	if status.Running {
 		return taskapi.StateRunning
+	}
+	switch status.Outcome {
+	case sandbox.SessionOutcomeFailed:
+		return taskapi.StateFailed
+	case sandbox.SessionOutcomeCancelled:
+		return taskapi.StateCancelled
+	case sandbox.SessionOutcomeUnknown:
+		return taskapi.StateUnknownOutcome
 	}
 	if status.ExitCode == 0 {
 		return taskapi.StateCompleted
