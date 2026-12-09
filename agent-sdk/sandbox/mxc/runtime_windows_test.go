@@ -62,7 +62,16 @@ func TestProtectedAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := runtimeState{cfg: sandbox.Config{CWD: work, WritableRoots: []string{strings.ToUpper(work)}}}
-	p, err := r.filesystemPlan(work, sandbox.Constraints{})
+	probe, err := r.filesystemPlan(work, sandbox.Constraints{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range probe.ReadOnlySubpaths {
+		if strings.EqualFold(path, alias) {
+			t.Fatal("workspace probe scanned supplemental hardlink aliases")
+		}
+	}
+	p, err := r.filesystemPlan(work, sandbox.Constraints{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +83,27 @@ func TestProtectedAliases(t *testing.T) {
 	t.Fatalf("MXC policy omitted the existing metadata alias %q", alias)
 }
 
+func TestPassiveRuntimeDefersWorkspaceMetadataDiscovery(t *testing.T) {
+	work, state := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, ".git"), []byte("malformed gitdir pointer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runtimeState{cfg: sandbox.Config{
+		CWD: work, StateDir: state, WritableRoots: []string{work}, SkipAvailabilityProbe: true,
+	}}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := r.initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.filesystemPlan(work, sandbox.Constraints{}, false); err == nil {
+		t.Fatal("command policy ignored malformed workspace metadata")
+	}
+}
+
 func TestNativeProcessContainer(t *testing.T) {
 	if os.Getenv("CAELIS_TEST_MXC_NATIVE") != "1" {
 		t.Skip("set CAELIS_TEST_MXC_NATIVE=1 on a supported Windows host with the embedded SDK")
@@ -83,8 +113,20 @@ func TestNativeProcessContainer(t *testing.T) {
 	if err := Probe(); err != nil {
 		t.Fatal(err)
 	}
-	work := t.TempDir()
-	outside := t.TempDir()
+	work, outside, store, authority := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", "''") + "'" }
+	outsideFile := filepath.Join(outside, "external.txt")
+	configuredReadOnly := filepath.Join(work, "readonly.txt")
+	explicitHidden := filepath.Join(work, "hidden")
+	if err := os.Mkdir(explicitHidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hiddenFiles := []string{filepath.Join(store, "fixture.txt"), filepath.Join(authority, "fixture.txt"), filepath.Join(explicitHidden, "fixture.txt")}
+	for _, path := range append([]string{outsideFile, configuredReadOnly}, hiddenFiles...) {
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	git := filepath.Join(work, ".git")
 	if err := os.Mkdir(git, 0o700); err != nil {
 		t.Fatal(err)
@@ -93,7 +135,8 @@ func TestNativeProcessContainer(t *testing.T) {
 	if err := os.WriteFile(protected, []byte("protected"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := New(sandbox.Config{CWD: work, StateDir: t.TempDir(), WritableRoots: []string{work}})
+	rt, err := New(sandbox.Config{CWD: work, StateDir: store, HostAuthorityDir: authority,
+		WritableRoots: []string{work}, ReadOnlySubpaths: []string{configuredReadOnly}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,13 +154,18 @@ func TestNativeProcessContainer(t *testing.T) {
 		t.Fatal("file tool wrote protected Git metadata")
 	}
 	result, err := rt.Run(ctx, sandbox.CommandRequest{
+		Constraints: sandbox.Constraints{PathRules: []sandbox.PathRule{{Path: explicitHidden, Access: sandbox.PathAccessHidden}}},
 		Command: `$ErrorActionPreference='Stop'; $from = Join-Path $PWD 'writable.tmp'; Set-Content -LiteralPath $from -Value yes; Move-Item -LiteralPath $from -Destination (Join-Path $PWD 'writable.txt'); ` +
 			`try { Set-Content -LiteralPath '.git\HEAD' -Value changed; exit 12 } catch { 'git-readonly' }; ` +
-			`try { Set-Content -LiteralPath '` + strings.ReplaceAll(filepath.Join(outside, "external.txt"), "'", "''") + `' -Value denied; exit 13 } catch { 'workspace-boundary' }; ` +
+			`if ((Get-Content -LiteralPath ` + quote(outsideFile) + `) -ne 'fixture') { exit 13 }; ` +
+			`try { Set-Content -LiteralPath ` + quote(outsideFile) + ` -Value denied; exit 14 } catch { 'workspace-boundary' }; ` +
+			`try { Set-Content -LiteralPath ` + quote(configuredReadOnly) + ` -Value denied; exit 15 } catch { 'configured-readonly' }; ` +
+			`foreach ($path in @(` + quote(hiddenFiles[0]) + `,` + quote(hiddenFiles[1]) + `,` + quote(hiddenFiles[2]) + `)) { try { Get-Content -LiteralPath $path; exit 16 } catch { } }; ` +
+			`Set-Content -LiteralPath (Join-Path $env:TEMP 'mxc-scratch.txt') -Value yes; ` +
 			`$captured = cmd.exe /d /c 'echo native-capture'; Write-Output $captured; "pwsh=$($PSVersionTable.PSVersion)"; exit 37`,
 	})
 	if result.ExitCode != 37 || !sandbox.IsCommandExit(err) || !strings.Contains(result.Stdout, "git-readonly") ||
-		!strings.Contains(result.Stdout, "workspace-boundary") || !strings.Contains(result.Stdout, "native-capture") {
+		!strings.Contains(result.Stdout, "workspace-boundary") || !strings.Contains(result.Stdout, "configured-readonly") || !strings.Contains(result.Stdout, "native-capture") {
 		t.Fatalf("Run returned %+v, %v", result, err)
 	}
 	if version := os.Getenv("CAELIS_TEST_MXC_POWERSHELL"); version != "" && !strings.Contains(result.Stdout, "pwsh="+version) {

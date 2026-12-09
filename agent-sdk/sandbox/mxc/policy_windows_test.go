@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,8 +44,35 @@ func TestWorkspaceInDifferentlyCasedStoreReturnsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := runtimeState{cfg: sandbox.Config{CWD: work, StateDir: strings.ToUpper(store), WritableRoots: []string{work}}}
-	if _, err := r.filesystemPlan(work, sandbox.Constraints{}); !errorcode.Is(err, errorcode.Unavailable) {
+	if _, err := r.filesystemPlan(work, sandbox.Constraints{}, false); !errorcode.Is(err, errorcode.Unavailable) {
 		t.Fatalf("Store workspace policy error = %v, want unavailable", err)
+	}
+}
+
+func TestRequestLocalReadVolumes(t *testing.T) {
+	work := t.TempDir()
+	volume := filepath.VolumeName(work) + `\`
+	for _, limited := range []bool{false, true} {
+		cfg := sandbox.Config{CWD: work, WritableRoots: []string{work}}
+		if limited {
+			cfg.ResourceLimits = &sandbox.ResourceLimits{WritePaths: []string{work}}
+		}
+		r := runtimeState{cfg: cfg}
+		raw, err := r.request(sandbox.CommandRequest{}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request struct{ Filesystem filesystemRequest }
+		if err := json.Unmarshal(raw, &request); err != nil {
+			t.Fatal(err)
+		}
+		fs := request.Filesystem
+		if slices.ContainsFunc(fs.ReadOnly, func(root string) bool { return strings.EqualFold(volume, root) }) == limited {
+			t.Fatalf("limited=%v, volume %q, read-only grants %v", limited, volume, fs.ReadOnly)
+		}
+		if slices.ContainsFunc(fs.ReadWrite, func(root string) bool { return strings.EqualFold(volume, root) }) {
+			t.Fatalf("writable volume %q in %v", volume, fs.ReadWrite)
+		}
 	}
 }
 

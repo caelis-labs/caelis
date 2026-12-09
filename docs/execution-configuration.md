@@ -100,9 +100,13 @@ endpoint processes keep their own configuration contracts.
   includes implicit application workspaces inside the Host Store. Commands use
   the bound backend for execution, cancellation, and results. An explicit
   `windows` selection uses the restricted token, and `windows-mxc` selects
-  ProcessContainer. Hidden roots take precedence over nested grants. The MXC
-  policy applies read-only rules to the declared paths and supplements them
-  with existing writable aliases it can verify in a bounded scan. Incomplete
+  ProcessContainer. Ordinary MXC `workspace-write` grants read access to
+  available local drive roots under the Windows user's filesystem permissions.
+  Configured workspace roots and the sandbox temporary directory remain writable.
+  Hidden roots take precedence over nested grants, and protected paths such as
+  `.git` remain read-only. Explicitly limited runtimes retain their own grants.
+  The MXC policy supplements protected paths with existing writable aliases it
+  can verify in a bounded scan when preparing file tools or user commands. Incomplete
   alias coverage is logged by MXC; it does not change the bound backend or
   remove the declared path rules. These path rules do not guarantee an
   object-wide write ban, including for aliases created after preparation. Missing optional capabilities do not
