@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1027,6 +1028,102 @@ func TestTaskCancelCallerLeavesBeforeOriginalCommandExits(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	if err != nil || entry.Running || entry.State != taskapi.StateCancelled || entry.Terminal != started.Terminal {
+		t.Fatalf("original durable Task did not settle: %+v, %v", entry, err)
+	}
+	if handle.terminateCalls() != 1 || backend.startCalls() != 1 {
+		t.Fatalf("effects = %d starts and %d terminations, want one each", backend.startCalls(), handle.terminateCalls())
+	}
+}
+
+type commandCancelReadSession struct {
+	*delayedExitCommandSession
+	waiting      chan struct{}
+	reloading    chan struct{}
+	resumeReload chan struct{}
+	waitOnce     sync.Once
+	pauseReload  atomic.Bool
+}
+
+func (s *commandCancelReadSession) Wait(ctx context.Context, timeout time.Duration) (sandbox.SessionStatus, error) {
+	if timeout > 0 {
+		s.waitOnce.Do(func() { close(s.waiting) })
+	}
+	return s.delayedExitCommandSession.Wait(ctx, timeout)
+}
+
+func (s *commandCancelReadSession) Terminal() sandbox.TerminalRef {
+	if s.pauseReload.CompareAndSwap(true, false) {
+		close(s.reloading)
+		<-s.resumeReload
+	}
+	return s.delayedExitCommandSession.Terminal()
+}
+
+func TestTaskCancelObserverWithConcurrentRead(t *testing.T) {
+	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
+	store := newSagaTaskStore()
+	rt.tasks.store = store
+	handle := &commandCancelReadSession{
+		delayedExitCommandSession: &delayedExitCommandSession{
+			commandTerminateProbeSession: &commandTerminateProbeSession{
+				yieldProbeSandboxSession: &yieldProbeSandboxSession{result: sandbox.CommandResult{ExitCode: -1}},
+				err:                      sandbox.ErrSessionExitPending,
+			},
+			exited: make(chan struct{}),
+		},
+		waiting: make(chan struct{}), reloading: make(chan struct{}), resumeReload: make(chan struct{}),
+	}
+	confirmExit := sync.OnceFunc(func() { close(handle.exited) })
+	resumeReload := sync.OnceFunc(func() { close(handle.resumeReload) })
+	t.Cleanup(confirmExit)
+	t.Cleanup(resumeReload)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	backend := newCommandStartProbe(handle, nil)
+	started, err := rt.tasks.StartCommand(ctx, active, active.SessionRef, backend, taskapi.CommandStartRequest{
+		Command: "fixture", OperationID: "cancel-concurrent-read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := taskapi.ControlRequest{TaskID: started.Ref.TaskID, Principal: session.ActorKindUser}
+	if _, err := rt.tasks.Cancel(ctx, active.SessionRef, req); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handle.waiting:
+	case <-ctx.Done():
+		t.Fatal("cancel observer did not wait on the backend")
+	}
+
+	handle.pauseReload.Store(true)
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := rt.tasks.Read(ctx, active.SessionRef, req)
+		readDone <- err
+	}()
+	select {
+	case <-handle.reloading:
+	case <-ctx.Done():
+		t.Fatal("Task.read did not reach durable adoption")
+	}
+
+	// The read holds the Task claim and is about to adopt the durable state.
+	// Release both paths so exit confirmation can contend with that adoption.
+	confirmExit()
+	resumeReload()
+	select {
+	case err := <-readDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Task.read did not finish")
+	}
+
+	entry, err := store.Get(ctx, started.Ref.TaskID)
 	if err != nil || entry.Running || entry.State != taskapi.StateCancelled || entry.Terminal != started.Terminal {
 		t.Fatalf("original durable Task did not settle: %+v, %v", entry, err)
 	}
