@@ -455,17 +455,33 @@ func TestJSExecLeavesNativeRunCommandUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(root, "native-effect.txt")
-	args, _ := json.Marshal(map[string]any{"command": shellWriteFileForTest(target, "native"), "yield_time_ms": 1000})
+	args, _ := json.Marshal(map[string]any{"command": shellWriteFileForTest(target, "native"), "yield_time_ms": 0})
+	const commandID = "native"
 	driver := &mcpScriptModel{steps: func(i int, _ *model.Request) []model.ToolCall {
 		if i == 0 {
-			return []model.ToolCall{{ID: "native", Name: shell.RunCommandToolName, Args: string(args)}}
+			return []model.ToolCall{{ID: commandID, Name: shell.RunCommandToolName, Args: string(args)}}
 		}
 		return nil
 	}}
-	runCodeMode(t, store, active, agent.AgentSpec{Model: driver, Tools: []tool.Tool{command, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}, Sandbox: sandbox}}}, nil, nil)
+	events, rt := runCodeMode(t, store, active, agent.AgentSpec{Model: driver, Tools: []tool.Tool{command, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}, Sandbox: sandbox}}}, nil, nil)
+	var receipt map[string]any
+	for _, event := range events {
+		if event.Type == session.EventTypeToolResult && event.Tool != nil && event.Tool.ID == commandID {
+			receipt = event.Tool.Output
+			break
+		}
+	}
+	if receipt["state"] == "in_progress" {
+		taskTool := runtimeTaskTool{base: tasktool.New(), sessionRef: active.SessionRef, tasks: rt.tasks}
+		waited := callRuntimeTaskTool(t, taskTool, map[string]any{"action": "wait", "handle": receipt["handle"]})
+		receipt = testToolResultPayload(t, waited)
+	}
+	if receipt["state"] != string(taskapi.StateCompleted) {
+		t.Fatalf("native command did not complete: %#v", receipt)
+	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "native" {
-		t.Fatalf("native shell regressed: %q %v", data, err)
+		t.Fatalf("native command output file = %q, %v, want %q", data, err, "native")
 	}
 }
 
