@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,22 +78,23 @@ func NewSQLiteOperationStoreWithConfig(path string, config OperationRetentionCon
 	if err := rejectUnsafeSQLiteOperationFile(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	// A canceled SQLite operation can cause database/sql to discard its connection.
+	// Initialize each replacement with the same lock wait and durability settings.
+	uriPath := filepath.ToSlash(path)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := url.URL{
+		Scheme: "file", Path: uriPath,
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)",
+	}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("controlclient: open operation store database: %w", err)
 	}
 	db.SetMaxOpenConns(1)
 	closeWith := func(err error) (*SQLiteOperationStore, error) {
 		return nil, errors.Join(err, db.Close())
-	}
-	for _, statement := range []string{
-		`PRAGMA busy_timeout = 5000`,
-		`PRAGMA synchronous = FULL`,
-		`PRAGMA foreign_keys = ON`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			return closeWith(fmt.Errorf("controlclient: configure operation store database: %w", err))
-		}
 	}
 	if err := ensureSQLiteOperationSchema(db); err != nil {
 		return closeWith(err)

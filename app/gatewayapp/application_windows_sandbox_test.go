@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/file"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
@@ -50,13 +53,17 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 	if err != nil || insideStore.SessionID == "" {
 		t.Fatalf("create profile inside Store: %+v, %v", insideStore, err)
 	}
-	notebookBackend := "windows"
+	tasks := file.NewTaskStore(file.NewStore(file.Config{RootDir: filepath.Join(store, "sessions")}))
+	var notebookBackend sandbox.Backend
 	if os.Getenv("CAELIS_TEST_MXC_NATIVE") == "1" {
-		notebookBackend = "windows-mxc"
+		notebookBackend = sandbox.BackendWindowsMXC
 	}
-	for _, tc := range []struct{ name, id, cwd, backend string }{
+	for _, tc := range []struct {
+		name, id, cwd string
+		backend       sandbox.Backend
+	}{
 		{"default workspace", created.SessionID, defaultWorkspace, notebookBackend},
-		{"Store workspace", insideStore.SessionID, storeWorkspace, "windows"},
+		{"Store workspace", insideStore.SessionID, storeWorkspace, sandbox.BackendWindows},
 		{"Notebook workspace", notebookID, notebook, notebookBackend},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,19 +71,31 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 			// case must not consume the later case's execution budget.
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			// Use the actual command's read boundary to distinguish the backends.
+			commandBackend := func(count int, want sandbox.Backend) sandbox.Backend {
+				t.Helper()
+				entries, err := tasks.ListSession(ctx, session.SessionRef{SessionID: tc.id})
+				if err != nil || len(entries) != count {
+					t.Fatalf("persisted command Tasks = %d, %v, want %d", len(entries), err, count)
+				}
+				for _, entry := range entries {
+					got := entry.Terminal.Backend
+					if got != sandbox.BackendWindows && got != sandbox.BackendWindowsMXC || want != "" && got != want {
+						t.Fatalf("command Task %s used backend %q, want %q", entry.TaskID, got, want)
+					}
+				}
+				return entries[0].Terminal.Backend
+			}
+			// Ambient read access is shared by both Windows backends.
 			command := "$ErrorActionPreference='Stop'; try { $access = [IO.File]::ReadAllText(" + psQuote(outside) +
 				") } catch { $access = 'contained' }; Add-Content -LiteralPath 'first.txt' -Value \"once|$access\" -NoNewline"
 			model.set(nativeCommandTool(t, command))
 			nativePrompt(t, ctx, client, tc.id, "first-"+tc.id)
-			want := "once|ambient"
-			if tc.backend == "windows-mxc" {
-				want = "once|contained"
-			}
+			backend := commandBackend(1, tc.backend)
+			const want = "once|ambient"
 			if data, err := os.ReadFile(filepath.Join(tc.cwd, "first.txt")); err != nil || string(data) != want {
-				t.Fatalf("first command on %s wrote %q, %v, want %q", tc.backend, data, err, want)
+				t.Fatalf("first command on %s wrote %q, %v, want %q", backend, data, err, want)
 			}
-			if tc.name != "default workspace" || tc.backend != "windows-mxc" {
+			if tc.name != "default workspace" || backend != sandbox.BackendWindowsMXC {
 				return
 			}
 
@@ -98,6 +117,7 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 			model.set(nativeModelTool{"Write", `{"path":"file-tool.txt","content":"file tool worked"}`},
 				nativeCommandTool(t, command))
 			nativePrompt(t, ctx, client, tc.id, "after-workspace-change")
+			commandBackend(2, backend)
 			if data, err := os.ReadFile(filepath.Join(tc.cwd, "first.txt")); err != nil || string(data) != want+want {
 				t.Fatalf("post-activation command changed backend or repeated effect: %q, %v", data, err)
 			}

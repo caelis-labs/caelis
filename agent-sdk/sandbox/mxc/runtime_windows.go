@@ -94,7 +94,7 @@ func (r *runtimeState) initialize() error {
 	if err != nil {
 		return err
 	}
-	if _, err := r.filesystemPlan(r.cfg.CWD, sandbox.Constraints{}); err != nil {
+	if _, err := r.filesystemPolicy(r.cfg.CWD, sandbox.Constraints{}); err != nil {
 		return err
 	}
 	r.library, err = stageLibrary(r.private)
@@ -155,7 +155,7 @@ func (r *runtimeState) SupportedBackends() []sandbox.Backend {
 func (r *runtimeState) FileSystem() sandbox.FileSystem { return r.FileSystemFor(sandbox.Constraints{}) }
 
 func (r *runtimeState) FileSystemFor(constraints sandbox.Constraints) sandbox.FileSystem {
-	p, err := r.filesystemPlan(r.cfg.CWD, constraints)
+	p, err := r.filesystemPlan(r.cfg.CWD, constraints, false)
 	if err != nil {
 		return nil
 	}
@@ -222,7 +222,7 @@ func (r *runtimeState) start(ctx context.Context, req sandbox.CommandRequest, mo
 	if err := sandbox.ValidateCommandEnvironment(req); err != nil {
 		return nil, err
 	}
-	data, err := r.request(req, mode == launchWorkspaceProbe)
+	data, err := r.request(ctx, req, mode == launchWorkspaceProbe)
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,23 @@ import (
 	"time"
 )
 
+func TestSQLiteOperationStoreConfiguresReplacementConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control #%.sqlite")
+	store := newTestSQLiteOperationStore(t, path, OperationRetentionConfig{})
+	store.db.SetMaxIdleConns(0)
+
+	var busyTimeout, synchronous, foreignKeys int
+	err := store.db.QueryRowContext(t.Context(), `
+SELECT timeout, synchronous, foreign_keys
+FROM pragma_busy_timeout(), pragma_synchronous(), pragma_foreign_keys()`).Scan(&busyTimeout, &synchronous, &foreignKeys)
+	if err != nil || busyTimeout != 5000 || synchronous != 2 || foreignKeys != 1 {
+		t.Fatalf("replacement connection pragmas = (%d, %d, %d), error %v", busyTimeout, synchronous, foreignKeys, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLiteOperationStorePersistsImmutableResultAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "control", "control.sqlite")
 	first := newTestSQLiteOperationStore(t, path, OperationRetentionConfig{})

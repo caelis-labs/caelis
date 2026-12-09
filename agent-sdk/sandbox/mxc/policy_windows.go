@@ -3,6 +3,7 @@
 package mxc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -27,7 +28,7 @@ type filesystemRequest struct {
 	Denied    []string `json:"deniedPaths,omitempty"`
 }
 
-func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraints) (policy.Policy, error) {
+func (r *runtimeState) filesystemPolicy(dir string, constraints sandbox.Constraints) (policy.Policy, error) {
 	constraints = sandbox.NormalizeConstraints(constraints)
 	if sandbox.ConstraintsRequestExplicitHost(constraints) {
 		return policy.Policy{}, fmt.Errorf("MXC cannot grant Host execution")
@@ -35,7 +36,7 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	p := policy.Default(r.cfg, constraints)
 	if r.cfg.ResourceLimits != nil {
 		p.GitProtectionRoots = append([]string(nil), p.WritableRoots...)
-		p.ReadOnlySubpaths = append(p.ReadOnlySubpaths, ".git")
+		p.ReadOnlySubpaths = append(slices.Clone(p.ReadOnlySubpaths), ".git")
 	}
 	for i, path := range p.WritableRoots {
 		base := r.cfg.CWD
@@ -75,24 +76,41 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	}
 	p.HiddenRoots = append(p.HiddenRoots, privatePaths...)
 	p.HiddenRoots = append(p.HiddenRoots, storePaths...)
+	return p, nil
+}
+
+func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraints, workspaceProbe bool) (policy.Policy, error) {
+	p, err := r.filesystemPolicy(dir, constraints)
+	if err != nil {
+		return policy.Policy{}, err
+	}
+	// The fixed probe applies declared paths without discovering Git storage.
+	if workspaceProbe {
+		p.GitProtectionRoots = nil
+	}
 	readonly, err := policy.ReadOnlyPaths(p, r.cfg.CWD)
 	if err != nil {
 		return policy.Policy{}, err
 	}
-	aliases, err := protectedAliases(readonly, append(slices.Clone(p.WritableRoots), r.temporary))
-	if err != nil {
-		r.aliasWarning.Do(func() {
-			slog.Warn("MXC supplemental read-only alias coverage is incomplete", "reason", err)
-		})
+	// The fixed workspace probe only starts and exits a process. File operations
+	// and user commands resolve supplemental aliases when applying their policy.
+	if !workspaceProbe {
+		aliases, err := protectedAliases(readonly, append(slices.Clone(p.WritableRoots), r.temporary))
+		if err != nil {
+			r.aliasWarning.Do(func() {
+				slog.Warn("MXC supplemental read-only alias coverage is incomplete", "reason", err)
+			})
+		}
+		readonly = append(readonly, aliases...)
 	}
-	p.ReadOnlySubpaths = pathVariants(append(readonly, aliases...)...)
+	p.ReadOnlySubpaths = pathVariants(readonly...)
 	p.GitProtectionRoots = nil // The same concrete paths feed both execution and file tools.
 	return p, nil
 }
 
-func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) ([]byte, error) {
+func (r *runtimeState) request(ctx context.Context, req sandbox.CommandRequest, workspaceProbe bool) ([]byte, error) {
 	dir := sandbox.CommandDirectory(r.cfg.CWD, req.Dir)
-	p, err := r.filesystemPlan(dir, req.Constraints)
+	p, err := r.filesystemPlan(dir, req.Constraints, workspaceProbe)
 	if err != nil {
 		return nil, err
 	}
@@ -113,17 +131,16 @@ func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) 
 		}
 		args = winps.Args(req.Command, winps.Options{TTY: req.TTY, Interactive: len(req.Stdin) != 0})
 	}
-	inherited := r.baseEnv.ForCommand(sandbox.CommandRequest{})
-	hostPath, _ := envValue(inherited, "PATH")
-	configDir, _ := envValue(inherited, "XDG_CONFIG_HOME")
 	fs.ReadOnly = outsideDenied(pathVariants(append(fs.ReadOnly, system, filepath.Dir(shell))...), fs.Denied)
-	for _, path := range pathVariants(append(filepath.SplitList(hostPath), configDir)...) {
-		if readGrantOverlaps(path, fs.ReadWrite, fs.Denied) || filepath.Dir(path) == path {
-			continue
+	if !workspaceProbe {
+		inherited := r.baseEnv.ForCommand(sandbox.CommandRequest{})
+		hostPath, _ := envValue(inherited, "PATH")
+		configDir, _ := envValue(inherited, "XDG_CONFIG_HOME")
+		var volumeRoots []string
+		if p.Type == policy.TypeWorkspaceWrite && p.ResourceLimits == nil {
+			volumeRoots = logicalDriveRoots()
 		}
-		if !slices.ContainsFunc(fs.ReadOnly, func(grant string) bool { return strings.EqualFold(path, grant) }) {
-			fs.ReadOnly = append(fs.ReadOnly, path)
-		}
+		commandReadGrants(ctx, &fs, volumeRoots, append([]string{configDir}, filepath.SplitList(hostPath)...))
 	}
 	encoded, err := winproc.CommandLine(shell, args)
 	if err != nil {
@@ -146,7 +163,9 @@ func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) 
 	if r.enumerate {
 		covered := append(append([]string{}, fs.ReadWrite...), fs.ReadOnly...)
 		covered = append(covered, fs.Denied...)
-		container["filesystem"] = map[string][]string{"enumeratePaths": workspaceAncestors(fs.ReadWrite, covered)}
+		if paths := workspaceAncestors(fs.ReadWrite, covered); len(paths) != 0 {
+			container["filesystem"] = map[string][]string{"enumeratePaths": paths}
+		}
 	}
 	return json.Marshal(map[string]any{
 		"version": "1.0.0", "containment": "processcontainer",

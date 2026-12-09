@@ -32,7 +32,7 @@ func ReadOnlyPaths(p Policy, workDir string) ([]string, error) {
 			paths = append(paths, SandboxPathVariants(resolved)...)
 		}
 	}
-	if protectGit {
+	if protectGit && len(p.GitProtectionRoots) != 0 {
 		gitPaths, err := GitMetadataPaths(workDir, p.GitProtectionRoots, p.WriteOverrides)
 		if err != nil {
 			return nil, err
