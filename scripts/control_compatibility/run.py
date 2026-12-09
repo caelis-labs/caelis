@@ -1,5 +1,6 @@
 import os, json, subprocess, time, urllib.request, threading, http.server, socket, sys, pathlib, hashlib
 import argparse, sqlite3, tempfile
+from contextlib import closing
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from smoke_cleanup import handle_termination, foreground_store, foreground_host
 
@@ -122,7 +123,7 @@ def run_phases(case, case_env, name, client, host, replacements):
             ready = False
             for _ in range(150):
                 if process.poll() is not None:
-                    raise RuntimeError('Host exited: ' + (case / f'host-{index}.log').read_text()[-3000:])
+                    raise RuntimeError('Host exited: ' + (case / f'host-{index}.log').read_text(encoding='utf-8', errors='replace')[-3000:])
                 try:
                     request = urllib.request.Request(origin + '/api/control/v1/initialize', headers={'Authorization': 'Bearer ' + (case / 'host.token').read_text().strip()})
                     with urllib.request.urlopen(request, timeout=0.2) as r:
@@ -133,12 +134,12 @@ def run_phases(case, case_env, name, client, host, replacements):
                     time.sleep(0.1)
             if not ready:
                 raise RuntimeError('Host did not become ready')
-            result = subprocess.run([str(binary_path(client)), origin, str(case), provider_url, phase], env=probe_env, capture_output=True, text=True, timeout=60)
-            (case / f'client-{index}.log').write_text(result.stdout + result.stderr)
+            result = subprocess.run([str(binary_path(client)), origin, str(case), provider_url, phase], env=probe_env, capture_output=True, encoding='utf-8', errors='replace', timeout=60)
+            (case / f'client-{index}.log').write_text(result.stdout + result.stderr, encoding='utf-8')
             print(name, binary, phase, result.returncode, result.stdout, result.stderr, flush=True)
             if result.returncode:
                 raise RuntimeError('client failed')
-            (case / f'evidence-{phase}-{index}.json').write_text((case / f'evidence-{phase}.json').read_text())
+            (case / f'evidence-{phase}-{index}.json').write_bytes((case / f'evidence-{phase}.json').read_bytes())
         if phase == 'observe':
             with requests.open('rb') as body:
                 body.seek(previous_requests)
@@ -160,7 +161,7 @@ def strand_notebook_receipt(store):
     # Reproduce a Host exit after durable Session/profile creation and before
     # finalizing just this ledger entry. All domain and intent bytes are from
     # the stopped peer process. The other create receipt stays complete.
-    with sqlite3.connect(store / 'control/control.sqlite') as db:
+    with closing(sqlite3.connect(store / 'control/control.sqlite')) as db, db:
         operation = ('create-notebook',)
         saved = db.execute('SELECT record_json FROM control_operations WHERE operation_id=?', operation).fetchone()
         record = json.loads(saved[0])
