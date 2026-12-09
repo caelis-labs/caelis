@@ -222,7 +222,7 @@ func (r *runtimeState) start(ctx context.Context, req sandbox.CommandRequest, mo
 	if err := sandbox.ValidateCommandEnvironment(req); err != nil {
 		return nil, err
 	}
-	data, err := r.request(req, mode == launchWorkspaceProbe)
+	data, err := r.request(ctx, req, mode == launchWorkspaceProbe)
 	if err != nil {
 		return nil, err
 	}

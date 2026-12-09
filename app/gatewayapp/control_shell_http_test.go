@@ -682,14 +682,7 @@ func checkShellReadWriteAndNetwork(t *testing.T, shell func(string) (appserver.S
 		write = "$ErrorActionPreference='Stop'; Set-Content notebook.txt written; Set-Content (Join-Path $env:TEMP 'control-shell.tmp') temp; Get-Content (Join-Path $env:TEMP 'control-shell.tmp')"
 		query = "(Invoke-WebRequest -UseBasicParsing -Uri " + psQuote(url) + ").Content"
 	}
-	if backend == "windows-mxc" {
-		result, err := shell("$ErrorActionPreference='Stop'; " + read)
-		if err != nil || result.Backend != backend || result.ExitCode == 0 || strings.Contains(result.Stdout, "untouched") {
-			t.Fatalf("MXC outside read = %+v, %v", result, err)
-		}
-	} else {
-		assertShell(t, shell, read, backend, "untouched")
-	}
+	assertShell(t, shell, read, backend, "untouched")
 	assertShell(t, shell, query, backend, "online-fixture")
 	result, err := shell(write)
 	if err != nil || result.ExitCode != 0 || strings.TrimSpace(readShellFile(t, filepath.Join(work, "notebook.txt"))) != "written" {

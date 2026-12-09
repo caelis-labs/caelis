@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
@@ -52,13 +55,17 @@ func TestWorkspaceInDifferentlyCasedStoreReturnsUnavailable(t *testing.T) {
 func TestRequestLocalReadVolumes(t *testing.T) {
 	work := t.TempDir()
 	volume := filepath.VolumeName(work) + `\`
-	for _, limited := range []bool{false, true} {
+	for _, tc := range []struct{ limited, probe, wantVolume bool }{
+		{wantVolume: true},
+		{limited: true},
+		{probe: true},
+	} {
 		cfg := sandbox.Config{CWD: work, WritableRoots: []string{work}}
-		if limited {
+		if tc.limited {
 			cfg.ResourceLimits = &sandbox.ResourceLimits{WritePaths: []string{work}}
 		}
 		r := runtimeState{cfg: cfg}
-		raw, err := r.request(sandbox.CommandRequest{}, true)
+		raw, err := r.request(t.Context(), sandbox.CommandRequest{}, tc.probe)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,8 +74,8 @@ func TestRequestLocalReadVolumes(t *testing.T) {
 			t.Fatal(err)
 		}
 		fs := request.Filesystem
-		if slices.ContainsFunc(fs.ReadOnly, func(root string) bool { return strings.EqualFold(volume, root) }) == limited {
-			t.Fatalf("limited=%v, volume %q, read-only grants %v", limited, volume, fs.ReadOnly)
+		if slices.ContainsFunc(fs.ReadOnly, func(root string) bool { return strings.EqualFold(volume, root) }) != tc.wantVolume {
+			t.Fatalf("limited=%v probe=%v, volume %q, read-only grants %v", tc.limited, tc.probe, volume, fs.ReadOnly)
 		}
 		if slices.ContainsFunc(fs.ReadWrite, func(root string) bool { return strings.EqualFold(volume, root) }) {
 			t.Fatalf("writable volume %q in %v", volume, fs.ReadWrite)
@@ -78,34 +85,85 @@ func TestRequestLocalReadVolumes(t *testing.T) {
 
 func TestRequestDeduplicatesReadOnlyPaths(t *testing.T) {
 	root := t.TempDir()
-	work, tools := filepath.Join(root, "work"), filepath.Join(root, "Tools")
-	for _, dir := range []string{work, tools} {
+	work, tools, config := filepath.Join(root, "work"), filepath.Join(root, "Tools"), filepath.Join(root, "config")
+	for _, dir := range []string{work, tools, config} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r := runtimeState{
-		cfg:     sandbox.Config{CWD: work, WritableRoots: []string{work}, ReadOnlySubpaths: []string{tools}},
-		baseEnv: sandbox.NewEnvironmentSnapshot(nil, []string{"PATH=" + strings.ToUpper(tools), "XDG_CONFIG_HOME=" + tools}),
+		cfg: sandbox.Config{CWD: work, ReadOnlySubpaths: []string{tools},
+			ResourceLimits: &sandbox.ResourceLimits{WritePaths: []string{work}}},
+		baseEnv: sandbox.NewEnvironmentSnapshot(nil, []string{"PATH=" + strings.ToUpper(tools), "XDG_CONFIG_HOME=" + config}),
 	}
-	payload, err := r.request(sandbox.CommandRequest{}, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var request struct {
-		Filesystem filesystemRequest
-	}
-	if err := json.Unmarshal(payload, &request); err != nil {
-		t.Fatal(err)
-	}
-	count := 0
-	for _, path := range request.Filesystem.ReadOnly {
-		if strings.EqualFold(path, tools) {
-			count++
+	for _, probe := range []bool{true, false} {
+		payload, err := r.request(t.Context(), sandbox.CommandRequest{}, probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request struct{ Filesystem filesystemRequest }
+		if err := json.Unmarshal(payload, &request); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, path := range request.Filesystem.ReadOnly {
+			if strings.EqualFold(path, tools) {
+				count++
+			}
+		}
+		if count != 1 || slices.Contains(request.Filesystem.ReadOnly, config) == probe {
+			t.Fatalf("probe=%v, read grants = %v, want one declared tools entry and config only for commands", probe, request.Filesystem.ReadOnly)
 		}
 	}
-	if count != 1 {
-		t.Fatalf("read-only tools directory appeared %d times in %v", count, request.Filesystem.ReadOnly)
+}
+
+func TestCommandReadGrantsBudgetAndNarrowShares(t *testing.T) {
+	const slow, ready, missing, remote = `E:\`, `D:\`, `F:\`, `Z:\`
+	const tool, config, explicit = `Z:\tools`, `\\fixture\share\config`, `\\fixture\share\explicit`
+	const hidden = `\\fixture\share\private`
+	blocked := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(blocked) })
+	t.Cleanup(unblock)
+	var slowChecks atomic.Int32
+	oldVolumes, oldEnvironment := volumeReadProbes, environmentReadProbes
+	volumeReadProbes = &readPathProbes{limit: driveLetters, resolve: func(path string) []string {
+		switch path {
+		case slow:
+			slowChecks.Add(1)
+			<-blocked
+		case ready:
+			return []string{path}
+		}
+		return nil
+	}}
+	environmentReadProbes = &readPathProbes{limit: 1, resolve: func(path string) []string {
+		return []string{path}
+	}}
+	t.Cleanup(func() {
+		volumeReadProbes, environmentReadProbes = oldVolumes, oldEnvironment
+	})
+	var fs filesystemRequest
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range 2 {
+			fs = filesystemRequest{ReadOnly: []string{explicit}, Denied: []string{hidden}}
+			commandReadGrants(t.Context(), &fs, []string{slow, ready, missing, remote},
+				[]string{tool, config, remote, `\\fixture\share`, filepath.Join(hidden, "child")})
+		}
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		unblock()
+		<-finished
+		t.Fatal("optional volume discovery blocked command preparation")
+	}
+	if got := slowChecks.Load(); got != 1 {
+		t.Fatalf("slow volume probed %d times during two requests", got)
+	}
+	if want := []string{explicit, ready, tool, config}; !slices.Equal(fs.ReadOnly, want) {
+		t.Fatalf("read grants = %v, want %v", fs.ReadOnly, want)
 	}
 }
 

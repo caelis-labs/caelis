@@ -3,6 +3,7 @@
 package mxc
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -35,7 +36,7 @@ func (r *runtimeState) filesystemPolicy(dir string, constraints sandbox.Constrai
 	p := policy.Default(r.cfg, constraints)
 	if r.cfg.ResourceLimits != nil {
 		p.GitProtectionRoots = append([]string(nil), p.WritableRoots...)
-		p.ReadOnlySubpaths = append(p.ReadOnlySubpaths, ".git")
+		p.ReadOnlySubpaths = append(slices.Clone(p.ReadOnlySubpaths), ".git")
 	}
 	for i, path := range p.WritableRoots {
 		base := r.cfg.CWD
@@ -83,6 +84,10 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	if err != nil {
 		return policy.Policy{}, err
 	}
+	// The fixed probe applies declared paths without discovering Git storage.
+	if workspaceProbe {
+		p.GitProtectionRoots = nil
+	}
 	readonly, err := policy.ReadOnlyPaths(p, r.cfg.CWD)
 	if err != nil {
 		return policy.Policy{}, err
@@ -103,7 +108,7 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	return p, nil
 }
 
-func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) ([]byte, error) {
+func (r *runtimeState) request(ctx context.Context, req sandbox.CommandRequest, workspaceProbe bool) ([]byte, error) {
 	dir := sandbox.CommandDirectory(r.cfg.CWD, req.Dir)
 	p, err := r.filesystemPlan(dir, req.Constraints, workspaceProbe)
 	if err != nil {
@@ -126,23 +131,17 @@ func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) 
 		}
 		args = winps.Args(req.Command, winps.Options{TTY: req.TTY, Interactive: len(req.Stdin) != 0})
 	}
-	if p.Type == policy.TypeWorkspaceWrite && p.ResourceLimits == nil {
-		volumes, err := localReadVolumes()
-		if err != nil {
-			return nil, err
-		}
-		fs.ReadOnly = append(fs.ReadOnly, volumes...)
-	} else {
+	fs.ReadOnly = outsideDenied(pathVariants(append(fs.ReadOnly, system, filepath.Dir(shell))...), fs.Denied)
+	if !workspaceProbe {
 		inherited := r.baseEnv.ForCommand(sandbox.CommandRequest{})
 		hostPath, _ := envValue(inherited, "PATH")
 		configDir, _ := envValue(inherited, "XDG_CONFIG_HOME")
-		for _, path := range pathVariants(append(filepath.SplitList(hostPath), configDir)...) {
-			if !readGrantOverlaps(path, fs.ReadWrite, fs.Denied) && filepath.Dir(path) != path {
-				fs.ReadOnly = append(fs.ReadOnly, path)
-			}
+		var volumeRoots []string
+		if p.Type == policy.TypeWorkspaceWrite && p.ResourceLimits == nil {
+			volumeRoots = logicalDriveRoots()
 		}
+		commandReadGrants(ctx, &fs, volumeRoots, append([]string{configDir}, filepath.SplitList(hostPath)...))
 	}
-	fs.ReadOnly = outsideDenied(pathVariants(append(fs.ReadOnly, system, filepath.Dir(shell))...), fs.Denied)
 	encoded, err := winproc.CommandLine(shell, args)
 	if err != nil {
 		return nil, err
@@ -179,31 +178,6 @@ func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) 
 		"ui":               map[string]any{"disable": false, "clipboard": "none", "injection": false},
 		"processContainer": container,
 	})
-}
-
-func localReadVolumes() ([]string, error) {
-	drives, err := windows.GetLogicalDrives()
-	if err != nil {
-		return nil, fmt.Errorf("enumerate MXC local drives: %w", err)
-	}
-	var roots []string
-	for letter := range 26 {
-		if drives&(1<<letter) == 0 {
-			continue
-		}
-		path := string(rune('A'+letter)) + `:\`
-		name, err := windows.UTF16PtrFromString(path)
-		if err != nil {
-			return nil, err
-		}
-		switch windows.GetDriveType(name) {
-		case windows.DRIVE_FIXED, windows.DRIVE_REMOVABLE, windows.DRIVE_RAMDISK, windows.DRIVE_CDROM:
-			if info, err := os.Stat(path); err == nil && info.IsDir() {
-				roots = append(roots, path)
-			}
-		}
-	}
-	return roots, nil
 }
 
 func workspaceAncestors(writable, covered []string) []string {

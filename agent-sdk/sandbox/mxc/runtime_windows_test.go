@@ -128,11 +128,7 @@ func TestNativeProcessContainer(t *testing.T) {
 		}
 	}
 	git := filepath.Join(work, ".git")
-	if err := os.Mkdir(git, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	protected := filepath.Join(git, "HEAD")
-	if err := os.WriteFile(protected, []byte("protected"), 0o600); err != nil {
+	if err := os.WriteFile(git, []byte("malformed gitdir pointer"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := New(sandbox.Config{CWD: work, StateDir: store, HostAuthorityDir: authority,
@@ -150,8 +146,34 @@ func TestNativeProcessContainer(t *testing.T) {
 	if got := sandbox.SelectionStatus(rt).ResolvedBackend; got != sandbox.BackendWindowsMXC {
 		t.Fatalf("resolved backend = %s", got)
 	}
-	if err := rt.FileSystem().WriteFile(protected, []byte("changed"), 0o600); err == nil {
+	if _, err := rt.Run(ctx, sandbox.CommandRequest{Command: "exit 0"}); err == nil || !strings.Contains(err.Error(), "git metadata pointer") {
+		t.Fatalf("real command policy error = %v, want Git metadata error after successful activation", err)
+	}
+	if rt.FileSystem() != nil {
+		t.Fatal("file tool policy ignored malformed Git metadata")
+	}
+	if err := os.Remove(git); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(git, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	protected := filepath.Join(git, "HEAD")
+	if err := os.WriteFile(protected, []byte("protected"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fs := rt.FileSystem()
+	if fs == nil {
+		t.Fatal("file tool policy is unavailable for valid Git metadata")
+	}
+	if err := fs.WriteFile(protected, []byte("changed"), 0o600); err == nil {
 		t.Fatal("file tool wrote protected Git metadata")
+	}
+	if data, err := fs.ReadFile(outsideFile); err != nil || string(data) != "fixture" {
+		t.Fatalf("file tool ambient read = %q, %v", data, err)
+	}
+	if _, err := fs.ReadFile(hiddenFiles[0]); err == nil {
+		t.Fatal("file tool read protected Host Store data")
 	}
 	result, err := rt.Run(ctx, sandbox.CommandRequest{
 		Constraints: sandbox.Constraints{PathRules: []sandbox.PathRule{{Path: explicitHidden, Access: sandbox.PathAccessHidden}}},
@@ -164,7 +186,7 @@ func TestNativeProcessContainer(t *testing.T) {
 			`Set-Content -LiteralPath (Join-Path $env:TEMP 'mxc-scratch.txt') -Value yes; ` +
 			`$captured = cmd.exe /d /c 'echo native-capture'; Write-Output $captured; "pwsh=$($PSVersionTable.PSVersion)"; exit 37`,
 	})
-	if result.ExitCode != 37 || !sandbox.IsCommandExit(err) || !strings.Contains(result.Stdout, "git-readonly") ||
+	if result.Backend != sandbox.BackendWindowsMXC || result.ExitCode != 37 || !sandbox.IsCommandExit(err) || !strings.Contains(result.Stdout, "git-readonly") ||
 		!strings.Contains(result.Stdout, "workspace-boundary") || !strings.Contains(result.Stdout, "configured-readonly") || !strings.Contains(result.Stdout, "native-capture") {
 		t.Fatalf("Run returned %+v, %v", result, err)
 	}

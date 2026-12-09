@@ -100,8 +100,14 @@ endpoint processes keep their own configuration contracts.
   includes implicit application workspaces inside the Host Store. Commands use
   the bound backend for execution, cancellation, and results. An explicit
   `windows` selection uses the restricted token, and `windows-mxc` selects
-  ProcessContainer. Ordinary MXC `workspace-write` grants read access to
-  available local drive roots under the Windows user's filesystem permissions.
+  ProcessContainer. The fixed activation probe uses declared path rules and
+  the paths needed to launch its interpreter. Git discovery and other read
+  grants are prepared for user operations. Ordinary MXC `workspace-write`
+  grants read access to available local drive roots under the Windows user's
+  filesystem permissions. Absolute directories from the inherited `PATH`
+  and `XDG_CONFIG_HOME` can supply narrow read grants, including shared
+  paths. Optional grants that are unavailable within the preparation budget
+  are omitted from that command.
   Configured workspace roots and the sandbox temporary directory remain writable.
   Hidden roots take precedence over nested grants, and protected paths such as
   `.git` remain read-only. Explicitly limited runtimes retain their own grants.
