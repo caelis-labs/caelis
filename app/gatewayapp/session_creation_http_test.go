@@ -106,8 +106,12 @@ func TestSessionCreationSharesWorkspaceAndConcurrentReceipts(t *testing.T) {
 			t.Fatalf("restart changed %s: %+v, %v", entry.request.OperationID, read, err)
 		}
 		listed, err := host.host.ListSessions(ctx, appserver.ListSessionsRequest{CWD: entry.cwd})
-		if err != nil || !slices.ContainsFunc(listed.Sessions, func(item session.SessionSummary) bool { return item.SessionID == retried.SessionID }) {
+		index := slices.IndexFunc(listed.Sessions, func(item session.SessionSummary) bool { return item.SessionID == retried.SessionID })
+		if err != nil || index < 0 {
 			t.Fatalf("workspace list omitted %s: %+v, %v", entry.request.OperationID, listed, err)
+		}
+		if listed.Sessions[index].Metadata["system_managed_agent"] != nil {
+			t.Fatalf("workspace list exposed the activation marker for %s", entry.request.OperationID)
 		}
 	}
 	if retried, err := host.host.CreateSession(ctx, request); err != nil || !reflect.DeepEqual(retried, concurrent) {

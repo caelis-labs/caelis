@@ -16,7 +16,11 @@ The peer source is extracted with `git archive` (tar is required).
 Use `--legacy-profile-peer` with a peer that writes profiled Sessions under
 `<Store>/applications/<sessionID>`. The peer creates the actual old records and
 receipts. After stopping it, the runner removes only the Notebook create result
-from the isolated ledger to reproduce an interrupted receipt write.
+from the isolated ledger to reproduce an interrupted receipt write. A separate
+rollback case lets the current Host create a tools-only Session, then activates
+it with the stopped-Store peer. The provider verifies that the peer advertises
+Code Mode without native command/filesystem tools and actually executes a fresh
+script after recovery.
 
 A loopback synthetic Responses provider drives real Host processes and SQLite
 Stores. The public probe verifies initialization, common-owner ordinary and

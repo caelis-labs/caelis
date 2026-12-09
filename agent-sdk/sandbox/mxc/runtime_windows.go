@@ -43,6 +43,7 @@ type runtimeState struct {
 	hostLoopback bool
 	mu           sync.Mutex
 	closeMu      sync.Mutex
+	aliasWarning sync.Once
 	closed       bool
 	sessions     map[string]*session
 }

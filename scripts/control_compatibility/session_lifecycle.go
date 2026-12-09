@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,9 +68,16 @@ func verifyMatrixReopen(ctx context.Context, client *httpclient.Client, request 
 	check(reflect.DeepEqual(operation, original.Create), "creation receipt differed from original")
 	current := readMatrixSession(ctx, client, original.Create)
 	check(reflect.DeepEqual(current.Binding, original.Binding), "immutable profile evidence changed")
+	expectedMetadata := maps.Clone(original.State.Metadata)
+	switch os.Getenv("MATRIX_WORKSPACE_POLICY") {
+	case "current":
+		delete(expectedMetadata, "system_managed_agent")
+	case "legacy":
+		expectedMetadata["system_managed_agent"] = "application"
+	}
 	check(current.State.CWD == original.State.CWD && current.State.WorkspaceKey == original.State.WorkspaceKey &&
 		reflect.DeepEqual(current.State.Controller, original.State.Controller) &&
-		reflect.DeepEqual(current.State.Metadata, original.State.Metadata), "restart changed workspace, controller or metadata")
+		reflect.DeepEqual(current.State.Metadata, expectedMetadata), "restart changed workspace, controller or metadata")
 }
 
 func verifyMatrixPresentation(ctx context.Context, client *httpclient.Client, original matrixSession) {

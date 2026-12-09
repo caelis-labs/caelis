@@ -140,6 +140,8 @@ func sessionStateAtFeedCut(
 	subscribed SubscribeResult,
 ) SessionState {
 	position := eventstream.CloneFeedPosition(subscribed.BoundaryPosition)
+	metadata := cloneAnyMap(activeSession.Metadata)
+	stripStorageOnlySessionMetadata(metadata)
 	return SessionState{
 		ProtocolVersion:  acpsdk.ProtocolVersionNumber,
 		EnvelopeVersion:  EnvelopeVersion,
@@ -150,7 +152,7 @@ func sessionStateAtFeedCut(
 		CWD:              activeSession.CWD,
 		ExecutionConfig:  sandbox.CloneExecutionConfig(activeSession.ExecutionConfig),
 		Title:            activeSession.Title,
-		Metadata:         cloneAnyMap(activeSession.Metadata),
+		Metadata:         metadata,
 		BoundaryCursor:   subscribed.BoundaryCursor,
 		BoundaryPosition: position,
 		Run:              runtimeState.Run,

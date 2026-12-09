@@ -1,4 +1,4 @@
-import os, json, secrets, subprocess, time, urllib.request, threading, http.server, socket, sys, pathlib, hashlib
+import os, json, subprocess, time, urllib.request, threading, http.server, socket, sys, pathlib, hashlib
 import argparse, sqlite3, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from smoke_cleanup import handle_termination, foreground_store, foreground_host
@@ -33,13 +33,17 @@ if args.peer_ref:
     if '/sessions/{session_id}/profile' not in schema['paths']:
         raise RuntimeError('Peer predates the unified Session protocol; legacy binary compatibility is outside this matrix')
     sources.append(('peer', peer))
+def binary_path(name):
+    return root / (name + ('.exe' if os.name == 'nt' else ''))
+
+
 build_env = dict(os.environ, GOWORK='off')
 for name, source in sources:
     subprocess.run([sys.executable, 'scripts/prepare_builtin_dtw.py', '--cache-dir',
                     str(repo / '.tmp/cache/builtin-dtw')], cwd=source, env=build_env, check=True)
     probe = repo / 'scripts/control_compatibility'
     for kind, files in [('host', ['./cmd/caelis']), ('client', [str(probe / 'main.go'), str(probe / 'session_lifecycle.go')])]:
-        subprocess.run(['go', 'build', '-o', str(root / (name + '-' + kind)), *files], cwd=source, env=build_env, check=True)
+        subprocess.run(['go', 'build', '-o', str(binary_path(name + '-' + kind)), *files], cwd=source, env=build_env, check=True)
 files = subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=repo).split(b'\0')
 file_hashes = {os.fsdecode(name): hashlib.sha256((repo / os.fsdecode(name)).read_bytes()).hexdigest() for name in files if name and (repo / os.fsdecode(name)).is_file()}
 (root / 'sources.json').write_text(json.dumps({'peer': peer_sha, 'current': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(), 'current_files': file_hashes}, indent=2))
@@ -53,15 +57,23 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         with open(root / 'provider-requests.jsonl', 'a') as f:
             f.write(json.dumps(body) + '\n')
-        results = [item for item in body.get('input', []) if item.get('type') == 'function_call_output']
+        rollback = 'MATRIX_AFTER_ROLLBACK' in json.dumps(body.get('input', []))
+        call = 'matrix-rollback-call' if rollback else 'matrix-call'
+        result = 'MATRIX_ROLLBACK_RESULT' if rollback else 'MATRIX_CODE_RESULT'
+        if rollback:
+            names = {tool.get('name') for tool in body.get('tools', [])}
+            if 'js_exec' not in names or names & {'RunCommand', 'Read', 'Write', 'Edit'}:
+                self.send_error(400, 'The legacy Host did not apply the tools-only Profile')
+                return
+        results = [item for item in body.get('input', []) if item.get('type') == 'function_call_output' and item.get('call_id') == call]
         if results:
-            if not any(item.get('call_id') == 'matrix-call' and 'MATRIX_CODE_RESULT' in json.dumps(item.get('output')) for item in results):
+            if not any(result in json.dumps(item.get('output')) for item in results):
                 self.send_error(400, 'The expected Code Mode result did not reach the provider')
                 return
             output = {'id': 'matrix-message', 'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'MATRIX_FINAL'}]}
             events = [{'type': 'response.output_text.delta', 'item_id': 'matrix-message', 'output_index': 0, 'delta': 'MATRIX_FINAL'}]
         else:
-            output = {'id': 'matrix-tool', 'type': 'function_call', 'call_id': 'matrix-call', 'name': 'js_exec', 'arguments': json.dumps({'code': 'return "MATRIX_" + "CODE_RESULT";'})}
+            output = {'id': 'matrix-tool', 'type': 'function_call', 'call_id': call, 'name': 'js_exec', 'arguments': json.dumps({'code': 'return "MATRIX_" + ' + json.dumps(result.removeprefix('MATRIX_')) + ';'})}
             events = [{'type': 'response.output_item.added', 'output_index': 0, 'item': {k: v for k, v in output.items() if k != 'arguments'}}, {'type': 'response.function_call_arguments.delta', 'item_id': 'matrix-tool', 'output_index': 0, 'delta': output['arguments']}]
         events.append({'type': 'response.completed', 'response': {'model': body['model'], 'status': 'completed', 'output': [output]}})
         payload = ''.join(('data: ' + json.dumps(event) + '\n\n' for event in events))
@@ -82,8 +94,6 @@ def run_pair(name, client, host, replacements):
     case_env = dict(env, HOME=str(case / 'home'), XDG_CONFIG_HOME=str(case / 'home' / '.config'))
     for directory in ['workspace', 'restart-workspace', 'Notebook 空 格']:
         (case / directory).mkdir(mode=0o700)
-    (case / 'host.token').write_text(secrets.token_urlsafe(32) + '\n')
-    os.chmod(case / 'host.token', 0o600)
     with foreground_store(case / 'store', args.keep_stores):
         run_phases(case, case_env, name, client, host, replacements)
 
@@ -93,15 +103,19 @@ def run_phases(case, case_env, name, client, host, replacements):
         policy = 'current' if binary == 'current-host' else ('legacy' if args.legacy_profile_peer else '')
         if index == 1 and host == 'peer-host' and args.legacy_profile_peer:
             strand_notebook_receipt(case / 'store')
-        resume = index == 1 and policy == 'current'
-        probe_env = dict(case_env, MATRIX_WORKSPACE_POLICY=policy, MATRIX_RESUME='1' if resume else '')
+        rollback = index == 1 and name == 'current-store-legacy-host'
+        resume = index == 1 and (policy == 'current' or rollback)
+        probe_env = dict(case_env, MATRIX_WORKSPACE_POLICY=policy, MATRIX_RESUME='1' if resume else '',
+                         MATRIX_ROLLBACK='1' if rollback else '')
         requests = root / 'provider-requests.jsonl'
         previous_requests = requests.stat().st_size if requests.exists() else 0
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
         origin = 'http://127.0.0.1:' + str(port)
-        command = [str(root / binary), 'serve', '--store-dir', str(case / 'store'), '--listen', f'127.0.0.1:{port}', '--control-token-file', str(case / 'host.token')]
+        # Let the real Host create or reload the token with the native file
+        # protection contract. chmod alone cannot secure a Windows DACL.
+        command = [str(binary_path(binary)), 'serve', '--store-dir', str(case / 'store'), '--listen', f'127.0.0.1:{port}', '--control-token-file', str(case / 'host.token')]
         with (case / f'host-{index}.log').open('w') as log, foreground_host(
                 command, store=case / 'store', cwd=case / ('workspace' if index == 0 else 'restart-workspace'),
                 env=case_env, log=log) as process:
@@ -119,7 +133,7 @@ def run_phases(case, case_env, name, client, host, replacements):
                     time.sleep(0.1)
             if not ready:
                 raise RuntimeError('Host did not become ready')
-            result = subprocess.run([str(root / client), origin, str(case), provider_url, phase], env=probe_env, capture_output=True, text=True, timeout=60)
+            result = subprocess.run([str(binary_path(client)), origin, str(case), provider_url, phase], env=probe_env, capture_output=True, text=True, timeout=60)
             (case / f'client-{index}.log').write_text(result.stdout + result.stderr)
             print(name, binary, phase, result.returncode, result.stdout, result.stderr, flush=True)
             if result.returncode:
@@ -129,7 +143,12 @@ def run_phases(case, case_env, name, client, host, replacements):
             with requests.open('rb') as body:
                 body.seek(previous_requests)
                 new_requests = body.read()
-            if resume:
+            if rollback:
+                observations = [json.loads(line) for line in new_requests.splitlines()]
+                if len(observations) != 2 or not all(marker in new_requests for marker in (
+                        b'MATRIX_AFTER_ROLLBACK', b'MATRIX_CONFIG', b'MATRIX_CODE_RESULT', b'MATRIX_ROLLBACK_RESULT')):
+                    raise RuntimeError('The legacy Host did not execute and recover Code Mode under the original Profile')
+            elif resume:
                 if len(new_requests.splitlines()) != 1 or not all(marker in new_requests for marker in (
                         b'MATRIX_AFTER_RESTART', b'MATRIX_CONFIG', b'MATRIX_CODE_RESULT')):
                     raise RuntimeError('The first new model request did not contain its recovered context')
@@ -157,7 +176,9 @@ try:
     if args.peer_ref:
         run_pair('peer-client-current-host', 'peer-client', 'current-host', ['current-host'])
         run_pair('current-client-peer-host', 'current-client', 'peer-host', ['current-host', 'peer-host'])
-    manifest = {name + '-' + kind: hashlib.sha256((root / (name + '-' + kind)).read_bytes()).hexdigest() for name, _ in sources for kind in ['host','client']}
+    if args.legacy_profile_peer:
+        run_pair('current-store-legacy-host', 'current-client', 'current-host', ['peer-host'])
+    manifest = {name + '-' + kind: hashlib.sha256(binary_path(name + '-' + kind).read_bytes()).hexdigest() for name, _ in sources for kind in ['host','client']}
     (root / 'binary-hashes.json').write_text(json.dumps(manifest, indent=2))
     print('MATRIX PASS', flush=True)
 finally:

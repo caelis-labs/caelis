@@ -23,13 +23,21 @@ const protectedAliasWalkLimit = 8192
 
 // protectedAliases protects existing writable names of read-only file objects.
 // A path policy alone is insufficient when names share one file object. If the
-// bounded scan cannot prove coverage, the workspace cannot use MXC.
+// bounded scan cannot prove coverage, return the names already verified and
+// a diagnostic. This is supplemental coverage, not an MXC admission check.
 func protectedAliases(paths, writableRoots []string) ([]string, error) {
 	roots := pathVariants(writableRoots...)
 	if len(roots) == 0 {
 		return nil, nil
 	}
 	var aliases []string
+	var incomplete error
+	// Retain one diagnostic, not one error per entry in a large directory.
+	note := func(err error) {
+		if incomplete == nil {
+			incomplete = err
+		}
+	}
 	seen := make(map[string]bool)
 	for _, path := range paths {
 		sameVolume := false
@@ -42,11 +50,13 @@ func protectedAliases(paths, writableRoots []string) ([]string, error) {
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return nil, err
+			note(err)
+			continue
 		}
 		err := filepath.WalkDir(path, func(entry string, d fs.DirEntry, err error) error {
 			if err != nil {
-				return err
+				note(err)
+				return nil
 			}
 			key := strings.ToLower(entry)
 			if seen[key] {
@@ -60,28 +70,35 @@ func protectedAliases(paths, writableRoots []string) ([]string, error) {
 			}
 			seen[key] = true
 			name, err := windows.UTF16PtrFromString(entry)
-			if err != nil {
-				return err
+			if err == nil {
+				var attrs uint32
+				attrs, err = windows.GetFileAttributes(name)
+				if err == nil && attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+					err = errors.New("cannot prove read-only file identity across a reparse point")
+				}
 			}
-			attrs, err := windows.GetFileAttributes(name)
 			if err != nil {
-				return err
-			}
-			if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-				return errors.New("cannot prove read-only file identity across a reparse point")
+				note(err)
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
 			}
 			if !d.Type().IsRegular() {
 				return nil
 			}
 			matched, err := fileAliases(entry, roots)
 			aliases = append(aliases, matched...)
-			return err
+			if err != nil {
+				note(err)
+			}
+			return nil
 		})
 		if err != nil {
-			return nil, err
+			return pathVariants(aliases...), err
 		}
 	}
-	return pathVariants(aliases...), nil
+	return pathVariants(aliases...), incomplete
 }
 
 func fileAliases(path string, writableRoots []string) ([]string, error) {

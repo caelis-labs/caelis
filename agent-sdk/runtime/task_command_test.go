@@ -931,7 +931,8 @@ func TestCommandCancelClaimPreventsRepeatedTerminate(t *testing.T) {
 
 type delayedExitCommandSession struct {
 	*commandTerminateProbeSession
-	exited chan struct{}
+	exited     chan struct{}
+	dispatched chan struct{}
 }
 
 func (s *delayedExitCommandSession) Status(ctx context.Context) (sandbox.SessionStatus, error) {
@@ -945,8 +946,93 @@ func (s *delayedExitCommandSession) Status(ctx context.Context) (sandbox.Session
 	return status, err
 }
 
-func (s *delayedExitCommandSession) Wait(ctx context.Context, _ time.Duration) (sandbox.SessionStatus, error) {
+func (s *delayedExitCommandSession) Wait(ctx context.Context, timeout time.Duration) (sandbox.SessionStatus, error) {
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-s.exited:
+		case <-timer.C:
+		case <-ctx.Done():
+			return sandbox.SessionStatus{}, ctx.Err()
+		}
+	}
 	return s.Status(ctx)
+}
+
+func (s *delayedExitCommandSession) Terminate(ctx context.Context) error {
+	err := s.commandTerminateProbeSession.Terminate(ctx)
+	if s.dispatched == nil {
+		return err
+	}
+	close(s.dispatched)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestTaskCancelCallerLeavesBeforeOriginalCommandExits(t *testing.T) {
+	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
+	store := newSagaTaskStore()
+	rt.tasks.store = store
+	handle := &delayedExitCommandSession{
+		commandTerminateProbeSession: &commandTerminateProbeSession{
+			yieldProbeSandboxSession: &yieldProbeSandboxSession{result: sandbox.CommandResult{ExitCode: -1}},
+		},
+		exited: make(chan struct{}), dispatched: make(chan struct{}),
+	}
+	var exit sync.Once
+	t.Cleanup(func() { exit.Do(func() { close(handle.exited) }) })
+	backend := newCommandStartProbe(handle, nil)
+	started, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, taskapi.CommandStartRequest{
+		Command: "fixture", OperationID: "caller-left",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	replied := make(chan error, 1)
+	go func() {
+		_, err := rt.tasks.Cancel(ctx, active.SessionRef, taskapi.ControlRequest{
+			TaskID: started.Ref.TaskID, Principal: session.ActorKindUser,
+		})
+		replied <- err
+	}()
+	select {
+	case <-handle.dispatched:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("Terminate was not dispatched")
+	}
+	select {
+	case err := <-replied:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Cancel() = %v, want caller cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Cancel did not return before the backend exit")
+	}
+	entry, err := store.Get(t.Context(), started.Ref.TaskID)
+	if err != nil || !entry.Running || taskStringValue(entry.Metadata["command_phase"]) != commandPhaseCancelUnknown {
+		t.Fatalf("pending entry = %+v, %v", entry, err)
+	}
+
+	exit.Do(func() { close(handle.exited) })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entry, err = store.Get(t.Context(), started.Ref.TaskID)
+		if err != nil || !entry.Running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil || entry.Running || entry.State != taskapi.StateCancelled || entry.Terminal != started.Terminal {
+		t.Fatalf("original durable Task did not settle: %+v, %v", entry, err)
+	}
+	if handle.terminateCalls() != 1 || backend.startCalls() != 1 {
+		t.Fatalf("effects = %d starts and %d terminations, want one each", backend.startCalls(), handle.terminateCalls())
+	}
 }
 
 func TestTaskCancelKeepsOriginalCommandUntilExitConfirmed(t *testing.T) {

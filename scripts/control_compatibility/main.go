@@ -126,9 +126,13 @@ func main() {
 		check(config.Configuration != nil && reflect.DeepEqual(*config.Configuration, receipt.Config), "configuration operation changed")
 		must(waitTranscript(ctx, client, receipt.Create.SessionID, receipt.Prompt.Target, &receipt.Terminal))
 		if os.Getenv("MATRIX_RESUME") == "1" {
+			input := "MATRIX_AFTER_RESTART"
+			if os.Getenv("MATRIX_ROLLBACK") == "1" {
+				input = "MATRIX_AFTER_ROLLBACK"
+			}
 			resumed, err := client.Prompt(ctx, appserver.PromptRequest{
 				WriteBase: appserver.WriteBase{OperationID: "prompt-after-restart", SessionID: receipt.Create.SessionID},
-				Input:     "MATRIX_AFTER_RESTART",
+				Input:     input,
 			})
 			must(err)
 			var terminal eventstream.Envelope

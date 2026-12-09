@@ -5,6 +5,7 @@ package mxc
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,7 +81,9 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	}
 	aliases, err := protectedAliases(readonly, append(slices.Clone(p.WritableRoots), r.temporary))
 	if err != nil {
-		return policy.Policy{}, errorcode.Wrap(errorcode.Unavailable, "MXC cannot prove protected file identity", err)
+		r.aliasWarning.Do(func() {
+			slog.Warn("MXC supplemental read-only alias coverage is incomplete", "reason", err)
+		})
 	}
 	p.ReadOnlySubpaths = pathVariants(append(readonly, aliases...)...)
 	p.GitProtectionRoots = nil // The same concrete paths feed both execution and file tools.

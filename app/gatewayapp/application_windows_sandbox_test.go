@@ -5,6 +5,7 @@ package gatewayapp_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -74,6 +75,34 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 			}
 			if data, err := os.ReadFile(filepath.Join(tc.cwd, "first.txt")); err != nil || string(data) != want {
 				t.Fatalf("first command on %s wrote %q, %v, want %q", tc.backend, data, err, want)
+			}
+			if tc.name != "default workspace" || tc.backend != "windows-mxc" {
+				return
+			}
+
+			// Add an ordinary workspace junction under a protected directory
+			// after activation. Alias enumeration cannot cover it, but existing
+			// sandbox routing and unrelated permitted effects must not change.
+			git := filepath.Join(tc.cwd, ".git")
+			target := filepath.Join(tc.cwd, "fixture-target")
+			for _, dir := range []string{git, target} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			junction := filepath.Join(git, "fixture-junction")
+			proc := exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", "mklink", "/j", junction, target)
+			if output, err := proc.CombinedOutput(); err != nil {
+				t.Fatalf("create fixture junction: %v: %s", err, output)
+			}
+			model.set(nativeModelTool{"Write", `{"path":"file-tool.txt","content":"file tool worked"}`},
+				nativeCommandTool(t, command))
+			nativePrompt(t, ctx, client, tc.id, "after-workspace-change")
+			if data, err := os.ReadFile(filepath.Join(tc.cwd, "first.txt")); err != nil || string(data) != want+want {
+				t.Fatalf("post-activation command changed backend or repeated effect: %q, %v", data, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(tc.cwd, "file-tool.txt")); err != nil || string(data) != "file tool worked" {
+				t.Fatalf("post-activation file operation = %q, %v", data, err)
 			}
 		})
 	}
