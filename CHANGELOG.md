@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.93.0](https://github.com/caelis-labs/caelis/compare/v0.92.1...v0.93.0) (2026-12-09)
+
+
+### Features
+
+* **windows:** prefer MXC for native sandbox execution ([fd0cf47](https://github.com/caelis-labs/caelis/commit/fd0cf4757dc137b47aa9cd7b5101ffeced03c230))
+
+
+### Bug Fixes
+
+* **control:** unify profiled Session lifecycle ([#355](https://github.com/caelis-labs/caelis/issues/355)) ([22c4dda](https://github.com/caelis-labs/caelis/commit/22c4ddabfefdb61ed32f9dd9fbd674d62d76bf6d))
+* harden Windows sandbox and profile release paths ([#358](https://github.com/caelis-labs/caelis/issues/358)) ([d63e2e3](https://github.com/caelis-labs/caelis/commit/d63e2e37a47bf4e105a2625490ad2d655db6968a))
+* **windows:** prefer compatible PowerShell 7 ([#350](https://github.com/caelis-labs/caelis/issues/350)) ([57f13ad](https://github.com/caelis-labs/caelis/commit/57f13ad5a2d608052213f811afbc9e7fa981a9a9))
+
 ## [0.92.1](https://github.com/caelis-labs/caelis/compare/v0.92.0...v0.92.1) (2026-12-02)
 
 
