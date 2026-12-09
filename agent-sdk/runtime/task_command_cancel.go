@@ -75,6 +75,9 @@ func (tm *taskRuntime) executeClaimedCommandCancel(ctx context.Context, task *co
 		}
 		snapshot, persistErr := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelUnknown,
 			"command cancellation outcome could not be confirmed")
+		if statusErr == nil && errors.Is(err, sandbox.ErrSessionExitPending) {
+			return snapshot, persistErr
+		}
 		return snapshot, errors.Join(err, statusErr, persistErr)
 	}
 	if _, err := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelApplied,
@@ -111,19 +114,17 @@ func (tm *taskRuntime) persistCommandCancelPhase(ctx context.Context, task *comm
 	task.mu.Lock()
 	entry := task.entrySnapshot(tm.runtime.now())
 	task.mu.Unlock()
-	entry.State = taskapi.StateUnknownOutcome
-	entry.Running = false
 	entry.Metadata = session.CloneState(entry.Metadata)
-	entry.Metadata["state"] = string(taskapi.StateUnknownOutcome)
-	entry.Metadata["running"] = false
+	if entry.Running {
+		entry.State = taskapi.StateRunning
+		entry.Metadata["state"] = string(entry.State)
+	}
+	entry.SupportsInput = false
 	entry.Metadata["command_phase"] = phase
-	entry.Result = map[string]any{"state": string(taskapi.StateUnknownOutcome), "error": strings.TrimSpace(reason)}
+	entry.Result = map[string]any{"state": string(entry.State), "error": strings.TrimSpace(reason)}
 	if err := tm.persistTaskEntry(ctx, entry); err != nil {
 		return task.snapshotWithoutSession(tm.runtime.now()), err
 	}
 	applyCommandEntry(task, entry)
-	task.mu.Lock()
-	task.emitOutputTerminalLocked(taskapi.StateUnknownOutcome, sandbox.SessionStatus{UpdatedAt: tm.runtime.now()}, false)
-	task.mu.Unlock()
 	return task.snapshotWithoutSession(tm.runtime.now()), nil
 }

@@ -450,7 +450,7 @@ func (tm *taskRuntime) observeRunningCommand(
 	task.mu.Lock()
 	phase := taskStringValue(task.metadata["command_phase"])
 	state := stateFromStatus(status)
-	if commandUnknownWhileRunningPhase(phase) {
+	if commandUnknownWhileRunningPhase(phase) && !commandCancelPhase(phase) {
 		state = taskapi.StateUnknownOutcome
 	}
 	task.state = state
@@ -485,7 +485,9 @@ func (tm *taskRuntime) observeRunningCommand(
 		"task_id": task.ref.TaskID,
 		"state":   string(state),
 	}
-	if state == taskapi.StateUnknownOutcome {
+	if commandCancelPhase(phase) {
+		task.result["error"] = "command cancellation is awaiting confirmed process exit"
+	} else if state == taskapi.StateUnknownOutcome {
 		task.result["error"] = "command effect outcome is not yet confirmed"
 	}
 	if taskOutputHasNonBlankLine(latestOutput) {

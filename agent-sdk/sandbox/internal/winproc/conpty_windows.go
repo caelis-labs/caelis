@@ -260,6 +260,14 @@ func (p *ConPTYProcess) DrainJob(ctx context.Context) error {
 	return jobObject.TerminateAndWait(ctx, 1)
 }
 
+// WaitTreeExit waits for the retained Job to report no active processes.
+func (p *ConPTYProcess) WaitTreeExit(ctx context.Context) error {
+	p.mu.Lock()
+	job := p.job
+	p.mu.Unlock()
+	return job.WaitEmpty(ctx)
+}
+
 // CloseJob releases the kill-on-close Job after the caller finishes draining.
 func (p *ConPTYProcess) CloseJob() error {
 	p.mu.Lock()

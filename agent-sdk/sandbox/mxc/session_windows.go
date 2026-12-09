@@ -27,14 +27,15 @@ const processDrainTimeout = 2 * time.Second
 var errProcessTreeDrainTimeout = errors.New("process tree remained active after the drain retry")
 
 type process struct {
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-	wait   func() (int, error)
-	stop   func() error
-	drain  func(context.Context) error
-	close  func()
-	abort  func() error
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   io.ReadCloser
+	wait     func() (int, error)
+	stop     func() error
+	drain    func(context.Context) error
+	waitTree func(context.Context) error
+	close    func()
+	closeJob func() error
 }
 
 func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
@@ -43,42 +44,46 @@ func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
 		if err != nil {
 			return process{}, err
 		}
-		return process{stdin: p.Input(), stdout: p.Output(), wait: p.Wait, stop: p.Terminate, drain: p.DrainJob, close: p.CloseAfterExit, abort: p.CloseJob}, nil
+		return process{stdin: p.Input(), stdout: p.Output(), wait: p.Wait, stop: p.Terminate,
+			drain: p.DrainJob, waitTree: p.WaitTreeExit, close: p.CloseAfterExit, closeJob: p.CloseJob}, nil
 	}
 	p, err := winproc.StartJobProcess(winproc.JobProcessConfig{Application: cmd.Path, Args: cmd.Args[1:], Dir: cmd.Dir, Env: cmd.Env, Stdin: input})
 	if err != nil {
 		return process{}, err
 	}
-	return process{stdin: p.Input(), stdout: p.Stdout(), stderr: p.Stderr(), wait: p.WaitRoot, stop: p.Terminate, drain: p.DrainAndClose, abort: p.CloseJob, close: func() {
-		if in := p.Input(); in != nil {
-			_ = in.Close()
-		}
-	}}, nil
+	return process{stdin: p.Input(), stdout: p.Stdout(), stderr: p.Stderr(), wait: p.WaitRoot, stop: p.Terminate,
+		drain: p.DrainAndClose, waitTree: p.WaitTreeExit, closeJob: p.CloseJob, close: func() {
+			if in := p.Input(); in != nil {
+				_ = in.Close()
+			}
+		}}, nil
 }
 
 type session struct {
-	ref       sandbox.SessionRef
-	terminal  sandbox.TerminalRef
-	proc      process
-	tty       bool
-	timeout   time.Duration
-	onOutput  func(sandbox.OutputChunk)
-	path      string
-	bounded   bool
-	done      chan struct{}
-	mu        sync.Mutex
-	callbacks map[uint32]struct{}
-	signal    chan struct{}
-	stdout    []byte
-	stderr    []byte
-	cursor    sandbox.OutputCursor
-	started   time.Time
-	updated   time.Time
-	settled   bool
-	exit      int
-	err       error
-	cleanup   error
-	stopCause error
+	ref        sandbox.SessionRef
+	terminal   sandbox.TerminalRef
+	proc       process
+	tty        bool
+	timeout    time.Duration
+	onOutput   func(sandbox.OutputChunk)
+	path       string
+	bounded    bool
+	done       chan struct{}
+	mu         sync.Mutex
+	callbacks  map[uint32]struct{}
+	signal     chan struct{}
+	stdout     []byte
+	stderr     []byte
+	cursor     sandbox.OutputCursor
+	started    time.Time
+	updated    time.Time
+	settled    bool
+	rootExited bool
+	exit       int
+	outcome    sandbox.SessionOutcome
+	err        error
+	cleanup    error
+	stopCause  error
 }
 
 func newSession(id string, req sandbox.CommandRequest, path string, proc process, bounded bool) *session {
@@ -104,32 +109,39 @@ func (s *session) collect() {
 		timer = time.AfterFunc(s.timeout, func() { _ = s.stop(context.DeadlineExceeded) })
 	}
 	_, waitErr := s.proc.wait()
+	s.mu.Lock()
+	s.rootExited = true
+	s.mu.Unlock()
 	if timer != nil {
 		timer.Stop()
 	}
-	drainErr := s.drainTree()
-	if drainErr != nil {
-		if s.proc.abort != nil {
-			drainErr = errors.Join(drainErr, s.proc.abort())
-		}
-		for _, pipe := range []io.ReadCloser{s.proc.stdout, s.proc.stderr} {
-			if pipe != nil {
-				_ = pipe.Close()
-			}
-		}
+	s.drainTree()
+	var closeErr error
+	if s.proc.closeJob != nil {
+		closeErr = s.proc.closeJob()
 	}
 	s.proc.close()
 	readers.Wait()
 	receipt, err := s.readReceipt(waitErr)
 	s.mu.Lock()
+	s.cleanup = nil
+	s.exit, s.outcome = receipt.ExitCode, receipt.Outcome
 	switch {
-	case drainErr != nil:
-		s.cleanup = fmt.Errorf("MXC process tree cleanup: %w", drainErr)
-		err = errors.Join(s.stopCause, s.cleanup)
-	case s.stopCause != nil:
+	case receipt.Outcome == sandbox.SessionOutcomeFailed:
+		// A confirmed startup failure remains authoritative.
+	case errors.Is(s.stopCause, context.Canceled) && receipt.ExitCode < 0:
+		s.outcome = sandbox.SessionOutcomeCancelled
+		err = s.stopCause
+	case s.stopCause != nil && !errors.Is(s.stopCause, context.Canceled):
+		s.exit, s.outcome = -1, sandbox.SessionOutcomeFailed
 		err = errors.Join(s.stopCause, err)
-	default:
-		s.exit = receipt.ExitCode
+	}
+	if closeErr != nil {
+		s.cleanup = fmt.Errorf("release MXC Job: %w", closeErr)
+		if s.outcome == "" {
+			s.outcome = sandbox.SessionOutcomeFailed
+		}
+		err = errors.Join(err, s.cleanup)
 	}
 	s.err = err
 	s.settled = true
@@ -139,26 +151,38 @@ func (s *session) collect() {
 	s.mu.Unlock()
 }
 
-func (s *session) drainTree() error {
+func (s *session) drainTree() {
 	drain := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), processDrainTimeout)
 		defer cancel()
 		return s.proc.drain(ctx)
 	}
 	err := drain()
-	if !drainTimedOut(err) {
-		return err
-	}
-	stopErr := s.proc.stop()
-	err = drain()
 	if drainTimedOut(err) {
-		// This deadline belongs to cleanup, independently of command cancellation.
-		err = errProcessTreeDrainTimeout
+		_ = s.proc.stop()
+		err = drain()
+		if drainTimedOut(err) {
+			err = errProcessTreeDrainTimeout
+		}
 	}
 	if err == nil {
-		return nil // The retry proved the tree empty, even if stop returned an error.
+		return
 	}
-	return errors.Join(stopErr, err)
+	// Keep the original Job and Session addressable while the caller can
+	// return. Releasing the Job would discard the evidence of tree exit.
+	s.mu.Lock()
+	s.cleanup = fmt.Errorf("MXC process tree exit pending: %w", err)
+	s.mu.Unlock()
+	for {
+		_ = s.proc.stop()
+		ctx, cancel := context.WithTimeout(context.Background(), processDrainTimeout)
+		err := s.proc.waitTree(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func drainTimedOut(err error) bool {
@@ -178,9 +202,12 @@ func (s *session) readReceipt(waitErr error) (receipt, error) {
 	result := receipt{ExitCode: -1}
 	data, err := os.ReadFile(s.path)
 	if err != nil || json.Unmarshal(data, &result) != nil || (result.Error == "" && result.ExitCode < 0) {
-		return receipt{ExitCode: -1}, errors.Join(fmt.Errorf("MXC did not report a command exit"), waitErr)
+		return receipt{ExitCode: -1, Outcome: sandbox.SessionOutcomeUnknown}, errors.Join(fmt.Errorf("MXC did not report a command exit"), waitErr)
 	}
 	if result.Error != "" {
+		if result.Outcome != sandbox.SessionOutcomeFailed {
+			result.Outcome = sandbox.SessionOutcomeUnknown
+		}
 		return result, errors.New(result.Error)
 	}
 	if result.ExitCode != 0 {
@@ -303,7 +330,8 @@ func (s *session) AwaitOutput(ctx context.Context, cursor sandbox.OutputCursor) 
 
 func (s *session) statusLocked() sandbox.SessionStatus {
 	return sandbox.SessionStatus{SessionRef: s.ref, Terminal: s.terminal, Running: !s.settled,
-		SupportsInput: s.tty && !s.settled, ExitCode: s.exit, StartedAt: s.started, UpdatedAt: s.updated}
+		SupportsInput: s.tty && !s.rootExited && s.stopCause == nil && !s.settled,
+		ExitCode:      s.exit, Outcome: s.outcome, StartedAt: s.started, UpdatedAt: s.updated}
 }
 
 func (s *session) Status(_ context.Context) (sandbox.SessionStatus, error) {
@@ -343,15 +371,15 @@ func (s *session) Result(_ context.Context) (sandbox.CommandResult, error) {
 
 func (s *session) stop(cause error) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.settled {
-		s.mu.Unlock()
 		return nil
 	}
-	if s.stopCause == nil {
+	err := s.proc.stop()
+	if s.stopCause == nil && (err == nil || !errors.Is(cause, context.Canceled)) {
 		s.stopCause = cause
 	}
-	s.mu.Unlock()
-	return s.proc.stop()
+	return err
 }
 
 func (s *session) Terminate(ctx context.Context) error {
@@ -359,11 +387,23 @@ func (s *session) Terminate(ctx context.Context) error {
 	if s.inOutputCallback() {
 		return err
 	}
+	timer := time.NewTimer(processDrainTimeout)
+	defer timer.Stop()
 	select {
 	case <-s.done:
 		return s.cleanup
 	case <-ctx.Done():
 		return errors.Join(err, ctx.Err())
+	case <-timer.C:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.settled {
+			return s.cleanup
+		}
+		if err != nil {
+			return errors.Join(err, s.cleanup)
+		}
+		return errors.Join(sandbox.ErrSessionExitPending, s.cleanup)
 	}
 }
 

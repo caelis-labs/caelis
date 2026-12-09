@@ -15,8 +15,6 @@ import (
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 )
 
-func runRuntimeSandboxTestHelper(args []string) (int, bool) { return mxc.RunHelper(args) }
-
 func TestRuntimeCommandTTYDefaultTaskWriteSubmitsWindowsLine(t *testing.T) {
 	t.Parallel()
 	assertWindowsTaskWrite(t, func(cwd string) sandbox.Runtime { return hostRuntimeForTest(t, cwd) })

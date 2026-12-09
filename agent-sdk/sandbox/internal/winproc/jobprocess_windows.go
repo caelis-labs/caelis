@@ -247,8 +247,18 @@ func (p *JobProcess) DrainAndClose(ctx context.Context) error {
 	return p.closeJob()
 }
 
-// CloseJob releases the kill-on-close Job after an unrecoverable drain error.
-// It does not establish that the tree has already exited.
+// WaitTreeExit waits for the retained Job to report no active processes.
+func (p *JobProcess) WaitTreeExit(ctx context.Context) error {
+	p.drainMu.Lock()
+	defer p.drainMu.Unlock()
+	p.mu.Lock()
+	job := p.job
+	p.mu.Unlock()
+	return job.WaitEmpty(ctx)
+}
+
+// CloseJob releases the kill-on-close Job. Callers needing exit confirmation
+// must obtain it before releasing the Job.
 func (p *JobProcess) CloseJob() error {
 	p.drainMu.Lock()
 	defer p.drainMu.Unlock()

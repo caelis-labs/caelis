@@ -185,55 +185,76 @@ func TestCanceledRunReclaimsSessionAfterLateExit(t *testing.T) {
 	}
 }
 
-func TestPermanentDrainFailureSettlesWithoutRetry(t *testing.T) {
-	failure := errors.New("job handle close failed")
-	calls := 0
-	aborted := false
-	proc := process{
-		wait: func() (int, error) { return 0, nil },
-		stop: func() error { return nil },
-		drain: func(context.Context) error {
-			calls++
-			return errors.Join(context.DeadlineExceeded, failure)
-		},
-		abort: func() error { aborted = true; return nil },
-		close: func() {},
-	}
-	path := filepath.Join(t.TempDir(), "receipt")
-	if err := os.WriteFile(path, []byte(`{"exit_code":7}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s := newSession("failed-drain", sandbox.CommandRequest{}, path, proc, false)
-	go s.collect()
-	select {
-	case <-s.done:
-	case <-time.After(time.Second):
-		t.Fatal("permanent drain failure did not settle")
-	}
-	result, err := s.Result(t.Context())
-	if calls != 1 || !aborted || !errors.Is(err, failure) || sandbox.IsCommandExit(err) {
-		t.Fatalf("drain attempts=%d, released=%v, result=%+v, error=%v", calls, aborted, result, err)
-	}
-}
-
-func TestRepeatedDrainTimeoutStopsAndReleasesJob(t *testing.T) {
-	var drains, stops, aborts int
-	proc := process{
-		wait:  func() (int, error) { return 0, nil },
-		stop:  func() error { stops++; return nil },
-		drain: func(context.Context) error { drains++; return context.DeadlineExceeded },
-		abort: func() error { aborts++; return nil },
-		close: func() {},
-	}
-	s := newSession("stuck-tree", sandbox.CommandRequest{}, filepath.Join(t.TempDir(), "receipt"), proc, false)
-	go s.collect()
-	select {
-	case <-s.done:
-	case <-time.After(time.Second):
-		t.Fatal("repeated drain timeout did not settle")
-	}
-	result, err := s.Result(t.Context())
-	if drains != 2 || stops != 1 || aborts != 1 || result.ExitCode != -1 || !errors.Is(err, errProcessTreeDrainTimeout) || errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("drains=%d stops=%d releases=%d result=%+v error=%v", drains, stops, aborts, result, err)
+func TestDrainFailureRetainsJobUntilConfirmedExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"permanent error", errors.Join(context.DeadlineExceeded, errors.New("Job member query failed")), 1},
+		{"repeated timeouts", context.DeadlineExceeded, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			waiting, confirmed, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var proof, pending sync.Once
+			defer proof.Do(func() { close(confirmed) })
+			drains := 0
+			proc := process{
+				wait: func() (int, error) { return 0, nil },
+				stop: func() error { return nil },
+				drain: func(context.Context) error {
+					drains++
+					return tc.err
+				},
+				waitTree: func(ctx context.Context) error {
+					pending.Do(func() { close(waiting) })
+					select {
+					case <-confirmed:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+				closeJob: func() error { close(released); return nil },
+				close:    func() {},
+			}
+			s := newSession("pending-tree", sandbox.CommandRequest{}, filepath.Join(t.TempDir(), "receipt"), proc, false)
+			go s.collect()
+			select {
+			case <-waiting:
+			case <-time.After(time.Second):
+				t.Fatal("session failed to keep observing the Job")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*processDrainTimeout)
+			defer cancel()
+			if err := s.Terminate(ctx); !errors.Is(err, sandbox.ErrSessionExitPending) {
+				t.Fatalf("Terminate pending Job: %v", err)
+			}
+			status, _ := s.Status(t.Context())
+			if !status.Running || status.Outcome != "" || drains != tc.want {
+				t.Fatalf("status=%+v, drain calls=%d", status, drains)
+			}
+			select {
+			case <-released:
+				t.Fatal("Job released before observed exit")
+			default:
+			}
+			proof.Do(func() { close(confirmed) })
+			select {
+			case <-s.done:
+			case <-time.After(time.Second):
+				t.Fatal("session did not settle after exit evidence")
+			}
+			status, _ = s.Status(t.Context())
+			if status.Running || status.Outcome != sandbox.SessionOutcomeCancelled {
+				t.Fatalf("post-cleanup status = %+v", status)
+			}
+			select {
+			case <-released:
+			default:
+				t.Fatal("Job not released after exit proof")
+			}
+		})
 	}
 }

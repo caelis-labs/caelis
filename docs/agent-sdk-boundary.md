@@ -272,8 +272,11 @@ result, but it does not retain Surface replay history or understand how a
 consumer resumes it. Bounded terminal inspection reports the producer exit even
 when a yielded Task still has a running durable snapshot; it does not consume
 the model result or finalize that Task. A producer exit becomes observable only
-once the process exited and its output completed; a requested termination alone
-still reads as running. A committed terminal Task outcome retains
+once process exit, process-tree cleanup, and output completion are confirmed.
+A termination request with pending cleanup keeps the original Task and process
+handle live for observation. A settled backend can report a known launch failure,
+confirmed cancellation, or an unavailable exit receipt without a command exit
+code. A committed terminal Task outcome retains
 precedence over a later process status read, including cancellation and unknown
 outcomes. Observation does not resume a finished Run or invoke the model.
 

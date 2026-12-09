@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"golang.org/x/sys/windows"
 )
 
@@ -30,8 +31,9 @@ type nativeBackend struct {
 }
 
 type receipt struct {
-	ExitCode int    `json:"exit_code"`
-	Error    string `json:"error,omitempty"`
+	ExitCode int                    `json:"exit_code"`
+	Error    string                 `json:"error,omitempty"`
+	Outcome  sandbox.SessionOutcome `json:"outcome,omitempty"`
 }
 
 // RunHelper dispatches the private, pinned MXC launch protocol from the host executable.
@@ -42,14 +44,12 @@ func RunHelper(args []string) (int, bool) {
 	if len(args) != 4 || (args[1] != "probe" && args[1] != "run") || !filepath.IsAbs(args[2]) {
 		return 2, true
 	}
-	result := receipt{ExitCode: -1}
+	result := receipt{ExitCode: -1, Outcome: sandbox.SessionOutcomeFailed}
 	if err := withNative(args[2], func(dll windows.Handle) error {
 		if args[1] == "probe" {
 			return probeNative(dll)
 		}
-		var err error
-		result.ExitCode, err = runNative(dll)
-		return err
+		return runNative(dll, &result)
 	}); err != nil {
 		if args[1] == "probe" {
 			fmt.Fprintln(os.Stderr, err)
@@ -105,42 +105,53 @@ func probeNative(dll windows.Handle) error {
 	return err
 }
 
-func runNative(dll windows.Handle) (int, error) {
+func runNative(dll windows.Handle, result *receipt) error {
 	spawn, err := windows.GetProcAddress(dll, "mxc_spawn_extended_json")
 	if err != nil {
-		return -1, err
+		return err
 	}
 	wait, err := windows.GetProcAddress(dll, "mxc_sandbox_wait")
 	if err != nil {
-		return -1, err
+		return err
 	}
 	free, err := windows.GetProcAddress(dll, "mxc_sandbox_free")
 	if err != nil {
-		return -1, err
+		return err
 	}
 	request, err := readPayload()
 	if err != nil {
-		return -1, err
+		return err
 	}
 	data, err := windows.BytePtrFromString(request)
 	if err != nil {
-		return -1, err
+		return err
 	}
 	var handle uintptr
 	// The Windows helper already owns the inherited pipes or ConPTY.
 	const inheritStdio = 1
 	status, _, _ := syscall.SyscallN(spawn, uintptr(unsafe.Pointer(data)), 0, inheritStdio, uintptr(unsafe.Pointer(&handle)), 0)
 	runtime.KeepAlive(data)
-	if int32(status) != 0 || handle == 0 {
-		return -1, fmt.Errorf("MXC could not start ProcessContainer (status %d)", int32(status))
+	const mxcStatusPanic = 102
+	if int32(status) == mxcStatusPanic {
+		result.Outcome = sandbox.SessionOutcomeUnknown
+		return fmt.Errorf("MXC did not confirm ProcessContainer launch (status %d)", int32(status))
+	}
+	if int32(status) != 0 {
+		return fmt.Errorf("MXC could not start ProcessContainer (status %d)", int32(status))
+	}
+	result.Outcome = sandbox.SessionOutcomeUnknown
+	if handle == 0 {
+		return fmt.Errorf("MXC did not return a ProcessContainer handle")
 	}
 	defer func() { _, _, _ = syscall.SyscallN(free, handle) }()
 	var exit, timedOut int32
 	status, _, _ = syscall.SyscallN(wait, handle, uintptr(unsafe.Pointer(&exit)), uintptr(unsafe.Pointer(&timedOut)))
 	if int32(status) != 0 || timedOut != 0 {
-		return -1, fmt.Errorf("MXC did not report a command exit (status %d)", int32(status))
+		return fmt.Errorf("MXC did not report a command exit (status %d)", int32(status))
 	}
-	return int(uint32(exit)), nil
+	result.ExitCode = int(uint32(exit))
+	result.Outcome = ""
+	return nil
 }
 
 func readPayload() (string, error) {

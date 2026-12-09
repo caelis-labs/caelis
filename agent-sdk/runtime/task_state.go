@@ -377,6 +377,14 @@ func stateFromStatus(status sandbox.SessionStatus) taskapi.State {
 	if status.Running {
 		return taskapi.StateRunning
 	}
+	switch status.Outcome {
+	case sandbox.SessionOutcomeFailed:
+		return taskapi.StateFailed
+	case sandbox.SessionOutcomeCancelled:
+		return taskapi.StateCancelled
+	case sandbox.SessionOutcomeUnknown:
+		return taskapi.StateUnknownOutcome
+	}
 	if status.ExitCode == 0 {
 		return taskapi.StateCompleted
 	}
