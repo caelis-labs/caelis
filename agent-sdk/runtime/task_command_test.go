@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -929,17 +930,221 @@ func TestCommandCancelClaimPreventsRepeatedTerminate(t *testing.T) {
 	}
 }
 
+type delayedExitCommandSession struct {
+	*commandTerminateProbeSession
+	exited     chan struct{}
+	dispatched chan struct{}
+}
+
+func (s *delayedExitCommandSession) Status(ctx context.Context) (sandbox.SessionStatus, error) {
+	status, err := s.commandTerminateProbeSession.Status(ctx)
+	select {
+	case <-s.exited:
+		status.Running = false
+		status.ExitCode = -1
+	default:
+	}
+	return status, err
+}
+
+func (s *delayedExitCommandSession) Wait(ctx context.Context, timeout time.Duration) (sandbox.SessionStatus, error) {
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-s.exited:
+		case <-timer.C:
+		case <-ctx.Done():
+			return sandbox.SessionStatus{}, ctx.Err()
+		}
+	}
+	return s.Status(ctx)
+}
+
+func (s *delayedExitCommandSession) Terminate(ctx context.Context) error {
+	err := s.commandTerminateProbeSession.Terminate(ctx)
+	if s.dispatched == nil {
+		return err
+	}
+	close(s.dispatched)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestTaskCancelCallerLeavesBeforeOriginalCommandExits(t *testing.T) {
+	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
+	store := newSagaTaskStore()
+	rt.tasks.store = store
+	handle := &delayedExitCommandSession{
+		commandTerminateProbeSession: &commandTerminateProbeSession{
+			yieldProbeSandboxSession: &yieldProbeSandboxSession{result: sandbox.CommandResult{ExitCode: -1}},
+		},
+		exited: make(chan struct{}), dispatched: make(chan struct{}),
+	}
+	var exit sync.Once
+	t.Cleanup(func() { exit.Do(func() { close(handle.exited) }) })
+	backend := newCommandStartProbe(handle, nil)
+	started, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, taskapi.CommandStartRequest{
+		Command: "fixture", OperationID: "caller-left",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	replied := make(chan error, 1)
+	go func() {
+		_, err := rt.tasks.Cancel(ctx, active.SessionRef, taskapi.ControlRequest{
+			TaskID: started.Ref.TaskID, Principal: session.ActorKindUser,
+		})
+		replied <- err
+	}()
+	select {
+	case <-handle.dispatched:
+		cancel()
+	case <-ctx.Done():
+		t.Fatal("Terminate was not dispatched")
+	}
+	select {
+	case err := <-replied:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Cancel() = %v, want caller cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Cancel did not return before the backend exit")
+	}
+	entry, err := store.Get(t.Context(), started.Ref.TaskID)
+	if err != nil || !entry.Running || taskStringValue(entry.Metadata["command_phase"]) != commandPhaseCancelUnknown {
+		t.Fatalf("pending entry = %+v, %v", entry, err)
+	}
+
+	exit.Do(func() { close(handle.exited) })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entry, err = store.Get(t.Context(), started.Ref.TaskID)
+		if err != nil || !entry.Running || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil || entry.Running || entry.State != taskapi.StateCancelled || entry.Terminal != started.Terminal {
+		t.Fatalf("original durable Task did not settle: %+v, %v", entry, err)
+	}
+	if handle.terminateCalls() != 1 || backend.startCalls() != 1 {
+		t.Fatalf("effects = %d starts and %d terminations, want one each", backend.startCalls(), handle.terminateCalls())
+	}
+}
+
+type commandCancelReadSession struct {
+	*delayedExitCommandSession
+	waiting      chan struct{}
+	reloading    chan struct{}
+	resumeReload chan struct{}
+	waitOnce     sync.Once
+	pauseReload  atomic.Bool
+}
+
+func (s *commandCancelReadSession) Wait(ctx context.Context, timeout time.Duration) (sandbox.SessionStatus, error) {
+	if timeout > 0 {
+		s.waitOnce.Do(func() { close(s.waiting) })
+	}
+	return s.delayedExitCommandSession.Wait(ctx, timeout)
+}
+
+func (s *commandCancelReadSession) Terminal() sandbox.TerminalRef {
+	if s.pauseReload.CompareAndSwap(true, false) {
+		close(s.reloading)
+		<-s.resumeReload
+	}
+	return s.delayedExitCommandSession.Terminal()
+}
+
+func TestTaskCancelObserverWithConcurrentRead(t *testing.T) {
+	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
+	store := newSagaTaskStore()
+	rt.tasks.store = store
+	handle := &commandCancelReadSession{
+		delayedExitCommandSession: &delayedExitCommandSession{
+			commandTerminateProbeSession: &commandTerminateProbeSession{
+				yieldProbeSandboxSession: &yieldProbeSandboxSession{result: sandbox.CommandResult{ExitCode: -1}},
+				err:                      sandbox.ErrSessionExitPending,
+			},
+			exited: make(chan struct{}),
+		},
+		waiting: make(chan struct{}), reloading: make(chan struct{}), resumeReload: make(chan struct{}),
+	}
+	confirmExit := sync.OnceFunc(func() { close(handle.exited) })
+	resumeReload := sync.OnceFunc(func() { close(handle.resumeReload) })
+	t.Cleanup(confirmExit)
+	t.Cleanup(resumeReload)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	backend := newCommandStartProbe(handle, nil)
+	started, err := rt.tasks.StartCommand(ctx, active, active.SessionRef, backend, taskapi.CommandStartRequest{
+		Command: "fixture", OperationID: "cancel-concurrent-read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := taskapi.ControlRequest{TaskID: started.Ref.TaskID, Principal: session.ActorKindUser}
+	if _, err := rt.tasks.Cancel(ctx, active.SessionRef, req); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handle.waiting:
+	case <-ctx.Done():
+		t.Fatal("cancel observer did not wait on the backend")
+	}
+
+	handle.pauseReload.Store(true)
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := rt.tasks.Read(ctx, active.SessionRef, req)
+		readDone <- err
+	}()
+	select {
+	case <-handle.reloading:
+	case <-ctx.Done():
+		t.Fatal("Task.read did not reach durable adoption")
+	}
+
+	// The read holds the Task claim and is about to adopt the durable state.
+	// Release both paths so exit confirmation can contend with that adoption.
+	confirmExit()
+	resumeReload()
+	select {
+	case err := <-readDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Task.read did not finish")
+	}
+
+	entry, err := store.Get(ctx, started.Ref.TaskID)
+	if err != nil || entry.Running || entry.State != taskapi.StateCancelled || entry.Terminal != started.Terminal {
+		t.Fatalf("original durable Task did not settle: %+v, %v", entry, err)
+	}
+	if handle.terminateCalls() != 1 || backend.startCalls() != 1 {
+		t.Fatalf("effects = %d starts and %d terminations, want one each", backend.startCalls(), handle.terminateCalls())
+	}
+}
+
 func TestTaskCancelKeepsOriginalCommandUntilExitConfirmed(t *testing.T) {
 	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
 	store := newSagaTaskStore()
 	rt.tasks.store = store
-	running := true
-	handle := &commandTerminateProbeSession{
-		yieldProbeSandboxSession: &yieldProbeSandboxSession{
-			statusRunning: &running, result: sandbox.CommandResult{ExitCode: -1},
+	handle := &delayedExitCommandSession{
+		commandTerminateProbeSession: &commandTerminateProbeSession{
+			yieldProbeSandboxSession: &yieldProbeSandboxSession{result: sandbox.CommandResult{ExitCode: -1}},
+			err:                      sandbox.ErrSessionExitPending,
 		},
-		err: sandbox.ErrSessionExitPending,
+		exited: make(chan struct{}),
 	}
+	var signal sync.Once
+	t.Cleanup(func() { signal.Do(func() { close(handle.exited) }) })
 	backend := newCommandStartProbe(handle, nil)
 	req := taskapi.CommandStartRequest{Command: "fixture", OperationID: "pending-tree"}
 	started, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, req)
@@ -962,7 +1167,23 @@ func TestTaskCancelKeepsOriginalCommandUntilExitConfirmed(t *testing.T) {
 			t.Fatalf("Task.%s durable entry = %+v, %v", action, entry, err)
 		}
 	}
-	running = false // The original producer now has process-tree exit evidence.
+	signal.Do(func() { close(handle.exited) })
+	// Inspect only the store; another Task.read/wait would mask the missing
+	// producer reconciliation this test is meant to catch.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entry, err := store.Get(t.Context(), started.Ref.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !entry.Running && entry.State == taskapi.StateCancelled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("original Task did not settle after producer exit: %+v", entry)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	waited := callRuntimeTaskTool(t, taskTool, map[string]any{"action": "wait", "handle": started.Handle, "yield_time_ms": 0})
 	if got := testToolResultPayload(t, waited)["state"]; got != string(taskapi.StateCancelled) {
 		t.Fatalf("Task.wait after process exit = %v", got)

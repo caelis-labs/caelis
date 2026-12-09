@@ -100,10 +100,12 @@ endpoint processes keep their own configuration contracts.
   includes implicit application workspaces inside the Host Store. Commands use
   the bound backend for execution, cancellation, and results. An explicit
   `windows` selection uses the restricted token, and `windows-mxc` selects
-  ProcessContainer. MXC protects read-only paths, Git
-  metadata, and known hard-link names of protected files in writable roots when
-  preparing the command. File-object-wide protection, including names created
-  later, differs between the backends. Missing optional capabilities do not
+  ProcessContainer. Hidden roots take precedence over nested grants. The MXC
+  policy applies read-only rules to the declared paths and supplements them
+  with existing writable aliases it can verify in a bounded scan. Incomplete
+  alias coverage is logged by MXC; it does not change the bound backend or
+  remove the declared path rules. These path rules do not guarantee an
+  object-wide write ban, including for aliases created after preparation. Missing optional capabilities do not
   require user intervention. The Host records automatic fallback in sandbox
   diagnostics. On supported Windows builds, the embedded Microsoft
   SDK collects required diagnostic events about container operations and process

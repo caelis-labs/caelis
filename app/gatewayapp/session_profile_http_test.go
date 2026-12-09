@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -308,5 +309,55 @@ func TestSessionBackgroundUsesCommonOwnerAndReceipts(t *testing.T) {
 	var legacy int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='app_operations'`).Scan(&legacy); err != nil || legacy != 0 {
 		t.Fatalf("legacy operation writes = %d, %v", legacy, err)
+	}
+}
+
+func TestProfileCreateWithIndexFailureDoesNotClaimUsableSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	store := filepath.Join(t.TempDir(), "store")
+	workspace := t.TempDir()
+	host := startApplicationHTTPHostWithSavedModels(t, store, workspace, &sessionProfileProvider{})
+	defer func() { host.close(t) }()
+	tokenPath := filepath.Join(t.TempDir(), "owner.token")
+	client, scope := connectSessionOwnerHTTP(t, ctx, host, "owner", tokenPath)
+	seed, err := client.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "seed-index"}})
+	if err != nil || seed.SessionID == "" {
+		t.Fatalf("seed index: %+v, %v", seed, err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(store, "sessions", ".sessions.index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "CREATE TRIGGER fail_profile_create_index BEFORE INSERT ON sessions BEGIN SELECT RAISE(FAIL, 'injected index write failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only"}
+	req := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "index-failure-profile"}, Profile: &profile}
+	for attempt := range 2 {
+		result, err := client.CreateSession(ctx, req)
+		if result.Outcome == appserver.OutcomeCommitted {
+			t.Fatalf("attempt %d claims usable Session despite failed index: %+v, %v", attempt, result, err)
+		}
+	}
+	record, err := client.Operation(ctx, req.OperationID)
+	if err != nil || record.Outcome != appserver.OutcomeUnknown {
+		t.Fatalf("observed receipt = %+v, %v; want unknown", record, err)
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER fail_profile_create_index"); err != nil {
+		t.Fatal(err)
+	}
+	host.close(t)
+	host = startApplicationHTTPHostWithSavedModels(t, store, workspace, &sessionProfileProvider{})
+	token, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client = host.app(string(token))
+	id := sessionprofile.SessionID(scope, req.OperationID)
+	status, err := client.SessionStatus(ctx, appserver.StatusRequest{SessionID: id})
+	if err != nil || status.SandboxStatus.SecuritySummary != "tools-only" {
+		t.Fatalf("recovered Session lost the profile binding: %+v, %v", status, err)
 	}
 }

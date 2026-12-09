@@ -58,12 +58,24 @@ func TestFindPowerShell7(t *testing.T) {
 		{"require valid runtime metadata", "", strings.Join([]string{shim, invalid, bin}, ";"), onPath},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := findPowerShell7(tc.programFiles, tc.path, cwd, 10, workspace); !strings.EqualFold(got, tc.want) {
+			if got := findPowerShell7(tc.programFiles, tc.path, cwd, 10, workspace); !samePowerShellTestFile(got, tc.want) {
 				t.Fatalf("selected %q, want %q", got, tc.want)
 			}
 		})
 	}
-	if got := findPowerShell7("", store+";"+dotNet11, cwd, 0, workspace); !strings.EqualFold(got, filepath.Join(dotNet11, "pwsh.exe")) {
+	if got := findPowerShell7("", store+";"+dotNet11, cwd, 0, workspace); !samePowerShellTestFile(got, filepath.Join(dotNet11, "pwsh.exe")) {
 		t.Fatalf("MXC selected %q for .NET 11", got)
 	}
+}
+
+func samePowerShellTestFile(got, want string) bool {
+	if got == "" || want == "" {
+		return got == want
+	}
+	actual, err := os.Stat(got)
+	if err != nil {
+		return false
+	}
+	expected, err := os.Stat(want)
+	return err == nil && os.SameFile(actual, expected)
 }

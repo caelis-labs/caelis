@@ -1,6 +1,7 @@
 package acpagentbridge
 
 import (
+	"encoding/json"
 	"testing"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
@@ -9,12 +10,20 @@ import (
 
 func TestACPPresentationSnapshotDoesNotExposeApprovalRoutingAsACPMode(t *testing.T) {
 	approval := appserver.PresentationSnapshot{Modes: &appserver.PresentationModeState{
-		Target:         appserver.PresentationModeTargetApproval,
-		CurrentModeID:  "manual",
-		AvailableModes: []appserver.PresentationMode{{ID: "manual", Name: "Manual"}},
+		Target:        appserver.PresentationModeTargetApproval,
+		CurrentModeID: "manual",
 	}}
-	if modes, _, _ := acpPresentationSnapshot(approval); modes != nil {
+	modes, _, _ := acpPresentationSnapshot(approval)
+	if modes != nil {
 		t.Fatalf("approval routing projected as ACP mode: %#v", modes)
+	}
+	frame, err := json.Marshal(acpsdk.ResumeSessionResponse{Modes: modes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply acpsdk.ResumeSessionResponse
+	if err := json.Unmarshal(frame, &reply); err != nil || reply.Modes != nil {
+		t.Fatalf("stable ACP client received a non-decodable approval projection: %s (%v)", frame, err)
 	}
 
 	appOwned := approval
@@ -23,7 +32,7 @@ func TestACPPresentationSnapshotDoesNotExposeApprovalRoutingAsACPMode(t *testing
 		CurrentModeID:  "focus",
 		AvailableModes: []appserver.PresentationMode{{ID: "focus", Name: "Focus"}},
 	}
-	modes, _, _ := acpPresentationSnapshot(appOwned)
+	modes, _, _ = acpPresentationSnapshot(appOwned)
 	if modes == nil || modes.CurrentModeId != "focus" || len(modes.AvailableModes) != 1 {
 		t.Fatalf("app-owned ACP modes = %#v", modes)
 	}

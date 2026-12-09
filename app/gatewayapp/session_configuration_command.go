@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
@@ -18,9 +19,20 @@ func (s *controlCommandBackend) updateSessionConfiguration(ctx context.Context, 
 	} else if err != nil {
 		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 	}
+	active, err := s.composition.sessions.Session(ctx, session.SessionRef{SessionID: req.SessionID})
+	if err != nil {
+		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
+	}
+	workspace, err := canonicalSessionWorkspace(active)
+	if err != nil {
+		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
+	}
 	configuration, err := s.composition.authorities.sessionProfiles.UpdateConfiguration(ctx, scope, req.SessionID,
 		sessionprofile.UpdateConfigurationRequest{OperationID: req.OperationID, ExpectedConfigurationRevision: req.ExpectedConfigurationRevision, Patch: req.Patch},
-		s.composition.validateApplicationProfile)
+		func(ctx context.Context, profile sessionprofile.Profile) error {
+			profile.Workspace.CWD = workspace.CWD
+			return s.composition.validateApplicationProfile(ctx, profile)
+		})
 	if err != nil {
 		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 	}

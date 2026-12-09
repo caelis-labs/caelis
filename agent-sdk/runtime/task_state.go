@@ -173,11 +173,13 @@ type commandTask struct {
 	running      bool
 	// A failed start can leave a live Session. Keep the startup cause until
 	// the producer's exit is proven and the failed result is recorded.
-	startCleanupErr error
-	output          string
-	outputState     commandOutputState
-	result          map[string]any
-	metadata        map[string]any
+	startCleanupErr    error
+	stopCancelObserver context.CancelFunc
+	cancelDispatched   bool
+	output             string
+	outputState        commandOutputState
+	result             map[string]any
+	metadata           map[string]any
 
 	outputObserver taskapi.OutputObserver
 	outputTerminal bool

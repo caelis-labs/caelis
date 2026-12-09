@@ -567,10 +567,18 @@ func (tm *taskRuntime) removeCommandTask(task *commandTask) {
 		return
 	}
 	tm.mu.Lock()
-	if tm.tasks[task.ref.TaskID] == task {
+	removed := tm.tasks[task.ref.TaskID] == task
+	if removed {
 		delete(tm.tasks, task.ref.TaskID)
 	}
 	tm.mu.Unlock()
+	if removed {
+		task.mu.Lock()
+		if task.stopCancelObserver != nil {
+			task.stopCancelObserver()
+		}
+		task.mu.Unlock()
+	}
 }
 
 func (tm *taskRuntime) retainCommandWithUnconfirmedExit(

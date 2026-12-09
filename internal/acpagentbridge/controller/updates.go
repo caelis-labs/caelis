@@ -372,6 +372,9 @@ func matchModeConfigOption(option ControllerConfigOption) (bool, int) {
 }
 
 func matchModelConfigOption(option ControllerConfigOption) (bool, int) {
+	if strings.EqualFold(option.Type, "boolean") || independentModelConfig(option) {
+		return false, 0
+	}
 	id := strings.ToLower(strings.TrimSpace(option.ID))
 	category := strings.ToLower(strings.TrimSpace(option.Category))
 	haystack := controllerConfigOptionHaystack(option)
@@ -438,6 +441,11 @@ func setControllerConfigCurrentValue(options []ControllerConfigOption, model str
 	})
 }
 
+// model_config changes a setting of the selected model, not the selection.
+func independentModelConfig(option ControllerConfigOption) bool {
+	return strings.EqualFold(strings.TrimSpace(option.Category), "model_config")
+}
+
 func pickControllerConfigOption(
 	options []ControllerConfigOption,
 	match func(ControllerConfigOption) (bool, int),
@@ -445,6 +453,9 @@ func pickControllerConfigOption(
 	var picked *ControllerConfigOption
 	bestScore := 1000
 	for i := range options {
+		if independentModelConfig(options[i]) {
+			continue
+		}
 		ok, score := match(options[i])
 		if !ok {
 			continue

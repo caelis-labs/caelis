@@ -5,6 +5,7 @@ package mxc
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,7 +79,13 @@ func (r *runtimeState) filesystemPlan(dir string, constraints sandbox.Constraint
 	if err != nil {
 		return policy.Policy{}, err
 	}
-	p.ReadOnlySubpaths = pathVariants(append(readonly, protectedAliases(readonly, p.WritableRoots)...)...)
+	aliases, err := protectedAliases(readonly, append(slices.Clone(p.WritableRoots), r.temporary))
+	if err != nil {
+		r.aliasWarning.Do(func() {
+			slog.Warn("MXC supplemental read-only alias coverage is incomplete", "reason", err)
+		})
+	}
+	p.ReadOnlySubpaths = pathVariants(append(readonly, aliases...)...)
 	p.GitProtectionRoots = nil // The same concrete paths feed both execution and file tools.
 	return p, nil
 }
@@ -109,7 +116,7 @@ func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) 
 	inherited := r.baseEnv.ForCommand(sandbox.CommandRequest{})
 	hostPath, _ := envValue(inherited, "PATH")
 	configDir, _ := envValue(inherited, "XDG_CONFIG_HOME")
-	fs.ReadOnly = pathVariants(append(fs.ReadOnly, system, filepath.Dir(shell))...)
+	fs.ReadOnly = outsideDenied(pathVariants(append(fs.ReadOnly, system, filepath.Dir(shell))...), fs.Denied)
 	for _, path := range pathVariants(append(filepath.SplitList(hostPath), configDir)...) {
 		if readGrantOverlaps(path, fs.ReadWrite, fs.Denied) || filepath.Dir(path) == path {
 			continue
@@ -178,7 +185,8 @@ func (r *runtimeState) filesystemRequest(dir string, p policy.Policy) filesystem
 	// Native ProcessContainer resolves path aliases and applies specific read-only
 	// metadata rules inside broader write grants. NTFS hardlinks retain their
 	// own path permissions, so this does not assert an object-wide write ban.
-	fs := filesystemRequest{ReadWrite: pathVariants(append(p.WritableRoots, r.temporary)...), Denied: pathVariants(p.HiddenRoots...)}
+	fs := filesystemRequest{Denied: pathVariants(p.HiddenRoots...)}
+	fs.ReadWrite = outsideDenied(pathVariants(append(slices.Clone(p.WritableRoots), r.temporary)...), fs.Denied)
 	for _, path := range pathVariants(r.cfg.CWD, dir) {
 		covered := false
 		for _, root := range fs.ReadWrite {
@@ -188,8 +196,16 @@ func (r *runtimeState) filesystemRequest(dir string, p policy.Policy) filesystem
 			readonly = append(readonly, path)
 		}
 	}
-	fs.ReadOnly = pathVariants(readonly...)
+	fs.ReadOnly = outsideDenied(pathVariants(readonly...), fs.Denied)
 	return fs
+}
+
+// MXC allows a more specific grant to override an ancestor. Hidden roots
+// remain dominant in the SDK policy regardless of specificity.
+func outsideDenied(paths, denied []string) []string {
+	return slices.DeleteFunc(paths, func(path string) bool {
+		return slices.ContainsFunc(denied, func(root string) bool { return within(root, path) })
+	})
 }
 
 func bootstrapEnvironment(payload string) []string {

@@ -43,6 +43,7 @@ type runtimeState struct {
 	hostLoopback bool
 	mu           sync.Mutex
 	closeMu      sync.Mutex
+	aliasWarning sync.Once
 	closed       bool
 	sessions     map[string]*session
 }
@@ -206,7 +207,11 @@ func waitForResult(ctx context.Context, s *session) (sandbox.CommandResult, erro
 }
 
 func (r *runtimeState) Start(ctx context.Context, req sandbox.CommandRequest) (sandbox.Session, error) {
-	return r.start(ctx, req, launchSession)
+	s, err := r.start(ctx, req, launchSession)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (r *runtimeState) start(ctx context.Context, req sandbox.CommandRequest, mode launchMode) (*session, error) {

@@ -300,7 +300,7 @@ func TestApplicationMainHTTPProfileProjectionAndRecoveryArePassive(t *testing.T)
 			t.Fatalf("explicit passive status: %+v, %v", status, err)
 		}
 		presentation, err := client.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: sid})
-		if err != nil || presentation.Models == nil || presentation.Models.CurrentModelID != profile.Model || presentation.Modes == nil || len(presentation.Modes.AvailableModes) != 0 || len(presentation.Commands) != 1 || presentation.Commands[0].Name != "compact" {
+		if err != nil || presentation.Models == nil || presentation.Models.CurrentModelID != profile.Model || presentation.Modes == nil || presentation.Modes.Target != appserver.PresentationModeTargetApproval || len(presentation.Modes.AvailableModes) != 0 || len(presentation.Commands) != 1 || presentation.Commands[0].Name != "compact" {
 			t.Fatalf("explicit passive presentation: %+v, %v", presentation, err)
 		}
 		for _, name := range []string{"selected-skill", "fixture-global-skill"} {

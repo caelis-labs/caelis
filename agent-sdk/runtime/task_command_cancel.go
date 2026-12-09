@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -68,23 +69,100 @@ func (tm *taskRuntime) executeClaimedCommandCancel(ctx context.Context, task *co
 	if task == nil || task.session == nil {
 		return task.snapshotWithoutSession(tm.runtime.now()), errors.New("claimed command cancellation has no live Session")
 	}
+	task.mu.Lock()
+	dispatched := task.cancelDispatched
+	task.cancelDispatched = true
+	task.mu.Unlock()
+	if dispatched {
+		return tm.reconcileCommandCancel(ctx, task, false)
+	}
 	if err := task.session.Terminate(ctx); err != nil {
 		status, statusErr := task.session.Status(context.WithoutCancel(ctx))
 		if statusErr == nil && !status.Running {
-			return tm.reconcileCommandStatus(context.WithoutCancel(ctx), task, status)
+			snapshot, settleErr := tm.reconcileCommandStatus(context.WithoutCancel(ctx), task, status)
+			if settleErr != nil {
+				tm.observePendingCommandCancel(ctx, task)
+			}
+			return snapshot, settleErr
 		}
 		snapshot, persistErr := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelUnknown,
 			"command cancellation outcome could not be confirmed")
-		if statusErr == nil && errors.Is(err, sandbox.ErrSessionExitPending) {
+		tm.observePendingCommandCancel(ctx, task)
+		if errors.Is(err, sandbox.ErrSessionExitPending) && statusErr == nil {
 			return snapshot, persistErr
 		}
 		return snapshot, errors.Join(err, statusErr, persistErr)
 	}
 	if _, err := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelApplied,
 		"command cancellation effect completed; terminal status is pending"); err != nil {
+		tm.observePendingCommandCancel(ctx, task)
 		return task.snapshotWithoutSession(tm.runtime.now()), err
 	}
-	return tm.waitCommandCompletion(ctx, task, taskCancelWait)
+	snapshot, err := tm.waitCommandCompletion(ctx, task, taskCancelWait)
+	if snapshot.Running || err != nil {
+		tm.observePendingCommandCancel(ctx, task)
+	}
+	return snapshot, err
+}
+
+// observePendingCommandCancel keeps the exit observation with the original
+// in-memory command even if the caller leaves after dispatching Terminate.
+// The backend's Wait owns the exit signal. The Task claim is held only while
+// recording the settled result, never while waiting for exit.
+func (tm *taskRuntime) observePendingCommandCancel(ctx context.Context, task *commandTask) {
+	task.mu.Lock()
+	if task.stopCancelObserver != nil {
+		task.mu.Unlock()
+		return
+	}
+	watch, stop := context.WithCancel(context.WithoutCancel(ctx))
+	task.stopCancelObserver = stop
+	command := task.session
+	sessionRef := task.sessionRef
+	taskID := task.ref.TaskID
+	task.mu.Unlock()
+	go func() {
+		defer stop()
+		// Wait accepts a finite interval, not an infinite sentinel. An
+		// interval expiring does not end observation of the live command.
+		var settled bool
+		var status sandbox.SessionStatus
+		for watch.Err() == nil && tm.liveCommandTask(taskID, task) {
+			if !settled {
+				var err error
+				status, err = command.Wait(watch, time.Hour)
+				settled = err == nil && !status.Running
+			}
+			if settled {
+				release, err := tm.waitForTaskOperationClaim(watch, sessionRef, taskID)
+				if err != nil {
+					return
+				}
+				if tm.liveCommandTask(taskID, task) {
+					_, err = tm.reconcileCommandStatus(watch, task, status)
+				}
+				release()
+				if err == nil {
+					return
+				}
+			}
+			// Avoid spinning if a backend returns early, or if a durable
+			// terminal write temporarily fails. Retry observation only.
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-watch.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
+}
+
+func (tm *taskRuntime) liveCommandTask(taskID string, task *commandTask) bool {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	return tm.tasks[taskID] == task
 }
 
 func (tm *taskRuntime) reconcileCommandCancel(ctx context.Context, task *commandTask, wait bool) (taskapi.Snapshot, error) {

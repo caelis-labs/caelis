@@ -150,7 +150,10 @@ for native compaction and external ACP commands.
 Existing Sessions retain their stored workspace and controller, including
 profiles created under `<Store>/applications/<sessionID>`. Control recognizes
 legacy managed markers when resolving child visibility and detecting incomplete
-bindings. The marker stays readable for as long as those records can be opened.
+bindings. New explicit profiles still carry the legacy activation marker while
+older Hosts can open the same Store format. The current Host uses the authorized
+profile binding, not this marker, to select the Runtime. Inspect, reconnect and
+listing omit this storage-only marker for ordinary root Sessions.
 Reopen and retries keep the original Session ID, creation digest and receipt.
 
 Creation requires `version`, `model`, `tools_version` and `execution`. It may

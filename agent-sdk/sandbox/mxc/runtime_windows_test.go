@@ -225,6 +225,10 @@ func TestStartRechecksCancellationBeforeHelper(t *testing.T) {
 	if s != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled launch returned %v and %v", s, err)
 	}
+	public, err := r.Start(ctx, sandbox.CommandRequest{Command: "exit 0"})
+	if public != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("public Start returned a live interface or unexpected error: %v, %v", public, err)
+	}
 }
 
 func waitForOutput(t *testing.T, ctx context.Context, s sandbox.Session, want string) {
