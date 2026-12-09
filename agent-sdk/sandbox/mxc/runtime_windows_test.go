@@ -3,6 +3,7 @@
 package mxc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,7 +61,7 @@ func TestProtectedAliases(t *testing.T) {
 	if err := os.Link(file, alias); err != nil {
 		t.Fatal(err)
 	}
-	r := runtimeState{cfg: sandbox.Config{CWD: work, WritableRoots: []string{work}}}
+	r := runtimeState{cfg: sandbox.Config{CWD: work, WritableRoots: []string{strings.ToUpper(work)}}}
 	p, err := r.filesystemPlan(work, sandbox.Constraints{})
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +128,20 @@ func TestNativeProcessContainer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(work, "writable.txt")); err != nil {
 		t.Fatal(err)
+	}
+	ignoredInput := bytes.Repeat([]byte("x"), 256*1024)
+	for _, tc := range []struct {
+		command string
+		exit    int
+	}{
+		{`'stdin was not needed'; exit 0`, 0},
+		{`'stdin was not needed'; exit 19`, 19},
+	} {
+		result, err := rt.Run(ctx, sandbox.CommandRequest{Command: tc.command, Stdin: ignoredInput})
+		if result.ExitCode != tc.exit || !strings.Contains(result.Stdout, "stdin was not needed") ||
+			(tc.exit == 0 && err != nil) || (tc.exit != 0 && !sandbox.IsCommandExit(err)) {
+			t.Fatalf("command that ignores stdin: %+v, %v, want exit %d", result, err, tc.exit)
+		}
 	}
 	s, err := rt.Start(ctx, sandbox.CommandRequest{Command: `'ready'; $inputLine = Read-Host; "received=$inputLine"; Start-Sleep -Seconds 30`, TTY: true})
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -110,7 +111,10 @@ func (r *runtimeState) request(req sandbox.CommandRequest, workspaceProbe bool) 
 	configDir, _ := envValue(inherited, "XDG_CONFIG_HOME")
 	fs.ReadOnly = pathVariants(append(fs.ReadOnly, system, filepath.Dir(shell))...)
 	for _, path := range pathVariants(append(filepath.SplitList(hostPath), configDir)...) {
-		if !readGrantOverlaps(path, fs.ReadWrite, fs.Denied) && filepath.Dir(path) != path {
+		if readGrantOverlaps(path, fs.ReadWrite, fs.Denied) || filepath.Dir(path) == path {
+			continue
+		}
+		if !slices.ContainsFunc(fs.ReadOnly, func(grant string) bool { return strings.EqualFold(path, grant) }) {
 			fs.ReadOnly = append(fs.ReadOnly, path)
 		}
 	}
@@ -220,7 +224,8 @@ func pathVariants(paths ...string) []string {
 }
 
 func within(root, path string) bool {
-	rel, err := filepath.Rel(root, path)
+	// Treat case variants conservatively when comparing Windows policy paths.
+	rel, err := filepath.Rel(strings.ToLower(filepath.Clean(root)), strings.ToLower(filepath.Clean(path)))
 	return err == nil && filepath.IsLocal(rel)
 }
 

@@ -10,15 +10,21 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
-	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/consoleoutput"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/executil"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/winproc"
+	"golang.org/x/sys/windows"
 )
+
+const processDrainTimeout = 2 * time.Second
+
+var errProcessTreeDrainTimeout = errors.New("process tree remained active after the drain retry")
 
 type process struct {
 	stdin  io.WriteCloser
@@ -37,7 +43,7 @@ func startProcess(cmd *exec.Cmd, tty, input bool) (process, error) {
 		if err != nil {
 			return process{}, err
 		}
-		return process{stdin: p.Input(), stdout: p.Output(), wait: p.Wait, stop: p.Terminate, drain: p.DrainJob, close: p.CloseAfterExit}, nil
+		return process{stdin: p.Input(), stdout: p.Output(), wait: p.Wait, stop: p.Terminate, drain: p.DrainJob, close: p.CloseAfterExit, abort: p.CloseJob}, nil
 	}
 	p, err := winproc.StartJobProcess(winproc.JobProcessConfig{Application: cmd.Path, Args: cmd.Args[1:], Dir: cmd.Dir, Env: cmd.Env, Stdin: input})
 	if err != nil {
@@ -60,8 +66,8 @@ type session struct {
 	path      string
 	bounded   bool
 	done      chan struct{}
-	callback  atomic.Int32
 	mu        sync.Mutex
+	callbacks map[uint32]struct{}
 	signal    chan struct{}
 	stdout    []byte
 	stderr    []byte
@@ -101,16 +107,7 @@ func (s *session) collect() {
 	if timer != nil {
 		timer.Stop()
 	}
-	var drainErr error
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		drainErr = s.proc.drain(ctx)
-		cancel()
-		if !drainTimedOut(drainErr) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	drainErr := s.drainTree()
 	if drainErr != nil {
 		if s.proc.abort != nil {
 			drainErr = errors.Join(drainErr, s.proc.abort())
@@ -140,6 +137,28 @@ func (s *session) collect() {
 	close(s.signal)
 	close(s.done)
 	s.mu.Unlock()
+}
+
+func (s *session) drainTree() error {
+	drain := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), processDrainTimeout)
+		defer cancel()
+		return s.proc.drain(ctx)
+	}
+	err := drain()
+	if !drainTimedOut(err) {
+		return err
+	}
+	stopErr := s.proc.stop()
+	err = drain()
+	if drainTimedOut(err) {
+		// This deadline belongs to cleanup, independently of command cancellation.
+		err = errProcessTreeDrainTimeout
+	}
+	if err == nil {
+		return nil // The retry proved the tree empty, even if stop returned an error.
+	}
+	return errors.Join(stopErr, err)
 }
 
 func drainTimedOut(err error) bool {
@@ -210,19 +229,44 @@ func (s *session) publish(name string, chunk []byte) {
 	s.signal = make(chan struct{})
 	s.mu.Unlock()
 	if s.onOutput != nil {
-		s.callback.Add(1)
-		s.onOutput(sandbox.OutputChunk{Stream: name, Text: string(chunk), Cursor: marker})
-		s.callback.Add(-1)
+		s.emitOutput(sandbox.OutputChunk{Stream: name, Text: string(chunk), Cursor: marker})
 	}
 }
 
-func (s *session) feed(data []byte, eof bool) {
-	if _, err := s.proc.stdin.Write(data); err != nil {
-		_ = s.stop(err)
+func (s *session) emitOutput(chunk sandbox.OutputChunk) {
+	// The reader waits for this callback before publishing completion. Pin
+	// the callback so a reentrant Terminate can recognize its own thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	thread := windows.GetCurrentThreadId()
+	s.mu.Lock()
+	if s.callbacks == nil {
+		s.callbacks = make(map[uint32]struct{}, 2)
 	}
-	if eof {
+	s.callbacks[thread] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.callbacks, thread)
+		s.mu.Unlock()
+	}()
+	s.onOutput(chunk)
+}
+
+func (s *session) feed(data []byte, eof bool) {
+	_, err := s.proc.stdin.Write(data)
+	if eof || err != nil {
 		_ = s.proc.stdin.Close()
 	}
+	if err != nil && !inputPipeClosed(err) {
+		_ = s.stop(err)
+	}
+}
+
+func inputPipeClosed(err error) bool {
+	return errors.Is(err, os.ErrClosed) || errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, windows.ERROR_BROKEN_PIPE) ||
+		errors.Is(err, windows.ERROR_NO_DATA) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED)
 }
 
 func (s *session) Ref() sandbox.SessionRef { return s.ref }
@@ -312,7 +356,7 @@ func (s *session) stop(cause error) error {
 
 func (s *session) Terminate(ctx context.Context) error {
 	err := s.stop(context.Canceled)
-	if s.callback.Load() != 0 {
+	if s.inOutputCallback() {
 		return err
 	}
 	select {
@@ -321,4 +365,16 @@ func (s *session) Terminate(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.Join(err, ctx.Err())
 	}
+}
+
+func (s *session) inOutputCallback() bool {
+	if s.onOutput == nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, active := s.callbacks[windows.GetCurrentThreadId()]
+	return active
 }

@@ -260,6 +260,22 @@ func (p *ConPTYProcess) DrainJob(ctx context.Context) error {
 	return jobObject.TerminateAndWait(ctx, 1)
 }
 
+// CloseJob releases the kill-on-close Job after the caller finishes draining.
+func (p *ConPTYProcess) CloseJob() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.closeJob()
+}
+
+func (p *ConPTYProcess) closeJob() error {
+	if p.job == nil {
+		return nil
+	}
+	err := p.job.Close()
+	p.job = nil
+	return err
+}
+
 // CloseAfterExit releases the tree fence and terminal after Wait. Output is
 // owned by the reader and is intentionally not closed here.
 func (p *ConPTYProcess) CloseAfterExit() {
@@ -269,10 +285,7 @@ func (p *ConPTYProcess) CloseAfterExit() {
 	p.terminalClose.Do(func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.job != nil {
-			_ = p.job.Close()
-			p.job = nil
-		}
+		_ = p.closeJob()
 		if p.input != nil {
 			_ = p.input.Close()
 		}
