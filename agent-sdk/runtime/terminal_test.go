@@ -160,8 +160,10 @@ func TestTerminalReadPublishesCommandExitOnlyAfterOutputCompletes(t *testing.T) 
 	}
 
 	ref := taskapi.TerminalRef{SessionID: "session", TaskID: task.ref.TaskID, TerminalID: task.ref.TerminalID}
-	if err := terminals.Kill(t.Context(), ref); err != nil {
-		t.Fatalf("Kill() error = %v", err)
+	for attempt := range 2 {
+		if err := terminals.Kill(t.Context(), ref); err != nil {
+			t.Fatalf("Kill() attempt %d: %v", attempt+1, err)
+		}
 	}
 
 	settling, err := terminals.Read(t.Context(), ref)
