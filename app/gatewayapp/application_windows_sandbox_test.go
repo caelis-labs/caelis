@@ -59,6 +59,10 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 		{"Notebook workspace", notebookID, notebook, notebookBackend},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// Backend selection is independent in each workspace; an earlier
+			// case must not consume the later case's execution budget.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
 			// Use the actual command's read boundary to distinguish the backends.
 			command := "$ErrorActionPreference='Stop'; try { $access = [IO.File]::ReadAllText(" + psQuote(outside) +
 				") } catch { $access = 'contained' }; Add-Content -LiteralPath 'first.txt' -Value \"once|$access\" -NoNewline"

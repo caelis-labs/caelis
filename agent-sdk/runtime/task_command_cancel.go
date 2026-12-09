@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -75,8 +76,11 @@ func (tm *taskRuntime) executeClaimedCommandCancel(ctx context.Context, task *co
 		}
 		snapshot, persistErr := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelUnknown,
 			"command cancellation outcome could not be confirmed")
-		if statusErr == nil && errors.Is(err, sandbox.ErrSessionExitPending) {
-			return snapshot, persistErr
+		if errors.Is(err, sandbox.ErrSessionExitPending) {
+			tm.observePendingCommandCancel(ctx, task)
+			if statusErr == nil {
+				return snapshot, persistErr
+			}
 		}
 		return snapshot, errors.Join(err, statusErr, persistErr)
 	}
@@ -84,7 +88,62 @@ func (tm *taskRuntime) executeClaimedCommandCancel(ctx context.Context, task *co
 		"command cancellation effect completed; terminal status is pending"); err != nil {
 		return task.snapshotWithoutSession(tm.runtime.now()), err
 	}
-	return tm.waitCommandCompletion(ctx, task, taskCancelWait)
+	snapshot, err := tm.waitCommandCompletion(ctx, task, taskCancelWait)
+	if snapshot.Running {
+		tm.observePendingCommandCancel(ctx, task)
+	}
+	return snapshot, err
+}
+
+// observePendingCommandCancel waits on the original backend without keeping a
+// mutation claim or depending on the cancellation caller to poll. It never
+// repeats Terminate. Only a settled producer can finalize the original Task.
+func (tm *taskRuntime) observePendingCommandCancel(ctx context.Context, task *commandTask) {
+	task.mu.Lock()
+	if task.cancelObserver {
+		task.mu.Unlock()
+		return
+	}
+	task.cancelObserver = true
+	task.mu.Unlock()
+	go func() {
+		defer func() {
+			task.mu.Lock()
+			task.cancelObserver = false
+			task.mu.Unlock()
+		}()
+		watch, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for watch.Err() == nil && tm.liveCommandTask(task) {
+			status, err := task.session.Status(watch)
+			if err == nil && !status.Running {
+				release, err := tm.waitForTaskOperationClaim(watch, task.sessionRef, task.ref.TaskID)
+				if err != nil {
+					return
+				}
+				if tm.liveCommandTask(task) {
+					_, err = tm.reconcileCommandStatus(watch, task, status)
+				}
+				release()
+				if err == nil {
+					return
+				}
+			}
+			select {
+			case <-watch.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+func (tm *taskRuntime) liveCommandTask(task *commandTask) bool {
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	return tm.tasks[task.ref.TaskID] == task
 }
 
 func (tm *taskRuntime) reconcileCommandCancel(ctx context.Context, task *commandTask, wait bool) (taskapi.Snapshot, error) {

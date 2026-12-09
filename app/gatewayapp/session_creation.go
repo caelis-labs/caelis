@@ -68,7 +68,12 @@ func (b *controlCommandBackend) createSession(ctx context.Context, principal app
 		requested.CWD = profile.Workspace.CWD
 		start.PreferredSessionID, start.Controller = id, controller
 		start.ExecutionConfig = profile.ExecutionConfig
-		start.Metadata = map[string]any{sessionprofile.CreationDigestMetadataKey: intent.Digest}
+		// Store schema 5 is still readable by v0.92.1. Keep its profile
+		// activation marker until older schema-5 Hosts can no longer open it.
+		start.Metadata = map[string]any{
+			sessionvisibility.MetadataSystemManagedAgent: "application",
+			sessionprofile.CreationDigestMetadataKey:     intent.Digest,
+		}
 	} else if principal.HasRole(appserver.RoleACPIngress) {
 		start.Controller = initialKernelControllerBinding("acp_ingress")
 	} else {
@@ -96,6 +101,11 @@ func (b *controlCommandBackend) createSession(ctx context.Context, principal app
 		return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 	}
 	if req.Profile != nil {
+		effectiveProfile := binding.Profile
+		effectiveProfile.Workspace.CWD = start.Workspace.CWD
+		if err := s.validateApplicationProfile(ctx, effectiveProfile); err != nil {
+			return appserver.CommandResult{}, classifyControlPreDispatchError(err)
+		}
 		if _, _, err := applicationWorkspaceAccess(binding.Profile.Workspace.Access, start.Workspace.CWD); err != nil {
 			return appserver.CommandResult{}, classifyControlPreDispatchError(err)
 		}
@@ -110,8 +120,11 @@ func (b *controlCommandBackend) createSession(ctx context.Context, principal app
 	if errors.Is(err, session.ErrInvalidSession) {
 		return result, classifyControlPreDispatchError(err)
 	}
-	if err != nil {
+	if err != nil && !session.IsCommitted(err) {
 		return result, classifyControlBackendError(err)
+	}
+	if active.SessionID == "" {
+		return result, appserver.NewOutcomeError(appserver.OutcomeUnknown, errors.Join(err, errors.New("gatewayapp: Session creation did not return a durable identity")))
 	}
 	// The durable workspace already exists even if profile binding creation
 	// reports an error. Keep its coordinate reserved in this Host.
@@ -128,6 +141,14 @@ func (b *controlCommandBackend) createSession(ctx context.Context, principal app
 	}
 	if workspaceErr != nil {
 		return result, appserver.NewOutcomeError(appserver.OutcomeUnknown, workspaceErr)
+	}
+	if err != nil {
+		// A post-commit index failure can leave the journal durable but the
+		// Session not yet addressable. Do not advertise a usable Session until
+		// the canonical lookup can actually read the committed identity.
+		if _, readErr := s.sessions.Session(ctx, active.SessionRef); readErr != nil {
+			return result, appserver.NewOutcomeError(appserver.OutcomeUnknown, errors.Join(err, readErr))
+		}
 	}
 	if req.Profile == nil {
 		s.primeControlSession(ctx, &result)
@@ -151,9 +172,6 @@ func (s *runtimeComposition) prepareSessionProfile(ctx context.Context, scope se
 		profile.Workspace.Access[i].Path = resolved
 	}
 	if err := validateApplicationExecutionPlatform(profile.Execution); err != nil {
-		return sessionprofile.Profile{}, session.ControllerBinding{}, err
-	}
-	if err := s.validateApplicationProfile(ctx, profile); err != nil {
 		return sessionprofile.Profile{}, session.ControllerBinding{}, err
 	}
 	controller := initialKernelControllerBinding("session_profile")

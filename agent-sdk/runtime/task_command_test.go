@@ -929,17 +929,39 @@ func TestCommandCancelClaimPreventsRepeatedTerminate(t *testing.T) {
 	}
 }
 
+type delayedExitCommandSession struct {
+	*commandTerminateProbeSession
+	exited chan struct{}
+}
+
+func (s *delayedExitCommandSession) Status(ctx context.Context) (sandbox.SessionStatus, error) {
+	status, err := s.commandTerminateProbeSession.Status(ctx)
+	select {
+	case <-s.exited:
+		status.Running = false
+		status.ExitCode = -1
+	default:
+	}
+	return status, err
+}
+
+func (s *delayedExitCommandSession) Wait(ctx context.Context, _ time.Duration) (sandbox.SessionStatus, error) {
+	return s.Status(ctx)
+}
+
 func TestTaskCancelKeepsOriginalCommandUntilExitConfirmed(t *testing.T) {
 	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
 	store := newSagaTaskStore()
 	rt.tasks.store = store
-	running := true
-	handle := &commandTerminateProbeSession{
-		yieldProbeSandboxSession: &yieldProbeSandboxSession{
-			statusRunning: &running, result: sandbox.CommandResult{ExitCode: -1},
+	handle := &delayedExitCommandSession{
+		commandTerminateProbeSession: &commandTerminateProbeSession{
+			yieldProbeSandboxSession: &yieldProbeSandboxSession{result: sandbox.CommandResult{ExitCode: -1}},
+			err:                      sandbox.ErrSessionExitPending,
 		},
-		err: sandbox.ErrSessionExitPending,
+		exited: make(chan struct{}),
 	}
+	var signal sync.Once
+	t.Cleanup(func() { signal.Do(func() { close(handle.exited) }) })
 	backend := newCommandStartProbe(handle, nil)
 	req := taskapi.CommandStartRequest{Command: "fixture", OperationID: "pending-tree"}
 	started, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, req)
@@ -962,7 +984,23 @@ func TestTaskCancelKeepsOriginalCommandUntilExitConfirmed(t *testing.T) {
 			t.Fatalf("Task.%s durable entry = %+v, %v", action, entry, err)
 		}
 	}
-	running = false // The original producer now has process-tree exit evidence.
+	signal.Do(func() { close(handle.exited) })
+	// Inspect only the store; another Task.read/wait would mask the missing
+	// producer reconciliation this test is meant to catch.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		entry, err := store.Get(t.Context(), started.Ref.TaskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !entry.Running && entry.State == taskapi.StateCancelled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("original Task did not settle after producer exit: %+v", entry)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	waited := callRuntimeTaskTool(t, taskTool, map[string]any{"action": "wait", "handle": started.Handle, "yield_time_ms": 0})
 	if got := testToolResultPayload(t, waited)["state"]; got != string(taskapi.StateCancelled) {
 		t.Fatalf("Task.wait after process exit = %v", got)

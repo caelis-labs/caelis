@@ -174,6 +174,7 @@ type commandTask struct {
 	// A failed start can leave a live Session. Keep the startup cause until
 	// the producer's exit is proven and the failed result is recorded.
 	startCleanupErr error
+	cancelObserver  bool
 	output          string
 	outputState     commandOutputState
 	result          map[string]any

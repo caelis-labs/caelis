@@ -11,6 +11,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/backend/policy"
 )
 
 func TestWindowsPolicyPathBoundaries(t *testing.T) {
@@ -77,5 +78,28 @@ func TestRequestDeduplicatesReadOnlyPaths(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("read-only tools directory appeared %d times in %v", count, request.Filesystem.ReadOnly)
+	}
+}
+
+// Assert the policy projection itself rather than attempting a command against a
+// protected path.
+func TestFileSystemRequestDoesNotOverrideHiddenRoots(t *testing.T) {
+	root := t.TempDir()
+	hidden := filepath.Join(root, "private")
+	child := filepath.Join(hidden, "fixture")
+	sibling := filepath.Join(root, "public")
+	r := runtimeState{cfg: sandbox.Config{CWD: root}}
+	fs := r.filesystemRequest(root, policy.Policy{
+		WritableRoots:    []string{root, child, sibling},
+		HiddenRoots:      []string{hidden},
+		ReadOnlySubpaths: []string{filepath.Join(child, "report")},
+	})
+	for _, grant := range append(append([]string(nil), fs.ReadWrite...), fs.ReadOnly...) {
+		if within(hidden, grant) {
+			t.Fatalf("allow rule overlaps a hidden subtree: %q", grant)
+		}
+	}
+	if len(fs.ReadWrite) < 2 || len(fs.Denied) == 0 {
+		t.Fatalf("policy lost ordinary access or its deny rule: %+v", fs)
 	}
 }

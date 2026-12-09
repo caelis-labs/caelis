@@ -1,12 +1,17 @@
 package gatewayapp
 
 import (
+	"context"
 	"os"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agents"
+	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
+	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/internal/controlassembly"
 )
 
@@ -52,5 +57,46 @@ func TestSessionACPDeclarationsPreserveExplicitTransport(t *testing.T) {
 	servers[1].Name = "LOCAL"
 	if _, err := sessionACPDeclarations(servers, cwd); err == nil {
 		t.Fatal("case-equivalent declaration was accepted")
+	}
+}
+
+func TestACPProfileMCPValidationUsesCanonicalDefaultWorkspace(t *testing.T) {
+	fixture := newCodexTierFixture(t, codexTierHelperConfig{})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	workspace := fixture.stack.composition.workspace.CWD
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := sessionprofile.Profile{
+		Version: "test/1", Model: codexTierProfileTiered,
+		ToolsVersion: "test/1", Execution: "workspace-write",
+		MCPServers: []sessionprofile.MCPServer{
+			{Name: "documents", Transport: "stdio", Command: executable, WorkDir: workspace},
+		},
+	}
+	api := newWorkspaceRuntimeHTTPClient(t, fixture.stack, fixture.principal.ID)
+	req := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "profile-default-mcp"}, Profile: &profile}
+	created, err := api.CreateSession(ctx, req)
+	if err != nil || created.Outcome != appserver.OutcomeCommitted {
+		t.Fatalf("create with omitted cwd: %+v, %v", created, err)
+	}
+	again, err := api.CreateSession(ctx, req)
+	if err != nil || again.SessionID != created.SessionID || again.Revision != created.Revision {
+		t.Fatalf("identical create did not preserve its receipt: %+v, %v", again, err)
+	}
+	active, err := fixture.stack.composition.sessions.Session(ctx, session.SessionRef{SessionID: created.SessionID})
+	if err != nil || !sessionvisibility.HasLegacyApplicationMarker(active.Metadata) {
+		t.Fatalf("profile creation omitted the legacy activation marker: %v", err)
+	}
+	servers := []sessionprofile.MCPServer{{Name: "utilities", Transport: "stdio", Command: executable, WorkDir: workspace}}
+	update, err := fixture.stack.SessionProfiles().UpdateSessionConfiguration(ctx, fixture.principal, appserver.UpdateSessionConfigurationRequest{
+		WriteBase:                     appserver.WriteBase{OperationID: "profile-update-default-mcp", SessionID: created.SessionID},
+		ExpectedConfigurationRevision: 1,
+		Patch:                         sessionprofile.ConfigurationPatch{MCPServers: &servers},
+	})
+	if err != nil || update.Outcome != appserver.OutcomeCommitted {
+		t.Fatalf("update with omitted profile cwd: %+v, %v", update, err)
 	}
 }

@@ -171,38 +171,62 @@ type sessionBoundFileSystem struct {
 	runtime *applicationExecutionRuntime
 }
 
-func (f sessionBoundFileSystem) Open(path string) (*os.File, error) {
+func (f sessionBoundFileSystem) check() error {
 	if err := f.runtime.checkActive(context.Background()); err != nil {
+		return err
+	}
+	if f.FileSystem == nil {
+		return errorcode.New(errorcode.Unavailable, "gatewayapp: Session sandbox filesystem is unavailable")
+	}
+	return nil
+}
+
+func (f sessionBoundFileSystem) Getwd() (string, error) {
+	if err := f.check(); err != nil {
+		return "", err
+	}
+	return f.FileSystem.Getwd()
+}
+
+func (f sessionBoundFileSystem) UserHomeDir() (string, error) {
+	if err := f.check(); err != nil {
+		return "", err
+	}
+	return f.FileSystem.UserHomeDir()
+}
+
+func (f sessionBoundFileSystem) Open(path string) (*os.File, error) {
+	if err := f.check(); err != nil {
 		return nil, err
 	}
 	return f.FileSystem.Open(path)
 }
 func (f sessionBoundFileSystem) ReadDir(path string) ([]os.DirEntry, error) {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return nil, err
 	}
 	return f.FileSystem.ReadDir(path)
 }
 func (f sessionBoundFileSystem) Stat(path string) (os.FileInfo, error) {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return nil, err
 	}
 	return f.FileSystem.Stat(path)
 }
 func (f sessionBoundFileSystem) ReadFile(path string) ([]byte, error) {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return nil, err
 	}
 	return f.FileSystem.ReadFile(path)
 }
 func (f sessionBoundFileSystem) WriteFile(path string, data []byte, mode os.FileMode) error {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return err
 	}
 	return f.FileSystem.WriteFile(path, data, mode)
 }
 func (f sessionBoundFileSystem) MkdirAll(path string, mode os.FileMode) error {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return err
 	}
 	fsys, ok := f.FileSystem.(interface {
@@ -214,17 +238,17 @@ func (f sessionBoundFileSystem) MkdirAll(path string, mode os.FileMode) error {
 	return fsys.MkdirAll(path, mode)
 }
 func (f sessionBoundFileSystem) Glob(pattern string) ([]string, error) {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return nil, err
 	}
 	return f.FileSystem.Glob(pattern)
 }
 func (f sessionBoundFileSystem) WalkDir(path string, visit fs.WalkDirFunc) error {
-	if err := f.runtime.checkActive(context.Background()); err != nil {
+	if err := f.check(); err != nil {
 		return err
 	}
 	return f.FileSystem.WalkDir(path, func(path string, entry fs.DirEntry, walkErr error) error {
-		if err := f.runtime.checkActive(context.Background()); err != nil {
+		if err := f.check(); err != nil {
 			return err
 		}
 		return visit(path, entry, walkErr)

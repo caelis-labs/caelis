@@ -83,7 +83,10 @@ func newGatewayPresentationSource(deps gatewayPresentationSourceDeps, fallbackMo
 func (p gatewayPresentationSource) SessionModes(ctx context.Context, active session.Session) (*appserver.PresentationModeState, error) {
 	binding, err := p.profiles.BindingForActiveSession(ctx, active)
 	if err == nil {
-		return &appserver.PresentationModeState{CurrentModeID: sessionprofile.EffectiveApprovalMode(binding.Profile)}, nil
+		return &appserver.PresentationModeState{
+			CurrentModeID: sessionprofile.EffectiveApprovalMode(binding.Profile),
+			Target:        appserver.PresentationModeTargetApproval,
+		}, nil
 	}
 	if !errors.Is(err, sessionprofile.ErrNotFound) {
 		return nil, err
