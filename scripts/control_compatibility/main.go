@@ -50,6 +50,9 @@ func main() {
 	must(err)
 	client := makeClient(string(token))
 	saved := filepath.Join(root, "saved.json")
+	profile := sessionprofile.Profile{Version: "matrix/1", Model: "custom/matrix", ToolsVersion: "matrix/1", Execution: "tools-only"}
+	create := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create"}, Profile: &profile}
+	notebook := notebookRequest(root, profile)
 	var receipt struct {
 		Create, Prompt appserver.CommandResult
 		Terminal       eventstream.Envelope
@@ -57,6 +60,8 @@ func main() {
 		Resource       sessionprofile.Resource
 		Grant          sessionprofile.BackgroundGrant
 		Native         appserver.CommandResult
+		ProfileSession matrixSession
+		Notebook       matrixSession
 	}
 	if phase == "create" {
 		status, err := host.SessionStatus(ctx, appserver.StatusRequest{})
@@ -64,8 +69,6 @@ func main() {
 		connected, err := host.ConnectModel(ctx, appserver.ConnectModelRequest{WriteBase: appserver.WriteBase{OperationID: "connect", ExpectedRevision: &status.Configuration.Revision}, Config: appserver.ConnectConfig{Provider: "custom", Model: "matrix", BaseURL: provider + "/v1", APIKey: "synthetic-matrix-only", ContextWindowTokens: 32768, MaxOutputTokens: 1024}})
 		must(err)
 		check(connected.Outcome == appserver.OutcomeCommitted, fmt.Sprintf("connect: %+v", connected))
-		profile := sessionprofile.Profile{Version: "matrix/1", Model: "custom/matrix", ToolsVersion: "matrix/1", Execution: "tools-only"}
-		create := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create"}, Profile: &profile}
 		receipt.Create, err = client.CreateSession(ctx, create)
 		must(err)
 		check(receipt.Create.Outcome == appserver.OutcomeCommitted, "create outcome")
@@ -94,13 +97,17 @@ func main() {
 		must(err)
 		check(granted.Outcome == appserver.OutcomeCommitted && granted.BackgroundGrant != nil, "grant receipt missing")
 		receipt.Grant = *granted.BackgroundGrant
-		receipt.Native, err = host.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "native-create"}, CWD: filepath.Join(root, "workspace"), Title: "TUI shared Control"})
+		receipt.Native, err = host.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "native-create"}, Title: "TUI shared Control"})
 		must(err)
-		_, err = host.InspectSession(ctx, appserver.StateRequest{SessionID: receipt.Native.SessionID})
+		receipt.Notebook.Create, err = client.CreateSession(ctx, notebook)
 		must(err)
+		check(receipt.Notebook.Create.Outcome == appserver.OutcomeCommitted, "Notebook create outcome")
 		receipt.Prompt, err = client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "prompt", SessionID: id}, Input: "## Task constraints\nMATRIX_CONFIG: use Code Mode once.\n\n## Request\nLook up one synthetic value.", SourceKind: "user"})
 		must(err)
 		must(waitTranscript(ctx, client, id, receipt.Prompt.Target, &receipt.Terminal))
+		receipt.ProfileSession = readMatrixSession(ctx, client, receipt.Create)
+		receipt.Notebook = readMatrixSession(ctx, client, receipt.Notebook.Create)
+		verifyMatrixCreation(root, receipt.ProfileSession, receipt.Notebook)
 		write(saved, receipt)
 	} else {
 		raw, err := os.ReadFile(saved)
@@ -109,6 +116,8 @@ func main() {
 		op, err := client.Operation(ctx, receipt.Create.OperationID)
 		must(err)
 		check(reflect.DeepEqual(op, receipt.Create), "original create receipt lost after restart")
+		verifyMatrixReopen(ctx, client, create, receipt.ProfileSession)
+		verifyMatrixReopen(ctx, client, notebook, receipt.Notebook)
 		op, err = client.Operation(ctx, receipt.Prompt.OperationID)
 		must(err)
 		check(reflect.DeepEqual(op, receipt.Prompt), "original prompt receipt lost after restart")
@@ -116,13 +125,20 @@ func main() {
 		must(err)
 		check(config.Configuration != nil && reflect.DeepEqual(*config.Configuration, receipt.Config), "configuration operation changed")
 		must(waitTranscript(ctx, client, receipt.Create.SessionID, receipt.Prompt.Target, &receipt.Terminal))
+		if os.Getenv("MATRIX_RESUME") == "1" {
+			resumed, err := client.Prompt(ctx, appserver.PromptRequest{
+				WriteBase: appserver.WriteBase{OperationID: "prompt-after-restart", SessionID: receipt.Create.SessionID},
+				Input:     "MATRIX_AFTER_RESTART",
+			})
+			must(err)
+			var terminal eventstream.Envelope
+			must(waitTranscript(ctx, client, receipt.Create.SessionID, resumed.Target, &terminal))
+			verifyMatrixReopen(ctx, client, create, receipt.ProfileSession)
+		}
 	}
 	resource, err := client.SessionResourceContent(ctx, receipt.Create.SessionID, receipt.Resource.ID)
 	must(err)
 	check(string(resource.Data) == "MATRIX_RESOURCE", "resource readback")
-	binding, err := client.SessionProfile(ctx, receipt.Create.SessionID)
-	must(err)
-	check(binding.SessionID == receipt.Create.SessionID, "binding scope changed")
 	grant, err := client.SessionBackgroundGrant(ctx, receipt.Create.SessionID, receipt.Grant.ID)
 	must(err)
 	check(reflect.DeepEqual(grant, receipt.Grant), "background grant changed")
@@ -131,7 +147,21 @@ func main() {
 	check(state.SessionID == receipt.Native.SessionID, "native session missing")
 	_, err = client.InspectSession(ctx, appserver.StateRequest{SessionID: receipt.Native.SessionID})
 	must(err)
-	write(filepath.Join(root, "evidence-"+phase+".json"), map[string]any{"phase": phase, "server": info, "session": receipt.Create.SessionID, "configuration_revision": receipt.Config.Revision, "operation_ids": []string{"create", "configure", "prompt"}, "resource_verified": true, "sse_replay_verified": true, "same_owner_native_session_verified": true})
+	check(state.CWD == matrixDirectory(filepath.Join(root, "workspace")), "ordinary Session lost its workspace")
+	if phase == "create" && os.Getenv("MATRIX_WORKSPACE_POLICY") == "current" {
+		check(state.WorkspaceKey == receipt.ProfileSession.State.WorkspaceKey, "omitted CWD resolved through different workspace keys")
+	}
+	if os.Getenv("MATRIX_WORKSPACE_POLICY") == "current" {
+		verifyMatrixPresentation(ctx, client, receipt.ProfileSession)
+		verifyMatrixPresentation(ctx, client, receipt.Notebook)
+	}
+	write(filepath.Join(root, "evidence-"+phase+".json"), map[string]any{
+		"phase": phase, "server": info, "session": receipt.Create.SessionID, "configuration_revision": receipt.Config.Revision,
+		"operation_ids": []string{"create", "create-notebook", "configure", "prompt"}, "resource_verified": true,
+		"sse_replay_verified": true, "same_owner_native_session_verified": true, "workspace": receipt.ProfileSession.State.CWD,
+		"notebook_workspace": receipt.Notebook.State.CWD, "controller": receipt.ProfileSession.State.Controller,
+		"profile_digest": receipt.ProfileSession.Binding.CreationDigest,
+	})
 	fmt.Println("PASS", phase, receipt.Create.SessionID)
 }
 func waitTranscript(ctx context.Context, client *httpclient.Client, id string, target appserver.TurnTarget, terminal *eventstream.Envelope) error {

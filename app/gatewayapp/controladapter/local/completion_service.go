@@ -9,7 +9,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	controladapter "github.com/caelis-labs/caelis/app/gatewayapp/controladapter"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
@@ -184,15 +183,9 @@ func (s *CompletionService) runtimeAdapterForCapability(ctx context.Context, pri
 		return nil, nil, err
 	}
 
-	if files && sessionvisibility.IsApplicationSession(lease.Session()) {
-		state, err := lease.Status().SessionRuntimeState(ctx, lease.Session().SessionRef)
-		if err != nil || state.PolicyProfile == "application-tools-only" {
-			_ = lease.Close(context.Background())
-			if err != nil {
-				return nil, nil, err
-			}
-			return nil, nil, appserver.ErrUnauthorized
-		}
+	if files && !lease.AllowsFileCompletion() {
+		_ = lease.Close(context.Background())
+		return nil, nil, appserver.ErrUnauthorized
 	}
 	assemblyDeps := completionAssemblyDepsFromLease(lease)
 	if assemblyDeps == nil {

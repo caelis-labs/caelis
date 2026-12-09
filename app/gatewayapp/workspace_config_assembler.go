@@ -12,6 +12,7 @@ import (
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/experimental"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 )
@@ -61,10 +62,22 @@ func (a *workspaceConfigAssembler) assembleSnapshot(
 	if sessionvisibility.IsRetiredSession(active) {
 		return nil, fmt.Errorf("gatewayapp: retired product Session is read-only")
 	}
-	if sessionvisibility.IsApplicationSession(active) {
-		return a.assembleProfileSnapshot(ctx, active, activity, sessions)
+	binding, err := a.deps.authorities.sessionProfiles.BindingForActiveSession(ctx, active)
+	if err == nil {
+		return a.assembleProfileSnapshot(ctx, active, binding, activity, sessions)
 	}
+	if !errors.Is(err, sessionprofile.ErrNotFound) {
+		return nil, err
+	}
+	return a.assembleHostSnapshot(ctx, active, activity, sessions)
+}
 
+func (a *workspaceConfigAssembler) assembleHostSnapshot(
+	ctx context.Context,
+	active session.Session,
+	activity sessionRuntimeActivity,
+	sessions session.ManagedService,
+) (*sessionRuntimeInstance, error) {
 	deps := a.deps
 	authorities := deps.authorities
 	workspace, err := canonicalSessionWorkspace(active)

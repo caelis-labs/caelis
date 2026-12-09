@@ -18,8 +18,9 @@ const Capability = "session-profiles-v1"
 // preserves existing Sessions; it is not an authentication or protocol scope.
 const StateKey = "control_application_v1"
 
-// MetadataKind retains the stored explicit-profile classification.
-const MetadataKind = "application"
+// CreationDigestMetadataKey ties immutable creation evidence to the native
+// Session. Keep its stored spelling for recovery of original create receipts.
+const CreationDigestMetadataKey = "application_creation_digest"
 
 // Scope is the authenticated native owner, never request-body authority.
 type Scope struct {

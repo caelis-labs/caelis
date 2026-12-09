@@ -12,14 +12,16 @@ import (
 	"github.com/caelis-labs/caelis/internal/sandboxrouter"
 )
 
-// assembleObservationSnapshot gives idle Application projections the declared
-// profile without assembling a sandbox, provider, MCP service or execution
-// Runtime. Ordinary Session projection keeps its existing assembly owner.
+// assembleObservationSnapshot projects a declared profile without starting
+// its sandbox, provider, MCP service or execution Runtime.
 func (a *workspaceConfigAssembler) assembleObservationSnapshot(ctx context.Context, active session.Session, sessions session.ManagedService) (*sessionRuntimeInstance, error) {
-	if !sessionvisibility.IsApplicationSession(active) {
+	if sessionvisibility.IsRetiredSession(active) {
 		return a.assembleSnapshot(ctx, active, sessionRuntimeActivity{}, sessions)
 	}
-	binding, err := a.deps.authorities.sessionProfiles.BindingForSession(ctx, active.SessionID)
+	binding, err := a.deps.authorities.sessionProfiles.BindingForActiveSession(ctx, active)
+	if errors.Is(err, sessionprofile.ErrNotFound) {
+		return a.assembleHostSnapshot(ctx, active, sessionRuntimeActivity{}, sessions)
+	}
 	if err != nil {
 		return nil, err
 	}

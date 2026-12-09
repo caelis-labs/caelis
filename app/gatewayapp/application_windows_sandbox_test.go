@@ -20,16 +20,19 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	root := t.TempDir()
-	store, notebook := filepath.Join(root, "store"), filepath.Join(root, "Notebook")
-	if err := os.Mkdir(notebook, 0o700); err != nil {
-		t.Fatal(err)
+	store, notebook, defaultWorkspace := filepath.Join(root, "store"), filepath.Join(root, "Notebook"), filepath.Join(root, "default")
+	storeWorkspace := filepath.Join(store, "store-workspace")
+	for _, dir := range []string{notebook, defaultWorkspace, storeWorkspace} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	outside := filepath.Join(root, "outside.txt")
 	if err := os.WriteFile(outside, []byte("ambient"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	model := &nativeModelScript{}
-	host := startApplicationHTTPHost(t, store, notebook, model)
+	host := startApplicationHTTPHost(t, store, defaultWorkspace, model)
 	defer host.close(t)
 	client, notebookID := nativeHostSession(t, ctx, host, notebook)
 	profile := sessionprofile.Profile{Version: "native/1", Model: "custom/gpt-4.1", ToolsVersion: "native/1", Execution: "workspace-write"}
@@ -39,12 +42,20 @@ func TestApplicationNativeWindowsWorkspaceSelection(t *testing.T) {
 	if err != nil || created.SessionID == "" {
 		t.Fatalf("create profile without cwd: %+v, %v", created, err)
 	}
+	profile.Workspace.CWD = storeWorkspace
+	insideStore, err := client.CreateSession(ctx, appserver.CreateSessionRequest{
+		WriteBase: appserver.WriteBase{OperationID: "create-inside-store"}, Profile: &profile,
+	})
+	if err != nil || insideStore.SessionID == "" {
+		t.Fatalf("create profile inside Store: %+v, %v", insideStore, err)
+	}
 	notebookBackend := "windows"
 	if os.Getenv("CAELIS_TEST_MXC_NATIVE") == "1" {
 		notebookBackend = "windows-mxc"
 	}
 	for _, tc := range []struct{ name, id, cwd, backend string }{
-		{"Store workspace", created.SessionID, filepath.Join(store, "applications", created.SessionID), "windows"},
+		{"default workspace", created.SessionID, defaultWorkspace, notebookBackend},
+		{"Store workspace", insideStore.SessionID, storeWorkspace, "windows"},
 		{"Notebook workspace", notebookID, notebook, notebookBackend},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

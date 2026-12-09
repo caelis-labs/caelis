@@ -55,17 +55,11 @@ func (a SessionAuthorizer) Authorize(ctx context.Context, p Principal, action Ac
 	if sessionvisibility.IsRetiredSession(active) {
 		return errorcode.New(errorcode.Unsupported, "controlclient: legacy Bot Mode has been removed; stored data is not migrated or deleted")
 	}
-	var binding sessionprofile.Binding
-	bound := false
-	if a.SessionProfiles != nil {
-		binding, err = a.SessionProfiles.BindingForSession(ctx, active.SessionID)
-		if err == nil {
-			bound = true
-		} else if !errors.Is(err, sessionprofile.ErrNotFound) {
-			return err
-		}
+	binding, err := a.SessionProfiles.BindingForActiveSession(ctx, active)
+	if err != nil && !errors.Is(err, sessionprofile.ErrNotFound) {
+		return err
 	}
-	if bound {
+	if err == nil {
 		// An explicit Session profile changes assembly, not the authority of
 		// the authenticated owner. TUI and Bot use the same Control principal.
 		// Host-default activation controls do not govern an explicit request
@@ -80,8 +74,6 @@ func (a SessionAuthorizer) Authorize(ctx context.Context, p Principal, action Ac
 		if binding.Archived && action != ActionSessionInspect && action != ActionSessionClose {
 			return ErrSessionClosed
 		}
-	} else if active.Metadata[sessionvisibility.MetadataSystemManagedAgent] == sessionprofile.MetadataKind {
-		return ErrUnauthorized
 	}
 	if action != ActionSessionInspect && action != ActionSessionClose {
 		stateReader, ok := a.Sessions.(session.StateReader)

@@ -11,7 +11,10 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/sessionvisibility"
 )
 
 var mcpServerName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -251,6 +254,27 @@ func (s *Store) BindingForSession(ctx context.Context, id string) (Binding, erro
 	}
 	err := json.Unmarshal(raw, &b)
 	return b, err
+}
+
+// BindingForActiveSession resolves assembly from the stored profile and checks
+// its canonical Session owner. ErrNotFound selects Host defaults. An incomplete
+// profile create must fail closed even if it never wrote a binding.
+func (s *Store) BindingForActiveSession(ctx context.Context, active session.Session) (Binding, error) {
+	digest, marked := active.Metadata[CreationDigestMetadataKey]
+	binding, err := Binding{}, error(ErrNotFound)
+	if s != nil {
+		binding, err = s.BindingForSession(ctx, active.SessionID)
+	}
+	if errors.Is(err, ErrNotFound) && (marked || sessionvisibility.HasLegacyApplicationMarker(active.Metadata)) {
+		return Binding{}, errorcode.New(errorcode.PermissionDenied, "control: Session is missing its execution profile binding")
+	}
+	if err != nil {
+		return Binding{}, err
+	}
+	if binding.SessionID != active.SessionID || binding.PrincipalID != active.UserID || marked && digest != binding.CreationDigest {
+		return Binding{}, errorcode.New(errorcode.PermissionDenied, "control: Session execution profile binding does not match its owner")
+	}
+	return binding, nil
 }
 
 // ListBindings returns creation profiles, not latest desired configurations, for

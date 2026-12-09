@@ -19,7 +19,8 @@ func TestSystemManagedSessionClassification(t *testing.T) {
 		{name: "wrong marker type", metadata: map[string]any{MetadataSystemManagedAgent: true}},
 		{name: "subagent", metadata: map[string]any{MetadataSystemManagedAgent: "subagent"}, want: true},
 		{name: "guardian", metadata: map[string]any{MetadataSystemManagedAgent: "guardian"}, want: true},
-		{name: "application", metadata: map[string]any{MetadataSystemManagedAgent: SystemManagedAgentApplication}, want: true},
+		{name: "legacy profile root", metadata: map[string]any{MetadataSystemManagedAgent: "application"}},
+		{name: "legacy profile child", metadata: map[string]any{MetadataSystemManagedAgent: "application", MetadataSystemManagedParent: "parent"}, want: true},
 		{name: "retired product", metadata: map[string]any{MetadataSystemManagedAgent: "bot"}, want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -37,15 +38,14 @@ func TestSystemManagedSessionClassification(t *testing.T) {
 	}
 }
 
-func TestApplicationAndRetiredSessionClassification(t *testing.T) {
+func TestRetiredSessionClassification(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		marker         string
-		sessionprofile bool
-		retired        bool
+		marker  string
+		retired bool
 	}{
-		{marker: "application", sessionprofile: true},
-		{marker: " Application ", sessionprofile: true},
+		{marker: "application"},
+		{marker: " Application "},
 		{marker: "bot", retired: true},
 		{marker: " Bot ", retired: true},
 		{marker: "bot-work", retired: true},
@@ -54,9 +54,6 @@ func TestApplicationAndRetiredSessionClassification(t *testing.T) {
 		{marker: ""},
 	} {
 		active := session.Session{Metadata: map[string]any{MetadataSystemManagedAgent: test.marker}}
-		if got := IsApplicationSession(active); got != test.sessionprofile {
-			t.Errorf("IsApplicationSession(%q) = %v, want %v", test.marker, got, test.sessionprofile)
-		}
 		if got := IsRetiredSession(active); got != test.retired {
 			t.Errorf("IsRetiredSession(%q) = %v, want %v", test.marker, got, test.retired)
 		}
@@ -75,6 +72,8 @@ func TestIsSpawnedSubagentSessionRequiresExactManagedClass(t *testing.T) {
 		{name: "subagent normalized", metadata: map[string]any{MetadataSystemManagedAgent: " SubAgent "}, want: true},
 		{name: "guardian", metadata: map[string]any{MetadataSystemManagedAgent: "guardian"}},
 		{name: "ordinary", metadata: nil},
+		{name: "legacy child", metadata: map[string]any{MetadataSystemManagedAgent: "application", MetadataSystemManagedParent: "parent", MetadataSystemManagedTask: "task"}, want: true},
+		{name: "legacy parent-only ownership", metadata: map[string]any{MetadataSystemManagedAgent: "application", MetadataSystemManagedParent: "parent"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

@@ -947,6 +947,10 @@ func TestApplicationAtomicCapabilitiesHTTP(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, ".agents", "skills", "ambient", "SKILL.md"), []byte("---\nname: ambient\ndescription: AMBIENT_LEAK\n---\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	sessionWorkspace := filepath.Join(root, "session-workspace")
+	if err := os.Mkdir(sessionWorkspace, 0700); err != nil {
+		t.Fatal(err)
+	}
 	skills := filepath.Join(root, "authorized-skills")
 	if err := os.MkdirAll(filepath.Join(skills, "atomic"), 0o700); err != nil {
 		t.Fatal(err)
@@ -976,6 +980,7 @@ func TestApplicationAtomicCapabilitiesHTTP(t *testing.T) {
 	}
 	client, _ := connectSessionOwnerHTTP(t, ctx, host, "owner", filepath.Join(root, "app.credential"))
 	profile := applicationHTTPProfile()
+	profile.Workspace.CWD = sessionWorkspace
 	profile.SkillDirs = []string{skills}
 	profile.MCPServers = []sessionprofile.MCPServer{
 		{Name: "documents", Transport: "stdio", Command: os.Args[0], Args: []string{"-test.run=^TestAtomicDocumentsMCPHelper$"}, WorkDir: root},

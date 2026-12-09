@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	acp "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -34,7 +37,7 @@ func TestSessionProfileACPV2AdmissionAndRecovery(t *testing.T) {
 	store := filepath.Join(root, "store")
 	audit := filepath.Join(root, "audit")
 	host := startApplicationHTTPHost(t, store, root, nil)
-	defer host.close(t)
+	defer func() { host.close(t) }()
 	client := host.host
 	status, err := client.SessionStatus(ctx, appserver.StatusRequest{})
 	if err != nil {
@@ -71,6 +74,17 @@ func TestSessionProfileACPV2AdmissionAndRecovery(t *testing.T) {
 		t.Fatalf("create: %+v, %v", created, err)
 	}
 	id := created.SessionID
+	checkPresentation := func() {
+		t.Helper()
+		snapshot, err := client.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: id})
+		if err != nil || snapshot.Models == nil || snapshot.Models.CurrentModelID != profile.Model ||
+			len(snapshot.Models.AvailableModels) != 0 || slices.ContainsFunc(snapshot.Commands, func(command appserver.PresentationCommand) bool {
+			return command.Name == "compact"
+		}) {
+			t.Fatalf("explicit ACP presentation advertises the wrong model or commands: %+v, %v", snapshot, err)
+		}
+	}
+	checkPresentation()
 	db, err := sql.Open("sqlite", filepath.Join(store, "control", "control.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +192,21 @@ func TestSessionProfileACPV2AdmissionAndRecovery(t *testing.T) {
 	prompt("bad-resume")
 	waitApplicationHTTPIdle(t, ctx, client, id)
 	unchanged(last)
+	beforeRestart := waitApplicationHTTPIdle(t, ctx, client, id)
+	_ = feed.Subscription.Close()
+	host.close(t)
+	restartWorkspace := filepath.Join(root, "restart-workspace")
+	if err := os.Mkdir(restartWorkspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	host = startApplicationHTTPHost(t, store, restartWorkspace, nil)
+	client = host.host
+	reopened, err := client.InspectSession(ctx, appserver.StateRequest{SessionID: id})
+	if err != nil || reopened.CWD != root || reopened.Controller.Kind != session.ControllerKindACP ||
+		!reflect.DeepEqual(reopened.Controller, beforeRestart.Controller) {
+		t.Fatalf("restart lost original workspace or ACP controller: %+v, %v", reopened, err)
+	}
+	checkPresentation()
 	update(3, "corrected")
 	resumed := prompt("corrected-turn")
 	state := waitApplicationHTTPIdle(t, ctx, client, id)

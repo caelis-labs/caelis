@@ -24,10 +24,10 @@ import (
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
+	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/experimental"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/control/toolpolicy"
 	"github.com/caelis-labs/caelis/internal/acpbridge"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
@@ -37,17 +37,9 @@ import (
 
 // assembleProfileSnapshot binds execution authority once. Each main request
 // resolves its desired profile alongside Core's capability discovery.
-func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, active session.Session, activity sessionRuntimeActivity, sessions session.ManagedService) (*sessionRuntimeInstance, error) {
-	store := a.deps.authorities.sessionProfiles
-	if store == nil || !sessionvisibility.IsApplicationSession(active) {
-		return nil, fmt.Errorf("gatewayapp: application binding store unavailable")
-	}
-	binding, err := store.BindingForSession(ctx, active.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if binding.Archived || binding.PrincipalID != active.UserID || binding.SessionID != active.SessionID {
-		return nil, fmt.Errorf("gatewayapp: application Session binding does not match its canonical owner")
+func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, active session.Session, binding sessionprofile.Binding, activity sessionRuntimeActivity, sessions session.ManagedService) (*sessionRuntimeInstance, error) {
+	if binding.Archived {
+		return nil, appserver.ErrSessionClosed
 	}
 	if err := validateApplicationExecutionPlatform(binding.Profile.Execution); err != nil {
 		return nil, err
@@ -107,7 +99,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 			resolver.closeCapabilities()
 		}
 	}()
-	configuration, err := store.Configuration(ctx, binding.Scope, binding.SessionID)
+	configuration, err := a.deps.authorities.sessionProfiles.Configuration(ctx, binding.Scope, binding.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +336,7 @@ func (r *applicationTurnResolver) resolveModelRequest(ctx context.Context) (agen
 func applicationPolicyRegistry(profile sessionprofile.Profile) (policy.Registry, string, error) {
 	mode := applicationPolicyMode(profile)
 	var native policy.Mode
-	if mode != "application-tools-only" {
+	if mode != toolsOnlyPolicyProfile {
 		native = presets.WorkspaceWriteMode()
 		if mode == policy.ProfileDangerFullAccess {
 			native = presets.DangerFullAccessMode()

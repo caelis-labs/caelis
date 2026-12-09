@@ -99,17 +99,15 @@ func NewAppServer(host *gatewayapp.Stack) (*AppServer, error) {
 		AppName: dependencies.AppName, UserID: dependencies.UserID,
 		Assembly: dependencies.Assembly, Sessions: dependencies.Sessions,
 	})
+	sessionAuthorizer := appserver.SessionAuthorizer{Sessions: dependencies.Sessions, SessionProfiles: host.SessionProfiles().Store()}
 	presentation, err := newPresentationService(
 		dependencies.Sessions,
 		host.PresentationSource(providers.Modes, len(dependencies.Assembly.Modes) > 0, providers.Config),
-		agentReads.ControllerStatus,
-		len(dependencies.Assembly.Modes) > 0 && providers.Modes != nil,
+		sessionAuthorizer,
 	)
 	if err != nil {
 		return nil, err
 	}
-	sessionAuthorizer := appserver.SessionAuthorizer{Sessions: dependencies.Sessions, SessionProfiles: host.SessionProfiles().Store()}
-	presentation.authorizer = sessionAuthorizer
 	terminal, err := NewTerminalService(tasks, terminalStreams, sessionAuthorizer)
 	if err != nil {
 		return nil, err

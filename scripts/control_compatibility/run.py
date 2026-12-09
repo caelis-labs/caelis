@@ -1,13 +1,17 @@
 import os, json, secrets, subprocess, time, urllib.request, threading, http.server, socket, sys, pathlib, hashlib
-import argparse, tempfile
+import argparse, sqlite3, tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from smoke_cleanup import handle_termination, foreground_store, foreground_host
 
 parser = argparse.ArgumentParser(description='Verify current Control restart, optionally interoperability with a compatible peer ref.')
 parser.add_argument('--peer-ref', help='Optional local ref implementing the unified Session protocol and compatible Store schema')
+parser.add_argument('--legacy-profile-peer', action='store_true',
+                    help='Require the peer to create the archived applications-directory format')
 parser.add_argument('--output', help='New evidence directory; created privately if omitted')
 parser.add_argument('--keep-stores', action='store_true', help='Retain full case Stores after shutdown')
 args = parser.parse_args()
+if args.legacy_profile_peer and not args.peer_ref:
+    parser.error('--legacy-profile-peer requires --peer-ref')
 handle_termination()
 repo = pathlib.Path(__file__).resolve().parents[2]
 root = pathlib.Path(args.output).resolve() if args.output else pathlib.Path(tempfile.mkdtemp(prefix='caelis-control-compat-'))
@@ -31,8 +35,11 @@ if args.peer_ref:
     sources.append(('peer', peer))
 build_env = dict(os.environ, GOWORK='off')
 for name, source in sources:
-    for kind, target in [('host', './cmd/caelis'), ('client', str(repo / 'scripts/control_compatibility/main.go'))]:
-        subprocess.run(['go', 'build', '-o', str(root / (name + '-' + kind)), target], cwd=source, env=build_env, check=True)
+    subprocess.run([sys.executable, 'scripts/prepare_builtin_dtw.py', '--cache-dir',
+                    str(repo / '.tmp/cache/builtin-dtw')], cwd=source, env=build_env, check=True)
+    probe = repo / 'scripts/control_compatibility'
+    for kind, files in [('host', ['./cmd/caelis']), ('client', [str(probe / 'main.go'), str(probe / 'session_lifecycle.go')])]:
+        subprocess.run(['go', 'build', '-o', str(root / (name + '-' + kind)), *files], cwd=source, env=build_env, check=True)
 files = subprocess.check_output(['git','ls-files','--cached','--others','--exclude-standard','-z'],cwd=repo).split(b'\0')
 file_hashes = {os.fsdecode(name): hashlib.sha256((repo / os.fsdecode(name)).read_bytes()).hexdigest() for name in files if name and (repo / os.fsdecode(name)).is_file()}
 (root / 'sources.json').write_text(json.dumps({'peer': peer_sha, 'current': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(), 'current_files': file_hashes}, indent=2))
@@ -73,7 +80,8 @@ def run_pair(name, client, host, replacements):
     case.mkdir(exist_ok=False)
     (case / 'home').mkdir(mode=0o700)
     case_env = dict(env, HOME=str(case / 'home'), XDG_CONFIG_HOME=str(case / 'home' / '.config'))
-    (case / 'workspace').mkdir(mode=0o700)
+    for directory in ['workspace', 'restart-workspace', 'Notebook 空 格']:
+        (case / directory).mkdir(mode=0o700)
     (case / 'host.token').write_text(secrets.token_urlsafe(32) + '\n')
     os.chmod(case / 'host.token', 0o600)
     with foreground_store(case / 'store', args.keep_stores):
@@ -82,13 +90,21 @@ def run_pair(name, client, host, replacements):
 
 def run_phases(case, case_env, name, client, host, replacements):
     for index, (binary, phase) in enumerate([(host, 'create')] + [(x, 'observe') for x in replacements]):
+        policy = 'current' if binary == 'current-host' else ('legacy' if args.legacy_profile_peer else '')
+        if index == 1 and host == 'peer-host' and args.legacy_profile_peer:
+            strand_notebook_receipt(case / 'store')
+        resume = index == 1 and policy == 'current'
+        probe_env = dict(case_env, MATRIX_WORKSPACE_POLICY=policy, MATRIX_RESUME='1' if resume else '')
+        requests = root / 'provider-requests.jsonl'
+        previous_requests = requests.stat().st_size if requests.exists() else 0
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
         origin = 'http://127.0.0.1:' + str(port)
         command = [str(root / binary), 'serve', '--store-dir', str(case / 'store'), '--listen', f'127.0.0.1:{port}', '--control-token-file', str(case / 'host.token')]
         with (case / f'host-{index}.log').open('w') as log, foreground_host(
-                command, store=case / 'store', cwd=case / 'workspace', env=case_env, log=log) as process:
+                command, store=case / 'store', cwd=case / ('workspace' if index == 0 else 'restart-workspace'),
+                env=case_env, log=log) as process:
             ready = False
             for _ in range(150):
                 if process.poll() is not None:
@@ -103,12 +119,39 @@ def run_phases(case, case_env, name, client, host, replacements):
                     time.sleep(0.1)
             if not ready:
                 raise RuntimeError('Host did not become ready')
-            result = subprocess.run([str(root / client), origin, str(case), provider_url, phase], env=case_env, capture_output=True, text=True, timeout=60)
+            result = subprocess.run([str(root / client), origin, str(case), provider_url, phase], env=probe_env, capture_output=True, text=True, timeout=60)
             (case / f'client-{index}.log').write_text(result.stdout + result.stderr)
             print(name, binary, phase, result.returncode, result.stdout, result.stderr, flush=True)
             if result.returncode:
                 raise RuntimeError('client failed')
             (case / f'evidence-{phase}-{index}.json').write_text((case / f'evidence-{phase}.json').read_text())
+        if phase == 'observe':
+            with requests.open('rb') as body:
+                body.seek(previous_requests)
+                new_requests = body.read()
+            if resume:
+                if len(new_requests.splitlines()) != 1 or not all(marker in new_requests for marker in (
+                        b'MATRIX_AFTER_RESTART', b'MATRIX_CONFIG', b'MATRIX_CODE_RESULT')):
+                    raise RuntimeError('The first new model request did not contain its recovered context')
+            elif new_requests:
+                raise RuntimeError('Passive receipt/reconnect verification dispatched a provider request')
+
+
+def strand_notebook_receipt(store):
+    # Reproduce a Host exit after durable Session/profile creation and before
+    # finalizing just this ledger entry. All domain and intent bytes are from
+    # the stopped peer process. The other create receipt stays complete.
+    with sqlite3.connect(store / 'control/control.sqlite') as db:
+        operation = ('create-notebook',)
+        saved = db.execute('SELECT record_json FROM control_operations WHERE operation_id=?', operation).fetchone()
+        record = json.loads(saved[0])
+        if record.pop('result')['outcome'] != 'committed':
+            raise RuntimeError('The peer did not create the Notebook Session')
+        record.pop('retain_until', None)
+        db.execute("UPDATE control_operations SET record_json=?, outcome='', retain_until_ns=0 WHERE operation_id=?",
+                   (json.dumps(record).encode(), *operation))
+
+
 try:
     run_pair('current-restart', 'current-client', 'current-host', ['current-host'])
     if args.peer_ref:

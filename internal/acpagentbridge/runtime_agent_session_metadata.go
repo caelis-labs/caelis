@@ -56,14 +56,14 @@ func normalizedACPSessionMetadata(meta map[string]any) map[string]any {
 // authorization by itself: callers also require the principal-authorized
 // Host Session client or direct bridge ownership.
 func matchesManagedSubagentRelationClaim(active session.Session, meta map[string]any) bool {
-	if !sessionvisibility.IsSpawnedSubagentSession(active) &&
-		(!sessionvisibility.IsApplicationSession(active) || strings.TrimSpace(sessionMetadataString(active.Metadata, sessionvisibility.MetadataSystemManagedParent)) == "") {
+	claim, ok := acputil.ParseSubagentSessionMeta(meta)
+	parent := strings.TrimSpace(sessionMetadataString(active.Metadata, sessionvisibility.MetadataSystemManagedParent))
+	task := strings.TrimSpace(sessionMetadataString(active.Metadata, sessionvisibility.MetadataSystemManagedTask))
+	if !ok || parent == "" || claim.ParentSessionID != parent || claim.TaskID != task {
 		return false
 	}
-	claim, ok := acputil.ParseSubagentSessionMeta(meta)
-	return ok && claim.ParentSessionID != "" && (claim.TaskID != "" || sessionvisibility.IsApplicationSession(active)) &&
-		claim.ParentSessionID == strings.TrimSpace(sessionMetadataString(active.Metadata, sessionvisibility.MetadataSystemManagedParent)) &&
-		claim.TaskID == strings.TrimSpace(sessionMetadataString(active.Metadata, sessionvisibility.MetadataSystemManagedTask))
+	return (task != "" && sessionvisibility.IsSpawnedSubagentSession(active)) ||
+		sessionvisibility.IsAttachedParticipantSession(active)
 }
 
 func sessionMetadataString(metadata map[string]any, key string) string {

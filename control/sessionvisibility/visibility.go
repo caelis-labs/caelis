@@ -18,15 +18,19 @@ const (
 	// created by Spawn. These Sessions remain addressable participants but must
 	// not receive nested Spawn authority.
 	SystemManagedAgentSubagent = "subagent"
-	// SystemManagedAgentApplication identifies an application-owned Session.
-	SystemManagedAgentApplication = "application"
+	// SystemManagedAgentParticipant identifies a direct participant with a
+	// parent Session and no Spawn Task.
+	SystemManagedAgentParticipant = "participant"
 )
 
 // IsSystemManagedMetadata reports whether product Session metadata marks a
-// Session as system-managed.
+// Session as system-managed. The legacy application marker covered both root
+// and child Sessions. Only children retain that visibility restriction.
 func IsSystemManagedMetadata(metadata map[string]any) bool {
-	value, _ := metadata[MetadataSystemManagedAgent].(string)
-	return strings.TrimSpace(value) != ""
+	if HasLegacyApplicationMarker(metadata) {
+		return metadataString(metadata, MetadataSystemManagedParent) != ""
+	}
+	return metadataString(metadata, MetadataSystemManagedAgent) != ""
 }
 
 // IsSystemManagedSession reports whether a durable Session is product-owned
@@ -38,9 +42,17 @@ func IsSystemManagedSession(active session.Session) bool {
 // IsSpawnedSubagentSession reports whether a Session is the stable child
 // identity created by Spawn rather than an ordinary or other system Session.
 func IsSpawnedSubagentSession(active session.Session) bool {
-	value, _ := active.Metadata[MetadataSystemManagedAgent].(string)
-	return strings.EqualFold(strings.TrimSpace(value), SystemManagedAgentSubagent) ||
-		(IsApplicationSession(active) && metadataString(active.Metadata, MetadataSystemManagedParent) != "" && metadataString(active.Metadata, MetadataSystemManagedTask) != "")
+	return strings.EqualFold(metadataString(active.Metadata, MetadataSystemManagedAgent), SystemManagedAgentSubagent) ||
+		(HasLegacyApplicationMarker(active.Metadata) && metadataString(active.Metadata, MetadataSystemManagedParent) != "" &&
+			metadataString(active.Metadata, MetadataSystemManagedTask) != "")
+}
+
+// IsAttachedParticipantSession recognizes direct participants whose durable
+// parent association is independent of a Spawn Task.
+func IsAttachedParticipantSession(active session.Session) bool {
+	metadata := active.Metadata
+	return metadataString(metadata, MetadataSystemManagedParent) != "" && metadataString(metadata, MetadataSystemManagedTask) == "" &&
+		(strings.EqualFold(metadataString(metadata, MetadataSystemManagedAgent), SystemManagedAgentParticipant) || HasLegacyApplicationMarker(metadata))
 }
 
 func metadataString(metadata map[string]any, key string) string {
@@ -48,19 +60,18 @@ func metadataString(metadata map[string]any, key string) string {
 	return strings.TrimSpace(value)
 }
 
-// IsApplicationSession reports whether the Session is application-owned. The
-// canonical Binding, not this untrusted metadata, decides execution authority.
-func IsApplicationSession(active session.Session) bool {
-	value, _ := active.Metadata[MetadataSystemManagedAgent].(string)
-	return strings.EqualFold(strings.TrimSpace(value), SystemManagedAgentApplication)
+// HasLegacyApplicationMarker recognizes pre-profile-lifecycle records. Control
+// retains this read compatibility while those Sessions are supported. The
+// marker distinguishes historical child metadata and detects missing bindings.
+func HasLegacyApplicationMarker(metadata map[string]any) bool {
+	return strings.EqualFold(metadataString(metadata, MetadataSystemManagedAgent), "application")
 }
 
 // IsRetiredSession identifies historical product-owned Sessions whose execution
 // owner has been removed. Their durable history is preserved but must never fall
 // through to an ordinary workspace Runtime.
 func IsRetiredSession(active session.Session) bool {
-	value, _ := active.Metadata[MetadataSystemManagedAgent].(string)
-	switch strings.ToLower(strings.TrimSpace(value)) {
+	switch strings.ToLower(metadataString(active.Metadata, MetadataSystemManagedAgent)) {
 	case "bot", "bot-work":
 		return true
 	default:

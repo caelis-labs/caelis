@@ -9,7 +9,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
 // participantHandleReader is the focused Runtime projection supplied to the
@@ -90,15 +90,15 @@ func (r *participantHandleReader) ParticipantHandles(ctx context.Context, sessio
 	if err != nil {
 		return nil, err
 	}
-	if sessionvisibility.IsApplicationSession(active) {
-		if composition.applicationChildren != nil {
-			return composition.applicationChildren.handles(ctx)
-		}
-		binding, err := composition.authorities.sessionProfiles.BindingForSession(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
+	if composition.applicationChildren != nil {
+		return composition.applicationChildren.handles(ctx)
+	}
+	binding, err := composition.authorities.sessionProfiles.BindingForActiveSession(ctx, active)
+	if err == nil {
 		return (&applicationChildren{composition: composition, binding: binding, active: active}).handles(ctx)
+	}
+	if !errors.Is(err, sessionprofile.ErrNotFound) {
+		return nil, err
 	}
 
 	snapshot, err := composition.placementSnapshot(ctx)

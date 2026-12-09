@@ -137,6 +137,22 @@ samples its desired configuration at each model request. These are two assembly
 choices in one Session owner. Updating an ignored native model field on an
 explicit-profile Session is rejected; use its configuration patch.
 
+Ordinary requests specify the working directory with top-level `cwd`. Requests
+with `profile` specify it with `profile.workspace.cwd`, for example the absolute
+path to a Bot Notebook. Both use the Host's default workspace when their CWD is
+omitted. The Host resolves the directory and records its canonical workspace
+address in the Session. Inspect, list and reconnect use that recorded address.
+The current model and approval mode appear in Session presentation. Profile
+model changes use the configuration patch, and creation-bound approval settings
+appear without an editable selector. The durable controller determines support
+for native compaction and external ACP commands.
+
+Existing Sessions retain their stored workspace and controller, including
+profiles created under `<Store>/applications/<sessionID>`. Control recognizes
+legacy managed markers when resolving child visibility and detecting incomplete
+bindings. The marker stays readable for as long as those records can be opened.
+Reopen and retries keep the original Session ID, creation digest and receipt.
+
 Creation requires `version`, `model`, `tools_version` and `execution`. It may
 select MCP servers, Skill directories, workspace access, permissions and
 process configuration. Core owns native request guidance. Clients can put
