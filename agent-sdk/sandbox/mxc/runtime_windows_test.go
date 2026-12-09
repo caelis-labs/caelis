@@ -15,6 +15,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
+	winapi "golang.org/x/sys/windows"
 )
 
 func TestMain(m *testing.M) {
@@ -61,26 +62,58 @@ func TestProtectedAliases(t *testing.T) {
 	if err := os.Link(file, alias); err != nil {
 		t.Fatal(err)
 	}
-	r := runtimeState{cfg: sandbox.Config{CWD: work, WritableRoots: []string{strings.ToUpper(work)}}}
-	probe, err := r.filesystemPlan(work, sandbox.Constraints{}, true)
+	aliasPath, err := filepath.EvalSymlinks(alias)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range probe.ReadOnlySubpaths {
-		if strings.EqualFold(path, alias) {
-			t.Fatal("workspace probe scanned supplemental hardlink aliases")
+	// Normalize Windows path spelling while keeping the hardlink directory
+	// entry distinct from the original .git/HEAD entry.
+	hasAlias := func(paths []string) bool {
+		for _, path := range paths {
+			resolved, err := filepath.EvalSymlinks(path)
+			if err == nil && strings.EqualFold(resolved, aliasPath) {
+				return true
+			}
+		}
+		return false
+	}
+	check := func(t *testing.T, work string) {
+		t.Helper()
+		r := runtimeState{cfg: sandbox.Config{CWD: work, WritableRoots: []string{strings.ToUpper(work)}}}
+		probe, err := r.filesystemPlan(work, sandbox.Constraints{}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasAlias(probe.ReadOnlySubpaths) {
+			t.Fatal("workspace probe included a supplemental hardlink alias")
+		}
+		p, err := r.filesystemPlan(work, sandbox.Constraints{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if readOnly := r.filesystemRequest(work, p).ReadOnly; !hasAlias(readOnly) {
+			t.Fatalf("MXC read-only paths %q omitted the metadata alias %q", readOnly, aliasPath)
 		}
 	}
-	p, err := r.filesystemPlan(work, sandbox.Constraints{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range r.filesystemRequest(work, p).ReadOnly {
-		if strings.EqualFold(path, alias) {
-			return
+	t.Run("long workspace path", func(t *testing.T) {
+		check(t, filepath.Dir(aliasPath))
+	})
+	t.Run("8.3 workspace path", func(t *testing.T) {
+		name, err := winapi.UTF16PtrFromString(work)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	t.Fatalf("MXC policy omitted the existing metadata alias %q", alias)
+		var buffer [32768]uint16
+		n, err := winapi.GetShortPathName(name, &buffer[0], uint32(len(buffer)))
+		if err != nil || n == 0 || n >= uint32(len(buffer)) {
+			t.Skipf("8.3 workspace path unavailable: %v", err)
+		}
+		short := winapi.UTF16ToString(buffer[:n])
+		if strings.EqualFold(short, filepath.Dir(aliasPath)) {
+			t.Skip("workspace has no distinct 8.3 spelling")
+		}
+		check(t, short)
+	})
 }
 
 func TestPassiveRuntimeDefersWorkspaceMetadataDiscovery(t *testing.T) {
