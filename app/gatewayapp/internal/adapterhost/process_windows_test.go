@@ -3,9 +3,9 @@
 package adapterhost
 
 import (
+	"encoding/binary"
 	"os"
 	"os/exec"
-	"strconv"
 	"testing"
 	"time"
 
@@ -15,34 +15,45 @@ import (
 const adapterHostJobHelper = "CAELIS_ADAPTERHOST_JOB_HELPER"
 
 func TestProcessTreeTerminatesDescendants(t *testing.T) {
-	if os.Getenv(adapterHostJobHelper) != "" {
-		child := exec.Command("cmd.exe", "/c", "ping", "-t", "127.0.0.1")
+	const testArg = "-test.run=^TestProcessTreeTerminatesDescendants$"
+	switch os.Getenv(adapterHostJobHelper) {
+	case "descendant":
+		time.Sleep(time.Hour)
+		return
+	case "parent":
+		child := exec.Command(os.Args[0], testArg)
+		child.Env = append(os.Environ(), adapterHostJobHelper+"=descendant")
 		if err := child.Start(); err != nil {
 			os.Exit(2)
 		}
-		if err := os.WriteFile(os.Getenv(adapterHostJobHelper), []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+		if err := binary.Write(os.Stdout, binary.LittleEndian, uint32(child.Process.Pid)); err != nil {
 			os.Exit(3)
 		}
-		for {
-			time.Sleep(time.Hour)
+		if err := child.Wait(); err != nil {
+			os.Exit(4)
 		}
+		return
 	}
 
-	pidFile := t.TempDir() + `\child.pid`
-	command := exec.Command(os.Args[0], "-test.run=^TestProcessTreeTerminatesDescendants$")
-	command.Env = append(os.Environ(), adapterHostJobHelper+"="+pidFile)
+	command := exec.Command(os.Args[0], testArg)
+	command.Env = append(os.Environ(), adapterHostJobHelper+"=parent")
 	process, err := prepareProcess(command)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer process.Close()
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
 	waited := false
 	defer func() {
-		_ = killProcess(command, process)
 		if !waited {
+			_ = killProcess(command, process)
+			_ = command.Process.Kill()
 			_ = command.Wait()
 		}
 	}()
@@ -50,31 +61,42 @@ func TestProcessTreeTerminatesDescendants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var childPID uint64
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		raw, readErr := os.ReadFile(pidFile)
-		if readErr == nil {
-			childPID, err = strconv.ParseUint(string(raw), 10, 32)
-			if err != nil {
-				t.Fatal(err)
-			}
-			break
+	// Read the complete readiness frame before opening the descendant handle.
+	type ready struct {
+		pid uint32
+		err error
+	}
+	readiness := make(chan ready, 1)
+	go func() {
+		var result ready
+		result.err = binary.Read(stdout, binary.LittleEndian, &result.pid)
+		readiness <- result
+	}()
+	var childPID uint32
+	select {
+	case result := <-readiness:
+		if result.err != nil || result.pid == 0 {
+			t.Fatalf("descendant readiness = PID %d, error %v", result.pid, result.err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		childPID = result.pid
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for descendant readiness")
 	}
-	if childPID == 0 {
-		t.Fatal("helper descendant did not start")
-	}
-	child, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(childPID))
+	child, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, childPID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
+		if event, err := windows.WaitForSingleObject(child, 0); err == nil && event == uint32(windows.WAIT_TIMEOUT) {
+			_ = windows.TerminateProcess(child, 1)
+		}
 		if closeErr := windows.CloseHandle(child); closeErr != nil {
 			t.Errorf("close descendant process handle: %v", closeErr)
 		}
 	}()
+	if event, err := windows.WaitForSingleObject(child, 0); err != nil || event != uint32(windows.WAIT_TIMEOUT) {
+		t.Fatalf("descendant was not running before Job termination: wait event %#x, error %v", event, err)
+	}
 
 	if err := killProcess(command, process); err != nil {
 		t.Fatal(err)
