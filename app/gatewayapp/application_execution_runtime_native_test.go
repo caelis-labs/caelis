@@ -30,15 +30,11 @@ func TestApplicationNativeWorkspaceAccess(t *testing.T) {
 		}
 	}
 	profile := sessionprofile.Workspace{CWD: notebook, Access: []sessionprofile.WorkspaceAccess{{Path: extra, Mode: "read-write"}, {Path: readOnly, Mode: "read-only"}}}
-	ref, err := applicationSessionWorkspace(profile, filepath.Join(root, "store"), "session-one")
 	resolvedNotebook, resolveErr := filepath.EvalSymlinks(notebook)
 	if resolveErr != nil {
 		t.Fatal(resolveErr)
 	}
-	if err != nil || ref.CWD != resolvedNotebook || ref.Key != "session-one" {
-		t.Fatalf("pinned Notebook workspace = %+v, %v", ref, err)
-	}
-	writable, access, err := applicationWorkspaceAccess(profile.Access, ref.CWD)
+	writable, access, err := applicationWorkspaceAccess(profile.Access, resolvedNotebook)
 	resolvedExtra, resolveErr := filepath.EvalSymlinks(extra)
 	if resolveErr != nil {
 		t.Fatal(resolveErr)
@@ -50,10 +46,10 @@ func TestApplicationNativeWorkspaceAccess(t *testing.T) {
 	if err != nil || !slices.Equal(writable, []string{resolvedNotebook, resolvedExtra}) || !slices.Equal(access, []string{resolvedExtra, resolvedReadOnly}) {
 		t.Fatalf("directory grants = writable:%v access:%v error:%v", writable, access, err)
 	}
-	if _, _, err := applicationWorkspaceAccess([]sessionprofile.WorkspaceAccess{{Path: readOnly, Mode: "read-only"}, {Path: readOnly, Mode: "read-write"}}, ref.CWD); err == nil {
+	if _, _, err := applicationWorkspaceAccess([]sessionprofile.WorkspaceAccess{{Path: readOnly, Mode: "read-only"}, {Path: readOnly, Mode: "read-write"}}, resolvedNotebook); err == nil {
 		t.Fatal("conflicting access modes accepted")
 	}
-	if _, _, err := applicationWorkspaceAccess([]sessionprofile.WorkspaceAccess{{Path: "../other", Mode: "read-write"}}, ref.CWD); err == nil {
+	if _, _, err := applicationWorkspaceAccess([]sessionprofile.WorkspaceAccess{{Path: "../other", Mode: "read-write"}}, resolvedNotebook); err == nil {
 		t.Fatal("relative application grant accepted")
 	}
 }

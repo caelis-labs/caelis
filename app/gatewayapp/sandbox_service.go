@@ -152,7 +152,7 @@ func (s *runtimeComposition) sandboxStatus(includeRuntime bool) SandboxStatus {
 	exec := s.exec
 	s.mu.RUnlock()
 	process := s.runtimeProcessSnapshot()
-	if process.runtime.PolicyProfile == "application-tools-only" {
+	if process.runtime.PolicyProfile == toolsOnlyPolicyProfile {
 		return SandboxStatus{RequestedBackend: "none", ResolvedBackend: "none", Route: "none", SecuritySummary: "tools-only"}
 	}
 	override := process.sandboxOverride

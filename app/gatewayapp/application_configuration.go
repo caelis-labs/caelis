@@ -150,9 +150,11 @@ func (s *runtimeComposition) applicationModelImageInput(ctx context.Context, pro
 
 // applicationPolicyMode is the creation-bound policy selection shared by
 // execution and idle status. It does not resolve a provider or create a sandbox.
+const toolsOnlyPolicyProfile = "application-tools-only"
+
 func applicationPolicyMode(profile sessionprofile.Profile) string {
 	if profile.Execution != "workspace-write" {
-		return "application-tools-only"
+		return toolsOnlyPolicyProfile
 	}
 	if profile.Permissions.Mode == "danger-full-access" {
 		return "danger-full-access"

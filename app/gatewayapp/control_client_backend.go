@@ -10,14 +10,12 @@ import (
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	sdkplacement "github.com/caelis-labs/caelis/agent-sdk/placement"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
 
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -59,8 +57,14 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 			commandErr = errors.Join(commandErr, appserver.NewOutcomeError(appserver.OutcomeCommitted, err))
 		}
 	}()
-	if create, ok := request.(appserver.CreateSessionRequest); ok && reservedApplicationOrRetiredCreation(create) {
-		return appserver.CommandResult{}, appserver.NewOutcomeError(appserver.OutcomeRejected, appserver.ErrUnauthorized)
+	if create, ok := request.(appserver.CreateSessionRequest); ok {
+		if reservedSessionCreation(create) {
+			return appserver.CommandResult{}, appserver.NewOutcomeError(appserver.OutcomeRejected, appserver.ErrUnauthorized)
+		}
+		if create.Model != "" {
+			return s.createSessionWithModel(ctx, principal, create)
+		}
+		return s.createSession(ctx, principal, create)
 	}
 	switch req := request.(type) {
 	case appserver.CreateSessionBackgroundGrantRequest:
@@ -73,9 +77,6 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 	}
 	if configuration, ok := request.(appserver.UpdateSessionConfigurationRequest); ok {
 		return s.updateSessionConfiguration(ctx, principal, configuration)
-	}
-	if create, ok := request.(appserver.CreateSessionRequest); ok && create.Model != "" {
-		return s.createSessionWithModel(ctx, principal, create)
 	}
 	if prompt, ok := request.(appserver.PromptRequest); ok {
 		var binding sessionprofile.Binding
@@ -131,9 +132,6 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 	}
 	runtimes := s.runtimeRegistry()
 	if runtimes == nil {
-		if create, ok := request.(appserver.CreateSessionRequest); ok && create.Profile != nil {
-			return s.createProfileSession(ctx, principal, create)
-		}
 		result, commandErr := s.composition.executeControlCommand(ctx, principal, action, request)
 		if action == appserver.ActionSessionClose && commandErr == nil && result.Outcome == appserver.OutcomeCommitted {
 			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlFeedPublishTimeout)
@@ -141,42 +139,6 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 			cancel()
 		}
 		return result, commandErr
-	}
-
-	if create, ok := request.(appserver.CreateSessionRequest); ok {
-		activationCtx, unlock, err := runtimes.lockActivation(ctx)
-		if err != nil {
-			return appserver.CommandResult{Outcome: appserver.OutcomeRejected},
-				classifyControlPreDispatchError(err)
-		}
-		defer unlock()
-		if create.Profile != nil {
-			return s.createProfileSession(activationCtx, principal, create)
-		}
-		workspace, err := runtimes.resolveCreateWorkspaceLocked(
-			activationCtx,
-			principal,
-			session.WorkspaceRef{Key: create.WorkspaceKey, CWD: create.CWD},
-			create.PreferredSessionID,
-		)
-		if err != nil {
-			return appserver.CommandResult{Outcome: appserver.OutcomeRejected},
-				classifyControlPreDispatchError(err)
-		}
-		create.WorkspaceKey = workspace.Key
-		create.CWD = workspace.CWD
-		result, commandErr = s.composition.executeControlCommand(activationCtx, principal, action, create)
-		if commandErr != nil || result.Outcome != appserver.OutcomeCommitted || strings.TrimSpace(result.SessionID) == "" {
-			return result, commandErr
-		}
-		active, err := s.composition.sessions.Session(activationCtx, session.SessionRef{SessionID: result.SessionID})
-		if err != nil {
-			return result, appserver.NewOutcomeError(appserver.OutcomeUnknown, err)
-		}
-		if err := runtimes.bindCreatedWorkspaceLocked(active, workspace); err != nil {
-			return result, appserver.NewOutcomeError(appserver.OutcomeUnknown, err)
-		}
-		return result, nil
 	}
 
 	sessionID := controlCommandSessionID(request)
@@ -287,18 +249,6 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 	return result, commandErr
 }
 
-// reservedApplicationOrRetiredCreation leaves ordinary system-managed Spawn
-// metadata untouched; only retired product and application authority must not
-// be minted through the generic user Session creation route.
-func reservedApplicationOrRetiredCreation(req appserver.CreateSessionRequest) bool {
-	active := session.Session{Metadata: req.Metadata}
-	id := strings.TrimSpace(req.PreferredSessionID)
-	return sessionvisibility.IsApplicationSession(active) || sessionvisibility.IsRetiredSession(active) ||
-		req.Metadata[sessionprofile.StateKey] != nil || req.Metadata["application_creation_digest"] != nil ||
-		req.Metadata["control_bot_id"] != nil || strings.HasPrefix(id, "application-") || strings.HasPrefix(id, "profile-") ||
-		strings.HasPrefix(id, "bot-chat-") || strings.HasPrefix(id, "bot-work-")
-}
-
 func isHostAgentCommandRequest(request any) bool {
 	switch request.(type) {
 	case appserver.BindAgentBindingRequest,
@@ -358,20 +308,7 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 		if commandErr != nil || strings.TrimSpace(result.SessionID) == "" {
 			return
 		}
-		if s.authorities.controlFeeds == nil {
-			result.Detail = controlFeedCatchUpWarning
-			return
-		}
-		feed, err := s.authorities.controlFeeds.Session(session.SessionRef{SessionID: result.SessionID})
-		if err != nil {
-			result.Detail = controlFeedCatchUpWarning
-			return
-		}
-		publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlFeedPublishTimeout)
-		defer cancel()
-		if err := feed.Prime(publishCtx); err != nil {
-			result.Detail = controlFeedCatchUpWarning
-		}
+		s.primeControlSession(ctx, &result)
 	}()
 	switch req := request.(type) {
 	case appserver.SessionModeRequest,
@@ -380,35 +317,6 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 		appserver.SessionPresentationModeRequest,
 		appserver.SessionPresentationConfigRequest:
 		return s.executeSessionConfigurationCommand(ctx, action, req)
-	case appserver.CreateSessionRequest:
-		var controller session.ControllerBinding
-		if principal.HasRole(appserver.RoleACPIngress) {
-			controller = initialKernelControllerBinding("acp_ingress")
-		} else {
-			var controllerErr error
-			controller, controllerErr = s.initialSessionController(ctx)
-			if controllerErr != nil {
-				return sessionCommandResult(session.Session{}), classifyControlBackendError(controllerErr)
-			}
-		}
-		if req.ExecutionConfig != nil && controller.Kind == session.ControllerKindACP {
-			return appserver.CommandResult{Outcome: appserver.OutcomeRejected}, classifyControlPreDispatchError(
-				errorcode.New(errorcode.Unsupported, "gatewayapp: native execution configuration is unavailable for an ACP-controlled Session"))
-		}
-		if err := sandbox.ValidateExecutionConfig(req.ExecutionConfig); err != nil {
-			return appserver.CommandResult{Outcome: appserver.OutcomeRejected}, classifyControlPreDispatchError(
-				errorcode.Wrap(errorcode.InvalidArgument, "gatewayapp: invalid Session execution configuration", err))
-		}
-		created, err := s.sessions.StartSession(ctx, session.StartSessionRequest{
-			AppName: s.authorities.appName, UserID: strings.TrimSpace(principal.ID),
-			Workspace:          session.WorkspaceRef{Key: strings.TrimSpace(req.WorkspaceKey), CWD: strings.TrimSpace(req.CWD)},
-			PreferredSessionID: strings.TrimSpace(req.PreferredSessionID), Title: strings.TrimSpace(req.Title), Metadata: req.Metadata,
-			ExecutionConfig: req.ExecutionConfig, Controller: controller,
-		})
-		if errors.Is(err, session.ErrInvalidSession) {
-			return appserver.CommandResult{Outcome: appserver.OutcomeRejected}, classifyControlPreDispatchError(err)
-		}
-		return sessionCommandResult(created), classifyControlBackendError(err)
 	case appserver.CloseSessionRequest:
 		active, err := s.checkControlCommandCASAllowClosed(ctx, req.WriteBase)
 		if err != nil {
@@ -949,6 +857,23 @@ func waitControlTurnStopped(ctx context.Context, gw *kernelimpl.Gateway, target 
 			return ctx.Err()
 		case <-ticker.C:
 		}
+	}
+}
+
+func (s *runtimeComposition) primeControlSession(ctx context.Context, result *appserver.CommandResult) {
+	if s.authorities.controlFeeds == nil {
+		result.Detail = controlFeedCatchUpWarning
+		return
+	}
+	feed, err := s.authorities.controlFeeds.Session(session.SessionRef{SessionID: result.SessionID})
+	if err != nil {
+		result.Detail = controlFeedCatchUpWarning
+		return
+	}
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlFeedPublishTimeout)
+	defer cancel()
+	if err := feed.Prime(publishCtx); err != nil {
+		result.Detail = controlFeedCatchUpWarning
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
@@ -198,14 +198,23 @@ func (s *controlCommandBackend) reconcileDisconnectedACPBindings(
 	fallback disconnectedACPFallback,
 	configurationRevision uint64,
 ) error {
-	if sessionvisibility.IsApplicationSession(active) {
-		// An explicit profile remains selected and unavailable until the
-		// application changes it. Retire only the disconnected controller.
-		fallback = disconnectedACPFallback{}
-	}
 	if !controllerUsesDisconnectedACP(active.Controller, agentID, removed) &&
 		!sessionHasDisconnectedACPParticipant(active, agentID, removed) {
 		return nil
+	}
+
+	retainSelection := false
+	if controllerUsesDisconnectedACP(active.Controller, agentID, removed) {
+		_, err := s.composition.authorities.sessionProfiles.BindingForActiveSession(ctx, active)
+		if err != nil && !errors.Is(err, sessionprofile.ErrNotFound) {
+			return err
+		}
+		retainSelection = err == nil
+		if retainSelection {
+			// Retire the disconnected controller. The desired model stays
+			// selected until the owner supplies a configuration patch.
+			fallback = disconnectedACPFallback{}
+		}
 	}
 
 	var runtime *sessionRuntime
@@ -281,9 +290,9 @@ func (s *controlCommandBackend) reconcileDisconnectedACPBindings(
 		}
 		if controllerUsesDisconnectedACP(active.Controller, agentID, removed) {
 			if runtime != nil && runtime.instance != nil && runtime.instance.currentGateway() != nil {
-				active, err = handoffLoadedDisconnectedController(ctx, runtime.instance, active, fallback)
+				active, err = handoffLoadedDisconnectedController(ctx, runtime.instance, active, fallback, retainSelection)
 			} else {
-				active, err = s.rebindDormantDisconnectedController(ctx, active, fallback, configurationRevision)
+				active, err = s.rebindDormantDisconnectedController(ctx, active, fallback, configurationRevision, retainSelection)
 			}
 			if err != nil {
 				if session.IsCommitted(err) {
@@ -342,6 +351,7 @@ func handoffLoadedDisconnectedController(
 	instance *sessionRuntimeInstance,
 	active session.Session,
 	fallback disconnectedACPFallback,
+	retainSelection bool,
 ) (session.Session, error) {
 	if instance == nil || instance.currentGateway() == nil {
 		return session.Session{}, errors.New("gatewayapp: loaded Session Runtime is unavailable")
@@ -384,8 +394,8 @@ func handoffLoadedDisconnectedController(
 		Reason:                  "active ACP model profile was disconnected",
 		StateUpdate:             disconnectedACPStateUpdate(fallback),
 	}
-	if sessionvisibility.IsApplicationSession(active) {
-		req.Reason = "the selected Application ACP model was disconnected"
+	if retainSelection {
+		req.Reason = "the selected ACP model was disconnected"
 	}
 	if fallback.profile.Kind() == modelprofile.BackendACP {
 		req.Kind = session.ControllerKindACP
@@ -404,6 +414,7 @@ func (s *controlCommandBackend) rebindDormantDisconnectedController(
 	active session.Session,
 	fallback disconnectedACPFallback,
 	configurationRevision uint64,
+	retainSelection bool,
 ) (session.Session, error) {
 	handoffs, ok := s.composition.sessions.(session.ControllerHandoffService)
 	if !ok {
@@ -412,8 +423,8 @@ func (s *controlCommandBackend) rebindDormantDisconnectedController(
 	next := disconnectedACPFallbackController(fallback, time.Now())
 	protocol := session.NewHandoffProtocol(session.ProtocolHandoff{Phase: "activation"})
 	text := "model fallback to " + firstNonEmpty(next.Label, next.ControllerID)
-	if sessionvisibility.IsApplicationSession(active) {
-		text = "the selected Application ACP model was disconnected"
+	if retainSelection {
+		text = "the selected ACP model was disconnected"
 	}
 	event := &session.Event{
 		IdempotencyKey: fmt.Sprintf("external-agent-disconnect-controller-%d-%s", configurationRevision, active.SessionID),

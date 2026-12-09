@@ -32,10 +32,13 @@ func TestSessionProfileAuthorizerSharesOwnerAcrossSurfaces(t *testing.T) {
 	owner := Principal{ID: "owner"}
 	sessions := inmemory.NewStore(inmemory.Config{})
 	scope, _ := SessionScope(owner)
-	for _, id := range []string{"owned", "forged", "ordinary", "retired"} {
+	for _, id := range []string{"owned", "forged", "partial", "ordinary", "retired"} {
 		metadata := map[string]any{}
-		if id == "owned" || id == "forged" {
-			metadata[sessionvisibility.MetadataSystemManagedAgent] = sessionprofile.MetadataKind
+		if id == "owned" || id == "partial" {
+			metadata[sessionprofile.CreationDigestMetadataKey] = "digest"
+		}
+		if id == "forged" {
+			metadata[sessionvisibility.MetadataSystemManagedAgent] = "application"
 		}
 		if id == "retired" {
 			metadata[sessionvisibility.MetadataSystemManagedAgent] = "bot"
@@ -60,6 +63,7 @@ func TestSessionProfileAuthorizerSharesOwnerAcrossSurfaces(t *testing.T) {
 		{"same-owner-other-surface", Principal{ID: "owner"}, ActionPrompt, "owned", true},
 		{"foreign-owner", Principal{ID: "other"}, ActionSessionInspect, "owned", false},
 		{"metadata-forgery", owner, ActionPrompt, "forged", false},
+		{"missing-profile-binding", owner, ActionPrompt, "partial", false},
 		{"ordinary-read", owner, ActionSessionInspect, "ordinary", true},
 		{"ordinary-prompt", owner, ActionPrompt, "ordinary", true},
 		{"ordinary-create", owner, ActionSessionCreate, "", true},

@@ -8,7 +8,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
 
@@ -64,12 +64,12 @@ func (s *controlCommandBackend) sandboxDoctorTarget(ctx context.Context, princip
 	lease.runtime.mu.RLock()
 	exec := lease.runtime.exec
 	lease.runtime.mu.RUnlock()
-	if exec == nil && sessionvisibility.IsApplicationSession(lease.session) {
-		binding, err := s.composition.authorities.sessionProfiles.BindingForSession(ctx, lease.session.SessionID)
-		if err != nil {
+	if exec == nil {
+		binding, err := s.composition.authorities.sessionProfiles.BindingForActiveSession(ctx, lease.session)
+		if err != nil && !errors.Is(err, sessionprofile.ErrNotFound) {
 			return sandboxDoctorTarget{}, errors.Join(err, closeLease())
 		}
-		if binding.Profile.Execution == "workspace-write" {
+		if err == nil && binding.Profile.Execution == "workspace-write" {
 			runtime, err := newApplicationExecutionRuntime(workspace.CWD, s.composition.authorities.storeDir,
 				s.composition.authorities.sandboxHostAuthorityDir, binding.Profile, lease.session.ExecutionConfig)
 			if err != nil {

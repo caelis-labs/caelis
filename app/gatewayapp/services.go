@@ -86,6 +86,7 @@ func (s *Stack) PresentationSource(modes presentationModeReader, useFallbackMode
 	lookup := composition.lookup
 	return newGatewayPresentationSource(gatewayPresentationSourceDeps{
 		sessions:         composition.sessions,
+		profiles:         composition.authorities.sessionProfiles,
 		appName:          composition.authorities.appName,
 		userID:           composition.authorities.userID,
 		fullAccessModeFn: func() bool { return composition.processSecurityPosture().FullAccessMode },

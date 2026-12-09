@@ -255,6 +255,7 @@ func TestCommittedCommandKeepsOutcomeWhenFeedPrimeFailsAndLedgerReplays(t *testi
 	stack := &Stack{
 		composition: runtimeComposition{
 			authorities: runtimeHostAuthorities{appName: "caelis", controlFeeds: controlClientFeedRegistry{feed: feed}},
+			workspace:   session.WorkspaceRef{CWD: t.TempDir()},
 			sessions:    sessions,
 			gateway:     kernel,
 		},

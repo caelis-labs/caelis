@@ -2,6 +2,7 @@ package gatewayapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/control/sessionvisibility"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	controller "github.com/caelis-labs/caelis/internal/acpagentbridge/controller"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
@@ -26,6 +27,7 @@ const (
 
 type gatewayPresentationSource struct {
 	sessions           session.Reader
+	profiles           *sessionprofile.Store
 	appName            string
 	userID             string
 	fullAccessModeFn   func() bool
@@ -49,6 +51,7 @@ type presentationConfigReader interface {
 
 type gatewayPresentationSourceDeps struct {
 	sessions           session.Reader
+	profiles           *sessionprofile.Store
 	appName            string
 	userID             string
 	fullAccessModeFn   func() bool
@@ -62,6 +65,7 @@ type gatewayPresentationSourceDeps struct {
 func newGatewayPresentationSource(deps gatewayPresentationSourceDeps, fallbackModes presentationModeReader, useFallbackModes bool, fallbackConfig presentationConfigReader) gatewayPresentationSource {
 	return gatewayPresentationSource{
 		sessions:           deps.sessions,
+		profiles:           deps.profiles,
 		appName:            deps.appName,
 		userID:             deps.userID,
 		fullAccessModeFn:   deps.fullAccessModeFn,
@@ -76,19 +80,47 @@ func newGatewayPresentationSource(deps gatewayPresentationSourceDeps, fallbackMo
 	}
 }
 
-func (p gatewayPresentationSource) SessionModes(ctx context.Context, session session.Session) (*appserver.PresentationModeState, error) {
-	if sessionvisibility.IsApplicationSession(session) {
-		if p.runtimeStateFn == nil {
-			return nil, fmt.Errorf("gatewayapp: Session Runtime state is unavailable")
-		}
-		state, err := p.runtimeStateFn(ctx, session.SessionRef)
+func (p gatewayPresentationSource) SessionModes(ctx context.Context, active session.Session) (*appserver.PresentationModeState, error) {
+	binding, err := p.profiles.BindingForActiveSession(ctx, active)
+	if err == nil {
+		return &appserver.PresentationModeState{CurrentModeID: sessionprofile.EffectiveApprovalMode(binding.Profile)}, nil
+	}
+	if !errors.Is(err, sessionprofile.ErrNotFound) {
+		return nil, err
+	}
+	modes, err := p.sessionApprovalModes(ctx, active)
+	if err != nil {
+		return nil, err
+	}
+	if active.Controller.Kind == session.ControllerKindACP {
+		remote, found, err := p.controllerStatus(ctx, active.SessionRef)
 		if err != nil {
 			return nil, err
 		}
-		// Application permissions are creation-bound. Present their effective
-		// policy without offering the ordinary Host policy mutation path.
-		return &appserver.PresentationModeState{CurrentModeID: state.SessionMode}, nil
+		if found && len(remote.ModeOptions) > 0 {
+			modes := &appserver.PresentationModeState{
+				CurrentModeID: strings.TrimSpace(remote.Mode), Target: appserver.PresentationModeTargetController,
+			}
+			for _, mode := range remote.ModeOptions {
+				if id := strings.TrimSpace(mode.ID); id != "" {
+					modes.AvailableModes = append(modes.AvailableModes, appserver.PresentationMode{
+						ID: id, Name: strings.TrimSpace(mode.Name), Description: strings.TrimSpace(mode.Description),
+					})
+				}
+			}
+			return modes, nil
+		}
 	}
+	if modes != nil {
+		modes.Target = appserver.PresentationModeTargetApproval
+		if p.useFallbackModes {
+			modes.Target = appserver.PresentationModeTargetApp
+		}
+	}
+	return modes, nil
+}
+
+func (p gatewayPresentationSource) sessionApprovalModes(ctx context.Context, session session.Session) (*appserver.PresentationModeState, error) {
 	if p.fullAccessMode() {
 		return &appserver.PresentationModeState{CurrentModeID: dangerouslySkipPermissionsModeLabel}, nil
 	}
@@ -113,6 +145,11 @@ func (p gatewayPresentationSource) SessionModes(ctx context.Context, session ses
 }
 
 func (p gatewayPresentationSource) SessionConfigOptions(ctx context.Context, session session.Session) ([]appserver.PresentationConfigOption, error) {
+	if _, err := p.profiles.BindingForActiveSession(ctx, session); !errors.Is(err, sessionprofile.ErrNotFound) {
+		// Profile options are updated through revisioned configuration. Avoid
+		// publishing selectors whose advertised write route would be rejected.
+		return nil, err
+	}
 	options := []appserver.PresentationConfigOption{}
 	modeOption, err := p.modeConfigOption(ctx, session)
 	if err != nil {
@@ -126,7 +163,7 @@ func (p gatewayPresentationSource) SessionConfigOptions(ctx context.Context, ses
 		return nil, err
 	}
 	options = append(options, modelOptions...)
-	if p.fallbackConfig != nil && !sessionvisibility.IsApplicationSession(session) {
+	if p.fallbackConfig != nil {
 		fallback, err := p.fallbackConfig.SessionConfigOptions(ctx, session)
 		if err != nil {
 			return nil, err
@@ -143,6 +180,17 @@ func (p gatewayPresentationSource) SessionConfigOptions(ctx context.Context, ses
 }
 
 func (p gatewayPresentationSource) SessionModels(ctx context.Context, session session.Session) (*appserver.PresentationModelState, error) {
+	binding, err := p.profiles.BindingForActiveSession(ctx, session)
+	if err == nil {
+		config, err := p.profiles.Configuration(ctx, binding.Scope, binding.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		return &appserver.PresentationModelState{CurrentModelID: config.Profile.Model}, nil
+	}
+	if !errors.Is(err, sessionprofile.ErrNotFound) {
+		return nil, err
+	}
 	snapshot := p.modelSnapshot()
 	if len(snapshot.Configs) == 0 {
 		return nil, nil
@@ -197,13 +245,17 @@ func (p gatewayPresentationSource) AvailableCommands(ctx context.Context, sessio
 		}
 		hasActiveSession = true
 	}
-	if hasActiveSession && sessionvisibility.IsApplicationSession(activeSession) {
-		spec, _ := controlprompt.LookupACP("compact")
-		return []appserver.PresentationCommand{{Name: spec.Name, Description: spec.Description}}, nil
+	profiled := false
+	if hasActiveSession {
+		_, err := p.profiles.BindingForActiveSession(ctx, activeSession)
+		if err != nil && !errors.Is(err, sessionprofile.ErrNotFound) {
+			return nil, err
+		}
+		profiled = err == nil
 	}
 	var bindingStatus agentbinding.Status
 	boundProfiles := map[string]agentbinding.HandleStatus{}
-	if p.bindingStatusFn != nil {
+	if !profiled && p.bindingStatusFn != nil {
 		if status, err := p.bindingStatusFn(ctx); err == nil {
 			bindingStatus = status
 			for _, handle := range agentbinding.BoundDirectHandles(status) {
@@ -214,6 +266,9 @@ func (p gatewayPresentationSource) AvailableCommands(ctx context.Context, sessio
 	commands := make([]appserver.PresentationCommand, 0, len(controlprompt.DefaultACPSpecs()))
 	seen := map[string]struct{}{}
 	coreNames := controlprompt.DefaultACPNames()
+	if profiled {
+		coreNames = []string{"compact"}
+	}
 	if hasActiveSession && activeSession.Controller.Kind == session.ControllerKindACP {
 		coreNames = controlprompt.WithoutNames(coreNames, "compact")
 	}
@@ -309,7 +364,7 @@ func availableProfileDescription(profile agentbinding.HandleStatus) string {
 }
 
 func (p gatewayPresentationSource) modeConfigOption(ctx context.Context, session session.Session) (appserver.PresentationConfigOption, error) {
-	modes, err := p.SessionModes(ctx, session)
+	modes, err := p.sessionApprovalModes(ctx, session)
 	if err != nil {
 		return appserver.PresentationConfigOption{}, err
 	}

@@ -495,13 +495,17 @@ func (s *applicationChildSessions) CreateSession(ctx context.Context, req appser
 	hash := sha256.Sum256(encoded)
 	digest := hex.EncodeToString(hash[:])
 	bound := sessionprofile.Binding{Scope: c.binding.Scope, SessionID: id, Profile: profile, CreationDigest: digest, Child: relation}
+	kind := sessionvisibility.SystemManagedAgentParticipant
+	if task != "" {
+		kind = sessionvisibility.SystemManagedAgentSubagent
+	}
 	active, err := c.composition.sessions.StartSession(ctx, session.StartSessionRequest{PreferredSessionID: id, AppName: c.active.AppName, UserID: c.binding.PrincipalID,
 		Workspace: session.WorkspaceRef{Key: id, CWD: c.active.CWD}, Controller: initialKernelControllerBinding("acp_ingress"), ExecutionConfig: c.active.ExecutionConfig,
-		Metadata: map[string]any{sessionvisibility.MetadataSystemManagedAgent: sessionvisibility.SystemManagedAgentApplication, sessionvisibility.MetadataSystemManagedParent: c.binding.SessionID, sessionvisibility.MetadataSystemManagedTask: task, "application_creation_digest": digest}})
+		Metadata: map[string]any{sessionvisibility.MetadataSystemManagedAgent: kind, sessionvisibility.MetadataSystemManagedParent: c.binding.SessionID, sessionvisibility.MetadataSystemManagedTask: task, sessionprofile.CreationDigestMetadataKey: digest}})
 	if err != nil {
 		return sessionCommandResult(active), err
 	}
-	if active.Metadata["application_creation_digest"] != digest {
+	if active.Metadata[sessionprofile.CreationDigestMetadataKey] != digest {
 		// A recovered child may have been created before callbacks retired.
 		// Reuse only its original binding with the same native relation and
 		// profile, after excluding the retired catalog from the comparison.
@@ -511,7 +515,7 @@ func (s *applicationChildSessions) CreateSession(ctx context.Context, req appser
 		}
 		originalProfile := original.Profile
 		originalProfile.Tools = nil
-		if original.CreationDigest != active.Metadata["application_creation_digest"] ||
+		if original.CreationDigest != active.Metadata[sessionprofile.CreationDigestMetadataKey] ||
 			*original.Child != *relation || len(original.Profile.Tools) == 0 ||
 			!reflect.DeepEqual(originalProfile, profile) {
 			return sessionCommandResult(active), appserver.ErrOperationConflict

@@ -179,6 +179,17 @@ func (l *ControlRuntimeLease) PluginReads() PluginReadService {
 	return l.runtime.pluginReads()
 }
 
+// AllowsFileCompletion reports whether the snapshot exposes native workspace
+// files to the completion service.
+func (l *ControlRuntimeLease) AllowsFileCompletion() bool {
+	if l == nil || l.runtime == nil {
+		return false
+	}
+	l.runtime.mu.RLock()
+	defer l.runtime.mu.RUnlock()
+	return l.runtime.activeRuntime.PolicyProfile != toolsOnlyPolicyProfile
+}
+
 // Session returns the authorized durable Session snapshot.
 func (l *ControlRuntimeLease) Session() session.Session {
 	if l == nil {
