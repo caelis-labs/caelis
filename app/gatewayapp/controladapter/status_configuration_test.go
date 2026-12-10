@@ -8,6 +8,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
+	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/controller"
 )
@@ -171,5 +172,17 @@ func TestAgentStatusAcceptsOnlyMatchingNonemptyControllerEpoch(t *testing.T) {
 				t.Fatalf("AgentStatus() = %#v, %v", status, err)
 			}
 		})
+	}
+}
+
+func TestDoctorUnprobedWorkspaceDoesNotInheritStartupSandbox(t *testing.T) {
+	status := controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
+		ResolvedBackend: "windows", FallbackReason: "startup probe", InstallHint: "startup hint",
+		Setup: controlstatus.SandboxSetupStatus{Required: true},
+	}}
+	applyDoctorStatus(&status, DoctorStatusProjection{SandboxRequestedBackend: "auto", SandboxRoute: "sandbox"})
+	got := status.SandboxStatus
+	if got.ResolvedBackend != "" || got.FallbackReason != "" || got.Setup.Required || got.InstallHint != "" || got.IsolationIntact() {
+		t.Fatalf("unprobed workspace inherited startup status: %+v", got)
 	}
 }

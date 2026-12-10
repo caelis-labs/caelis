@@ -22,9 +22,7 @@ import (
 type DoctorRequest = controlstatus.DoctorRequest
 
 // DoctorReport is the product diagnostics snapshot. SandboxFallbackReason is
-// retained for JSON compatibility; successful product startup never implicitly
-// falls back to Host, and text output presents a non-empty value as repair
-// context.
+// retained as structured diagnostic detail for backend selection.
 type DoctorReport struct {
 	GoVersion                       string                   `json:"go_version,omitempty"`
 	GOOS                            string                   `json:"goos,omitempty"`
@@ -197,7 +195,8 @@ func (s *runtimeComposition) doctorForWorkspace(ctx context.Context, workspace s
 	} else if report.HostExecution {
 		report.Warnings = append(report.Warnings, "sandbox execution is using host route")
 	}
-	if report.SandboxInstallHint != "" {
+	setupNeedsAttention := report.SandboxSetupRequired || report.SandboxGlobalSetupRequired || report.SandboxWorkspaceSetupRequired || report.SandboxSetupError != ""
+	if report.SandboxInstallHint != "" && (setupNeedsAttention || !report.sandboxIsolationIntact()) {
 		report.Warnings = append(report.Warnings, report.SandboxInstallHint)
 	}
 	if report.SandboxSetupError != "" {
@@ -317,6 +316,15 @@ func (s *runtimeComposition) legacyPluginSkillCopyWarnings(workspace string) []s
 	return warnings
 }
 
+func (report DoctorReport) sandboxIsolationIntact() bool {
+	return (controlstatus.StatusSandbox{
+		ResolvedBackend: report.SandboxResolvedBackend,
+		Route:           report.SandboxRoute,
+		HostExecution:   report.HostExecution,
+		FullAccessMode:  report.FullAccessMode,
+	}).IsolationIntact()
+}
+
 func FormatDoctorText(report DoctorReport) string {
 	lines := []string{
 		fmt.Sprintf("go_version: %s", firstNonEmpty(strings.TrimSpace(report.GoVersion), "unknown")),
@@ -338,8 +346,6 @@ func FormatDoctorText(report DoctorReport) string {
 		fmt.Sprintf("sandbox_requested_backend: %s", firstNonEmpty(strings.TrimSpace(report.SandboxRequestedBackend), "-")),
 		fmt.Sprintf("sandbox_resolved_backend: %s", firstNonEmpty(strings.TrimSpace(report.SandboxResolvedBackend), "-")),
 		fmt.Sprintf("sandbox_route: %s", firstNonEmpty(strings.TrimSpace(report.SandboxRoute), "-")),
-		fmt.Sprintf("sandbox_repair_reason: %s", firstNonEmpty(strings.TrimSpace(report.SandboxFallbackReason), "-")),
-		fmt.Sprintf("sandbox_install_hint: %s", firstNonEmpty(strings.TrimSpace(report.SandboxInstallHint), "-")),
 		fmt.Sprintf("sandbox_setup_required: %t", report.SandboxSetupRequired),
 		fmt.Sprintf("sandbox_setup_error: %s", firstNonEmpty(strings.TrimSpace(report.SandboxSetupError), "-")),
 		fmt.Sprintf("sandbox_setup_version: %d", report.SandboxSetupVersion),
@@ -370,6 +376,9 @@ func FormatDoctorText(report DoctorReport) string {
 		fmt.Sprintf("has_active_turn: %t", report.HasActiveTurn),
 		fmt.Sprintf("active_turn_count: %d", report.ActiveTurnCount),
 		fmt.Sprintf("active_turn_sessions: %s", firstNonEmpty(strings.Join(report.ActiveTurnSessions, ", "), "-")),
+	}
+	if !report.sandboxIsolationIntact() && report.SandboxFallbackReason != "" {
+		lines = append(lines, "sandbox_repair_reason: "+report.SandboxFallbackReason)
 	}
 	for _, warning := range report.Warnings {
 		if strings.TrimSpace(warning) == "" {

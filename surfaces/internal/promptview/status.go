@@ -298,13 +298,9 @@ func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
 	if sessionID := strings.TrimSpace(status.Session.ID); sessionID != "" {
 		lines = append(lines, "  ok session: "+sessionID)
 	}
-	sandbox := strings.TrimSpace(firstNonEmpty(status.SandboxStatus.ResolvedBackend, status.SandboxStatus.RequestedBackend, status.SandboxStatus.Type))
+	sandbox := strings.TrimSpace(status.SandboxStatus.ResolvedBackend)
 	setup := controlstatus.SandboxSetupViewFromStatus(status)
-	setupBlocker := ""
-	if setup.GlobalRequired || setup.WorkspaceRequired || setup.SetupError != "" {
-		setupBlocker = strings.TrimSpace(firstNonEmpty(setup.SetupError, setup.GlobalDetail, setup.WorkspaceDetail))
-	}
-	blocker := firstNonEmpty(sandboxRepairBlocker(status), setupBlocker)
+	blocker := firstNonEmpty(setup.Blocker(), sandboxRepairBlocker(status))
 	switch {
 	case blocker != "":
 		lines = append(lines, "  blocked sandbox: "+compactStatusDetail(blocker, 180))
@@ -313,17 +309,14 @@ func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
 		}
 	case status.SandboxStatus.FullAccessMode:
 		lines = append(lines, "  warn sandbox: host escape (YOLO)")
-	case status.SandboxStatus.HostExecution:
+	case status.SandboxStatus.HostExecution || strings.EqualFold(status.SandboxStatus.Route, "host") || strings.EqualFold(sandbox, "host"):
 		lines = append(lines, "  warn sandbox: "+firstNonEmpty(status.SandboxStatus.SecuritySummary, sandbox, "host execution"))
-	case sandbox != "":
+	case status.SandboxStatus.IsolationIntact():
 		lines = append(lines, "  ok sandbox: "+sandbox)
-		if reason := strings.TrimSpace(status.SandboxStatus.FallbackReason); reason != "" {
-			lines = append(lines, "  info fallback: "+compactStatusDetail(reason, 180))
-		}
 	default:
-		lines = append(lines, "  warn sandbox status unavailable")
+		lines = append(lines, "  sandbox: not probed")
 	}
-	if route := strings.TrimSpace(status.SandboxStatus.Route); route != "" {
+	if route := strings.TrimSpace(status.SandboxStatus.Route); route != "" && (status.SandboxStatus.IsolationIntact() || status.SandboxStatus.HostExecution || status.SandboxStatus.FullAccessMode) {
 		lines = append(lines, "  ok route: "+route)
 	}
 	if status.Runtime.ActiveJobs > 0 || status.Runtime.Running {
@@ -387,6 +380,9 @@ func formatStatusSandbox(status controlstatus.StatusSnapshot) string {
 	case "", "-":
 		return sandbox
 	case "sandbox":
+		if !status.SandboxStatus.IsolationIntact() {
+			return sandbox + " (not probed)"
+		}
 		if strings.Contains(strings.ToLower(sandbox), "sandbox") {
 			return sandbox
 		}

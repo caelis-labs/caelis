@@ -121,7 +121,7 @@ func TestDoctorDoesNotInferMemorySchemaFromStartupError(t *testing.T) {
 	}
 }
 
-func TestDoctorTextReportsToleratedSandboxFallbackAsDetail(t *testing.T) {
+func TestDoctorTextKeepsToleratedSandboxFallbackQuiet(t *testing.T) {
 	t.Parallel()
 
 	fallback := doctorResultFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
@@ -132,11 +132,13 @@ func TestDoctorTextReportsToleratedSandboxFallbackAsDetail(t *testing.T) {
 		InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
 	}})
 	text := formatDoctorResult(fallback)
-	if !strings.Contains(text, "sandbox_fallback: windows-mxc: probe MXC ProcessContainer") {
-		t.Fatalf("doctor text = %q, want tolerated fallback detail", text)
+	for _, unexpected := range []string{"windows-mxc", "blocked:", "fix:", fallback.SandboxInstallHint} {
+		if strings.Contains(text, unexpected) {
+			t.Fatalf("doctor reported %q after successful fallback: %s", unexpected, text)
+		}
 	}
-	if strings.Contains(text, "blocked: windows-mxc") || strings.Contains(text, "fix: Windows sandboxing") {
-		t.Fatalf("doctor text = %q, degraded but isolated backend must not present a blocker", text)
+	if fallback.SandboxFallbackReason == "" || !fallback.SandboxIsolationIntact {
+		t.Fatalf("structured backend diagnostics missing: %+v", fallback)
 	}
 
 	lost := doctorResultFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
@@ -151,6 +153,23 @@ func TestDoctorTextReportsToleratedSandboxFallbackAsDetail(t *testing.T) {
 		if !strings.Contains(blocked, want) {
 			t.Fatalf("doctor text = %q, want %q", blocked, want)
 		}
+	}
+}
+
+func TestDoctorOnlyBlocksForRequiredSetup(t *testing.T) {
+	status := controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "windows", Setup: controlstatus.SandboxSetupStatus{
+		Checks: []controlstatus.SandboxSetupCheck{
+			{Name: "global", Current: true, Reason: "infrastructure ready"},
+			{Name: "workspace", Reason: "workspace ACLs are prepared on demand"},
+		},
+	}}}
+	if text := formatDoctorResult(doctorResultFromStatus(status)); strings.Contains(text, "blocked:") {
+		t.Fatal(text)
+	}
+	status.SandboxStatus.Setup.Checks[1].Required = true
+	status.SandboxStatus.Setup.Checks[1].Reason = "ACL repair required"
+	if text := formatDoctorResult(doctorResultFromStatus(status)); !strings.Contains(text, "blocked: ACL repair required") {
+		t.Fatal(text)
 	}
 }
 

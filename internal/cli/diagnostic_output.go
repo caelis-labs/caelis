@@ -280,24 +280,21 @@ func formatDoctorResult(report doctorResult) string {
 		}
 		lines = append(lines, "")
 	}
-	if setupBlocker := firstNonEmptyString(report.SandboxSetupError, report.SandboxGlobalSetupReason, report.SandboxWorkspaceSetupReason); setupBlocker != "" {
-		lines = append(lines, "blocked: "+setupBlocker)
+	var setupBlocker string
+	if report.SandboxSetup != nil {
+		setup := controlstatus.SandboxSetupViewFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{Setup: *report.SandboxSetup}})
+		setupBlocker = setup.Blocker()
+	}
+	blocker := setupBlocker
+	if blocker == "" && !report.SandboxIsolationIntact {
+		blocker = strings.TrimSpace(report.SandboxFallbackReason)
+	}
+	if blocker != "" {
+		lines = append(lines, "blocked: "+blocker)
 		if hint := strings.TrimSpace(report.SandboxInstallHint); hint != "" {
 			lines = append(lines, "fix: "+hint)
 		}
 		lines = append(lines, "")
-	} else if blocker := strings.TrimSpace(report.SandboxFallbackReason); blocker != "" {
-		// A tolerated fallback keeps sandbox isolation; the backend detail belongs
-		// in the diagnostic dump, not in a repair blocker.
-		if report.SandboxIsolationIntact {
-			lines = append(lines, "sandbox_fallback: "+blocker, "")
-		} else {
-			lines = append(lines, "blocked: "+blocker)
-			if hint := strings.TrimSpace(report.SandboxInstallHint); hint != "" {
-				lines = append(lines, "fix: "+hint)
-			}
-			lines = append(lines, "")
-		}
 	}
 	if storage := report.StorageDiagnostics; storage != nil {
 		lines = append(lines,
@@ -358,8 +355,6 @@ func formatDoctorResult(report doctorResult) string {
 		fmt.Sprintf("sandbox_requested_backend: %s", firstNonEmptyString(report.SandboxRequestedBackend, "-")),
 		fmt.Sprintf("sandbox_resolved_backend: %s", firstNonEmptyString(report.SandboxResolvedBackend, "-")),
 		fmt.Sprintf("sandbox_route: %s", firstNonEmptyString(report.SandboxRoute, "-")),
-		fmt.Sprintf("sandbox_repair_reason: %s", firstNonEmptyString(report.SandboxFallbackReason, "-")),
-		fmt.Sprintf("sandbox_install_hint: %s", firstNonEmptyString(report.SandboxInstallHint, "-")),
 		fmt.Sprintf("sandbox_setup_required: %t", report.SandboxSetupRequired),
 		fmt.Sprintf("sandbox_setup_error: %s", firstNonEmptyString(report.SandboxSetupError, "-")),
 		fmt.Sprintf("sandbox_setup_version: %d", report.SandboxSetupVersion),

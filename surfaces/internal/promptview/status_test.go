@@ -91,7 +91,7 @@ func TestStatusDisplayReportsSandboxRepairWhenIsolationIsLost(t *testing.T) {
 	}
 }
 
-func TestFormatDoctorSnapshotReportsToleratedFallbackAsDetail(t *testing.T) {
+func TestFormatDoctorSnapshotKeepsToleratedFallbackQuiet(t *testing.T) {
 	t.Parallel()
 
 	got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{
@@ -104,16 +104,17 @@ func TestFormatDoctorSnapshotReportsToleratedFallbackAsDetail(t *testing.T) {
 			InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
 		},
 	})
-	for _, want := range []string{
-		"ok sandbox: windows",
-		"info fallback: windows-mxc: probe MXC ProcessContainer",
-	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("FormatDoctorSnapshot() = %q, want %q", got, want)
-		}
+	if !strings.Contains(got, "ok sandbox: windows") || strings.Contains(got, "windows-mxc") || strings.Contains(got, "blocked sandbox:") {
+		t.Fatal(got)
 	}
-	if strings.Contains(got, "blocked sandbox:") {
-		t.Fatalf("FormatDoctorSnapshot() = %q, degraded but isolated backend must not block the sandbox", got)
+}
+
+func TestFormatDoctorSnapshotUnprobedSandbox(t *testing.T) {
+	for _, resolved := range []string{"", "auto"} {
+		got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{RequestedBackend: "windows", ResolvedBackend: resolved, Route: "sandbox"}})
+		if !strings.Contains(got, "sandbox: not probed") || strings.Contains(got, "ok sandbox:") {
+			t.Fatal(got)
+		}
 	}
 }
 

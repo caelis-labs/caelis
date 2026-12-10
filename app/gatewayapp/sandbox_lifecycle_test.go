@@ -16,6 +16,26 @@ import (
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
 
+func TestSandboxStatusWithoutRuntimeKeepsSelectionUnresolved(t *testing.T) {
+	for _, backend := range []string{"auto", "windows"} {
+		status := sandboxStatusFromRuntime(SandboxConfig{RequestedType: backend}, nil)
+		if status.RequestedBackend != backend || status.ResolvedBackend != "" {
+			t.Fatalf("unprobed status = %+v", status)
+		}
+	}
+}
+
+func TestWindowsSandboxFallbackDoesNotWarn(t *testing.T) {
+	var log bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	logWindowsSandboxFallback(logger, &sandboxLifecycleTestRuntime{selection: sandbox.Status{
+		ResolvedBackend: sandbox.BackendWindows, FallbackReason: "MXC unavailable",
+	}})
+	if log.Len() != 0 {
+		t.Fatalf("normal fallback wrote a user-visible log: %s", log.String())
+	}
+}
+
 func (s *Stack) runSandboxLifecycle(ctx context.Context, action sandboxLifecycleAction) (SandboxStatus, error) {
 	target, err := s.commandBackend.selectSandboxLifecycleTarget(AppConfig{Sandbox: s.composition.sandbox}, nil)
 	if err != nil {
@@ -56,7 +76,6 @@ func TestSandboxStatusForWorkspaceDoesNotReuseStartupRuntimeSetup(t *testing.T) 
 		Root: "/workspace", Counts: map[string]int{"write_roots": 2},
 	}}}
 	stack := sandboxLifecycleTestStack(runtime, "windows")
-	stack.composition.sandbox = mergeSandboxConfig(stack.composition.process.sandboxPersisted, stack.composition.runtimeProcessSnapshot().sandboxOverride)
 
 	startup := stack.ControlStatus().SandboxForWorkspace(session.WorkspaceRef{Key: "startup", CWD: "/workspace"})
 	if startup.WorkspaceSetupRoot != "/workspace" || startup.WorkspaceSetupWriteRoots != 2 {
@@ -433,6 +452,7 @@ func sandboxLifecycleTestStack(runtime sandbox.Runtime, requestedBackend string)
 			process: &runtimeProcessState{sandboxPersisted: cloneSandboxConfig(configured)}, exec: runtime,
 		},
 	}
+	stack.composition.sandbox = mergeSandboxConfig(configured, stack.composition.runtimeProcessSnapshot().sandboxOverride)
 	stack.commandBackend = &controlCommandBackend{composition: &stack.composition}
 	return stack
 }
@@ -663,6 +683,9 @@ func TestDoctorInspectsAddressedWindowsWorkspace(t *testing.T) {
 	status, err := stack.composition.doctorSandboxStatus(workspace)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if status.ResolvedBackend != "" || status.RequestedBackend != "windows" {
+		t.Fatalf("ACL inspection reported an execution backend: %+v", status)
 	}
 	if !sameWorkspaceCWD(status.WorkspaceSetupRoot, workspace.CWD) {
 		t.Fatalf("doctor workspace root = %q, want %q (reason %q)", status.WorkspaceSetupRoot, workspace.CWD, status.WorkspaceSetupReason)

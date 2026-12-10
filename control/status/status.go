@@ -110,7 +110,7 @@ func (s StatusSandbox) IsolationIntact() bool {
 		return false
 	}
 	backend := strings.ToLower(strings.TrimSpace(s.ResolvedBackend))
-	return backend != "" && backend != "host"
+	return backend != "" && backend != "auto" && backend != "default" && backend != "host"
 }
 
 // StatusUsage describes current-context plus Session-wide token accounting.
@@ -290,6 +290,22 @@ type SandboxSetupView struct {
 	SetupError                string
 	GlobalDetail              string
 	WorkspaceDetail           string
+}
+
+// Blocker describes a setup failure or required repair.
+func (v SandboxSetupView) Blocker() string {
+	switch {
+	case v.SetupError != "":
+		return v.SetupError
+	case v.GlobalRequired:
+		return v.GlobalDetail
+	case v.WorkspaceRequired:
+		return v.WorkspaceDetail
+	case v.AnyRequired:
+		return "sandbox setup required"
+	default:
+		return ""
+	}
 }
 
 // SandboxSetupViewFromStatus derives setup/repair state from a status snapshot.

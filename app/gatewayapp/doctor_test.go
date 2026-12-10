@@ -290,6 +290,14 @@ func TestDoctorReportTableDrivenTokenSourceAndLeakSafety(t *testing.T) {
 	}
 }
 
+func TestFormatDoctorTextKeepsToleratedFallbackQuiet(t *testing.T) {
+	report := DoctorReport{SandboxResolvedBackend: "windows", SandboxRoute: "sandbox", SandboxFallbackReason: "MXC unavailable", SandboxInstallHint: "repair MXC"}
+	got := FormatDoctorText(report)
+	if strings.Contains(got, "MXC") || !strings.Contains(got, "sandbox_resolved_backend: windows") {
+		t.Fatal(got)
+	}
+}
+
 func TestFormatDoctorTextIncludesSandboxSetupDiagnostics(t *testing.T) {
 	report := DoctorReport{
 		SandboxFallbackReason:     "bwrap is unavailable",

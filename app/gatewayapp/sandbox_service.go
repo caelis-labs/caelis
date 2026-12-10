@@ -20,7 +20,7 @@ import (
 func logWindowsSandboxFallback(log *slog.Logger, rt sandbox.Runtime) {
 	selected := sandbox.SelectionStatus(rt)
 	if log != nil && selected.ResolvedBackend == sandbox.BackendWindows && selected.FallbackReason != "" {
-		log.Warn("Windows sandbox selected the restricted token", "reason", selected.FallbackReason)
+		log.Debug("Windows sandbox selected the restricted token", "reason", selected.FallbackReason)
 	}
 }
 
@@ -100,7 +100,7 @@ func (s *runtimeComposition) doctorSandboxStatus(workspace session.WorkspaceRef)
 	if runtime.GOOS != "windows" || s.activation != nil || workspace.CWD == "" || (sameWorkspaceCWD(workspace.CWD, s.workspace.CWD) && !setupStatusEmpty(status.Setup)) {
 		return status, nil
 	}
-	backend := sandbox.CanonicalBackend(sandbox.Backend(status.RequestedBackend))
+	backend := sandbox.CanonicalBackend(sandbox.Backend(firstNonEmpty(status.ResolvedBackend, status.RequestedBackend)))
 	if backend != "" && backend != sandbox.BackendWindows {
 		return status, nil
 	}
@@ -121,7 +121,11 @@ func (s *runtimeComposition) doctorSandboxStatus(workspace session.WorkspaceRef)
 	if target.Runtime == nil {
 		return SandboxStatus{}, errors.New("gatewayapp: Windows diagnostics runtime is unavailable")
 	}
-	return sandboxStatusFromRuntime(cfg, target.Runtime), target.Close()
+	// This temporary lifecycle target inspects ACLs with availability probing
+	// disabled. Its backend is not an execution selection for this workspace.
+	status.Setup = sandbox.CloneSetupStatus(target.Runtime.Status().Setup)
+	applySandboxSetupProjection(&status, status.Setup)
+	return status, target.Close()
 }
 
 func sameWorkspaceCWD(left, right string) bool {
@@ -190,7 +194,6 @@ func sandboxStatusFromRuntime(cfg SandboxConfig, exec sandbox.Runtime) SandboxSt
 		status.SecuritySummary = "host"
 	}
 	if exec == nil {
-		status.ResolvedBackend = status.RequestedBackend
 		return status
 	}
 	rtStatus := exec.Status()
@@ -216,9 +219,6 @@ func sandboxStatusFromRuntime(cfg SandboxConfig, exec sandbox.Runtime) SandboxSt
 		status.SecuritySummary = "host"
 	} else if status.ResolvedBackend != "" {
 		status.SecuritySummary = status.ResolvedBackend
-	}
-	if status.ResolvedBackend == "" {
-		status.ResolvedBackend = status.RequestedBackend
 	}
 	return status
 }

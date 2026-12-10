@@ -96,7 +96,9 @@ endpoint processes keep their own configuration contracts.
 - The Windows Host probes native sandbox support once per process. Automatic
   selection prefers MXC ProcessContainer. Session activation verifies the
   workspace policy before binding the backend. If MXC is unavailable for that
-  workspace, activation uses the restricted token for that Session. This
+  workspace, activation uses the restricted token for that Session. Status and
+  doctor show the selected backend. The MXC probe reason remains available in
+  structured diagnostics. This
   includes implicit application workspaces inside the Host Store. Commands use
   the bound backend for execution, cancellation, and results. An explicit
   `windows` selection uses the restricted token, and `windows-mxc` selects
