@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.93.2](https://github.com/caelis-labs/caelis/compare/v0.93.1...v0.93.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **runtime:** preserve conversation continuity across context compaction ([#365](https://github.com/caelis-labs/caelis/issues/365)) ([5243043](https://github.com/caelis-labs/caelis/commit/5243043129fe2aaf3280a4421df7c077d08fabb3))
+* **status:** stop reporting tolerated sandbox fallbacks as repair blockers ([#362](https://github.com/caelis-labs/caelis/issues/362)) ([091e17e](https://github.com/caelis-labs/caelis/commit/091e17e2aca32ca7770976ee8fb005fbb525f86a))
+
 ## [0.93.1](https://github.com/caelis-labs/caelis/compare/v0.93.0...v0.93.1) (2026-12-09)
 
 
