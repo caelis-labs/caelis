@@ -285,7 +285,14 @@ func TestNonTTYTimeoutTerminatesContainedDescendant(t *testing.T) {
 	}
 	defer rt.Close()
 	pidFile := filepath.Join(workspace, "child.pid")
-	command := `$p=Start-Process powershell.exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru; Set-Content -LiteralPath '` + pidFile + `' -Value $p.Id; Wait-Process -Id $p.Id`
+	// Publish the PID only after the write is complete so the polling reader
+	// cannot observe an empty or partial PID file.
+	command := `$ErrorActionPreference='Stop'
+$p=Start-Process powershell.exe -NoNewWindow -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru
+$pidFile='` + strings.ReplaceAll(pidFile, "'", "''") + `'
+[IO.File]::WriteAllText(($pidFile + '.tmp'), [string]$p.Id)
+[IO.File]::Move(($pidFile + '.tmp'), $pidFile)
+Wait-Process -Id $p.Id`
 	// Leave enough time for a cold interpreter to publish the descendant PID
 	// before testing the Job deadline against the still-running child.
 	session, err := rt.Start(context.Background(), sandbox.CommandRequest{Command: command, Dir: workspace, Timeout: 15 * time.Second})
