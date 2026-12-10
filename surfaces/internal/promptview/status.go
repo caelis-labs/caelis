@@ -154,11 +154,12 @@ func StatusDisplayFromSnapshot(status controlstatus.StatusSnapshot) StatusDispla
 	appendDisplayField("Workspace", firstNonEmpty(strings.TrimSpace(status.Session.Workspace), "-"))
 	appendDisplayField("Session", strings.TrimSpace(status.Session.ID))
 	appendDisplayField("Context", FormatContextUsage(status.Usage.TotalTokens, status.Usage.ContextWindowTokens))
-	if status.SandboxStatus.FallbackReason != "" {
-		appendDisplayField("Repair", strings.TrimSpace(status.SandboxStatus.FallbackReason))
-	}
-	if status.SandboxStatus.InstallHint != "" {
-		appendDisplayField("Install", strings.TrimSpace(status.SandboxStatus.InstallHint))
+	sandboxRepair := sandboxRepairBlocker(status)
+	if sandboxRepair != "" {
+		appendDisplayField("Repair", sandboxRepair)
+		if hint := strings.TrimSpace(status.SandboxStatus.InstallHint); hint != "" {
+			appendDisplayField("Install", hint)
+		}
 	}
 	setup := controlstatus.SandboxSetupViewFromStatus(status)
 	if setup.GlobalRequired {
@@ -192,7 +193,7 @@ func StatusDisplayFromSnapshot(status controlstatus.StatusSnapshot) StatusDispla
 	} else if setup.WorkspaceRequired {
 		warnings = append(warnings, sandboxSetupWarning(setup, "current workspace ACLs"))
 	}
-	if strings.TrimSpace(status.SandboxStatus.FallbackReason) != "" {
+	if sandboxRepair != "" {
 		warnings = append(warnings, "Required sandbox backend is unavailable; repair is required and no implicit Host fallback is active")
 	}
 	return StatusDisplay{
@@ -265,6 +266,16 @@ func rateLimitWindowLabel(window controlstatus.StatusRateLimitWindow) string {
 	return "Limit"
 }
 
+// sandboxRepairBlocker returns the sandbox repair context for one snapshot. A
+// tolerated fallback to a less isolated but still sandboxed backend keeps
+// isolation, so its reason stays diagnostic detail instead of repair context.
+func sandboxRepairBlocker(status controlstatus.StatusSnapshot) string {
+	if status.SandboxStatus.IsolationIntact() {
+		return ""
+	}
+	return strings.TrimSpace(status.SandboxStatus.FallbackReason)
+}
+
 // FormatDoctorSnapshot renders the shared doctor output used by prompt
 // surfaces.
 func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
@@ -289,9 +300,13 @@ func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
 	}
 	sandbox := strings.TrimSpace(firstNonEmpty(status.SandboxStatus.ResolvedBackend, status.SandboxStatus.RequestedBackend, status.SandboxStatus.Type))
 	setup := controlstatus.SandboxSetupViewFromStatus(status)
-	blocker := strings.TrimSpace(firstNonEmpty(status.SandboxStatus.FallbackReason, setup.SetupError, setup.GlobalDetail, setup.WorkspaceDetail))
+	setupBlocker := ""
+	if setup.GlobalRequired || setup.WorkspaceRequired || setup.SetupError != "" {
+		setupBlocker = strings.TrimSpace(firstNonEmpty(setup.SetupError, setup.GlobalDetail, setup.WorkspaceDetail))
+	}
+	blocker := firstNonEmpty(sandboxRepairBlocker(status), setupBlocker)
 	switch {
-	case blocker != "" && (setup.GlobalRequired || setup.WorkspaceRequired || status.SandboxStatus.FallbackReason != "" || setup.SetupError != ""):
+	case blocker != "":
 		lines = append(lines, "  blocked sandbox: "+compactStatusDetail(blocker, 180))
 		if hint := strings.TrimSpace(status.SandboxStatus.InstallHint); hint != "" {
 			lines = append(lines, "  fix: "+compactStatusDetail(hint, 180))
@@ -302,6 +317,9 @@ func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
 		lines = append(lines, "  warn sandbox: "+firstNonEmpty(status.SandboxStatus.SecuritySummary, sandbox, "host execution"))
 	case sandbox != "":
 		lines = append(lines, "  ok sandbox: "+sandbox)
+		if reason := strings.TrimSpace(status.SandboxStatus.FallbackReason); reason != "" {
+			lines = append(lines, "  info fallback: "+compactStatusDetail(reason, 180))
+		}
 	default:
 		lines = append(lines, "  warn sandbox status unavailable")
 	}

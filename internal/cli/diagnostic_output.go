@@ -48,6 +48,7 @@ type doctorResult struct {
 	SandboxResolvedBackend          string                            `json:"sandbox_resolved_backend,omitempty"`
 	SandboxRoute                    string                            `json:"sandbox_route,omitempty"`
 	SandboxFallbackReason           string                            `json:"sandbox_fallback_reason,omitempty"`
+	SandboxIsolationIntact          bool                              `json:"sandbox_isolation_intact,omitempty"`
 	SandboxInstallHint              string                            `json:"sandbox_install_hint,omitempty"`
 	SandboxSetup                    *controlstatus.SandboxSetupStatus `json:"sandbox_setup,omitempty"`
 	SandboxSetupRequired            bool                              `json:"sandbox_setup_required,omitempty"`
@@ -212,6 +213,7 @@ func doctorResultFromStatus(status controlstatus.StatusSnapshot) doctorResult {
 		SandboxResolvedBackend:          strings.TrimSpace(status.SandboxStatus.ResolvedBackend),
 		SandboxRoute:                    strings.TrimSpace(status.SandboxStatus.Route),
 		SandboxFallbackReason:           strings.TrimSpace(status.SandboxStatus.FallbackReason),
+		SandboxIsolationIntact:          status.SandboxStatus.IsolationIntact(),
 		SandboxInstallHint:              strings.TrimSpace(status.SandboxStatus.InstallHint),
 		SandboxSetup:                    setupView,
 		SandboxSetupRequired:            setup.required,
@@ -278,12 +280,24 @@ func formatDoctorResult(report doctorResult) string {
 		}
 		lines = append(lines, "")
 	}
-	if blocker := firstNonEmptyString(report.SandboxFallbackReason, report.SandboxSetupError, report.SandboxGlobalSetupReason, report.SandboxWorkspaceSetupReason); blocker != "" {
-		lines = append(lines, "blocked: "+blocker)
+	if setupBlocker := firstNonEmptyString(report.SandboxSetupError, report.SandboxGlobalSetupReason, report.SandboxWorkspaceSetupReason); setupBlocker != "" {
+		lines = append(lines, "blocked: "+setupBlocker)
 		if hint := strings.TrimSpace(report.SandboxInstallHint); hint != "" {
 			lines = append(lines, "fix: "+hint)
 		}
 		lines = append(lines, "")
+	} else if blocker := strings.TrimSpace(report.SandboxFallbackReason); blocker != "" {
+		// A tolerated fallback keeps sandbox isolation; the backend detail belongs
+		// in the diagnostic dump, not in a repair blocker.
+		if report.SandboxIsolationIntact {
+			lines = append(lines, "sandbox_fallback: "+blocker, "")
+		} else {
+			lines = append(lines, "blocked: "+blocker)
+			if hint := strings.TrimSpace(report.SandboxInstallHint); hint != "" {
+				lines = append(lines, "fix: "+hint)
+			}
+			lines = append(lines, "")
+		}
 	}
 	if storage := report.StorageDiagnostics; storage != nil {
 		lines = append(lines,

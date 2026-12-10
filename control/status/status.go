@@ -75,9 +75,12 @@ type StatusModel struct {
 }
 
 // StatusSandbox describes the resolved sandbox route and setup state.
-// FallbackReason is a legacy compatibility field: successful product startup
-// is fail-closed and never uses an implicit Host fallback, so surfaces present
-// a non-empty value as backend repair context.
+//
+// FallbackReason records why a preferred backend was skipped. Successful product
+// startup is fail-closed and never falls back to the Host, so a non-empty value
+// either describes a degraded but still isolated backend (a tolerated fallback,
+// see IsolationIntact) or an unresolved route that surfaces keep presenting as
+// repair context.
 type StatusSandbox struct {
 	Type             string             `json:"type,omitempty"`
 	RequestedBackend string             `json:"requested_backend,omitempty"`
@@ -89,6 +92,25 @@ type StatusSandbox struct {
 	SecuritySummary  string             `json:"security_summary,omitempty"`
 	HostExecution    bool               `json:"host_execution,omitempty"`
 	FullAccessMode   bool               `json:"full_access_mode,omitempty"`
+}
+
+// IsolationIntact reports whether command execution still runs inside a
+// sandbox that is separate from the Host.
+//
+// A tolerated backend fallback keeps isolation: Windows prefers the native MXC
+// ProcessContainer backend and degrades to the restricted-token backend when the
+// Host cannot provide MXC. Surfaces must present FallbackReason as repair
+// context only when this reports false; otherwise it is degraded-backend detail.
+// An unresolved backend reports false so user-facing wording stays fail-closed.
+func (s StatusSandbox) IsolationIntact() bool {
+	if s.FullAccessMode || s.HostExecution {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(s.Route), "host") {
+		return false
+	}
+	backend := strings.ToLower(strings.TrimSpace(s.ResolvedBackend))
+	return backend != "" && backend != "host"
 }
 
 // StatusUsage describes current-context plus Session-wide token accounting.

@@ -43,12 +43,38 @@ func TestModelDisplayPrefixesFastMode(t *testing.T) {
 	}
 }
 
-func TestStatusDisplayTreatsLegacySandboxFallbackReasonAsRepairContext(t *testing.T) {
+func TestStatusDisplayKeepsToleratedSandboxFallbackOutOfRepairContext(t *testing.T) {
 	t.Parallel()
 
 	view := StatusDisplayFromSnapshot(controlstatus.StatusSnapshot{
 		SandboxStatus: controlstatus.StatusSandbox{
-			FallbackReason: "bwrap is unavailable",
+			RequestedBackend: "auto",
+			ResolvedBackend:  "windows",
+			Route:            "sandbox",
+			FallbackReason:   "windows-mxc: probe MXC ProcessContainer",
+			InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
+		},
+	})
+	for _, field := range view.Fields {
+		if field.Label == "Repair" || field.Label == "Install" || field.Label == "Fallback" {
+			t.Fatalf("Fields = %#v, degraded but isolated backend must not present repair context", view.Fields)
+		}
+	}
+	wantWarning := "Required sandbox backend is unavailable; repair is required and no implicit Host fallback is active"
+	if slices.Contains(view.Warnings, wantWarning) {
+		t.Fatalf("Warnings = %#v, degraded but isolated backend must not warn about a lost sandbox", view.Warnings)
+	}
+}
+
+func TestStatusDisplayReportsSandboxRepairWhenIsolationIsLost(t *testing.T) {
+	t.Parallel()
+
+	view := StatusDisplayFromSnapshot(controlstatus.StatusSnapshot{
+		SandboxStatus: controlstatus.StatusSandbox{
+			ResolvedBackend: "host",
+			Route:           "host",
+			HostExecution:   true,
+			FallbackReason:  "bwrap is unavailable",
 		},
 	})
 	if !slices.Contains(view.Fields, DisplayField{Label: "Repair", Value: "bwrap is unavailable"}) {
@@ -62,6 +88,32 @@ func TestStatusDisplayTreatsLegacySandboxFallbackReasonAsRepairContext(t *testin
 		if field.Label == "Fallback" {
 			t.Fatalf("Fields = %#v, legacy fallback label must not be displayed", view.Fields)
 		}
+	}
+}
+
+func TestFormatDoctorSnapshotReportsToleratedFallbackAsDetail(t *testing.T) {
+	t.Parallel()
+
+	got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{
+		ModelStatus: controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
+		SandboxStatus: controlstatus.StatusSandbox{
+			RequestedBackend: "auto",
+			ResolvedBackend:  "windows",
+			Route:            "sandbox",
+			FallbackReason:   "windows-mxc: probe MXC ProcessContainer: native PSEC ProcessContainer is unavailable: MXC SDK reported hyperlight",
+			InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
+		},
+	})
+	for _, want := range []string{
+		"ok sandbox: windows",
+		"info fallback: windows-mxc: probe MXC ProcessContainer",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("FormatDoctorSnapshot() = %q, want %q", got, want)
+		}
+	}
+	if strings.Contains(got, "blocked sandbox:") {
+		t.Fatalf("FormatDoctorSnapshot() = %q, degraded but isolated backend must not block the sandbox", got)
 	}
 }
 

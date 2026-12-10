@@ -13,6 +13,7 @@ import (
 
 	"github.com/caelis-labs/caelis/app/gatewayapp"
 	"github.com/caelis-labs/caelis/control/appserver"
+	controlstatus "github.com/caelis-labs/caelis/control/status"
 )
 
 func TestDoctorStartupFailureIncludesReadOnlyStorageDiagnostics(t *testing.T) {
@@ -117,6 +118,39 @@ func TestDoctorDoesNotInferMemorySchemaFromStartupError(t *testing.T) {
 	annotateStartupStorageDiagnostics(&diagnostics, errors.New("Control: unsupported schema"))
 	if diagnostics.Memory.SchemaState != "unknown" {
 		t.Fatalf("unrelated schema failure changed Memory state: %#v", diagnostics.Memory)
+	}
+}
+
+func TestDoctorTextReportsToleratedSandboxFallbackAsDetail(t *testing.T) {
+	t.Parallel()
+
+	fallback := doctorResultFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
+		RequestedBackend: "auto",
+		ResolvedBackend:  "windows",
+		Route:            "sandbox",
+		FallbackReason:   "windows-mxc: probe MXC ProcessContainer",
+		InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
+	}})
+	text := formatDoctorResult(fallback)
+	if !strings.Contains(text, "sandbox_fallback: windows-mxc: probe MXC ProcessContainer") {
+		t.Fatalf("doctor text = %q, want tolerated fallback detail", text)
+	}
+	if strings.Contains(text, "blocked: windows-mxc") || strings.Contains(text, "fix: Windows sandboxing") {
+		t.Fatalf("doctor text = %q, degraded but isolated backend must not present a blocker", text)
+	}
+
+	lost := doctorResultFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
+		ResolvedBackend: "host",
+		Route:           "host",
+		HostExecution:   true,
+		FallbackReason:  "bwrap is unavailable",
+		InstallHint:     "install bubblewrap or repair sandbox setup",
+	}})
+	blocked := formatDoctorResult(lost)
+	for _, want := range []string{"blocked: bwrap is unavailable", "fix: install bubblewrap or repair sandbox setup"} {
+		if !strings.Contains(blocked, want) {
+			t.Fatalf("doctor text = %q, want %q", blocked, want)
+		}
 	}
 }
 
