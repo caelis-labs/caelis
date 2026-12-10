@@ -98,6 +98,10 @@ func (r *Runtime) runWithOverflowRecovery(
 		scope := &asyncCompactScope{ctx: ctx}
 		ctx = context.WithValue(ctx, asyncCompactScopeKey{}, scope)
 		defer func() { runErr = errors.Join(runErr, scope.drain()) }()
+	} else if asyncScope(ctx) != nil {
+		// A nested Turn inherits cancellation, not ownership of the parent's
+		// candidate. Shadow it even when this Turn does not speculate.
+		ctx = context.WithValue(ctx, asyncCompactScopeKey{}, (*asyncCompactScope)(nil))
 	}
 	currentTurnInputs := session.CloneEvents(pendingInputs)
 	var toolFactOrdinal uint64
