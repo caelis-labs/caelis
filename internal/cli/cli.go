@@ -775,7 +775,13 @@ func runDoctor(ctx context.Context, clients appserver.AppServerClients, target a
 	if err != nil {
 		result.Warnings = append(result.Warnings, err.Error())
 	}
-	return errors.Join(err, writeDoctorResult(stdout, format, result))
+	if writeErr := writeDoctorResult(stdout, format, result); writeErr != nil {
+		return errors.Join(err, writeErr)
+	}
+	if err != nil && format == outputText {
+		return &ReportedError{Err: err}
+	}
+	return err
 }
 
 func runInteractive(ctx context.Context, product *productClients, sessionID string, displayModelText string, options tuiOptions, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {

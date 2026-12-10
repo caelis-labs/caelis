@@ -13,11 +13,13 @@ import (
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/productpaths"
+	"github.com/caelis-labs/caelis/surfaces/headless"
 )
 
 // doctorResult preserves the established CLI output contract while the data
 // source remains the canonical Control status snapshot.
 type doctorResult struct {
+	status        *controlstatus.StatusSnapshot      // Source for human output. JSON retains the existing CLI fields.
 	SandboxRepair *controlprompt.SandboxDoctorRepair `json:"sandbox_repair,omitempty"`
 
 	GoVersion                       string                            `json:"go_version,omitempty"`
@@ -48,6 +50,7 @@ type doctorResult struct {
 	SandboxResolvedBackend          string                            `json:"sandbox_resolved_backend,omitempty"`
 	SandboxRoute                    string                            `json:"sandbox_route,omitempty"`
 	SandboxFallbackReason           string                            `json:"sandbox_fallback_reason,omitempty"`
+	SandboxIsolationIntact          bool                              `json:"sandbox_isolation_intact,omitempty"`
 	SandboxInstallHint              string                            `json:"sandbox_install_hint,omitempty"`
 	SandboxSetup                    *controlstatus.SandboxSetupStatus `json:"sandbox_setup,omitempty"`
 	SandboxSetupRequired            bool                              `json:"sandbox_setup_required,omitempty"`
@@ -189,6 +192,7 @@ func doctorResultFromStatus(status controlstatus.StatusSnapshot) doctorResult {
 		policyProfile = "danger-full-access"
 	}
 	return doctorResult{
+		status:                          &status,
 		GoVersion:                       firstNonEmptyString(status.Diagnostics.GoVersion, runtime.Version()),
 		GOOS:                            firstNonEmptyString(status.Diagnostics.GOOS, runtime.GOOS),
 		GOARCH:                          firstNonEmptyString(status.Diagnostics.GOARCH, runtime.GOARCH),
@@ -212,6 +216,7 @@ func doctorResultFromStatus(status controlstatus.StatusSnapshot) doctorResult {
 		SandboxResolvedBackend:          strings.TrimSpace(status.SandboxStatus.ResolvedBackend),
 		SandboxRoute:                    strings.TrimSpace(status.SandboxStatus.Route),
 		SandboxFallbackReason:           strings.TrimSpace(status.SandboxStatus.FallbackReason),
+		SandboxIsolationIntact:          status.SandboxStatus.IsolationIntact(),
 		SandboxInstallHint:              strings.TrimSpace(status.SandboxStatus.InstallHint),
 		SandboxSetup:                    setupView,
 		SandboxSetupRequired:            setup.required,
@@ -248,139 +253,36 @@ func doctorResultFromStatus(status controlstatus.StatusSnapshot) doctorResult {
 	}
 }
 
+// ReportedError signals a nonzero exit after the human-readable diagnostic has been printed.
+type ReportedError struct{ Err error }
+
+func (e *ReportedError) Error() string { return e.Err.Error() }
+func (e *ReportedError) Unwrap() error { return e.Err }
+
 func formatDoctorResult(report doctorResult) string {
-	lines := make([]string, 0, 48)
-	if report.SandboxRepair != nil {
-		lines = append(lines, report.SandboxRepair.Detail)
-	}
-	for _, repair := range report.Repairs {
-		lines = append(lines, fmt.Sprintf(
-			"repair [%s]: %s (affected_sessions=%d repaired_sessions=%d repaired_tasks=%d conflicting_workspace_keys=%d)",
-			firstNonEmptyString(repair.Code, "unknown"),
-			firstNonEmptyString(repair.Status, "unknown"),
-			repair.AffectedSessions,
-			repair.RepairedSessions,
-			repair.RepairedTasks,
-			repair.ConflictingWorkspaceKeys,
-		))
-	}
-	if len(report.Repairs) > 0 {
-		lines = append(lines, "")
-	}
-	if serviceError := strings.TrimSpace(report.ServiceError); serviceError != "" {
-		if code := strings.TrimSpace(report.ServiceErrorCode); code != "" {
-			lines = append(lines, "blocked ["+code+"]: "+serviceError)
-		} else {
-			lines = append(lines, "blocked: "+serviceError)
+	var lines []string
+	if report.status != nil {
+		status := *report.status
+		status.Diagnostics.Warnings = report.Warnings
+		lines = append(lines, headless.FormatDoctorReport(status, report.SandboxRepair))
+	} else {
+		lines = append(lines, "Doctor · Control Host unavailable", "", report.ServiceError)
+		if report.ServiceLogPath != "" {
+			lines = append(lines, "Inspect the service log: "+report.ServiceLogPath)
+		} else if report.ServiceError != "" {
+			lines = append(lines, "Check the configured Control Host address and connection.")
 		}
-		if logPath := strings.TrimSpace(report.ServiceLogPath); logPath != "" {
-			lines = append(lines, "fix: inspect the private service log at "+logPath)
-		}
-		lines = append(lines, "")
-	}
-	if blocker := firstNonEmptyString(report.SandboxFallbackReason, report.SandboxSetupError, report.SandboxGlobalSetupReason, report.SandboxWorkspaceSetupReason); blocker != "" {
-		lines = append(lines, "blocked: "+blocker)
-		if hint := strings.TrimSpace(report.SandboxInstallHint); hint != "" {
-			lines = append(lines, "fix: "+hint)
-		}
-		lines = append(lines, "")
-	}
-	if storage := report.StorageDiagnostics; storage != nil {
-		lines = append(lines,
-			fmt.Sprintf("storage_diagnostics_read_only: %t", storage.ReadOnly),
-			fmt.Sprintf("storage_config_path: %s", firstNonEmptyString(storage.ConfigPath, "-")),
-			fmt.Sprintf("storage_config_state: %s", firstNonEmptyString(storage.ConfigState, "-")),
-			fmt.Sprintf("storage_control_database_path: %s", firstNonEmptyString(storage.ControlDatabasePath, "-")),
-			fmt.Sprintf("storage_control_database_state: %s", firstNonEmptyString(storage.ControlDatabaseState, "-")),
-			fmt.Sprintf("storage_sessions_path: %s", firstNonEmptyString(storage.SessionsPath, "-")),
-			fmt.Sprintf("storage_sessions_state: %s", firstNonEmptyString(storage.SessionsState, "-")),
-			fmt.Sprintf("memory_data_dir: %s", firstNonEmptyString(storage.Memory.DataDir, "-")),
-			fmt.Sprintf("memory_data_dir_state: %s", firstNonEmptyString(storage.Memory.DataDirState, "-")),
-			fmt.Sprintf("memory_database_path: %s", firstNonEmptyString(storage.Memory.DatabasePath, "-")),
-			fmt.Sprintf("memory_database_state: %s", firstNonEmptyString(storage.Memory.DatabaseState, "-")),
-			fmt.Sprintf("memory_database_format: %s", firstNonEmptyString(storage.Memory.DatabaseFormat, "-")),
-			fmt.Sprintf("memory_retired: %t", storage.Memory.Retired),
-			fmt.Sprintf("memory_owner_lock_path: %s", firstNonEmptyString(storage.Memory.OwnerLockPath, "-")),
-			fmt.Sprintf("memory_owner_lock_file_state: %s", firstNonEmptyString(storage.Memory.OwnerLockFileState, "-")),
-			fmt.Sprintf("memory_owner_lock_state: %s", firstNonEmptyString(storage.Memory.OwnerLockState, "-")),
-			fmt.Sprintf("memory_wal_state: %s", firstNonEmptyString(storage.Memory.WALState, "-")),
-			fmt.Sprintf("memory_shm_state: %s", firstNonEmptyString(storage.Memory.SHMState, "-")),
-			fmt.Sprintf("memory_rollback_state: %s", firstNonEmptyString(storage.Memory.RollbackState, "-")),
-		)
-		for _, advice := range storage.RecoveryAdvice {
-			if advice = strings.TrimSpace(advice); advice != "" {
-				lines = append(lines, "recovery_advice: "+advice)
+		if storage := report.StorageDiagnostics; storage != nil {
+			for _, advice := range storage.RecoveryAdvice {
+				if strings.HasPrefix(advice, "inspect ") {
+					lines = append(lines, advice)
+				}
 			}
 		}
-		lines = append(lines, "")
+		lines = append(lines, report.Warnings...)
 	}
-	lines = append(lines,
-		fmt.Sprintf("go_version: %s", firstNonEmptyString(report.GoVersion, "unknown")),
-		fmt.Sprintf("platform: %s/%s", firstNonEmptyString(report.GOOS, "unknown"), firstNonEmptyString(report.GOARCH, "unknown")),
-		fmt.Sprintf("store_dir: %s", firstNonEmptyString(report.StoreDir, "-")),
-		fmt.Sprintf("config_path: %s", firstNonEmptyString(report.ConfigPath, "-")),
-	)
-	if report.ServiceState != "" || report.ServiceError != "" || report.ServiceLogPath != "" {
-		lines = append(lines,
-			fmt.Sprintf("service_state: %s", firstNonEmptyString(report.ServiceState, "-")),
-			fmt.Sprintf("service_error_code: %s", firstNonEmptyString(report.ServiceErrorCode, "-")),
-			fmt.Sprintf("service_error: %s", firstNonEmptyString(report.ServiceError, "-")),
-			fmt.Sprintf("service_log_path: %s", firstNonEmptyString(report.ServiceLogPath, "-")),
-		)
-	}
-	lines = append(lines,
-		fmt.Sprintf("config_permissions_secure: %t", report.ConfigPermissionsSecure),
-		fmt.Sprintf("config_dir_mode: %s", firstNonEmptyString(report.ConfigDirMode, "-")),
-		fmt.Sprintf("config_file_mode: %s", firstNonEmptyString(report.ConfigFileMode, "-")),
-		fmt.Sprintf("session_id: %s", firstNonEmptyString(report.SessionID, "-")),
-		fmt.Sprintf("session_mode: %s", firstNonEmptyString(report.SessionMode, "auto-review")),
-		fmt.Sprintf("policy_profile: %s", firstNonEmptyString(report.PolicyProfile, "workspace-write")),
-		fmt.Sprintf("active_model_alias: %s", firstNonEmptyString(report.ActiveModelAlias, "-")),
-		fmt.Sprintf("active_provider: %s", firstNonEmptyString(report.ActiveProvider, "-")),
-		fmt.Sprintf("active_model: %s", firstNonEmptyString(report.ActiveModel, "-")),
-		fmt.Sprintf("missing_api_key: %t", report.MissingAPIKey),
-		fmt.Sprintf("token_source: %s", firstNonEmptyString(report.TokenSource, "-")),
-		fmt.Sprintf("persisted_plaintext_token: %t", report.PersistedPlaintextToken),
-		fmt.Sprintf("sandbox_requested_backend: %s", firstNonEmptyString(report.SandboxRequestedBackend, "-")),
-		fmt.Sprintf("sandbox_resolved_backend: %s", firstNonEmptyString(report.SandboxResolvedBackend, "-")),
-		fmt.Sprintf("sandbox_route: %s", firstNonEmptyString(report.SandboxRoute, "-")),
-		fmt.Sprintf("sandbox_repair_reason: %s", firstNonEmptyString(report.SandboxFallbackReason, "-")),
-		fmt.Sprintf("sandbox_install_hint: %s", firstNonEmptyString(report.SandboxInstallHint, "-")),
-		fmt.Sprintf("sandbox_setup_required: %t", report.SandboxSetupRequired),
-		fmt.Sprintf("sandbox_setup_error: %s", firstNonEmptyString(report.SandboxSetupError, "-")),
-		fmt.Sprintf("sandbox_setup_version: %d", report.SandboxSetupVersion),
-		fmt.Sprintf("sandbox_setup_marker_current: %t", report.SandboxSetupMarkerCurrent),
-		fmt.Sprintf("sandbox_setup_marker_reason: %s", firstNonEmptyString(report.SandboxSetupMarkerReason, "-")),
-		fmt.Sprintf("sandbox_setup_runner_hash: %s", firstNonEmptyString(shortDoctorHash(report.SandboxSetupRunnerHash), "-")),
-		fmt.Sprintf("sandbox_setup_policy_hash: %s", firstNonEmptyString(shortDoctorHash(report.SandboxSetupPolicyHash), "-")),
-		fmt.Sprintf("sandbox_setup_offline_user: %s", firstNonEmptyString(report.SandboxSetupOfflineUser, "-")),
-		fmt.Sprintf("sandbox_setup_online_user: %s", firstNonEmptyString(report.SandboxSetupOnlineUser, "-")),
-		fmt.Sprintf("sandbox_setup_owner_user: %s", firstNonEmptyString(report.SandboxSetupOwnerUser, "-")),
-		fmt.Sprintf("sandbox_setup_read_roots: %d", report.SandboxSetupReadRoots),
-		fmt.Sprintf("sandbox_setup_write_roots: %d", report.SandboxSetupWriteRoots),
-		fmt.Sprintf("sandbox_setup_deny_read: %d", report.SandboxSetupDenyRead),
-		fmt.Sprintf("sandbox_setup_deny_write: %d", report.SandboxSetupDenyWrite),
-		fmt.Sprintf("sandbox_security_summary: %s", firstNonEmptyString(report.SandboxSecuritySummary, "-")),
-		fmt.Sprintf("sandbox_global_setup_current: %t", report.SandboxGlobalSetupCurrent),
-		fmt.Sprintf("sandbox_global_setup_required: %t", report.SandboxGlobalSetupRequired),
-		fmt.Sprintf("sandbox_global_setup_reason: %s", firstNonEmptyString(report.SandboxGlobalSetupReason, "-")),
-		fmt.Sprintf("sandbox_workspace_setup_current: %t", report.SandboxWorkspaceSetupCurrent),
-		fmt.Sprintf("sandbox_workspace_setup_required: %t", report.SandboxWorkspaceSetupRequired),
-		fmt.Sprintf("sandbox_workspace_setup_reason: %s", firstNonEmptyString(report.SandboxWorkspaceSetupReason, "-")),
-		fmt.Sprintf("sandbox_workspace_setup_root: %s", firstNonEmptyString(report.SandboxWorkspaceSetupRoot, "-")),
-		fmt.Sprintf("sandbox_workspace_setup_write_roots: %d", report.SandboxWorkspaceSetupWriteRoots),
-		fmt.Sprintf("sandbox_workspace_setup_policy_hash: %s", firstNonEmptyString(shortDoctorHash(report.SandboxWorkspaceSetupPolicyHash), "-")),
-		fmt.Sprintf("sandbox_workspace_setup_updated_at: %s", formatDoctorTime(report.SandboxWorkspaceSetupUpdatedAt)),
-		fmt.Sprintf("host_execution: %t", report.HostExecution),
-		fmt.Sprintf("full_access_mode: %t", report.FullAccessMode),
-		fmt.Sprintf("has_active_turn: %t", report.HasActiveTurn),
-		fmt.Sprintf("active_turn_count: %d", report.ActiveTurnCount),
-		fmt.Sprintf("active_turn_sessions: %s", firstNonEmptyString(strings.Join(report.ActiveTurnSessions, ", "), "-")),
-	)
-	for _, warning := range report.Warnings {
-		if warning = strings.TrimSpace(warning); warning != "" {
-			lines = append(lines, "warning: "+warning)
-		}
+	for _, repair := range report.Repairs {
+		lines = append(lines, fmt.Sprintf("Repair: %s (%s) · %d sessions, %d tasks repaired", repair.Code, repair.Status, repair.RepairedSessions, repair.RepairedTasks))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -417,21 +319,6 @@ func sandboxSetupDiagnosticsFromStatus(status controlstatus.SandboxSetupStatus) 
 		workspacePolicyHash: strings.TrimSpace(workspace.Details["policy_hash"]),
 		workspaceUpdatedAt:  workspace.UpdatedAt,
 	}
-}
-
-func shortDoctorHash(value string) string {
-	value = strings.TrimSpace(value)
-	if len(value) <= 12 {
-		return value
-	}
-	return value[:12]
-}
-
-func formatDoctorTime(value time.Time) string {
-	if value.IsZero() {
-		return "-"
-	}
-	return value.UTC().Format(time.RFC3339)
 }
 
 func firstNonEmptyString(values ...string) string {

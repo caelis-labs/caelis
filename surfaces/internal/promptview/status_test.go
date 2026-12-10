@@ -43,12 +43,38 @@ func TestModelDisplayPrefixesFastMode(t *testing.T) {
 	}
 }
 
-func TestStatusDisplayTreatsLegacySandboxFallbackReasonAsRepairContext(t *testing.T) {
+func TestStatusDisplayKeepsToleratedSandboxFallbackOutOfRepairContext(t *testing.T) {
 	t.Parallel()
 
 	view := StatusDisplayFromSnapshot(controlstatus.StatusSnapshot{
 		SandboxStatus: controlstatus.StatusSandbox{
-			FallbackReason: "bwrap is unavailable",
+			RequestedBackend: "auto",
+			ResolvedBackend:  "windows",
+			Route:            "sandbox",
+			FallbackReason:   "windows-mxc: probe MXC ProcessContainer",
+			InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
+		},
+	})
+	for _, field := range view.Fields {
+		if field.Label == "Repair" || field.Label == "Install" || field.Label == "Fallback" {
+			t.Fatalf("Fields = %#v, degraded but isolated backend must not present repair context", view.Fields)
+		}
+	}
+	wantWarning := "Required sandbox backend is unavailable; repair is required and no implicit Host fallback is active"
+	if slices.Contains(view.Warnings, wantWarning) {
+		t.Fatalf("Warnings = %#v, degraded but isolated backend must not warn about a lost sandbox", view.Warnings)
+	}
+}
+
+func TestStatusDisplayReportsSandboxRepairWhenIsolationIsLost(t *testing.T) {
+	t.Parallel()
+
+	view := StatusDisplayFromSnapshot(controlstatus.StatusSnapshot{
+		SandboxStatus: controlstatus.StatusSandbox{
+			ResolvedBackend: "host",
+			Route:           "host",
+			HostExecution:   true,
+			FallbackReason:  "bwrap is unavailable",
 		},
 	})
 	if !slices.Contains(view.Fields, DisplayField{Label: "Repair", Value: "bwrap is unavailable"}) {
@@ -65,20 +91,47 @@ func TestStatusDisplayTreatsLegacySandboxFallbackReasonAsRepairContext(t *testin
 	}
 }
 
+func TestFormatDoctorSnapshotKeepsToleratedFallbackQuiet(t *testing.T) {
+	t.Parallel()
+
+	got := FormatDoctorReport(controlstatus.StatusSnapshot{
+		ModelStatus: controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
+		SandboxStatus: controlstatus.StatusSandbox{
+			RequestedBackend: "auto",
+			ResolvedBackend:  "windows",
+			Route:            "sandbox",
+			FallbackReason:   "windows-mxc: probe MXC ProcessContainer: native PSEC ProcessContainer is unavailable: MXC SDK reported hyperlight",
+			InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
+		},
+	}, nil)
+	if !strings.Contains(got, "Sandbox   windows") || strings.Contains(got, "windows-mxc") || strings.Contains(got, "blocked sandbox:") {
+		t.Fatal(got)
+	}
+}
+
+func TestFormatDoctorSnapshotUnprobedSandbox(t *testing.T) {
+	for _, resolved := range []string{"", "auto"} {
+		got := FormatDoctorReport(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{RequestedBackend: "windows", ResolvedBackend: resolved, Route: "sandbox"}}, nil)
+		if !strings.Contains(got, "Sandbox   Not probed") || strings.Contains(got, "ok sandbox:") {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestFormatDoctorSnapshotSurfacesSandboxBlocker(t *testing.T) {
 	t.Parallel()
 
-	got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{
+	got := FormatDoctorReport(controlstatus.StatusSnapshot{
 		ModelStatus: controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
 		SandboxStatus: controlstatus.StatusSandbox{
 			FallbackReason: "bwrap cannot start: permission denied",
 			InstallHint:    "install bubblewrap or repair sandbox setup",
 			HostExecution:  true,
 		},
-	})
+	}, nil)
 	for _, want := range []string{
-		"blocked sandbox: bwrap cannot start: permission denied",
-		"fix: install bubblewrap or repair sandbox setup",
+		"Sandbox · bwrap cannot start: permission denied",
+		"install bubblewrap or repair sandbox setup",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FormatDoctorSnapshot() = %q, want %q", got, want)

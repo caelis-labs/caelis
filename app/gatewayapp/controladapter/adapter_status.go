@@ -151,7 +151,7 @@ func (d *assembler) status(ctx context.Context, includeDiagnostics bool) (contro
 		SandboxStatus: controlstatus.StatusSandbox{
 			Type:             firstNonEmpty(sandboxType, liveSandboxType),
 			RequestedBackend: firstNonEmpty(sandboxStatus.RequestedBackend, "auto"),
-			ResolvedBackend:  firstNonEmpty(sandboxStatus.ResolvedBackend, sandboxStatus.RequestedBackend, liveSandboxType),
+			ResolvedBackend:  sandboxStatus.ResolvedBackend,
 			Route:            route,
 			FallbackReason:   sandboxStatus.FallbackReason,
 			InstallHint:      sandboxStatus.InstallHint,
@@ -304,15 +304,21 @@ func applyDoctorStatus(status *controlstatus.StatusSnapshot, report DoctorStatus
 	status.ModelStatus.MissingAPIKey = report.MissingAPIKey
 	status.SandboxStatus.HostExecution = report.HostExecution
 	status.SandboxStatus.FullAccessMode = report.FullAccessMode
-	status.SandboxStatus.RequestedBackend = firstNonEmpty(strings.TrimSpace(report.SandboxRequestedBackend), status.SandboxStatus.RequestedBackend)
-	status.SandboxStatus.ResolvedBackend = firstNonEmpty(strings.TrimSpace(report.SandboxResolvedBackend), status.SandboxStatus.ResolvedBackend)
-	status.SandboxStatus.Route = firstNonEmpty(strings.TrimSpace(report.SandboxRoute), status.SandboxStatus.Route)
-	status.SandboxStatus.FallbackReason = firstNonEmpty(strings.TrimSpace(report.SandboxFallbackReason), status.SandboxStatus.FallbackReason)
-	status.SandboxStatus.InstallHint = firstNonEmpty(strings.TrimSpace(report.SandboxInstallHint), status.SandboxStatus.InstallHint)
+	// The report describes the addressed workspace. Its unprobed backend and
+	// empty setup must supersede observations from the startup workspace.
+	if report.SandboxRequestedBackend != "" || report.SandboxResolvedBackend != "" || report.SandboxRoute != "" {
+		status.SandboxStatus.RequestedBackend = strings.TrimSpace(report.SandboxRequestedBackend)
+		status.SandboxStatus.ResolvedBackend = strings.TrimSpace(report.SandboxResolvedBackend)
+		status.SandboxStatus.Type = firstNonEmpty(status.SandboxStatus.ResolvedBackend, status.SandboxStatus.RequestedBackend)
+		status.SandboxStatus.Route = strings.TrimSpace(report.SandboxRoute)
+		status.SandboxStatus.FallbackReason = strings.TrimSpace(report.SandboxFallbackReason)
+		status.SandboxStatus.InstallHint = strings.TrimSpace(report.SandboxInstallHint)
+		status.SandboxStatus.SecuritySummary = strings.TrimSpace(report.SandboxSecuritySummary)
+		status.SandboxStatus.Setup = controlstatus.SandboxSetupStatus{}
+	}
 	if report.SandboxSetup != nil {
 		status.SandboxStatus.Setup = sandboxSetupStatusFromPort(*report.SandboxSetup)
 	}
-	status.SandboxStatus.SecuritySummary = firstNonEmpty(strings.TrimSpace(report.SandboxSecuritySummary), status.SandboxStatus.SecuritySummary)
 	status.Runtime.ActiveSessions = append([]string(nil), report.ActiveTurnSessions...)
 	status.Diagnostics = controlstatus.StatusDiagnostics{
 		GoVersion:               strings.TrimSpace(report.GoVersion),

@@ -154,11 +154,12 @@ func StatusDisplayFromSnapshot(status controlstatus.StatusSnapshot) StatusDispla
 	appendDisplayField("Workspace", firstNonEmpty(strings.TrimSpace(status.Session.Workspace), "-"))
 	appendDisplayField("Session", strings.TrimSpace(status.Session.ID))
 	appendDisplayField("Context", FormatContextUsage(status.Usage.TotalTokens, status.Usage.ContextWindowTokens))
-	if status.SandboxStatus.FallbackReason != "" {
-		appendDisplayField("Repair", strings.TrimSpace(status.SandboxStatus.FallbackReason))
-	}
-	if status.SandboxStatus.InstallHint != "" {
-		appendDisplayField("Install", strings.TrimSpace(status.SandboxStatus.InstallHint))
+	sandboxRepair := sandboxRepairBlocker(status)
+	if sandboxRepair != "" {
+		appendDisplayField("Repair", sandboxRepair)
+		if hint := strings.TrimSpace(status.SandboxStatus.InstallHint); hint != "" {
+			appendDisplayField("Install", hint)
+		}
 	}
 	setup := controlstatus.SandboxSetupViewFromStatus(status)
 	if setup.GlobalRequired {
@@ -192,7 +193,7 @@ func StatusDisplayFromSnapshot(status controlstatus.StatusSnapshot) StatusDispla
 	} else if setup.WorkspaceRequired {
 		warnings = append(warnings, sandboxSetupWarning(setup, "current workspace ACLs"))
 	}
-	if strings.TrimSpace(status.SandboxStatus.FallbackReason) != "" {
+	if sandboxRepair != "" {
 		warnings = append(warnings, "Required sandbox backend is unavailable; repair is required and no implicit Host fallback is active")
 	}
 	return StatusDisplay{
@@ -265,58 +266,14 @@ func rateLimitWindowLabel(window controlstatus.StatusRateLimitWindow) string {
 	return "Limit"
 }
 
-// FormatDoctorSnapshot renders the shared doctor output used by prompt
-// surfaces.
-func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
-	lines := []string{"doctor:"}
-	provider := strings.TrimSpace(firstNonEmpty(status.ModelStatus.Provider, status.ModelStatus.Display))
-	modelName := strings.TrimSpace(firstNonEmpty(status.ModelStatus.Name, status.ModelStatus.Display))
-	switch {
-	case status.ModelStatus.MissingAPIKey:
-		lines = append(lines, "  warn provider key missing - run /connect")
-	case provider == "" && modelName == "":
-		lines = append(lines, "  warn model not configured - run /connect")
-	default:
-		lines = append(lines, "  ok provider/model: "+joinNonEmpty([]string{provider, modelName}, " / "))
+// sandboxRepairBlocker returns the sandbox repair context for one snapshot. A
+// tolerated fallback to a less isolated but still sandboxed backend keeps
+// isolation, so its reason stays diagnostic detail instead of repair context.
+func sandboxRepairBlocker(status controlstatus.StatusSnapshot) string {
+	if status.SandboxStatus.IsolationIntact() {
+		return ""
 	}
-	if storeDir := strings.TrimSpace(status.Session.StoreDir); storeDir != "" {
-		lines = append(lines, "  ok session store: "+storeDir)
-	} else {
-		lines = append(lines, "  warn session store path unavailable")
-	}
-	if sessionID := strings.TrimSpace(status.Session.ID); sessionID != "" {
-		lines = append(lines, "  ok session: "+sessionID)
-	}
-	sandbox := strings.TrimSpace(firstNonEmpty(status.SandboxStatus.ResolvedBackend, status.SandboxStatus.RequestedBackend, status.SandboxStatus.Type))
-	setup := controlstatus.SandboxSetupViewFromStatus(status)
-	blocker := strings.TrimSpace(firstNonEmpty(status.SandboxStatus.FallbackReason, setup.SetupError, setup.GlobalDetail, setup.WorkspaceDetail))
-	switch {
-	case blocker != "" && (setup.GlobalRequired || setup.WorkspaceRequired || status.SandboxStatus.FallbackReason != "" || setup.SetupError != ""):
-		lines = append(lines, "  blocked sandbox: "+compactStatusDetail(blocker, 180))
-		if hint := strings.TrimSpace(status.SandboxStatus.InstallHint); hint != "" {
-			lines = append(lines, "  fix: "+compactStatusDetail(hint, 180))
-		}
-	case status.SandboxStatus.FullAccessMode:
-		lines = append(lines, "  warn sandbox: host escape (YOLO)")
-	case status.SandboxStatus.HostExecution:
-		lines = append(lines, "  warn sandbox: "+firstNonEmpty(status.SandboxStatus.SecuritySummary, sandbox, "host execution"))
-	case sandbox != "":
-		lines = append(lines, "  ok sandbox: "+sandbox)
-	default:
-		lines = append(lines, "  warn sandbox status unavailable")
-	}
-	if route := strings.TrimSpace(status.SandboxStatus.Route); route != "" {
-		lines = append(lines, "  ok route: "+route)
-	}
-	if status.Runtime.ActiveJobs > 0 || status.Runtime.Running {
-		lines = append(lines, fmt.Sprintf("  info active jobs: %d", status.Runtime.ActiveJobs))
-	}
-	for _, warning := range status.Diagnostics.Warnings {
-		if detail := compactStatusDetail(warning, 180); detail != "" {
-			lines = append(lines, "  warn "+detail)
-		}
-	}
-	return strings.Join(lines, "\n")
+	return strings.TrimSpace(status.SandboxStatus.FallbackReason)
 }
 
 func sandboxSetupWarning(view controlstatus.SandboxSetupView, target string) string {
@@ -369,6 +326,9 @@ func formatStatusSandbox(status controlstatus.StatusSnapshot) string {
 	case "", "-":
 		return sandbox
 	case "sandbox":
+		if !status.SandboxStatus.IsolationIntact() {
+			return sandbox + " (not probed)"
+		}
 		if strings.Contains(strings.ToLower(sandbox), "sandbox") {
 			return sandbox
 		}

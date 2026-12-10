@@ -53,11 +53,10 @@ func TestFormatSlashResultDoctorUsesSurfaceFormatter(t *testing.T) {
 	})
 	got := FormatSlashResult(result)
 	for _, want := range []string{
-		"doctor:",
-		"ok provider/model: openai / gpt-5.6",
-		"ok session: session-1",
-		"ok sandbox: windows",
-		"warn Upgrade the Control Host to repair this Windows sandbox.",
+		"Doctor · 1 issue",
+		"Model     openai / gpt-5.6",
+		"Sandbox   windows",
+		"Upgrade the Control Host to repair this Windows sandbox.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FormatSlashResult(doctor) = %q, want %q", got, want)

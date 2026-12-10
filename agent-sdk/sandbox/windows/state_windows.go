@@ -53,6 +53,18 @@ func (r *runtime) workspaceSetupCheck() (check sandbox.SetupCheck) {
 		return check
 	}
 	policy, err := r.inspectPolicyForRequest(sandbox.CommandRequest{Dir: r.cfg.CWD, Constraints: r.Describe().DefaultConstraints})
+	if errors.Is(err, errNoWritableRoot) && os.IsNotExist(manifestErr) {
+		// Reading status must not create the private scratch directory for a
+		// read-only workspace. The first authorized use prepares it.
+		scratch := r.sandboxEnvRoot(r.cfg.CWD)
+		if scratch != "" && unsafeWritableRootReasonForCurrentUser(scratch) == "" {
+			if _, statErr := os.Lstat(scratch); os.IsNotExist(statErr) {
+				check.Root = r.cfg.CWD
+				check.Reason = "sandbox scratch directory will be prepared on first use"
+				return check
+			}
+		}
+	}
 	if err != nil {
 		check.Reason = err.Error()
 		return check

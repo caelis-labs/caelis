@@ -77,6 +77,49 @@ func TestStatusSnapshotCarriesGroupedViews(t *testing.T) {
 	}
 }
 
+func TestSandboxIsolationIntactTracksToleratedFallbacks(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name    string
+		sandbox StatusSandbox
+		want    bool
+	}{
+		{
+			name:    "windows restricted token replaced MXC",
+			sandbox: StatusSandbox{RequestedBackend: "auto", ResolvedBackend: "windows", Route: "sandbox", FallbackReason: "windows-mxc: probe MXC ProcessContainer"},
+			want:    true,
+		},
+		{
+			name:    "tools-only profile runs no commands",
+			sandbox: StatusSandbox{RequestedBackend: "none", ResolvedBackend: "none", Route: "none"},
+			want:    true,
+		},
+		{
+			name:    "host execution",
+			sandbox: StatusSandbox{ResolvedBackend: "host", Route: "host", HostExecution: true},
+			want:    false,
+		},
+		{
+			name:    "full access mode",
+			sandbox: StatusSandbox{ResolvedBackend: "windows", Route: "sandbox", FullAccessMode: true},
+			want:    false,
+		},
+		{
+			name:    "unresolved backend stays fail-closed",
+			sandbox: StatusSandbox{FallbackReason: "bwrap is unavailable"},
+			want:    false,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := test.sandbox.IsolationIntact(); got != test.want {
+				t.Fatalf("IsolationIntact() = %t, want %t for %#v", got, test.want, test.sandbox)
+			}
+		})
+	}
+}
+
 func TestSandboxSetupViewUsesNestedSetupAsSoleSource(t *testing.T) {
 	t.Parallel()
 

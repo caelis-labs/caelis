@@ -148,7 +148,12 @@ func renderSlashCommandResultLines(result controlprompt.SlashCommandResult) []sl
 	case controlprompt.SlashCommandResultTable:
 		return renderSlashTableLines(result.Table)
 	case controlprompt.SlashCommandResultDoctor:
-		return renderSlashNoticeLines(SlashNoticeMsg{Text: promptview.FormatDoctorSnapshot(result.Status)})
+		title, body, _ := strings.Cut(promptview.FormatSlashResult(result), "\n")
+		lines := []slashOutputLine{slashSection(title)}
+		for row := range strings.SplitSeq(body, "\n") {
+			lines = append(lines, slashOutputLine{Text: row, Plain: true})
+		}
+		return lines
 	default:
 		return []slashOutputLine{slashField("Slash", promptview.FormatSlashResult(result))}
 	}

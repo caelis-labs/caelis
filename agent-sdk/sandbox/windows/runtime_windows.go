@@ -42,6 +42,8 @@ const (
 	windowsPreflightTimeout  = 15 * time.Second
 )
 
+var errNoWritableRoot = errors.New("impl/sandbox/windows: at least one writable root is required")
+
 var resolveHostReceiptAuthorityRoot = defaultHostReceiptAuthorityRoot
 
 type ensureMode string
@@ -679,7 +681,7 @@ func (r *runtime) policyForRequestWithBinding(req sandbox.CommandRequest, bindin
 	}
 	writeRoots = capability.CompactCoveredPaths(writeRoots)
 	if len(writeRoots) == 0 {
-		return workspacePolicy{}, fmt.Errorf("impl/sandbox/windows: at least one writable root is required")
+		return workspacePolicy{}, errNoWritableRoot
 	}
 	userWriteRoots, err = existingWritableRoots(userWriteRoots)
 	if err != nil {

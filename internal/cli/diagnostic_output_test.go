@@ -13,6 +13,7 @@ import (
 
 	"github.com/caelis-labs/caelis/app/gatewayapp"
 	"github.com/caelis-labs/caelis/control/appserver"
+	controlstatus "github.com/caelis-labs/caelis/control/status"
 )
 
 func TestDoctorStartupFailureIncludesReadOnlyStorageDiagnostics(t *testing.T) {
@@ -35,21 +36,8 @@ func TestDoctorStartupFailureIncludesReadOnlyStorageDiagnostics(t *testing.T) {
 		t.Fatalf("startup Memory database state = %#v", result.StorageDiagnostics.Memory)
 	}
 	text := formatDoctorResult(result)
-	for _, want := range []string{
-		"storage_diagnostics_read_only: true",
-		"memory_retired: true",
-		"memory_database_state: missing",
-		"memory_owner_lock_file_state: present",
-		"recovery_advice:",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("doctor output missing %q:\n%s", want, text)
-		}
-	}
-	for _, obsolete := range []string{"memory_expected_schema_version:", "memory_schema_state:"} {
-		if strings.Contains(text, obsolete) {
-			t.Fatalf("doctor output contains retired schema diagnostic %q:\n%s", obsolete, text)
-		}
+	if !strings.Contains(text, "Control Host unavailable") || !strings.Contains(text, "Inspect the service log") || strings.Contains(text, "memory_database_state") {
+		t.Fatalf("unexpected startup summary: %s", text)
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -117,6 +105,58 @@ func TestDoctorDoesNotInferMemorySchemaFromStartupError(t *testing.T) {
 	annotateStartupStorageDiagnostics(&diagnostics, errors.New("Control: unsupported schema"))
 	if diagnostics.Memory.SchemaState != "unknown" {
 		t.Fatalf("unrelated schema failure changed Memory state: %#v", diagnostics.Memory)
+	}
+}
+
+func TestDoctorTextKeepsToleratedSandboxFallbackQuiet(t *testing.T) {
+	t.Parallel()
+
+	fallback := doctorResultFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
+		RequestedBackend: "auto",
+		ResolvedBackend:  "windows",
+		Route:            "sandbox",
+		FallbackReason:   "windows-mxc: probe MXC ProcessContainer",
+		InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
+	}})
+	text := formatDoctorResult(fallback)
+	for _, unexpected := range []string{"windows-mxc", "blocked:", "fix:", fallback.SandboxInstallHint} {
+		if strings.Contains(text, unexpected) {
+			t.Fatalf("doctor reported %q after successful fallback: %s", unexpected, text)
+		}
+	}
+	if fallback.SandboxFallbackReason == "" || !fallback.SandboxIsolationIntact {
+		t.Fatalf("structured backend diagnostics missing: %+v", fallback)
+	}
+
+	lost := doctorResultFromStatus(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{
+		ResolvedBackend: "host",
+		Route:           "host",
+		HostExecution:   true,
+		FallbackReason:  "bwrap is unavailable",
+		InstallHint:     "install bubblewrap or repair sandbox setup",
+	}})
+	blocked := formatDoctorResult(lost)
+	for _, want := range []string{"Sandbox · bwrap is unavailable", "install bubblewrap or repair sandbox setup"} {
+		if !strings.Contains(blocked, want) {
+			t.Fatalf("doctor text = %q, want %q", blocked, want)
+		}
+	}
+}
+
+func TestDoctorOnlyBlocksForRequiredSetup(t *testing.T) {
+	status := controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "windows", Setup: controlstatus.SandboxSetupStatus{
+		Checks: []controlstatus.SandboxSetupCheck{
+			{Name: "global", Current: true, Reason: "infrastructure ready"},
+			{Name: "workspace", Reason: "workspace ACLs are prepared on demand"},
+		},
+	}}}
+	if text := formatDoctorResult(doctorResultFromStatus(status)); strings.Contains(text, "Sandbox ·") {
+		t.Fatal(text)
+	}
+	status.SandboxStatus.Setup.Checks[1].Required = true
+	status.SandboxStatus.Setup.Checks[1].Reason = "ACL repair required"
+	if text := formatDoctorResult(doctorResultFromStatus(status)); !strings.Contains(text, "Sandbox · ACL repair required") {
+		t.Fatal(text)
 	}
 }
 

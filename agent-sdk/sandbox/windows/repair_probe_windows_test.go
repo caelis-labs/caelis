@@ -32,6 +32,15 @@ func TestExplicitRepairSandboxProbe(t *testing.T) {
 			}
 			defer rt.Close()
 			r := rt.(*runtime)
+			if scope == "scratch" {
+				check := r.workspaceSetupCheck()
+				if check.Required || check.Error != "" || check.Current || !strings.Contains(check.Reason, "first use") {
+					t.Fatalf("unprepared scratch status = %+v", check)
+				}
+				if _, err := os.Stat(r.sandboxEnvRoot(cwd)); !os.IsNotExist(err) {
+					t.Fatalf("read-only status created scratch or failed to inspect it: %v", err)
+				}
+			}
 			proof, err := r.RepairAndVerify(t.Context())
 			if err != nil {
 				t.Fatal(err)

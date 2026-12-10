@@ -86,6 +86,24 @@ func TestDispatchDoctorReturnsStructuredFinalSnapshot(t *testing.T) {
 	}
 }
 
+type failedDoctorService struct {
+	fakeService
+	err error
+}
+
+func (s *failedDoctorService) Doctor(context.Context, func(string)) (DoctorResult, error) {
+	return DoctorResult{Status: s.status, Repair: &SandboxDoctorRepair{Outcome: "rejected", Detail: s.err.Error()}}, s.err
+}
+
+func TestDoctorFailureReturnsReportAndOriginalError(t *testing.T) {
+	svc := &failedDoctorService{err: errors.New("sandbox verification denied")}
+	svc.status.Session.ID = "selected"
+	result, err := (router{service: svc}).dispatchDoctor(t.Context(), "", nil)
+	if !errors.Is(err, svc.err) || result.SlashResult == nil || result.SlashResult.SandboxRepair.Outcome != "rejected" || result.SlashResult.Status.Session.ID != "selected" {
+		t.Fatalf("expected failure with the original receipt and selected snapshot: %+v, %v", result, err)
+	}
+}
+
 func TestRouterRoutesDirectSkillCommandsWithoutShadowingBuiltins(t *testing.T) {
 	t.Parallel()
 

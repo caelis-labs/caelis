@@ -18,7 +18,7 @@ func probeNativeSandboxHost(log *slog.Logger) {
 		var probes sync.WaitGroup
 		probes.Go(func() {
 			if err := mxc.Probe(); err != nil {
-				log.Warn("Windows MXC host probe unavailable", "error", err)
+				log.Debug("Windows MXC host probe unavailable", "error", err)
 			}
 		})
 		probes.Go(func() {

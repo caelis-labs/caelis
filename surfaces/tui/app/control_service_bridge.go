@@ -608,6 +608,11 @@ func executeLineViaControlServiceWithContextResult(ctx context.Context, service 
 		if errors.Is(err, context.Canceled) {
 			return executeLineResult{completion: TaskResultMsg{Interrupted: true}}
 		}
+		if promptResult.SlashResult != nil && promptResult.SlashResult.Kind == controlprompt.SlashCommandResultDoctor && sender != nil && sender.Send != nil {
+			// The report carries the failed repair receipt. Display it once as a
+			// diagnostic command result rather than adding a second turn failure.
+			return executeControlPromptResult(ctx, service, sender, promptResult)
+		}
 		return executeLineResult{completion: TaskResultMsg{Err: err}}
 	}
 	if privateResult, ok := promptResult.PrivateResult.(executeLineResult); ok {

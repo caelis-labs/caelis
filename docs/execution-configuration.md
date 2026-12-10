@@ -96,7 +96,9 @@ endpoint processes keep their own configuration contracts.
 - The Windows Host probes native sandbox support once per process. Automatic
   selection prefers MXC ProcessContainer. Session activation verifies the
   workspace policy before binding the backend. If MXC is unavailable for that
-  workspace, activation uses the restricted token for that Session. This
+  workspace, activation uses the restricted token for that Session. Status and
+  doctor show the selected backend. The MXC probe reason remains available in
+  structured diagnostics. This
   includes implicit application workspaces inside the Host Store. Commands use
   the bound backend for execution, cancellation, and results. An explicit
   `windows` selection uses the restricted token, and `windows-mxc` selects
@@ -165,7 +167,10 @@ The restricted-token sandbox recovers verifiable interrupted ACL preparation wit
 token during background maintenance or command admission. When workspace ACL
 repair requires elevation, run `/doctor` in the affected Session or
 `caelis doctor` from the affected workspace. Doctor uses the addressed
-execution policy and reports where the restricted-token write probe succeeded.
+execution policy and distinguishes workspace verification from scratch-only access.
+The terminal and interactive reports summarize checks and actionable issues. Use
+`caelis doctor --format json` for the exact probe path, operation receipt, setup
+checks, and other diagnostic fields.
 
 ## Durability and confidentiality
 

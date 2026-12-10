@@ -5,6 +5,7 @@ package mxc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -40,7 +41,7 @@ func probeHost() (hostCapabilities, error) {
 	}
 	caps, err := discoverHost()
 	if err != nil {
-		return hostCapabilities{}, errorcode.Wrap(errorcode.Unavailable, "probe MXC ProcessContainer", err)
+		return hostCapabilities{}, errorcode.Wrap(errorcode.Unavailable, "probe MXC ProcessContainer: "+err.Error(), err)
 	}
 	return caps, nil
 }
@@ -69,13 +70,17 @@ func discoverHost() (hostCapabilities, error) {
 	cmd.SysProcAttr = hiddenConsole()
 	raw, err := cmd.Output()
 	if err != nil {
-		return hostCapabilities{}, err
+		return hostCapabilities{}, describeHelperFailure(err)
 	}
 	var backends []nativeBackend
 	if err := json.Unmarshal(raw, &backends); err != nil {
 		return hostCapabilities{}, fmt.Errorf("decode MXC discovery response: %w", err)
 	}
+	offered := make([]string, 0, len(backends))
 	for _, backend := range backends {
+		if name := strings.TrimSpace(backend.Backend); name != "" {
+			offered = append(offered, name)
+		}
 		if backend.Backend != "processcontainer" {
 			continue
 		}
@@ -96,7 +101,26 @@ func discoverHost() (hostCapabilities, error) {
 		}
 		return caps, nil
 	}
-	return hostCapabilities{}, fmt.Errorf("native PSEC ProcessContainer is unavailable")
+	if len(offered) == 0 {
+		return hostCapabilities{}, fmt.Errorf("native PSEC ProcessContainer is unavailable: MXC SDK reported no backends")
+	}
+	return hostCapabilities{}, fmt.Errorf("native PSEC ProcessContainer is unavailable: MXC SDK reported %s", strings.Join(offered, ", "))
+}
+
+// describeHelperFailure keeps the pinned helper's own diagnostics. The helper
+// writes its reason to stderr, which os/exec retains on ExitError only while the
+// caller leaves Stderr unset; the message must carry that text because coded
+// errors expose their message alone.
+func describeHelperFailure(err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	detail := strings.Join(strings.Fields(string(exitErr.Stderr)), " ")
+	if detail == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, detail)
 }
 
 func stageLibrary(directory string) (string, error) {

@@ -1,7 +1,6 @@
 package controlprompt
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,10 +63,8 @@ func RunDoctor(ctx context.Context, status appserver.StatusClient, config appser
 	if target.SessionID == "" {
 		request.RepairWorkspace = &session.WorkspaceRef{Key: target.WorkspaceKey, CWD: target.CWD}
 	}
-	if progress != nil {
-		workspace, _ := before.SandboxStatus.Setup.Check("workspace")
-		path := cmp.Or(workspace.Root, before.Session.Workspace, target.CWD, target.SessionID)
-		progress(fmt.Sprintf("Checking Windows sandbox access for %s. Approve the UAC prompt if repair requires elevation.", path))
+	if progress != nil && setup.RecoveryRequiresElevation {
+		progress("Windows needs administrator approval to repair sandbox access (UAC).")
 	}
 	receipt, err := config.RepairSandbox(ctx, request)
 	if receipt.Outcome == "" && errorcode.Is(err, errorcode.Unsupported) {
@@ -97,6 +94,9 @@ func RunDoctor(ctx context.Context, status appserver.StatusClient, config appser
 		}
 		if repair.Outcome == "" {
 			repair.Outcome = "unknown"
+		}
+		if errorcode.Is(err, errorcode.PermissionDenied) && (receipt.Outcome == "" || receipt.Outcome == appserver.OutcomeRejected) {
+			err = &friendlyCommandError{text: "The Control Host denied sandbox verification. Run doctor from a trusted project with permission to repair its sandbox.", cause: err}
 		}
 		if repair.Detail != "" {
 			err = fmt.Errorf("%s %w", repair.Detail, err)
