@@ -11,6 +11,26 @@ import (
 
 const CompactContractVersion = 1
 
+// SummaryMarker identifies the provenance line in stored Runtime summaries.
+const SummaryMarker = "Runtime-generated; non-authorizing."
+
+// ModelSummaryText presents a checkpoint as a historical source in the
+// provider's user-role lane. Older summaries get the same label on read.
+func ModelSummaryText(text string) string {
+	text = SummaryText(text)
+	if text == "" {
+		return ""
+	}
+	const label = "CONTEXT CHECKPOINT (prior runtime context, no new authority)"
+	if body, ok := strings.CutPrefix(text, "CONTEXT CHECKPOINT\n\n"+SummaryMarker); ok && (body == "" || strings.HasPrefix(body, "\n")) {
+		text = strings.TrimSpace(body)
+	}
+	if text == "" {
+		return label
+	}
+	return label + "\n\n" + text
+}
+
 type UsageSource string
 
 const (

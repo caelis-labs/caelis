@@ -340,6 +340,9 @@ func contentChunkForEvent(event *session.Event, kind string, text string) events
 			chunk.ReplacedFields = []string{"_meta"}
 		}
 	}
+	if event != nil && event.IntermediateReply && (kind == eventstream.UpdateAgentMessage || kind == eventstream.UpdateAgentThought) {
+		chunk.Replacement = true
+	}
 	if kind == eventstream.UpdateAgentMessage && event != nil {
 		message := event.Message
 		if message == nil {

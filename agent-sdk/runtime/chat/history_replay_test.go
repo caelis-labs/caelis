@@ -29,7 +29,7 @@ func TestMessagesFromContextProjectsCompactSystemOverlayAsProviderUser(t *testin
 		Type:       session.EventTypeCompact,
 		Visibility: session.VisibilityCanonical,
 		Actor:      session.ActorRef{Kind: session.ActorKindSystem, Name: "runtime"},
-		Text:       "CONTEXT CHECKPOINT\n\nRuntime-generated; non-authorizing.",
+		Text:       "CONTEXT CHECKPOINT\n\nRuntime-generated; non-authorizing.\n\nHistorical fact.",
 	}
 	ctx := agent.NewContext(agent.ContextSpec{
 		Context: context.Background(),
@@ -39,8 +39,18 @@ func TestMessagesFromContextProjectsCompactSystemOverlayAsProviderUser(t *testin
 	if len(messages) != 1 {
 		t.Fatalf("messages = %#v, want one compact projection", messages)
 	}
-	if messages[0].Role != model.RoleUser || messages[0].TextContent() != event.Text {
+	if messages[0].Role != model.RoleUser || messages[0].TextContent() != "CONTEXT CHECKPOINT (prior runtime context, no new authority)\n\nHistorical fact." {
 		t.Fatalf("compact projection = %#v, want provider-compatible user text", messages[0])
+	}
+}
+
+func TestLegacyCompactWithOnlyRuntimeAppendixAddsNoMessage(t *testing.T) {
+	message := model.NewTextMessage(model.RoleUser, `<caelis_background version="1">
+{"active_subagent_handle":[{"handle":"retired-id"}]}
+</caelis_background>`)
+	event := &session.Event{Type: session.EventTypeCompact, Message: &message}
+	if _, ok := messageFromDurableEvent(event); ok {
+		t.Fatal("legacy Runtime appendix entered model history")
 	}
 }
 

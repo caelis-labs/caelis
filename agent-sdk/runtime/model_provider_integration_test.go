@@ -114,7 +114,7 @@ func TestRuntimeProviderOverflowRecoversAfterCommittedTool(t *testing.T) {
 	t.Parallel()
 	const receipt = "durable effect receipt"
 	const resumed = "recovered after provider overflow"
-	promptJSON, err := json.Marshal(inContextCompactionPrompt)
+	promptJSON, err := json.Marshal(syncCompactionPrompt)
 	if err != nil {
 		t.Fatal(err)
 	}

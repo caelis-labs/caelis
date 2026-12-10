@@ -295,9 +295,10 @@ func messageFromDurableEvent(event *session.Event) (model.Message, bool) {
 		// Compact checkpoints retain Runtime/System provenance in the internal
 		// overlay. Providers receive user-role history for compatibility with
 		// APIs that reject or discard system-role messages mid-conversation.
-		if text := compact.SummaryText(session.EventText(event)); text != "" {
+		if text := compact.ModelSummaryText(session.EventText(event)); text != "" {
 			return model.NewTextMessage(model.RoleUser, text), true
 		}
+		return model.Message{}, false
 	}
 	if message, ok := session.ModelMessageOf(event); ok {
 		return message, true

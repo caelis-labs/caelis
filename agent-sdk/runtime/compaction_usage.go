@@ -336,6 +336,9 @@ func estimatePromptEventTokens(event *session.Event) int {
 	if event == nil {
 		return 0
 	}
+	if session.EventTypeOf(event) == session.EventTypeCompact {
+		return estimateTextTokens(compact.ModelSummaryText(session.EventText(event)))
+	}
 	if event.Message != nil {
 		return estimateMessageTokens(*event.Message)
 	}

@@ -195,7 +195,7 @@ func TestCompactionReplayRoundTripKeepsConcurrentCoveredSequenceSuccessor(t *tes
 		t.Fatalf("runner error = %v", err)
 	}
 	want := []model.Message{
-		checkpointMessage,
+		model.NewTextMessage(model.RoleUser, compact.ModelSummaryText(checkpointMessage.TextContent())),
 		concurrentMessage,
 		model.NewTextMessage(model.RoleUser, "round-trip probe"),
 	}

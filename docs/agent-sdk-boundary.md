@@ -135,7 +135,11 @@ existing automatic retry rules for request completion and provider-executed
 tools apply in both modes.
 
 Completion hooks share a feedback budget of two by default. New accepted input
-invalidates the old finish decision. Runtime closes final input and drains real
+continues the Turn. When a complete incremental reply has already been published,
+Runtime commits it with the first admitted input in one ordered batch. The
+next request and replay retain its assistant role and message ID. Buffered
+candidates and incomplete attempts remain outside this history.
+Runtime closes final input and drains real
 producers before committing final output, then clears its owned Plan and
 notifies completion. Cancellation, authority and persistence failures cannot
 be replaced by a hook decision.

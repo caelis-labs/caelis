@@ -154,6 +154,10 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 	if req.Session.SessionID != "" {
 		ctx = model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{SessionAffinity: req.Session.SessionID})
 	}
+	prompt := syncCompactionPrompt
+	if req.Coverage != nil {
+		prompt = backgroundCompactionPrompt
+	}
 	limit := 0
 	for attempt := 0; ; attempt++ {
 		if req.Coverage == nil && (partial || limit > 0) {
@@ -173,7 +177,7 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		if attempt == 0 {
 			notifyCompactionStarted(ctx)
 		}
-		text, err := modelCompactMarkdownInContext(ctx, req.Model, source.InContextRequest)
+		text, err := modelCompactMarkdownInContext(ctx, req.Model, source.InContextRequest, prompt)
 		if err == nil {
 			compactText = text
 			break
@@ -191,7 +195,7 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		for _, message := range source.InContextRequest.Messages {
 			before += estimateMessageTokens(message)
 		}
-		if estimateTextTokens(compactText) >= before {
+		if estimateTextTokens(compact.ModelSummaryText(compactText)) >= before {
 			return compact.Result{}, noCompactionPrefix("checkpoint did not reduce covered context")
 		}
 	}

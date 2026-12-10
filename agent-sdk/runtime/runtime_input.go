@@ -11,6 +11,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
@@ -103,6 +105,41 @@ func buildSteeringInputEvents(active session.Session, turnID string, submission 
 	return events, err
 }
 
+func (r *Runtime) commitSteering(ctx context.Context, active session.Session, turnID string, submission agent.Submission, reply *session.Event, source *requestmeta.Tracker, sink *runner) ([]model.Message, error) {
+	events, err := buildSteeringInputEvents(active, turnID, submission)
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	events, err = r.prepareHookInputs(ctx, events)
+	if err != nil {
+		return nil, err
+	}
+	if reply != nil {
+		reply = normalizeEvent(active, turnID, reply)
+		reply.ID = "assistant:" + reply.MessageID
+		for i, event := range events {
+			if event.ID == "" && event.IdempotencyKey == "" {
+				event.IdempotencyKey = fmt.Sprintf("steering:%s:%d", reply.MessageID, i)
+			}
+		}
+		events, err = r.appendConfirmedEventBatch(ctx, active.SessionRef, append([]*session.Event{reply}, events...))
+	} else {
+		events, err = r.appendInputEvents(ctx, active.SessionRef, events)
+	}
+	if err != nil {
+		return nil, err
+	}
+	source.Append(events...)
+	messages := make([]model.Message, 0, len(events))
+	for _, event := range events {
+		sink.publishEvent(event)
+		if message, ok := chat.InputMessage(ctx, event); ok {
+			messages = append(messages, message)
+		}
+	}
+	return messages, nil
+}
+
 // controllerInputParts projects the same effective messages passed to Session
 // persistence into content supported by the ACP bridge.
 func controllerInputParts(ctx context.Context, reader model.AttachmentReader, sessionID string, events []*session.Event) ([]model.ContentPart, error) {
@@ -176,7 +213,7 @@ type localInputContext struct {
 	runner        *runner
 	contextSource func() (hook.ContextSource, error)
 	contextEdit   func(string, string, hook.ContextEdit, func(context.Context) (func(), error)) ([]*session.Event, error)
-	commit        func(agent.Submission) ([]model.Message, error)
+	commit        func(agent.Submission, *session.Event) ([]model.Message, error)
 }
 
 func (c *localInputContext) DrainFinalSubmissions() ([]agent.Submission, error) {
@@ -192,8 +229,8 @@ func (c *localInputContext) DrainFinalSubmissions() ([]agent.Submission, error) 
 	return c.runner.drainFinalSubmissions(), nil
 }
 
-func (c *localInputContext) CommitSubmission(s agent.Submission) ([]model.Message, error) {
-	return c.commit(s)
+func (c *localInputContext) CommitSubmission(s agent.Submission, reply *session.Event) ([]model.Message, error) {
+	return c.commit(s, reply)
 }
 
 func (c *localInputContext) ContextEditSource() (hook.ContextSource, error) {

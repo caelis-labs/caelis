@@ -62,7 +62,7 @@ func guardianModelRequest(history []*session.Event, input string, output *model.
 			continue
 		}
 		if session.EventTypeOf(event) == session.EventTypeCompact {
-			if text := strings.TrimSpace(session.EventText(event)); text != "" {
+			if text := compact.ModelSummaryText(session.EventText(event)); text != "" {
 				messages = append(messages, model.NewTextMessage(model.RoleUser, text))
 			}
 			continue

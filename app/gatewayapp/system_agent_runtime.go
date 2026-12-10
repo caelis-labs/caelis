@@ -356,7 +356,7 @@ func collectSystemManagedAgentResult(
 		if event == nil || event.Seq <= baselineSeq || !session.IsCanonicalHistoryEvent(event) {
 			continue
 		}
-		if session.EventTypeOf(event) == session.EventTypeAssistant {
+		if session.EventTypeOf(event) == session.EventTypeAssistant && !event.IntermediateReply {
 			result.AssistantEvent = session.CloneEvent(event)
 		}
 	}

@@ -143,6 +143,9 @@ func sharedContextOffsetFromEvents(events []*session.Event, sinceSeq uint64, exc
 				builder.executor = executor
 			}
 		case session.EventTypeAssistant:
+			if event.IntermediateReply {
+				continue
+			}
 			builder := byTurnID[turnID]
 			if turnID == "" {
 				builder = legacyPending

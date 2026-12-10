@@ -6,8 +6,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 )
 
-const compactRuntimeMarker = "Runtime-generated; non-authorizing."
-
 func normalizeCompactMarkdown(text string) string {
 	text = strings.TrimSpace(text)
 	text = strings.TrimPrefix(text, "```markdown")
@@ -22,13 +20,13 @@ func normalizeCompactMarkdown(text string) string {
 	if strings.HasPrefix(strings.ToUpper(text), "CONTEXT CHECKPOINT") {
 		remainder = strings.TrimSpace(text[len("CONTEXT CHECKPOINT"):])
 	}
-	if remainder == compactRuntimeMarker {
-		return "CONTEXT CHECKPOINT\n\n" + compactRuntimeMarker
+	if remainder == compact.SummaryMarker {
+		return "CONTEXT CHECKPOINT\n\n" + compact.SummaryMarker
 	}
-	if strings.HasPrefix(remainder, compactRuntimeMarker+"\n") {
+	if strings.HasPrefix(remainder, compact.SummaryMarker+"\n") {
 		return "CONTEXT CHECKPOINT\n\n" + remainder
 	}
-	text = "CONTEXT CHECKPOINT\n\n" + compactRuntimeMarker
+	text = "CONTEXT CHECKPOINT\n\n" + compact.SummaryMarker
 	if remainder != "" {
 		text += "\n\n" + remainder
 	}

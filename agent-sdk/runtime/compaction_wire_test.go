@@ -112,7 +112,11 @@ func TestCompactionResponsesWire(t *testing.T) {
 						frozen.Messages = append(frozen.Messages, model.NewTextMessage(model.RoleAssistant, "final durable answer"))
 						ctx = sdkctx.WithRequestMessageTail(ctx, 1)
 					}
-					text, err := modelCompactMarkdownInContext(ctx, llm, frozen)
+					instruction := syncCompactionPrompt
+					if tc.idle {
+						instruction = backgroundCompactionPrompt
+					}
+					text, err := modelCompactMarkdownInContext(ctx, llm, frozen, instruction)
 					if tc.truncated {
 						if text != "" || !errors.Is(err, errCompactionTruncated) || !strings.Contains(err.Error(), "max_output_tokens=16") {
 							t.Fatalf("small-budget summary = %q, error = %v", text, err)
@@ -141,7 +145,7 @@ func TestCompactionResponsesWire(t *testing.T) {
 					if tc.idle && !bytes.Contains(after[len(before)], []byte(`"text":"final durable answer"`)) {
 						t.Fatalf("idle answer missing: %s", after[len(before)])
 					}
-					prompt, _ := json.Marshal(inContextCompactionPrompt)
+					prompt, _ := json.Marshal(instruction)
 					wantInput := fmt.Sprintf(`{"role":"user","content":[{"type":"input_text","text":%s}]}`, prompt)
 					if string(after[len(after)-1]) != wantInput {
 						t.Fatalf("final input = %s, want %s", after[len(after)-1], wantInput)
@@ -318,7 +322,7 @@ func TestCompactionAnthropicHostedSearchTerminal(t *testing.T) {
 						model.NewFunctionToolSpec("Other", "client function", map[string]any{"type": "object"}),
 					},
 				}
-				text, err := modelCompactMarkdownInContext(t.Context(), llm, req)
+				text, err := modelCompactMarkdownInContext(t.Context(), llm, req, syncCompactionPrompt)
 				if !errors.Is(err, tc.wantErr) || attempts != 1 {
 					t.Fatalf("summary=%q error=%v (want %v), requests=%d (want one)", text, err, tc.wantErr, attempts)
 				}

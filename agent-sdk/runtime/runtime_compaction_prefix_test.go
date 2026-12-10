@@ -52,7 +52,7 @@ func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 	}
 	llm := &overflowPrefixModel{summary: "Keep the approved task, original receipts, and pending verification."}
 	size := estimateMessageTokens(model.NewTextMessage(model.RoleUser, history[0]))
-	budget := estimateTextTokens(inContextCompactionPrompt) + 5*size/2
+	budget := estimateTextTokens(syncCompactionPrompt) + 5*size/2
 	rt, err := New(Config{Sessions: store, AgentFactory: chat.Factory{}, Compaction: CompactionConfig{
 		Enabled: true, DefaultContextWindowTokens: budget + 32, ReserveOutputTokens: 16, SafetyMarginTokens: 16,
 		WatermarkRatio: 1, ForceWatermarkRatio: 1,
@@ -78,11 +78,11 @@ func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 		t.Fatalf("requests = %d, want rejected request, two summaries and one resumed dispatch", len(llm.requests))
 	}
 	first, second, resumed := llm.requests[1], llm.requests[2], llm.requests[3]
-	if want := []string{history[0], history[1], inContextCompactionPrompt}; !reflect.DeepEqual(requestMessageTexts(first), want) {
+	if want := []string{history[0], history[1], syncCompactionPrompt}; !reflect.DeepEqual(requestMessageTexts(first), want) {
 		t.Fatalf("first prefix message lengths = %v, want the maximum two complete original messages", messageLengths(first))
 	}
-	checkpoint := normalizeCompactMarkdown(llm.summary)
-	if want := []string{checkpoint, history[2], history[3], inContextCompactionPrompt}; !reflect.DeepEqual(requestMessageTexts(second), want) {
+	checkpoint := compact.ModelSummaryText(normalizeCompactMarkdown(llm.summary))
+	if want := []string{checkpoint, history[2], history[3], syncCompactionPrompt}; !reflect.DeepEqual(requestMessageTexts(second), want) {
 		t.Fatalf("second prefix message lengths = %v, want first checkpoint and next two original messages", messageLengths(second))
 	}
 	if want := []string{checkpoint, history[4], input}; !reflect.DeepEqual(requestMessageTexts(resumed), want) || resumed.DisableTools {

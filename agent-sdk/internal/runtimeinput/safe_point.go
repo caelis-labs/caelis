@@ -16,9 +16,10 @@ type FinalSubmissionDrainer interface {
 }
 
 // SubmissionCommitter applies input hooks and persists one complete admission
-// before returning its canonical model messages, including for a batch.
+// before returning its canonical model messages. A preceding published reply
+// is committed together with the first admitted input, in that order.
 type SubmissionCommitter interface {
-	CommitSubmission(agent.Submission) ([]model.Message, error)
+	CommitSubmission(agent.Submission, *session.Event) ([]model.Message, error)
 }
 
 // ContextEditor exposes only guarded context commits at a model safe point.

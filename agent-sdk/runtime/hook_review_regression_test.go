@@ -511,7 +511,7 @@ func TestHooksContextEditRecoveryUsesCurrentProjection(t *testing.T) {
 					if event.Message != nil {
 						replay = append(replay, model.CloneMessage(*event.Message))
 					} else if event.Type == session.EventTypeCompact && session.EventText(event) != "" {
-						replay = append(replay, model.NewTextMessage(model.RoleUser, session.EventText(event)))
+						replay = append(replay, model.NewTextMessage(model.RoleUser, compact.ModelSummaryText(session.EventText(event))))
 					}
 				}
 				if !reflect.DeepEqual(req.Messages, replay) {

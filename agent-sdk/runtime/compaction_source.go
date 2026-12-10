@@ -112,7 +112,7 @@ func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req co
 	target := compactionBudget(req.Model, c.cfg)
 	fixed := *template
 	fixed.Messages = nil
-	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed))
+	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed, syncCompactionPrompt))
 	prefix := func(cut int) ([]*session.Event, []model.Message, int, error) {
 		events := delta[:cut]
 		if base != nil {

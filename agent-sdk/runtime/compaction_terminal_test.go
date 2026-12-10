@@ -150,7 +150,7 @@ func TestCompactionRejectsSummaryWithoutBody(t *testing.T) {
 		response := compactionTerminalResponse(model.FinishReasonStop)
 		response.Message = model.NewTextMessage(model.RoleAssistant, output)
 		llm := &compactionTerminalModel{responses: []*model.Response{response}}
-		text, err := modelCompactMarkdownInContext(t.Context(), llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain evidence")}})
+		text, err := modelCompactMarkdownInContext(t.Context(), llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "retain evidence")}}, syncCompactionPrompt)
 		if !errors.Is(err, errCompactionUnusableOutput) || text != "" || len(llm.requests) != 1 {
 			t.Fatalf("calls=%d text=%q error=%v", len(llm.requests), text, err)
 		}
@@ -374,7 +374,7 @@ func TestCompactionRejectsProviderSuccessAfterCancellation(t *testing.T) {
 			} else {
 				llm.cancel = cancel
 			}
-			text, err := modelCompactMarkdownInContext(ctx, llm, &model.Request{})
+			text, err := modelCompactMarkdownInContext(ctx, llm, &model.Request{}, syncCompactionPrompt)
 			if !errors.Is(err, context.Canceled) || text != "" {
 				t.Errorf("checkpoint = %q, error = %v, want empty/cancelled", text, err)
 			}
@@ -487,7 +487,7 @@ func TestCompactionPreparedImageSource(t *testing.T) {
 			}
 			background := receiveSnapshotValue(t, h.llm.background)
 			want := model.CloneRequest(next.request)
-			want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+			want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, backgroundCompactionPrompt))
 			if !reflect.DeepEqual(background.request, want) {
 				t.Fatal("summary changed prepared foreground prefix")
 			}

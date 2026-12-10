@@ -142,7 +142,7 @@ func TestCompactionAccountingSurvivesConcurrentJournalWithoutAdmittingStaleConte
 			}
 			want := []model.Message{model.NewTextMessage(model.RoleUser, "original objective"), model.NewTextMessage(model.RoleUser, "new unsummarized instruction"), model.NewTextMessage(model.RoleUser, "probe")}
 			if !visible {
-				want = []model.Message{*result.Event.Message, model.NewTextMessage(model.RoleUser, "probe")}
+				want = []model.Message{model.NewTextMessage(model.RoleUser, compact.ModelSummaryText(session.EventText(result.Event))), model.NewTextMessage(model.RoleUser, "probe")}
 			}
 			if got := <-probe.messages; !reflect.DeepEqual(got, want) {
 				t.Fatalf("rebuilt context = %#v, want %#v", got, want)

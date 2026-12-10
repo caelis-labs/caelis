@@ -223,7 +223,7 @@ func (h *asyncHarness) startCandidate(t *testing.T) asyncProbeRequest {
 	next := receiveSnapshotValue(t, h.llm.foreground)
 	background := receiveSnapshotValue(t, h.llm.background)
 	want := model.CloneRequest(next.request)
-	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, backgroundCompactionPrompt))
 	if background.messageTail != 1 || !reflect.DeepEqual(background.request, want) {
 		t.Fatal("background must preserve the complete foreground request and append only the compaction instruction")
 	}
@@ -1006,7 +1006,7 @@ func TestAsyncCompactionStartsWithNormalizedToolHistory(t *testing.T) {
 	}
 	background := receiveSnapshotValue(t, h.llm.background)
 	want := model.CloneRequest(foreground.request)
-	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, backgroundCompactionPrompt))
 	if !reflect.DeepEqual(background.request, want) {
 		t.Fatal("candidate did not reuse the normalized foreground request")
 	}

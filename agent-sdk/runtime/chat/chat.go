@@ -11,7 +11,6 @@ import (
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
-	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -202,7 +201,19 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 			}
 			if len(calls) == 0 {
 				candidate, feedback, completeErr := a.completeCandidate(ctx, assistantMessage)
-				accepted, pendingErr := a.drainPendingSubmissions(ctx, &messages, func(e *session.Event) bool { return yield(e, nil) })
+				var reply *session.Event
+				if completeErr == nil && feedback == nil && a.publishedReplyComplete(final) {
+					reply = modelResponseEvent(assistantMessage, final, messageID, a.model, requestPrefix)
+					reply.IntermediateReply = true
+				}
+				publish := func(e *session.Event) bool {
+					ok = yield(e, nil)
+					return ok
+				}
+				accepted, pendingErr := a.drainSubmissions(ctx, ctx.DrainSubmissions(), &messages, reply, publish)
+				if !ok {
+					return
+				}
 				if pendingErr != nil {
 					yield(nil, pendingErr)
 					return
@@ -223,7 +234,10 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 					messages = append(messages, *feedback.Message)
 					continue
 				}
-				accepted, drainErr := a.drainFinalSubmissions(ctx, &messages, func(e *session.Event) bool { return yield(e, nil) })
+				accepted, drainErr := a.drainFinalSubmissions(ctx, &messages, reply, publish)
+				if !ok {
+					return
+				}
 				if drainErr != nil {
 					yield(nil, drainErr)
 					return
@@ -287,8 +301,12 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 			}
 			messages = append(messages, toolMessages...)
 			accepted, drainErr := a.drainPendingSubmissions(ctx, &messages, func(event *session.Event) bool {
-				return yield(event, nil)
+				ok = yield(event, nil)
+				return ok
 			})
+			if !ok {
+				return
+			}
 			if drainErr != nil {
 				yield(nil, drainErr)
 				return
@@ -422,82 +440,6 @@ func (a *Agent) collectCanonicalModelStep(
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, false, nil
 			}
 		}
-	}
-}
-
-func (a *Agent) drainPendingSubmissions(
-	ctx agent.Context,
-	messages *[]model.Message,
-	yield func(*session.Event) bool,
-) (bool, error) {
-	if ctx == nil {
-		return false, nil
-	}
-	return a.drainSubmissions(ctx, ctx.DrainSubmissions(), messages, yield)
-}
-
-func (a *Agent) drainFinalSubmissions(ctx agent.Context, messages *[]model.Message, yield func(*session.Event) bool) (bool, error) {
-	drainer, ok := ctx.(runtimeinput.FinalSubmissionDrainer)
-	if !ok {
-		return a.drainPendingSubmissions(ctx, messages, yield)
-	}
-	for {
-		drained, err := drainer.DrainFinalSubmissions()
-		if err != nil {
-			return false, err
-		}
-		accepted, err := a.drainSubmissions(ctx, drained, messages, yield)
-		if accepted || err != nil || len(drained) == 0 {
-			return accepted, err
-		}
-		// Ignored or empty submissions do not continue the model loop. Drain
-		// again so a concurrent valid input is admitted or closure is atomic.
-	}
-}
-
-func (a *Agent) drainSubmissions(ctx agent.Context, drained []agent.Submission, messages *[]model.Message, yield func(*session.Event) bool) (bool, error) {
-	accepted := false
-	committer, hasCommitter := ctx.(runtimeinput.SubmissionCommitter)
-	for _, submission := range drained {
-		if hasCommitter && (len(submission.Inputs) > 0 || isModelInputSubmission(submission)) {
-			committed, err := committer.CommitSubmission(submission)
-			if err != nil {
-				return accepted, err
-			}
-			*messages = append(*messages, committed...)
-			accepted = accepted || len(committed) > 0
-			continue
-		}
-		if len(submission.Inputs) > 0 {
-			return accepted, errors.New("Agent communication batch requires Runtime safe-point persistence")
-		}
-		if !isModelInputSubmission(submission) {
-			continue
-		}
-		event, err := runtimeinput.NewEvent(submission.Kind, agent.AgentCommunicationInput{
-			Source: submission.Actor, Input: submission.Text, DisplayInput: submission.DisplayInput, ContentParts: submission.ContentParts,
-		}, submission.Metadata)
-		if err != nil {
-			return accepted, err
-		}
-		if event == nil {
-			continue
-		}
-		if !yield(event) {
-			return accepted, nil
-		}
-		*messages = append(*messages, *event.Message)
-		accepted = true
-	}
-	return accepted, nil
-}
-
-func isModelInputSubmission(sub agent.Submission) bool {
-	switch sub.Kind {
-	case agent.SubmissionKindConversation, agent.SubmissionKindAgentCommunication, runtimeinput.ModelContext:
-		return true
-	default:
-		return false
 	}
 }
 

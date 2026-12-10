@@ -12,7 +12,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
-	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
@@ -238,29 +237,9 @@ func (r *Runtime) runAttempt(
 				sink.publishEvent(e)
 			}
 			return compact.PromptEventsFromLatestCompact(source.Events()), nil
-		}, commit: func(submission agent.Submission) ([]model.Message, error) {
-			events, err := buildSteeringInputEvents(activeSession, turnID, submission)
-			if err != nil {
-				return nil, err
-			}
-			events, err = r.prepareHookInputs(ctx, events)
-			if err != nil {
-				return nil, err
-			}
-			persisted, err := r.appendInputEvents(ctx, ref, events)
-			if err != nil {
-				return nil, err
-			}
-			source.Append(persisted...)
-			messages := make([]model.Message, 0, len(persisted))
-			for _, event := range persisted {
-
-				sink.publishEvent(event)
-				if message, ok := chat.InputMessage(ctx, event); ok {
-					messages = append(messages, message)
-				}
-			}
-			return messages, nil
+		},
+		commit: func(submission agent.Submission, reply *session.Event) ([]model.Message, error) {
+			return r.commitSteering(ctx, activeSession, turnID, submission, reply, source, sink)
 		}}
 	for event, runErr := range activeAgent.Run(runCtx) {
 		if runErr != nil {
@@ -286,7 +265,7 @@ func (r *Runtime) runAttempt(
 			if len(pendingCalls) < pendingCount {
 				continue
 			}
-			group, err = r.appendToolCallBatch(ctx, ref, pendingCalls)
+			group, err = r.appendConfirmedEventBatch(ctx, ref, pendingCalls)
 			if err != nil {
 				return inputPersisted, err
 			}
