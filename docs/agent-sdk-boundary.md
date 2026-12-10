@@ -524,9 +524,12 @@ it does not fabricate provider admission or modify the Host's last-request recor
 MCP availability and grant revocation are checked by their existing execution
 owners independently of compaction.
 
-An async candidate stays inside its originating Turn. Stop, turn completion and
-synchronous recovery drain it before Runner completion. At a pre-dispatch hard
-watermark, a matching in-flight candidate gets up to one second to finish.
+An async candidate stays inside its originating Turn. A nested Turn can inherit
+cancellation, but never owns or drains the parent candidate, including when
+speculation is disabled in the nested Turn. Stop, Turn completion and
+synchronous recovery drain the owning Turn's candidate before Runner completion.
+At a pre-dispatch hard watermark, a matching in-flight candidate gets up to one
+second to finish.
 An unsuccessful or expired candidate is cancelled and drained before fallback.
 The Host retains its work reference and fence through completion. Dynamic
 model snapshot leases are retained until drain. A provider that ignores
