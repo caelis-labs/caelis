@@ -17,7 +17,7 @@ const (
 	backgroundCompactionPrompt  = `Write a concise summary to stand in place of the preceding portion of this conversation. Preserve the user's requests and constraints, relevant actions and results, what was communicated, and questions left open in this portion. Describe each item as it was last mentioned here. Leave an outcome open when this portion does not establish it.` + compactionOutputInstruction
 	compactionOutputInstruction = `
 
-Attribute instructions, plans, reports, and results to their sources. Include only intentions, prerequisites, and outcomes supported by these messages. Preserve the scope of user approvals, limits, and revocations, and the exact details needed to continue. This runtime instruction applies only to writing the summary. Exclude it from the summary and from any account of the user's intent. Return only the summary. Do not call tools during this generation.`
+Write information-dense notes for the model reading this summary. Omit conversational framing and repetition. Attribute instructions, plans, reports, and results to their sources. Preserve the conditions and degree of certainty attached to requests, claims, and decisions. Describe plans only at the level of detail established in the conversation. Preserve the scope of user approvals, limits, and revocations, and the exact details needed to continue. This runtime instruction applies only to writing the summary. Exclude it from the summary and from any account of the user's intent. Return only the summary. Do not call tools during this generation.`
 )
 
 var (
