@@ -253,9 +253,7 @@ func overflowCompactionEvents(events []*session.Event, currentTurnInputs []*sess
 			// Checkpoints may be physically appended after their uncovered tail.
 			// Keep the existing overlay and replay the current Turn verbatim.
 			source := delta[:index]
-			if base, _, ok := compact.LatestCompactEvent(events); ok {
-				source = append([]*session.Event{base}, source...)
-			}
+			source = append(compact.LatestCompactBase(events), source...)
 			return source, delta[index:]
 		}
 	}

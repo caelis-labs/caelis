@@ -12,10 +12,9 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-// AsyncCompactionConfig enables an experimental, same-Turn candidate. At most
-// one generation is launched per Turn. It never crosses a Runner completion or
-// lends the Turn's fence to a later activation. Hosts must await Runner completion
-// before releasing the fence, provider leases, or stores, including on Stop.
+// AsyncCompactionConfig enables one speculative generation per checkpoint
+// window within a Turn. Hosts must await Runner completion before releasing
+// the Turn's fence, provider leases or stores, including on Stop.
 type AsyncCompactionConfig struct {
 	Enabled bool
 	// StartRatio is measured against the raw, explicitly known model context
@@ -47,6 +46,7 @@ type asyncCompactJob struct {
 	source      session.LoadedSession
 	coverage    compact.Coverage
 	frozen      *model.Request
+	baseID      string
 	requestHash string
 	epoch       string
 	llm         model.LLM
@@ -67,19 +67,24 @@ func asyncScope(ctx context.Context) *asyncCompactScope {
 func (s *asyncCompactScope) drain() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.job != nil {
-		s.job.cancel()
-		// Cancellation is a request, not evidence of producer quiescence.
-		<-s.job.done
-	}
+	err := s.cancelCandidate()
 	if s.release != nil {
 		s.release()
 		s.release = nil
 	}
-	if s.job != nil {
-		return s.job.receiptErr
+	return err
+}
+
+// Called with the scope lock held. Cancellation alone does not establish that
+// the provider and its usage receipt have settled.
+func (s *asyncCompactScope) cancelCandidate() error {
+	if s.job == nil {
+		return nil
 	}
-	return nil
+	s.job.discarded = true
+	s.job.cancel()
+	<-s.job.done
+	return s.job.receiptErr
 }
 
 type asyncCompactAdoptedError struct{ checkpoint *session.Event }
@@ -114,6 +119,16 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 			job.discarded = true
 			job.cancel()
 		}
+		if hard && !job.discarded && req.Source != nil && job.guard == session.RuntimeMutationGuard(ctx) {
+			// Give a matching candidate a short chance to save a second generation.
+			// The provider keeps its original deadline and Turn cancellation.
+			select {
+			case <-job.done:
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 		select {
 		case <-job.done:
 			if job.receiptErr != nil {
@@ -130,19 +145,10 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 		}
 	}
 	if hard {
-		// Never wait speculatively at the hard gate. Cancel/drain the producer
-		// before the existing bounded synchronous generation path takes over.
-		if s.job != nil {
-			s.job.discarded = true
-			s.job.cancel()
-			<-s.job.done
-			if s.job.receiptErr != nil {
-				return nil, s.job.receiptErr
-			}
-		}
-		return nil, nil
+		// Drain before foreground recovery takes the provider lease.
+		return nil, s.cancelCandidate()
 	}
-	if !dispatch || s.job != nil || req.Source == nil || !compactionPrefixSafe(req.Messages) {
+	if !dispatch || (s.job != nil && !s.job.discarded) || req.Source == nil || !compactionPrefixSafe(req.Messages) {
 		return nil, nil
 	}
 	messagesHash, err := requestmeta.Fingerprint(req.Messages)
@@ -185,6 +191,23 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 	if err != nil || prefix != req.Source.SourcePrefixHash || session.LastEventSeq(events) != req.Source.SourceThroughSeq {
 		return nil, nil
 	}
+	baseID := ""
+	if base, _, ok := compact.LatestCompactEvent(events); ok {
+		baseID = base.ID
+	}
+	if s.job != nil {
+		if s.job.baseID == baseID {
+			return nil, nil
+		}
+		select {
+		case <-s.job.done:
+			if s.job.receiptErr != nil {
+				return nil, s.job.receiptErr
+			}
+		default:
+			return nil, nil
+		}
+	}
 	delta := compact.EventsAfterLatestCompact(events)
 	if len(delta) == 0 || !autoCompactGateHasModelProgress(delta) || !asyncToolPairsComplete(compact.PromptEventsFromLatestCompact(events)) {
 		return nil, nil
@@ -219,8 +242,11 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 	jobCtx, cancel := context.WithTimeout(s.ctx, timeout)
 	job := &asyncCompactJob{
 		id: r.nextID("async-compact", nil), source: loaded, coverage: coverage, frozen: frozen,
-		requestHash: requestHash, epoch: epoch, llm: l.inner, guard: guard,
+		baseID: baseID, requestHash: requestHash, epoch: epoch, llm: l.inner, guard: guard,
 		cancel: cancel, done: make(chan struct{}),
+	}
+	if s.release != nil {
+		s.release()
 	}
 	s.job = job
 	s.release = l.requestAuthority.retain()
@@ -254,15 +280,7 @@ func (s *asyncCompactScope) beforeRecovery() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.job != nil {
-		s.job.discarded = true
-		s.job.cancel()
-		<-s.job.done
-		if s.job.receiptErr != nil {
-			return s.job.receiptErr
-		}
-	}
-	return nil
+	return s.cancelCandidate()
 }
 
 func (r *Runtime) compactionRequestContext(ctx context.Context) context.Context {

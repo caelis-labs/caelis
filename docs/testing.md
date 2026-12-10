@@ -196,8 +196,8 @@ an isolated Runtime with `Compaction.Enabled = true` and
 `Compaction.Async.Enabled = true`; setting `Async.Enabled = false` on the next
 Runtime disables it. `Async.StartRatio` defaults to 0.65 of the raw, explicitly
 known model context window. Unknown windows and thresholds at or above the
-synchronous watermark do not speculate. The current conservative limit is one
-candidate per Turn. Custom compactors used with this option must support
+synchronous watermark do not speculate. A long Turn may fill multiple checkpoint windows. Each
+window permits one speculative generation. Custom compactors used with this option must support
 `compact.ForceEngine` and concurrent generation. Hosts must retain their ordinary
 Runner completion/fence discipline; no product configuration migration is needed.
 Dynamic resolvers must supply `ModelRequestSnapshot.Validate`, a side-effect-free

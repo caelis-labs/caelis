@@ -12,6 +12,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
@@ -153,6 +154,22 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 		events := ctx.Events()
 		if a.resolveSessionInstructions != nil && events.Len() > 0 {
 			a.summaryID = promptSummaryID(events.At(0))
+		}
+		// Compaction can finish after the previous step drained its inputs.
+		// Commit that queue before sampling the rebuilt history.
+		if events.Len() > 0 && compact.IsCompactEvent(events.At(0)) {
+			reading := true
+			_, err := a.drainPendingSubmissions(ctx, &messages, func(event *session.Event) bool {
+				reading = yield(event, nil)
+				return reading
+			})
+			if !reading {
+				return
+			}
+			if err != nil {
+				yield(nil, err)
+				return
+			}
 		}
 		watchdog := newDefaultGenerationWatchdog()
 		visibility := newToolVisibility(a.tools)
@@ -423,7 +440,11 @@ func (a *Agent) collectCanonicalModelStep(
 		assistantMessage, calls, err := validateAssistantToolCalls(final.Message)
 		if err == nil {
 			run.FinishRequest(logicalID)
-			return assistantMessage, calls, final, messageID, requestmeta.ForRequest(request), true, nil
+			prefix := requestmeta.ForRequest(request)
+			if cached == nil {
+				prefix.Source = request.Source
+			}
+			return assistantMessage, calls, final, messageID, prefix, true, nil
 		}
 		if invalidAttempts >= maxInvalidToolCallRepairAttempts {
 			return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err

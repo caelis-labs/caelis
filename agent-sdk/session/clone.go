@@ -227,6 +227,8 @@ func CloneActorRef(in ActorRef) ActorRef {
 // CloneEventInvocation returns one normalized invocation context copy.
 func CloneEventInvocation(in EventInvocation) EventInvocation {
 	return EventInvocation{
+		SampledThroughSeq:       in.SampledThroughSeq,
+		SampledPrefixHash:       in.SampledPrefixHash,
 		Provider:                strings.TrimSpace(in.Provider),
 		Model:                   strings.TrimSpace(in.Model),
 		ContextWindowTokens:     in.ContextWindowTokens,

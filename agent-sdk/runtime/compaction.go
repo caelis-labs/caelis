@@ -190,12 +190,21 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		limit = len(compact.EventsAfterLatestCompact(source.Events))
 	}
 	covered := compact.EventsAfterLatestCompact(source.Events)
+	var retained []*session.Event
+	// Idle handoff already verifies the completed foreground dispatch and answer.
+	if req.Coverage == nil || trigger != "idle_candidate" {
+		retained = retainedCompactionInputs(source.Events, lifecycleScopeFromContext(ctx).turnID)
+	}
+	var retainedIDs []string
+	for _, input := range retained {
+		retainedIDs = append(retainedIDs, input.ID)
+	}
 	if req.Coverage == nil && (partial || limit > 0) {
 		before := 0
 		for _, message := range source.InContextRequest.Messages {
 			before += estimateMessageTokens(message)
 		}
-		if estimateTextTokens(compact.ModelSummaryText(compactText)) >= before {
+		if estimateTextTokens(compact.ModelSummaryText(compactText))+estimatePromptEventsTokens(retained) >= before {
 			return compact.Result{}, noCompactionPrefix("checkpoint did not reduce covered context")
 		}
 	}
@@ -207,9 +216,10 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		Generator:            "model_context",
 		Trigger:              strings.TrimSpace(trigger),
 		SourceEventCount:     len(covered),
+		RetainedInputIDs:     retainedIDs,
 	}
 	compactEvent := buildCompactEvent(req.Session, compactText, data)
-	promptEvents := compact.PromptEventsFromLatestCompact(append([]*session.Event{compactEvent}, delta[len(covered):]...))
+	promptEvents := compact.PromptEventsFromLatestCompact(append(append(retained, compactEvent), delta[len(covered):]...))
 	usage := c.snapshotUsage(req, promptEventsWithPending(promptEvents, req.PendingEvents))
 	data.TotalTokens = usage.TotalTokens
 	data.ContextWindowTokens = usage.ContextWindowTokens

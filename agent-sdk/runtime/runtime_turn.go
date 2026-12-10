@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -185,7 +186,8 @@ func (r *Runtime) runAttempt(
 	ctx = context.WithValue(ctx, nestedToolEventSinkKey{}, sink.publishEvent)
 	ctx, planResults := toolbinding.WithPlanResults(ctx)
 	var source *requestmeta.Tracker
-	if r.compaction.Async.Enabled || r.compaction.Idle.Enabled || len(r.hooks.ModelPrepare) > 0 {
+	trackMail := r.compaction.Enabled && (slices.ContainsFunc(invocation.PromptEvents, compactionMail) || slices.ContainsFunc(pendingInputs, compactionMail))
+	if r.compaction.Async.Enabled || r.compaction.Idle.Enabled || len(r.hooks.ModelPrepare) > 0 || trackMail {
 		ctx, source = requestmeta.WithTracker(ctx, invocation.SourceEvents)
 	}
 	// Publish the confirmed checkpoint before appending pending input. The

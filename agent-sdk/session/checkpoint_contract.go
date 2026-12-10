@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,9 @@ type CheckpointData struct {
 	SourceEventCount     int               `json:"source_event_count,omitempty"`
 	TotalTokens          int               `json:"total_tokens,omitempty"`
 	ContextWindowTokens  int               `json:"context_window_tokens,omitempty"`
+	// RetainedInputIDs identifies covered input events replayed immediately after
+	// the summary, in source order. Their original events own content and origin.
+	RetainedInputIDs []string `json:"retained_input_ids,omitempty"`
 	// DiscoveredTools retains old checkpoint data for read-only history.
 	// Runtime never writes or uses it for invocation eligibility. Remove when
 	// the supported Session floor excludes checkpoints containing this field.
@@ -124,6 +128,9 @@ func CheckpointDataValue(in CheckpointData) map[string]any {
 	}
 	if in.ContextWindowTokens != 0 {
 		out["context_window_tokens"] = strconv.Itoa(in.ContextWindowTokens)
+	}
+	if len(in.RetainedInputIDs) > 0 {
+		out["retained_input_ids"] = slices.Clone(in.RetainedInputIDs)
 	}
 	if len(in.DiscoveredTools) > 0 {
 		out["discovered_tools"] = append([]string(nil), in.DiscoveredTools...)
@@ -224,6 +231,7 @@ func normalizeCheckpointData(in CheckpointData) CheckpointData {
 	if in.SourceEventCount < 0 {
 		in.SourceEventCount = 0
 	}
+	in.RetainedInputIDs = slices.Clone(in.RetainedInputIDs)
 	in.DiscoveredTools = normalizeDiscoveredTools(in.DiscoveredTools)
 	return in
 }

@@ -459,9 +459,11 @@ only after verifying unchanged model-visible history and Session state; its
 commit still uses revision CAS and the original fence, except for the separate
 Store-owned idle checkpoint grant described below.
 The experimental `runtime.CompactionConfig.Async` is disabled by default. When
-enabled, a fenced native Turn can generate one candidate without holding the
-Session write queue. It binds the exact source prefix and coverage sequence,
-request instructions and tool schemas, model identity, dynamic snapshot revision,
+enabled, a fenced native Turn can generate one candidate per durable checkpoint
+window without holding the Session write queue. A new checkpoint permits another
+attempt once the context grows past the start threshold again. Each candidate
+binds the exact source prefix and coverage sequence, request instructions and
+tool schemas, model identity, dynamic snapshot revision,
 Session state and controller metadata, and the original fence. Adoption permits
 only an unchanged prefix plus a complete, ordered raw tail. Configuration,
 or authority changes covered by the embedding snapshot discard the candidate.
@@ -488,6 +490,16 @@ an independent request.
 Custom async compactors must enforce `compact.Request` coverage and in-context
 requirements. Synchronous compaction retains its optional fallback.
 
+A summary records original event IDs for covered requests and corrections in the
+active Turn, its initiating mail, and mail without a verified foreground sample.
+A foreground response binds the last source sequence and prefix hash from its
+request. Missing or mismatched evidence keeps the mail in the model view. The
+model reads these messages in source order after the summary, followed by the
+uncovered tail. The Session retains their
+roles, attachment references, and provenance. Replay uses the same projection.
+Chat commits inputs queued during compaction before its first request from the
+rebuilt history. Provider adapters currently use text checkpoints across models.
+
 Model-prepare context edits use the same checkpoint commit owner. Append adds a
 system-authored context event with typed source provenance. ReplacePrefix uses
 checkpoint contract 2 with purpose `context_replacement`, exact source coverage
@@ -510,8 +522,10 @@ MCP availability and grant revocation are checked by their existing execution
 owners independently of compaction.
 
 An async candidate stays inside its originating Turn. Stop, turn completion and
-synchronous recovery cancel and drain it before Runner completion; existing Host
-work references and fence release therefore already cover its lifetime. Dynamic
+synchronous recovery drain it before Runner completion. At a pre-dispatch hard
+watermark, a matching in-flight candidate gets up to one second to finish.
+An unsuccessful or expired candidate is cancelled and drained before fallback.
+The Host retains its work reference and fence through completion. Dynamic
 model snapshot leases are retained until drain. A provider that ignores
 cancellation delays completion rather than accessing released resources.
 Foreground recovery bounds each actual model generation at 600 seconds by
