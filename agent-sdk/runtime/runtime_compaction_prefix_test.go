@@ -45,8 +45,11 @@ func (m *overflowPrefixModel) Generate(_ context.Context, req *model.Request) it
 func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 	store, active := newTestSessionService(t, "multi-prefix")
 	var history []string
+	// Keep the replayed tail above the foreground budget after the first
+	// checkpoint, with room for edits to the compaction instructions.
+	const historyRepeats = 1100
 	for _, tag := range []string{"a", "b", "c", "d", "e"} {
-		input := strings.Repeat(tag+" ", 760) + tag
+		input := strings.Repeat(tag+" ", historyRepeats) + tag
 		history = append(history, input)
 		appendTestEvent(t, store, active.SessionRef, userTextEvent(input))
 	}
