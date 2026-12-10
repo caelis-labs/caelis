@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.93.3](https://github.com/caelis-labs/caelis/compare/v0.93.2...v0.93.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* isolate asynchronous compaction ownership per turn ([#369](https://github.com/caelis-labs/caelis/issues/369)) ([60f6153](https://github.com/caelis-labs/caelis/commit/60f6153c4863fa0ccaddac5f69384414ab424a66))
+* preserve conditions and certainty during context compaction ([#368](https://github.com/caelis-labs/caelis/issues/368)) ([8b98491](https://github.com/caelis-labs/caelis/commit/8b9849128bf4bee6113abea0a391ed9ff236f4bb))
+
 ## [0.93.2](https://github.com/caelis-labs/caelis/compare/v0.93.1...v0.93.2) (2026-12-10)
 
 
