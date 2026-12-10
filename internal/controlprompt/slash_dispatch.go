@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -121,15 +122,16 @@ func (r router) dispatchDoctor(ctx context.Context, args string, progress func(s
 	}
 	report, err := r.service.Doctor(ctx, progress)
 	if err != nil {
-		return Result{}, fmt.Errorf("doctor: %w", err)
+		if report.Repair == nil {
+			return Result{}, err
+		}
+		report.Status.Diagnostics.Warnings = append(slices.Clone(report.Status.Diagnostics.Warnings), err.Error())
 	}
 	result := Result{Handled: true, SuppressTurnDivider: true}
-	if report.Repair != nil {
-		result.Events = append(result.Events, notice(report.Repair.Detail))
-	}
 	doctor := NewDoctorSlashResult(report.Status)
+	doctor.SandboxRepair = report.Repair
 	result.SlashResult = &doctor
-	return result, nil
+	return result, err
 }
 
 func (r router) dispatchModel(ctx context.Context, args string) (Result, error) {

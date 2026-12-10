@@ -276,60 +276,6 @@ func sandboxRepairBlocker(status controlstatus.StatusSnapshot) string {
 	return strings.TrimSpace(status.SandboxStatus.FallbackReason)
 }
 
-// FormatDoctorSnapshot renders the shared doctor output used by prompt
-// surfaces.
-func FormatDoctorSnapshot(status controlstatus.StatusSnapshot) string {
-	lines := []string{"doctor:"}
-	provider := strings.TrimSpace(firstNonEmpty(status.ModelStatus.Provider, status.ModelStatus.Display))
-	modelName := strings.TrimSpace(firstNonEmpty(status.ModelStatus.Name, status.ModelStatus.Display))
-	switch {
-	case status.ModelStatus.MissingAPIKey:
-		lines = append(lines, "  warn provider key missing - run /connect")
-	case provider == "" && modelName == "":
-		lines = append(lines, "  warn model not configured - run /connect")
-	default:
-		lines = append(lines, "  ok provider/model: "+joinNonEmpty([]string{provider, modelName}, " / "))
-	}
-	if storeDir := strings.TrimSpace(status.Session.StoreDir); storeDir != "" {
-		lines = append(lines, "  ok session store: "+storeDir)
-	} else {
-		lines = append(lines, "  warn session store path unavailable")
-	}
-	if sessionID := strings.TrimSpace(status.Session.ID); sessionID != "" {
-		lines = append(lines, "  ok session: "+sessionID)
-	}
-	sandbox := strings.TrimSpace(status.SandboxStatus.ResolvedBackend)
-	setup := controlstatus.SandboxSetupViewFromStatus(status)
-	blocker := firstNonEmpty(setup.Blocker(), sandboxRepairBlocker(status))
-	switch {
-	case blocker != "":
-		lines = append(lines, "  blocked sandbox: "+compactStatusDetail(blocker, 180))
-		if hint := strings.TrimSpace(status.SandboxStatus.InstallHint); hint != "" {
-			lines = append(lines, "  fix: "+compactStatusDetail(hint, 180))
-		}
-	case status.SandboxStatus.FullAccessMode:
-		lines = append(lines, "  warn sandbox: host escape (YOLO)")
-	case status.SandboxStatus.HostExecution || strings.EqualFold(status.SandboxStatus.Route, "host") || strings.EqualFold(sandbox, "host"):
-		lines = append(lines, "  warn sandbox: "+firstNonEmpty(status.SandboxStatus.SecuritySummary, sandbox, "host execution"))
-	case status.SandboxStatus.IsolationIntact():
-		lines = append(lines, "  ok sandbox: "+sandbox)
-	default:
-		lines = append(lines, "  sandbox: not probed")
-	}
-	if route := strings.TrimSpace(status.SandboxStatus.Route); route != "" && (status.SandboxStatus.IsolationIntact() || status.SandboxStatus.HostExecution || status.SandboxStatus.FullAccessMode) {
-		lines = append(lines, "  ok route: "+route)
-	}
-	if status.Runtime.ActiveJobs > 0 || status.Runtime.Running {
-		lines = append(lines, fmt.Sprintf("  info active jobs: %d", status.Runtime.ActiveJobs))
-	}
-	for _, warning := range status.Diagnostics.Warnings {
-		if detail := compactStatusDetail(warning, 180); detail != "" {
-			lines = append(lines, "  warn "+detail)
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 func sandboxSetupWarning(view controlstatus.SandboxSetupView, target string) string {
 	if !view.IsWindows {
 		return target + " repair is pending"

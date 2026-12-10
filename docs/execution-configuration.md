@@ -167,7 +167,10 @@ The restricted-token sandbox recovers verifiable interrupted ACL preparation wit
 token during background maintenance or command admission. When workspace ACL
 repair requires elevation, run `/doctor` in the affected Session or
 `caelis doctor` from the affected workspace. Doctor uses the addressed
-execution policy and reports where the restricted-token write probe succeeded.
+execution policy and distinguishes workspace verification from scratch-only access.
+The terminal and interactive reports summarize checks and actionable issues. Use
+`caelis doctor --format json` for the exact probe path, operation receipt, setup
+checks, and other diagnostic fields.
 
 ## Durability and confidentiality
 

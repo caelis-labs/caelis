@@ -15,6 +15,7 @@ import (
 	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/app/controlserver"
@@ -1148,14 +1149,45 @@ func TestRunDoctorUsesDiagnosticStatusClient(t *testing.T) {
 	}
 }
 
+func TestDoctorHumanOutput(t *testing.T) {
+	const path = `C:\workspace\very-long-path`
+	for _, tc := range []struct {
+		name   string
+		denied bool
+		want   string
+	}{
+		{"verified", false, "Doctor · Checks passed\n\nModel     example / demo\nSandbox   windows · workspace write verified\n"},
+		{"denied", true, "Doctor · 1 issue\n\nAccess check · The Control Host denied sandbox verification. Run doctor from a trusted project with permission to repair its sandbox.\n\nModel     example / demo\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := controlstatus.StatusSnapshot{ModelStatus: controlstatus.StatusModel{Provider: "example", Name: "demo"}, SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "windows", Route: "sandbox"}}
+			status := &cliStatusClientProbe{statuses: []controlstatus.StatusSnapshot{snapshot, snapshot}}
+			config := &cliConfigurationClientProbe{result: appserver.CommandResult{Outcome: appserver.OutcomeCommitted, SandboxRepair: &sandbox.RepairVerification{Scope: "workspace", Path: path}}}
+			if tc.denied {
+				config.result = appserver.CommandResult{Outcome: appserver.OutcomeRejected}
+				config.err = errorcode.New(errorcode.PermissionDenied, "403 Forbidden")
+			}
+			var out bytes.Buffer
+			err := runDoctor(t.Context(), appserver.AppServerClients{Status: status, Configuration: config}, appserver.StatusRequest{CWD: path}, nil, outputText, &out, &out)
+			var reported *ReportedError
+			if errors.As(err, &reported) != tc.denied || !errors.Is(err, config.err) || out.String() != tc.want {
+				t.Fatalf("err=%v combined output:\n%s", err, out.String())
+			}
+			t.Log(out.String())
+		})
+	}
+}
+
 func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
 	const cwd = `C:\workspace\project`
 	for _, tc := range []struct {
 		name, sessionID, scope string
+		elevated               bool
 		observeErr             error
 		repairErr              error
 	}{
 		{name: "workspace", scope: "workspace"},
+		{name: "known elevation", scope: "workspace", elevated: true},
 		{name: "selected-session", sessionID: "selected", scope: "scratch"},
 		{name: "final-diagnostics-error", scope: "scratch", observeErr: errors.New("diagnostics offline")},
 		{name: "cleanup-error", scope: "scratch", repairErr: errors.New("repair cleanup failed")},
@@ -1164,6 +1196,10 @@ func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
 			before := controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{ResolvedBackend: "windows"}}
 			before.Configuration.Revision = 7
 			before.SandboxStatus.Setup.Checks = []controlstatus.SandboxSetupCheck{{Name: "workspace", Root: cwd, Current: false, Required: false}}
+			if tc.elevated {
+				before.SandboxStatus.Setup.Checks[0].Required = true
+				before.SandboxStatus.Setup.Checks[0].Details = map[string]string{"recovery_requires_elevation": "true"}
+			}
 			after := before
 			details := map[string]string{}
 			const preservedDeny = cwd + `\.codex`
@@ -1189,8 +1225,12 @@ func TestRunDoctorVerifiesTargetAndPreservesRepair(t *testing.T) {
 			}
 			var out, progress bytes.Buffer
 			config.beforeRepair = func() {
-				if !strings.Contains(progress.String(), cwd) || !strings.Contains(progress.String(), "UAC") {
-					t.Fatalf("missing pre-repair notice: %q", progress.String())
+				if tc.elevated {
+					if !strings.Contains(progress.String(), "UAC") {
+						t.Fatalf("known elevation requires advance notice: %q", progress.String())
+					}
+				} else if progress.Len() != 0 {
+					t.Fatalf("unexpected routine verification notice: %q", progress.String())
 				}
 			}
 			target := appserver.StatusRequest{WorkspaceKey: "project", CWD: cwd, SessionID: tc.sessionID}
@@ -1245,10 +1285,10 @@ func TestDoctorOutputReportsRepairAndCodedStartupFailure(t *testing.T) {
 	}
 	text := formatDoctorResult(report)
 	for _, want := range []string{
-		"repair [CAELIS_STARTUP_WORKSPACE_IDENTITY_CONFLICT]: repaired",
-		"affected_sessions=4 repaired_sessions=4 repaired_tasks=3 conflicting_workspace_keys=2",
-		"blocked [CAELIS_STARTUP_PERMISSION_DENIED]: permission denied",
-		"service_error_code: CAELIS_STARTUP_PERMISSION_DENIED",
+		"Repair: CAELIS_STARTUP_WORKSPACE_IDENTITY_CONFLICT (repaired)",
+		"4 sessions, 3 tasks repaired",
+		"Doctor · Control Host unavailable", "permission denied",
+		"/private/logs/service.log",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("doctor text missing %q:\n%s", want, text)
@@ -1296,19 +1336,8 @@ func TestDoctorResultPreservesLegacySandboxDiagnostics(t *testing.T) {
 		t.Fatalf("doctor sandbox diagnostics = %#v", result)
 	}
 	text := formatDoctorResult(result)
-	for _, want := range []string{
-		"sandbox_setup_version: 7",
-		"sandbox_setup_marker_reason: marker stale",
-		"sandbox_setup_runner_hash: 1234567890ab",
-		"sandbox_setup_policy_hash: abcdef123456",
-		"sandbox_setup_offline_user: offline",
-		"sandbox_setup_read_roots: 5",
-		"sandbox_workspace_setup_policy_hash: fedcba098765",
-		"sandbox_workspace_setup_updated_at: 2026-08-10T01:08:07Z",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("doctor text missing %q:\n%s", want, text)
-		}
+	if !strings.Contains(text, "Sandbox · marker stale") || strings.Contains(text, "sandbox_setup_runner_hash") || strings.Contains(text, "offline_user") {
+		t.Fatalf("unexpected repair summary: %s", text)
 	}
 	if empty := doctorResultFromStatus(controlstatus.StatusSnapshot{}); empty.SandboxSetup != nil {
 		t.Fatalf("empty sandbox setup = %#v, want omitted", empty.SandboxSetup)
@@ -1425,7 +1454,7 @@ func TestRunDoctorSubcommandTextOutput(t *testing.T) {
 		t.Fatalf("run(doctor) error = %v", err)
 	}
 	text := out.String()
-	if !strings.Contains(text, "active_provider: deepseek") {
+	if !strings.Contains(text, "Model     deepseek") {
 		t.Fatalf("doctor text = %q, want active provider line", text)
 	}
 	if strings.Contains(text, "super-secret") {

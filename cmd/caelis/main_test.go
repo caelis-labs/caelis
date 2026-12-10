@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode/gojaexec"
+	"github.com/caelis-labs/caelis/internal/cli"
 )
 
 func TestRunMainUsesInternalHelperBeforeCLI(t *testing.T) {
@@ -59,6 +60,19 @@ func TestRunMainReportsCLIError(t *testing.T) {
 	}
 	if stderr.String() != "boom\n" {
 		t.Fatalf("stderr = %q, want boom newline", stderr.String())
+	}
+}
+
+func TestRunMainPreservesReportedDoctorFailure(t *testing.T) {
+	var output bytes.Buffer
+	code := runMain(t.Context(), nil, nil, &output, &output, nil,
+		func(_ context.Context, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+			const diagnosis = "The Control Host denied sandbox verification."
+			_, _ = io.WriteString(stdout, diagnosis)
+			return &cli.ReportedError{Err: errors.New(diagnosis)}
+		})
+	if code != 1 || output.String() != "The Control Host denied sandbox verification." {
+		t.Fatalf("unexpected exit %d or repeated diagnostic: %s", code, output.String())
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -55,7 +56,10 @@ func runMain(
 		return 0
 	}
 	if err := runCLI(ctx, args, stdin, stdout, stderr); err != nil {
-		fmt.Fprintln(stderr, err)
+		var reported *cli.ReportedError
+		if !errors.As(err, &reported) {
+			fmt.Fprintln(stderr, err)
+		}
 		return 1
 	}
 	return 0

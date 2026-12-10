@@ -94,7 +94,7 @@ func TestStatusDisplayReportsSandboxRepairWhenIsolationIsLost(t *testing.T) {
 func TestFormatDoctorSnapshotKeepsToleratedFallbackQuiet(t *testing.T) {
 	t.Parallel()
 
-	got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{
+	got := FormatDoctorReport(controlstatus.StatusSnapshot{
 		ModelStatus: controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
 		SandboxStatus: controlstatus.StatusSandbox{
 			RequestedBackend: "auto",
@@ -103,16 +103,16 @@ func TestFormatDoctorSnapshotKeepsToleratedFallbackQuiet(t *testing.T) {
 			FallbackReason:   "windows-mxc: probe MXC ProcessContainer: native PSEC ProcessContainer is unavailable: MXC SDK reported hyperlight",
 			InstallHint:      "Windows sandboxing uses a current-user restricted token and workspace ACLs",
 		},
-	})
-	if !strings.Contains(got, "ok sandbox: windows") || strings.Contains(got, "windows-mxc") || strings.Contains(got, "blocked sandbox:") {
+	}, nil)
+	if !strings.Contains(got, "Sandbox   windows") || strings.Contains(got, "windows-mxc") || strings.Contains(got, "blocked sandbox:") {
 		t.Fatal(got)
 	}
 }
 
 func TestFormatDoctorSnapshotUnprobedSandbox(t *testing.T) {
 	for _, resolved := range []string{"", "auto"} {
-		got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{RequestedBackend: "windows", ResolvedBackend: resolved, Route: "sandbox"}})
-		if !strings.Contains(got, "sandbox: not probed") || strings.Contains(got, "ok sandbox:") {
+		got := FormatDoctorReport(controlstatus.StatusSnapshot{SandboxStatus: controlstatus.StatusSandbox{RequestedBackend: "windows", ResolvedBackend: resolved, Route: "sandbox"}}, nil)
+		if !strings.Contains(got, "Sandbox   Not probed") || strings.Contains(got, "ok sandbox:") {
 			t.Fatal(got)
 		}
 	}
@@ -121,17 +121,17 @@ func TestFormatDoctorSnapshotUnprobedSandbox(t *testing.T) {
 func TestFormatDoctorSnapshotSurfacesSandboxBlocker(t *testing.T) {
 	t.Parallel()
 
-	got := FormatDoctorSnapshot(controlstatus.StatusSnapshot{
+	got := FormatDoctorReport(controlstatus.StatusSnapshot{
 		ModelStatus: controlstatus.StatusModel{Provider: "openai", Name: "gpt-5.6"},
 		SandboxStatus: controlstatus.StatusSandbox{
 			FallbackReason: "bwrap cannot start: permission denied",
 			InstallHint:    "install bubblewrap or repair sandbox setup",
 			HostExecution:  true,
 		},
-	})
+	}, nil)
 	for _, want := range []string{
-		"blocked sandbox: bwrap cannot start: permission denied",
-		"fix: install bubblewrap or repair sandbox setup",
+		"Sandbox · bwrap cannot start: permission denied",
+		"install bubblewrap or repair sandbox setup",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("FormatDoctorSnapshot() = %q, want %q", got, want)

@@ -62,11 +62,12 @@ const (
 // SlashCommandResult carries structured slash-command data without prescribing
 // surface-specific styling or terminal layout.
 type SlashCommandResult struct {
-	Command string                       `json:"command,omitempty"`
-	Kind    SlashCommandResultKind       `json:"kind,omitempty"`
-	Status  controlstatus.StatusSnapshot `json:"status,omitempty"`
-	Help    CommandHelpSnapshot          `json:"help,omitempty"`
-	Table   SlashTableSnapshot           `json:"table,omitempty"`
+	Command       string                       `json:"command,omitempty"`
+	Kind          SlashCommandResultKind       `json:"kind,omitempty"`
+	SandboxRepair *SandboxDoctorRepair         `json:"sandbox_repair,omitempty"`
+	Status        controlstatus.StatusSnapshot `json:"status,omitempty"`
+	Help          CommandHelpSnapshot          `json:"help,omitempty"`
+	Table         SlashTableSnapshot           `json:"table,omitempty"`
 }
 
 // SlashTableSnapshot is structured tabular output for a slash command. Rich

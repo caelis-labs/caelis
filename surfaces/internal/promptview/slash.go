@@ -17,7 +17,7 @@ func FormatSlashResult(result controlprompt.SlashCommandResult) string {
 	case controlprompt.SlashCommandResultStatus:
 		return FormatStatusSnapshot(result.Status)
 	case controlprompt.SlashCommandResultDoctor:
-		return FormatDoctorSnapshot(result.Status)
+		return FormatDoctorReport(result.Status, result.SandboxRepair)
 	case controlprompt.SlashCommandResultTable:
 		return FormatSlashTable(result.Table)
 	default:

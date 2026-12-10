@@ -36,21 +36,8 @@ func TestDoctorStartupFailureIncludesReadOnlyStorageDiagnostics(t *testing.T) {
 		t.Fatalf("startup Memory database state = %#v", result.StorageDiagnostics.Memory)
 	}
 	text := formatDoctorResult(result)
-	for _, want := range []string{
-		"storage_diagnostics_read_only: true",
-		"memory_retired: true",
-		"memory_database_state: missing",
-		"memory_owner_lock_file_state: present",
-		"recovery_advice:",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("doctor output missing %q:\n%s", want, text)
-		}
-	}
-	for _, obsolete := range []string{"memory_expected_schema_version:", "memory_schema_state:"} {
-		if strings.Contains(text, obsolete) {
-			t.Fatalf("doctor output contains retired schema diagnostic %q:\n%s", obsolete, text)
-		}
+	if !strings.Contains(text, "Control Host unavailable") || !strings.Contains(text, "Inspect the service log") || strings.Contains(text, "memory_database_state") {
+		t.Fatalf("unexpected startup summary: %s", text)
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -149,7 +136,7 @@ func TestDoctorTextKeepsToleratedSandboxFallbackQuiet(t *testing.T) {
 		InstallHint:     "install bubblewrap or repair sandbox setup",
 	}})
 	blocked := formatDoctorResult(lost)
-	for _, want := range []string{"blocked: bwrap is unavailable", "fix: install bubblewrap or repair sandbox setup"} {
+	for _, want := range []string{"Sandbox · bwrap is unavailable", "install bubblewrap or repair sandbox setup"} {
 		if !strings.Contains(blocked, want) {
 			t.Fatalf("doctor text = %q, want %q", blocked, want)
 		}
@@ -163,12 +150,12 @@ func TestDoctorOnlyBlocksForRequiredSetup(t *testing.T) {
 			{Name: "workspace", Reason: "workspace ACLs are prepared on demand"},
 		},
 	}}}
-	if text := formatDoctorResult(doctorResultFromStatus(status)); strings.Contains(text, "blocked:") {
+	if text := formatDoctorResult(doctorResultFromStatus(status)); strings.Contains(text, "Sandbox ·") {
 		t.Fatal(text)
 	}
 	status.SandboxStatus.Setup.Checks[1].Required = true
 	status.SandboxStatus.Setup.Checks[1].Reason = "ACL repair required"
-	if text := formatDoctorResult(doctorResultFromStatus(status)); !strings.Contains(text, "blocked: ACL repair required") {
+	if text := formatDoctorResult(doctorResultFromStatus(status)); !strings.Contains(text, "Sandbox · ACL repair required") {
 		t.Fatal(text)
 	}
 }
