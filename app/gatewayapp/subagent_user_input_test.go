@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"net/http/httptest"
@@ -97,23 +98,23 @@ func runHostedSubagentUserInput(t *testing.T, assemble func(*Stack) (appserver.A
 	finishProvider := make(chan struct{})
 	streamingProvider := make(chan context.Context, 1)
 	confirmedInputs := []chan struct{}{make(chan struct{}), make(chan struct{})}
-	provider.afterChunk = func(ctx context.Context, call int) {
-		if call < 2 || call > 3 {
-			return
+	// Place the synthetic delta after the observable input admission. The
+	// provider stays open until the restored subscription delivers that delta.
+	provider.beforeChunk = func(ctx context.Context, call int) {
+		if call == 2 || call == 3 {
+			select {
+			case <-confirmedInputs[call-2]:
+			case <-ctx.Done():
+			}
 		}
+	}
+	provider.afterChunk = func(ctx context.Context, call int) {
 		if restored && call == 2 {
 			streamingProvider <- ctx
 			select {
 			case <-finishProvider:
 			case <-ctx.Done():
-				return
 			}
-		}
-		// Confirmed-delivery assertions require the input receipt before the
-		// provider ends the Activity and legitimately cancels unobserved input.
-		select {
-		case <-confirmedInputs[call-2]:
-		case <-ctx.Done():
 		}
 	}
 	host := newHostedChildInputTestStack(t, provider)
@@ -224,6 +225,7 @@ func runHostedSubagentUserInput(t *testing.T, assemble func(*Stack) (appserver.A
 	}
 	var stream <-chan taskstream.Delivery
 	observed := map[string]int{}
+	guidanceVisible, liveReplyVisible := false, false
 	initialComplete, replacements := false, 0
 	consume := func(delivery taskstream.Delivery) {
 		if delivery.Kind == taskstream.DeliveryReplaceBegin {
@@ -237,7 +239,11 @@ func runHostedSubagentUserInput(t *testing.T, assemble func(*Stack) (appserver.A
 			observed = map[string]int{}
 		}
 		for _, env := range delivery.Events {
-			if env.Update == nil || env.Update.SessionUpdateType() != eventstream.UpdateAgentMessage {
+			if env.Update == nil {
+				continue
+			}
+			kind := env.Update.SessionUpdateType()
+			if kind != eventstream.UpdateAgentMessage && kind != eventstream.UpdateUserMessage {
 				continue
 			}
 			raw, _ := json.Marshal(env.Update)
@@ -248,6 +254,15 @@ func runHostedSubagentUserInput(t *testing.T, assemble func(*Stack) (appserver.A
 			}
 			if err := json.Unmarshal(raw, &update); err != nil {
 				t.Fatal(err)
+			}
+			if kind == eventstream.UpdateUserMessage {
+				if delivery.Kind == taskstream.DeliveryAppendPage && update.Content.Text == "user guidance one" {
+					guidanceVisible = true
+				}
+				continue
+			}
+			if delivery.Kind == taskstream.DeliveryAppendPage && !env.Final && update.Content.Text == "reply-2" {
+				liveReplyVisible = true
 			}
 			// A canonical-only replay materializes its final once. When the
 			// message already arrived as a delta, Final seals that same value.
@@ -261,25 +276,28 @@ func runHostedSubagentUserInput(t *testing.T, assemble func(*Stack) (appserver.A
 			observed[update.Content.Text]++
 		}
 	}
-	// A first delta can arrive before the producer settles the original Task.
-	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer waitCancel()
-	ticks := time.NewTicker(10 * time.Millisecond)
-	defer ticks.Stop()
-	for {
-		initial, err := host.composition.authorities.taskStore.Get(waitCtx, child.DelegationID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if initial != nil && !initial.Running && initial.State == task.StateCompleted {
-			break
-		}
-		select {
-		case <-waitCtx.Done():
-			t.Fatalf("initial child Task did not complete before follow-up: %+v", initial)
-		case <-ticks.C:
+	// The child Session can be idle before its ACP Task commits completion.
+	// The next input in this test starts a new Activity on that exact Task.
+	waitTaskReply := func(want string) {
+		t.Helper()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			entry, err := host.composition.authorities.taskStore.Get(ctx, child.DelegationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if entry != nil && !entry.Running && entry.State == task.StateCompleted && entry.Result["final_message"] == want {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("waiting for child Task to complete with %q: %+v", want, entry)
+			case <-ticker.C:
+			}
 		}
 	}
+	waitTaskReply("reply-1")
 	if restored {
 		if err := host.sessionRuntimes.releaseSession(ctx, parent.SessionID); err != nil {
 			t.Fatal(err)
@@ -348,41 +366,6 @@ recovered:
 		if err != nil {
 			t.Fatal(err)
 		}
-		if restored && index == 0 {
-			failLiveOutput := func(reason string) {
-				t.Helper()
-				diagnosticCtx, cancel := context.WithTimeout(t.Context(), time.Second)
-				defer cancel()
-				statuses, statusErr := services.SubagentInputs.Statuses(diagnosticCtx, appserver.Principal{ID: "owner"}, appserver.SubagentInputStatusRequest{SessionID: parent.SessionID, IDs: []string{receipt.ID}})
-				t.Fatalf("%s: elapsed=%s, recovery=%s, input=%s, provider calls=%d, observed=%v, input statuses=%+v, status error=%v", reason, time.Since(startedAt), recoveryElapsed, time.Since(submittedAt), provider.CallCount(), observed, statuses, statusErr)
-			}
-			// The callback runs after flushing the delta. Keep its request alive
-			// until that delta crosses the real ACP process and public subscription;
-			// output arriving only after provider cancellation is not live evidence.
-			var providerCtx context.Context
-			select {
-			case providerCtx = <-streamingProvider:
-			case <-ctx.Done():
-				failLiveOutput("follow-up provider did not stream a chunk")
-			}
-			for observed["reply-2"] == 0 {
-				select {
-				case delivery, ok := <-stream:
-					if !ok {
-						failLiveOutput("recovered stream ended before live output")
-					}
-					consume(delivery)
-				case <-providerCtx.Done():
-					failLiveOutput("provider request ended before live child output")
-				case <-ctx.Done():
-					failLiveOutput("live child output did not arrive while provider was paused")
-				}
-			}
-			if providerCtx.Err() != nil {
-				failLiveOutput("provider request ended before live child output")
-			}
-			close(finishProvider)
-		}
 		ticker := time.NewTicker(10 * time.Millisecond)
 		found := false
 		for !found {
@@ -417,8 +400,56 @@ recovered:
 			}
 		}
 		ticker.Stop()
+		if restored && index == 0 {
+			for !guidanceVisible {
+				select {
+				case delivery, open := <-stream:
+					if !open {
+						t.Fatal("recovered subscription ended before follow-up input")
+					}
+					consume(delivery)
+				case <-ctx.Done():
+					t.Fatal("recovered subscription did not deliver follow-up input")
+				}
+			}
+		}
 		close(confirmedInputs[index])
-		waitHostedChildParentIdle(t, host, child.SessionID)
+		if restored && index == 0 {
+			failLiveOutput := func(reason string) {
+				t.Helper()
+				diagnosticCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				statuses, statusErr := services.SubagentInputs.Statuses(diagnosticCtx, appserver.Principal{ID: "owner"}, appserver.SubagentInputStatusRequest{SessionID: parent.SessionID, IDs: []string{receipt.ID}})
+				t.Fatalf("%s: elapsed=%s, recovery=%s, input=%s, provider calls=%d, observed=%v, input statuses=%+v, status error=%v", reason, time.Since(startedAt), recoveryElapsed, time.Since(submittedAt), provider.CallCount(), observed, statuses, statusErr)
+			}
+			// The callback runs after flushing the delta. Keep its request alive
+			// until that delta crosses the real ACP process and public subscription;
+			// output arriving only after provider cancellation is not live evidence.
+			var providerCtx context.Context
+			select {
+			case providerCtx = <-streamingProvider:
+			case <-ctx.Done():
+				failLiveOutput("follow-up provider did not stream a chunk")
+			}
+			for !liveReplyVisible {
+				select {
+				case delivery, ok := <-stream:
+					if !ok {
+						failLiveOutput("recovered stream ended before live output")
+					}
+					consume(delivery)
+				case <-providerCtx.Done():
+					failLiveOutput("provider request ended before live child output")
+				case <-ctx.Done():
+					failLiveOutput("live child output did not arrive while provider was paused")
+				}
+			}
+			if providerCtx.Err() != nil {
+				failLiveOutput("provider request ended before live child output")
+			}
+			close(finishProvider)
+		}
+		waitTaskReply(fmt.Sprintf("reply-%d", index+2))
 	}
 	if restored {
 		for observed["reply-3"] == 0 {

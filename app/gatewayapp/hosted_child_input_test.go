@@ -637,6 +637,7 @@ type hostedChildInputTestProvider struct {
 	mu           sync.Mutex
 	calls        int
 	lastMessages json.RawMessage
+	beforeChunk  func(context.Context, int)
 	afterChunk   func(context.Context, int)
 }
 
@@ -675,6 +676,9 @@ func (p *hostedChildInputTestProvider) handle(w http.ResponseWriter, r *http.Req
 		case <-r.Context().Done():
 			return
 		}
+	}
+	if p.beforeChunk != nil {
+		p.beforeChunk(r.Context(), call)
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	writePluginSystemE2ESSE(w, map[string]any{
