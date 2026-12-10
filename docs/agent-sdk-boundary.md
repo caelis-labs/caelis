@@ -497,8 +497,11 @@ request. Missing or mismatched evidence keeps the mail in the model view. The
 model reads these messages in source order after the summary, followed by the
 uncovered tail. The Session retains their
 roles, attachment references, and provenance. Replay uses the same projection.
-Chat commits inputs queued during compaction before its first request from the
-rebuilt history. Provider adapters currently use text checkpoints across models.
+At the first provider dispatch from rebuilt history, Chat checks the input
+queue. If new submissions arrived while Chat was committing the previous batch
+or preparing the request, it commits them in order and rebuilds before sending.
+Inputs accepted after that dispatch enter the next safe point. Provider
+adapters currently use text checkpoints across models.
 
 Model-prepare context edits use the same checkpoint commit owner. Append adds a
 system-authored context event with typed source provenance. ReplacePrefix uses

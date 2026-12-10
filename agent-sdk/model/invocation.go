@@ -152,7 +152,8 @@ func Generate(ctx context.Context, llm LLM, req *Request) iter.Seq2[*StreamEvent
 	observer, _ := ctx.Value(invocationObserverKey{}).(func(Invocation))
 	start, _ := ctx.Value(invocationStartKey{}).(func(context.Context, Invocation, *Request) error)
 	middleware, _ := ctx.Value(sdkctx.MiddlewareKey{}).(func(context.Context, Invocation, *Request, func(context.Context) error) error)
-	if admit == nil && observer == nil && start == nil && middleware == nil {
+	dispatchGate, _ := ctx.Value(sdkctx.DispatchGateKey{}).(func() error)
+	if admit == nil && observer == nil && start == nil && middleware == nil && dispatchGate == nil {
 		return generatePrepared(ctx, llm, CloneRequest(req), allowToolRepair)
 	}
 	return func(yield func(*StreamEvent, error) bool) {
@@ -207,6 +208,12 @@ func Generate(ctx context.Context, llm LLM, req *Request) iter.Seq2[*StreamEvent
 			}
 		}()
 		dispatch := func(callCtx context.Context) error {
+			if dispatchGate != nil {
+				if err := dispatchGate(); err != nil {
+					cause = &invocationGateError{cause: err}
+					return cause
+				}
+			}
 			if !invoked.CompareAndSwap(false, true) {
 				return &invocationGateError{cause: errors.New("model continuation already consumed")}
 			}

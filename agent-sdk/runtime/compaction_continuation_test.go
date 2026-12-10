@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,29 @@ func TestCompactionFirstResumedRequestIncludesQueuedInputs(t *testing.T) {
 			h := newAsyncHarness(t, "")
 			h.rt.compaction.Async.Enabled = mode == "async"
 			entered, finish := make(chan struct{}), make(chan struct{})
+			releaseCheckpoint := sync.OnceFunc(func() { close(finish) })
+			defer releaseCheckpoint()
 			h.store.beforeCheckpoint = func() { close(entered); <-finish }
+			const correction = "Withdraw approval to publish."
+			persisting, proceed := make(chan struct{}), make(chan struct{})
+			releaseInput := sync.OnceFunc(func() { close(proceed) })
+			defer releaseInput()
+			holdFirstInput := sync.OnceFunc(func() { close(persisting); <-proceed })
+			h.store.beforeInput = func(event *session.Event) {
+				if session.EventText(event) == correction {
+					holdFirstInput()
+				}
+			}
+			assembled, dispatch := make(chan struct{}), make(chan struct{})
+			releaseDispatch := sync.OnceFunc(func() { close(dispatch) })
+			defer releaseDispatch()
+			holdFirstAssembly := sync.OnceFunc(func() { close(assembled); <-dispatch })
+			h.instructions = func(_ context.Context, summaryID string) (string, func(context.Context) error, error) {
+				if summaryID == "" {
+					return "", nil, nil
+				}
+				return "", func(context.Context) error { holdFirstAssembly(); return nil }, nil
+			}
 			run := h.run(t)
 			if mode == "async" {
 				next := h.startCandidate(t)
@@ -44,28 +67,49 @@ func TestCompactionFirstResumedRequestIncludesQueuedInputs(t *testing.T) {
 			}
 
 			receiveSnapshotValue(t, entered)
-			const correction = "Withdraw approval to publish."
 			user := agent.Submission{Kind: agent.SubmissionKindConversation, Text: correction}
 			mail := agent.Submission{Kind: agent.SubmissionKindAgentCommunication, Actor: session.ActorRef{Kind: session.ActorKindParticipant, ID: "green"}, Text: "audit complete"}
-			for _, input := range []agent.Submission{user, mail, user} {
+			if err := run.Handle.Submit(user); err != nil {
+				t.Fatal(err)
+			}
+			releaseCheckpoint()
+			receiveSnapshotValue(t, persisting)
+			for _, input := range []agent.Submission{mail, user} {
 				if err := run.Handle.Submit(input); err != nil {
-					close(finish)
 					t.Fatal(err)
 				}
 			}
-			close(finish)
+			releaseInput()
+			receiveSnapshotValue(t, assembled)
+			const latest = "Send me the draft first."
+			if err := run.Handle.Submit(agent.Submission{Kind: agent.SubmissionKindConversation, Text: latest}); err != nil {
+				t.Fatal(err)
+			}
+			releaseDispatch()
 			first := receiveSnapshotValue(t, h.llm.foreground).request
 			texts := requestMessageTexts(first)
-			if len(texts) < 5 || !strings.Contains(texts[0], "CONTEXT CHECKPOINT") || texts[1] != "continue fixture" ||
-				!slices.Equal(texts[len(texts)-3:], []string{correction, "audit complete\n\nFrom: green", correction}) {
+			if len(texts) < 6 || !strings.Contains(texts[0], "CONTEXT CHECKPOINT") || texts[1] != "continue fixture" ||
+				!slices.Equal(texts[len(texts)-4:], []string{correction, "audit complete\n\nFrom: green", correction, latest}) {
 				t.Fatalf("resumed request = %q", texts)
 			}
 			h.llm.responses <- asyncTextResponse("done", 500)
 			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			loaded := h.load(t)
+			var resumedReceipts int
+			for _, event := range loaded.Events {
+				if compact.IsCompactEvent(event) {
+					resumedReceipts = 0
+				} else if session.IsModelInvocationReceipt(event) && event.Meta["caelis"].(map[string]any)["sdk"].(map[string]any)["invocation_kind"] == "chat" {
+					resumedReceipts++
+				}
+			}
+			if resumedReceipts != 1 {
+				t.Fatalf("foreground invocation receipts after checkpoint = %d, want 1", resumedReceipts)
+			}
 			if mode == "async" {
-				events := mainInvocationEvents(h.load(t).Events)
+				events := mainInvocationEvents(loaded.Events)
 				var mailSeq uint64
 				for _, event := range events {
 					if session.IsAgentCommunicationProtocol(event) {

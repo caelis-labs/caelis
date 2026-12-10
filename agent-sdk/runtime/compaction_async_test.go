@@ -109,9 +109,13 @@ type asyncFaultStore struct {
 	fault            string
 	injected         atomic.Bool
 	beforeCheckpoint func()
+	beforeInput      func(*session.Event)
 }
 
 func (s *asyncFaultStore) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
+	if req.Event.Type == session.EventTypeUser && s.beforeInput != nil {
+		s.beforeInput(req.Event)
+	}
 	checkpoint := compact.IsCompactEvent(req.Event)
 	if checkpoint && s.beforeCheckpoint != nil {
 		s.beforeCheckpoint()

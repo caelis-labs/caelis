@@ -11,6 +11,7 @@ import (
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
@@ -155,25 +156,26 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 		if a.resolveSessionInstructions != nil && events.Len() > 0 {
 			a.summaryID = promptSummaryID(events.At(0))
 		}
-		// Compaction can finish after the previous step drained its inputs.
-		// Commit that queue before sampling the rebuilt history.
-		if events.Len() > 0 && compact.IsCompactEvent(events.At(0)) {
-			reading := true
-			_, err := a.drainPendingSubmissions(ctx, &messages, func(event *session.Event) bool {
-				reading = yield(event, nil)
-				return reading
-			})
-			if !reading {
-				return
-			}
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-		}
+		resuming := events.Len() > 0 && compact.IsCompactEvent(events.At(0))
 		watchdog := newDefaultGenerationWatchdog()
 		visibility := newToolVisibility(a.tools)
 		for {
+			var dispatchGate func() error
+			if resuming {
+				reading := true
+				_, err := a.drainPendingSubmissions(ctx, &messages, func(event *session.Event) bool {
+					reading = yield(event, nil)
+					return reading
+				})
+				if !reading {
+					return
+				}
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+				dispatchGate = resumedInputGate(ctx)
+			}
 			a.outputStream = nil
 			var assistantMessage model.Message
 			var calls []model.ToolCall
@@ -198,9 +200,13 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				final = &model.Response{Message: early.Message}
 				messageID = uuid.NewString()
 			} else {
-				assistantMessage, calls, final, messageID, requestPrefix, ok, err = a.collectCanonicalModelStep(ctx, &messages, watchdog, &visibility, func(event *session.Event) bool {
+				assistantMessage, calls, final, messageID, requestPrefix, ok, err = a.collectCanonicalModelStep(ctx, &messages, watchdog, &visibility, dispatchGate, func(event *session.Event) bool {
 					return yield(event, nil)
 				})
+				if errors.Is(err, errResumeInputPending) {
+					continue
+				}
+				resuming = false
 			}
 
 			if !ok {
@@ -340,6 +346,7 @@ func (a *Agent) collectCanonicalModelStep(
 	messages *[]model.Message,
 	watchdog *generationWatchdog,
 	visibility *toolVisibility,
+	dispatchGate func() error,
 	yield func(*session.Event) bool,
 ) (model.Message, []model.ToolCall, *model.Response, string, requestmeta.Snapshot, bool, error) {
 	invalidAttempts := 0
@@ -405,11 +412,19 @@ func (a *Agent) collectCanonicalModelStep(
 		var messageID string
 		var err error
 		if final == nil {
+			if dispatchGate != nil {
+				modelCtx = context.WithValue(modelCtx, sdkctx.DispatchGateKey{}, dispatchGate)
+			}
 			evidence.OutputSource = hook.OutputProvider
 			var collected collectedResponse
 			collected, err = collectFinalResponse(modelCtx, a.model, request, watchdog, yield)
 			final, a.outputStream, messageID = collected.response, collected.stream, collected.messageID
 		} else {
+			if dispatchGate != nil {
+				if err := dispatchGate(); err != nil {
+					return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
+				}
+			}
 			evidence.OutputSource = hook.OutputCache
 			a.outputStream, err = newTextStream(ctx, evidence)
 			messageID = uuid.NewString()

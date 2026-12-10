@@ -3,12 +3,34 @@ package chat
 import (
 	"context"
 	"errors"
+	"sync"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
+
+var errResumeInputPending = errors.New("chat: new input before resumed request dispatch")
+
+// Draining a nonempty batch starts a fresh queue generation. Submit closes its signal on the
+// first accepted item, even while the previous batch is still being committed.
+// The first dispatch samples that generation once; provider retries share the
+// admitted request. A rejected assembly gets a new generation after the drain.
+func resumedInputGate(ctx agent.Context) func() error {
+	ready := agent.InputReady(ctx)
+	if ready == nil {
+		return nil
+	}
+	return sync.OnceValue(func() error {
+		select {
+		case <-ready:
+			return errResumeInputPending
+		default:
+			return nil
+		}
+	})
+}
 
 func (a *Agent) drainPendingSubmissions(
 	ctx agent.Context,

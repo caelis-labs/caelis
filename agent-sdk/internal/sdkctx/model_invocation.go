@@ -5,6 +5,10 @@ import "context"
 // MiddlewareKey carries the SDK-owned continuation. Extension contexts omit it.
 type MiddlewareKey struct{}
 
+// DispatchGateKey carries Chat's optional func() error at the actual provider
+// dispatch boundary, after request preparation and invocation middleware.
+type DispatchGateKey struct{}
+
 type toolRepairKey struct{}
 
 // WithToolRepair binds pre-dispatch repair to one Chat request. The model
