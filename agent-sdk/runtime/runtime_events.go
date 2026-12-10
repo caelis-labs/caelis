@@ -274,3 +274,19 @@ func (r *Runtime) reconcileEventAppend(ctx context.Context, ref session.SessionR
 	}
 	return nil, nil
 }
+
+func (r *Runtime) appendConfirmedEventBatch(ctx context.Context, ref session.SessionRef, events []*session.Event) ([]*session.Event, error) {
+	persisted, err := r.sessions.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Events: events})
+	if err == nil {
+		return persisted, nil
+	}
+	confirmed := make([]*session.Event, 0, len(events))
+	for _, event := range events {
+		found, readErr := r.reconcileEventAppend(ctx, ref, event)
+		if found == nil {
+			return nil, errors.Join(err, readErr)
+		}
+		confirmed = append(confirmed, found)
+	}
+	return confirmed, nil
+}

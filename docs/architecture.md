@@ -186,10 +186,12 @@ This capture does not dispatch or retry the original tool action. Explicit provi
 revocation exception: Control removes the profile from live placement and repairs
 affected Session bindings so later work cannot resolve a deleted endpoint.
 
-Runtime compaction sends ordinary model messages and a final instruction with
-tools disabled. Manual compaction rebuilds that prefix from the Session and
-current model assembly. Async and idle compaction keep the exact dispatched
-prefix and commit only against verified source coverage. Overflow recovery
+Synchronous compaction asks for a summary that lets the same conversation
+continue. Manual compaction rebuilds its input from the Session and current
+model assembly. Async and idle compaction summarize a frozen conversation
+prefix using only the information in that prefix. Both instructions request
+summary text. Runtime rejects proposed client tool calls. Background compaction
+keeps the source request's tool declarations and verifies coverage at commit. Overflow recovery
 covers the largest complete prefix that fits the compaction budget. Each new
 checkpoint is followed by its uncovered history, including the current Turn's
 input and settled tool results, when assembling the next request. Session
@@ -208,6 +210,11 @@ mutations and Runtime cleanup, then closes stores and process resources.
 
 `agent-sdk/session.Event` and guarded Session state are durable truth. Canonical
 messages, tool calls/results, plans and protocol facts determine model context.
+When a native Chat response has finished publishing text and new input continues
+the same Turn, Runtime commits the assistant message and admitted input together
+in conversation order. Replay and the next model request include both. The
+intermediate assistant message has the same identity as its live text. Only the
+eventual final reply advances the Session result.
 Approval, model accounting and compaction receipts retain their own owners. UI, overlay, notice, and raw observation output are transient unless a
 typed contract explicitly says otherwise.
 

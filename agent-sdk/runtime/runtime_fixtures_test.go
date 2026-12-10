@@ -939,7 +939,11 @@ type contextProbeModel struct {
 
 func isRuntimeCompactionRequest(req *model.Request) bool {
 	texts := requestMessageTexts(req)
-	return len(texts) > 0 && strings.TrimSpace(texts[len(texts)-1]) == inContextCompactionPrompt
+	if len(texts) == 0 {
+		return false
+	}
+	last := texts[len(texts)-1]
+	return last == syncCompactionPrompt || last == backgroundCompactionPrompt
 }
 
 func (m *contextProbeModel) Name() string { return "context-probe" }

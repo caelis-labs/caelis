@@ -249,6 +249,18 @@ func chunkEventFromStreamEvent(event *model.StreamEvent, messageID string) *sess
 	}
 }
 
+// Incremental finish has published the complete transformed text, including
+// any final suffix. Buffered and early candidates have no published body here.
+func (a *Agent) publishedReplyComplete(final *model.Response) bool {
+	if a.outputStream == nil || !a.outputStream.finished || final == nil || strings.TrimSpace(final.Message.TextContent()) == "" {
+		return false
+	}
+	if final.Status != "" && final.Status != model.ResponseStatusCompleted {
+		return false
+	}
+	return final.FinishReason == model.FinishReasonStop || final.FinishReason == model.FinishReasonUnknown && !final.FinishReasonReported
+}
+
 func modelResponseEvent(
 	message model.Message,
 	resp *model.Response,

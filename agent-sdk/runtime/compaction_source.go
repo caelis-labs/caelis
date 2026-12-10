@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strings"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -12,6 +14,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
@@ -41,6 +44,58 @@ func (r *Runtime) assembleCompactionRequest(ctx context.Context, loaded session.
 		llm = wrapped.inner
 	}
 	return llm, req, validate, release, err
+}
+
+// Select originals from the model-visible view at the cutoff. A previous
+// context replacement may already have excluded events from this view.
+func retainedCompactionInputs(events []*session.Event, turnID string) []*session.Event {
+	view := compact.PromptEventsFromLatestCompact(events)
+	var sampledThrough uint64
+	if slices.ContainsFunc(view, compactionMail) {
+		sampledThrough = verifiedSampledThrough(events)
+	}
+	var inputs []*session.Event
+	for _, e := range view {
+		if e.ID == "" || e.Seq == 0 {
+			continue
+		}
+		inTurn := turnID != "" && e.Scope != nil && e.Scope.TurnID == turnID
+		mail := compactionMail(e)
+		turnInput := inTurn && (e.Type == session.EventTypeUser || mail && strings.HasPrefix(e.IdempotencyKey, "turn-input:"))
+		if turnInput || mail && e.Seq > sampledThrough {
+			inputs = append(inputs, e)
+		}
+	}
+	return inputs
+}
+
+func compactionMail(event *session.Event) bool {
+	return session.EventTypeOf(event) == session.EventTypeContext && session.IsAgentCommunicationProtocol(event)
+}
+
+// A reply's append position can follow mail that arrived during inference.
+// Verify the last sampled source against the durable prefix before dropping mail.
+func verifiedSampledThrough(events []*session.Event) uint64 {
+	events = mainInvocationEvents(events)
+	for _, event := range slices.Backward(events) {
+		if event.Scope != nil && event.Scope.Participant.ID != "" {
+			continue
+		}
+		in := event.Invocation
+		if in == nil || in.SampledThroughSeq == 0 || (event.Type != session.EventTypeAssistant && event.Type != session.EventTypeToolCall) {
+			continue
+		}
+		end := slices.IndexFunc(events, func(e *session.Event) bool { return e.Seq == in.SampledThroughSeq })
+		if end >= 0 && in.SampledThroughSeq < event.Seq {
+			hash, err := requestmeta.Fingerprint(events[:end+1])
+			if err == nil && hash == in.SampledPrefixHash {
+				return in.SampledThroughSeq
+			}
+		}
+		// Partial and legacy histories can lack evidence. Preserve their mail.
+		break
+	}
+	return 0
 }
 
 // compactionCuts returns the raw cuts at which every begun model tool batch has
@@ -86,7 +141,7 @@ func compactionCuts(delta []*session.Event) ([]int, error) {
 // selectCompactionPrefix projects each candidate through Chat. The latest
 // checkpoint may be physically newer than the uncovered tail it precedes.
 func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req compact.Request, rejected bool, limit int) (compact.Request, error) {
-	base, _, _ := compact.LatestCompactEvent(req.Events)
+	base := compact.LatestCompactBase(req.Events)
 	delta := compact.EventsAfterLatestCompact(req.Events)
 	if len(delta) == 0 {
 		if rejected {
@@ -112,11 +167,11 @@ func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req co
 	target := compactionBudget(req.Model, c.cfg)
 	fixed := *template
 	fixed.Messages = nil
-	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed))
+	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed, syncCompactionPrompt))
 	prefix := func(cut int) ([]*session.Event, []model.Message, int, error) {
 		events := delta[:cut]
 		if base != nil {
-			events = append([]*session.Event{base}, events...)
+			events = append(slices.Clone(base), events...)
 		}
 		messages, err := chat.ProjectMessages(ctx, req.Session, compact.PromptEventsFromLatestCompact(events))
 		total := overhead

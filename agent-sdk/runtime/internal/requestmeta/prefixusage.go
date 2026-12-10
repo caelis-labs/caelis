@@ -22,6 +22,8 @@ const (
 type Snapshot struct {
 	Fingerprint string
 	Tokens      int
+	// Source is set only after foreground sampling of a bound request.
+	Source *model.RequestSource
 }
 
 // ForRequest returns a deterministic local estimate of instructions, tools,

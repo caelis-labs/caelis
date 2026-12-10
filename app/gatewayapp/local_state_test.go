@@ -1616,7 +1616,7 @@ func newGatewayAppCompactionOllamaServer(t *testing.T) *gatewayAppCompactionOlla
 		}
 		joined := gatewayAppOllamaMessages(payload.Messages)
 		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(joined, "Write a compact summary for your own use when you resume this conversation.") {
+		if strings.Contains(joined, "This runtime instruction applies only to writing the summary.") {
 			out.compactionCalls.Add(1)
 			fmt.Fprint(w, `{"model":"compact-test","message":{"role":"assistant","content":"CONTEXT CHECKPOINT\nObjective: app compact preserves context\nBlocker: bare compact events truncate prompt-visible history\nNext action: continue from structured checkpoint overlay\n\n## Current Progress\n- app runtime used model-backed compaction"},"done":true,"prompt_eval_count":64,"eval_count":12}`)
 			return

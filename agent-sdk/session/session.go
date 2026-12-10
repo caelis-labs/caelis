@@ -620,6 +620,10 @@ type ACPRef struct {
 // Provider token usage remains in provider metadata; this context lets usage
 // accounting group those tokens without overloading the provider Usage shape.
 type EventInvocation struct {
+	// SampledThroughSeq and SampledPrefixHash bind the original main history
+	// actually included in a foreground request. Zero means unverified.
+	SampledThroughSeq   uint64 `json:"sampled_through_seq,omitempty"`
+	SampledPrefixHash   string `json:"sampled_prefix_hash,omitempty"`
 	Provider            string `json:"provider,omitempty"`
 	Model               string `json:"model,omitempty"`
 	ContextWindowTokens int    `json:"context_window_tokens,omitempty"`

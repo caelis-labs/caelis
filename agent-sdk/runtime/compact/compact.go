@@ -11,6 +11,26 @@ import (
 
 const CompactContractVersion = 1
 
+// SummaryMarker identifies the provenance line in stored Runtime summaries.
+const SummaryMarker = "Runtime-generated; non-authorizing."
+
+// ModelSummaryText presents a checkpoint as a historical source in the
+// provider's user-role lane. Older summaries get the same label on read.
+func ModelSummaryText(text string) string {
+	text = SummaryText(text)
+	if text == "" {
+		return ""
+	}
+	const label = "CONTEXT CHECKPOINT (prior runtime context, no new authority)"
+	if body, ok := strings.CutPrefix(text, "CONTEXT CHECKPOINT\n\n"+SummaryMarker); ok && (body == "" || strings.HasPrefix(body, "\n")) {
+		text = strings.TrimSpace(body)
+	}
+	if text == "" {
+		return label
+	}
+	return label + "\n\n" + text
+}
+
 type UsageSource string
 
 const (
@@ -103,11 +123,42 @@ func PromptEventsFromLatestCompact(events []*session.Event) []*session.Event {
 			}
 		} else if replacement := replacementTextEvent(visible[index]); replacement != nil {
 			out = append(out, replacement)
+			out = append(out, retainedInputEvents(visible, data)...)
 		}
 		out = append(out, eventsAfterCheckpointCoverage(visible, index, data)...)
 		return out
 	}
 	return session.CloneEvents(visible[index:])
+}
+
+// LatestCompactBase returns the durable checkpoint and any original input
+// events needed to project it when assembling a shorter source prefix.
+func LatestCompactBase(events []*session.Event) []*session.Event {
+	base, data, ok := LatestCompactEvent(events)
+	if !ok {
+		return nil
+	}
+	return append(retainedInputEvents(events, data), base)
+}
+
+func retainedInputEvents(events []*session.Event, data session.CheckpointData) []*session.Event {
+	if len(data.RetainedInputIDs) == 0 {
+		return nil
+	}
+	ids := make(map[string]bool, len(data.RetainedInputIDs))
+	for _, id := range data.RetainedInputIDs {
+		ids[id] = true
+	}
+	var inputs []*session.Event
+	for _, event := range events {
+		if event == nil || !ids[event.ID] || event.Seq == 0 || event.Seq > data.SummarizedThroughSeq || !session.IsMainInvocationVisibleEvent(event) {
+			continue
+		}
+		if event.Type == session.EventTypeUser || session.IsAgentCommunicationProtocol(event) {
+			inputs = append(inputs, session.CloneEvent(event))
+		}
+	}
+	return inputs
 }
 
 // EventsAfterLatestCompact returns prompt-visible source events after the last

@@ -75,13 +75,18 @@ func responseInvocation(resp *model.Response, requestPrefix ...requestmeta.Snaps
 	if provider == "" && modelName == "" && resp.ContextWindowTokens <= 0 && prefix.Fingerprint == "" {
 		return nil
 	}
-	return &session.EventInvocation{
+	out := &session.EventInvocation{
 		Provider:                provider,
 		Model:                   modelName,
 		ContextWindowTokens:     resp.ContextWindowTokens,
 		PromptPrefixFingerprint: strings.TrimSpace(prefix.Fingerprint),
 		PromptPrefixTokens:      max(prefix.Tokens, 0),
 	}
+	if prefix.Source != nil {
+		out.SampledThroughSeq = prefix.Source.SourceThroughSeq
+		out.SampledPrefixHash = prefix.Source.SourcePrefixHash
+	}
+	return out
 }
 
 func responseInvocationForModel(

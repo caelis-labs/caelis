@@ -7,7 +7,7 @@ explicit Runtime/Manager options.
 
 | ID | Effect |
 | --- | --- |
-| `async_compact` | Generate one background context checkpoint candidate within the active Turn. |
+| `async_compact` | Generate background checkpoints as the active Turn fills successive context windows. |
 | `idle_compact` | Generate and commit a checkpoint after a completed Turn has remained idle for 60 seconds. |
 
 MCP catalog refresh is always enabled and independent of compaction. MCP-enabled

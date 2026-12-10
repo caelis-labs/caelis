@@ -135,7 +135,7 @@ func (r *Runtime) PrepareIdleCompaction(ctx context.Context, ref session.Session
 		return nil, nil
 	}
 	final := events[cut]
-	if final.Type != session.EventTypeAssistant || final.Message == nil || final.Scope == nil || final.Scope.TurnID != snapshot.turnID || !reflect.DeepEqual(*final.Message, snapshot.final) {
+	if final.Type != session.EventTypeAssistant || final.IntermediateReply || final.Message == nil || final.Scope == nil || final.Scope.TurnID != snapshot.turnID || !reflect.DeepEqual(*final.Message, snapshot.final) {
 		return nil, nil
 	}
 	if !asyncToolPairsComplete(events) {
@@ -165,7 +165,7 @@ func (r *Runtime) PrepareIdleCompaction(ctx context.Context, ref session.Session
 	}
 	turns := map[string]bool{}
 	for _, event := range delta {
-		if event.Type == session.EventTypeAssistant && event.Message != nil && len(event.Message.ToolCalls()) == 0 && event.Scope != nil && event.Scope.TurnID != "" {
+		if event.Type == session.EventTypeAssistant && !event.IntermediateReply && event.Message != nil && len(event.Message.ToolCalls()) == 0 && event.Scope != nil && event.Scope.TurnID != "" {
 			turns[event.Scope.TurnID] = true
 		}
 	}

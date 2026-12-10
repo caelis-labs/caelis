@@ -115,7 +115,7 @@ func EnvelopeBaseFromSessionEvent(ref session.SessionRef, event *session.Event, 
 	base.ApprovalRequestID = eventstream.ApprovalRequestID(strings.TrimSpace(event.ApprovalRequestID))
 	base.TurnID = firstNonEmpty(sessionEventTurnID(event), strings.TrimSpace(transport.TurnID))
 	base.OccurredAt = event.Time
-	base.Final = event.Visibility != session.VisibilityUIOnly && !isLiveStreamingNarrativeEvent(event)
+	base.Final = !event.IntermediateReply && event.Visibility != session.VisibilityUIOnly && !isLiveStreamingNarrativeEvent(event)
 	base.Delivery = sessionEventDelivery(event)
 	base.Meta = cloneAnyMap(event.Meta)
 	if event.Visibility == session.VisibilityCanonical && event.Seq > 0 && event.Type == session.EventTypeUser {

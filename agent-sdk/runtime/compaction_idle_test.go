@@ -96,7 +96,7 @@ func TestIdleCompactionCompletedSourceAndFileReplay(t *testing.T) {
 	go func() { done <- job.Run(context.Background(), window) }()
 	request := receiveSnapshotValue(t, h.llm.background)
 	want := model.CloneRequest(actual)
-	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleAssistant, "final durable answer"), model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleAssistant, "final durable answer"), model.NewTextMessage(model.RoleUser, backgroundCompactionPrompt))
 	if request.messageTail != 2 || !reflect.DeepEqual(request.request, want) {
 		t.Fatal("idle request did not preserve exact sent prefix and final answer")
 	}

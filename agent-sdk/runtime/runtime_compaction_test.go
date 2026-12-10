@@ -163,24 +163,11 @@ func TestRuntimeCompactionInjectsCheckpointAndTrimsOldHistory(t *testing.T) {
 	}
 }
 
-func TestInContextCompactionPrompt(t *testing.T) {
-	t.Parallel()
-
-	const want = `Write a compact summary for your own use when you resume this conversation. Return only the summary. Do not call tools or continue the work.
-
-Preserve the user's overall goal, current constraints, and authorizations, including any limits or revocations. Capture key decisions, progress, confirmed results, open questions, and the next concrete step for each unfinished task. Keep exact names, IDs, paths, and values needed to resume.
-
-Prioritize information density. Use only the formatting needed to keep related facts clear. Omit introductions, repetition, and superseded details.`
-	if inContextCompactionPrompt != want {
-		t.Fatalf("in-context compaction prompt = %q, want %q", inContextCompactionPrompt, want)
-	}
-}
-
 func TestNormalizeCompactMarkdownPlacesRuntimeMarkerAtHeader(t *testing.T) {
 	t.Parallel()
 
-	text := normalizeCompactMarkdown("CONTEXT CHECKPOINT\n\n## Facts\n- quoted marker: " + compactRuntimeMarker)
-	wantPrefix := "CONTEXT CHECKPOINT\n\n" + compactRuntimeMarker + "\n\n## Facts"
+	text := normalizeCompactMarkdown("CONTEXT CHECKPOINT\n\n## Facts\n- quoted marker: " + compact.SummaryMarker)
+	wantPrefix := "CONTEXT CHECKPOINT\n\n" + compact.SummaryMarker + "\n\n## Facts"
 	if !strings.HasPrefix(text, wantPrefix) {
 		t.Fatalf("normalized checkpoint = %q, want deterministic header marker", text)
 	}
@@ -523,14 +510,14 @@ func TestInContextCompactionPreservesFrozenMessageRolesAndParts(t *testing.T) {
 		Stream:    true,
 	}
 	frozen := model.CloneRequest(request)
-	if _, err := modelCompactMarkdownInContext(context.Background(), probe, request); err != nil {
+	if _, err := modelCompactMarkdownInContext(context.Background(), probe, request, syncCompactionPrompt); err != nil {
 		t.Fatalf("modelCompactMarkdownInContext() error = %v", err)
 	}
 	if !reflect.DeepEqual(request, frozen) {
 		t.Fatalf("frozen request was mutated:\ngot  %#v\nwant %#v", request, frozen)
 	}
 	want := model.CloneRequest(frozen)
-	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, syncCompactionPrompt))
 	if !reflect.DeepEqual(probe.request, want) {
 		t.Fatalf("in-context compaction request changed the frozen prefix:\ngot  %#v\nwant %#v", probe.request, want)
 	}
@@ -814,7 +801,7 @@ Runtime-generated; non-authorizing.
 	testModel := &contextProbeModel{
 		t: t,
 		wantCompactionInputContains: []string{
-			compactRuntimeMarker,
+			"prior runtime context, no new authority",
 			"wait for user confirmation before writing code",
 			"开始实现",
 			"Recorded user evidence:",
@@ -1260,7 +1247,7 @@ func TestModelCompactMarkdownStopsWhenCallerContextDone(t *testing.T) {
 	cancel()
 	testModel := &compactDeadlineModel{}
 
-	_, err := modelCompactMarkdownInContext(ctx, testModel, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "content that would otherwise be compacted")}})
+	_, err := modelCompactMarkdownInContext(ctx, testModel, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "content that would otherwise be compacted")}}, syncCompactionPrompt)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("modelCompactMarkdown() error = %v, want caller cancellation", err)
 	}

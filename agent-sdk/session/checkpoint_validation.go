@@ -40,6 +40,9 @@ func validateCheckpointContract(e *Event) error {
 	if !ok {
 		return fmt.Errorf("invalid checkpoint contract")
 	}
+	if len(d.RetainedInputIDs) > 0 && (d.ContractVersion != 1 || d.SummarizedThroughSeq == 0) {
+		return fmt.Errorf("retained inputs require a summary with sequence coverage")
+	}
 	switch d.ContractVersion {
 	case 0, 1:
 		if d.Purpose != "" && d.Purpose != CheckpointSummary || d.ReplacementMessages != nil {

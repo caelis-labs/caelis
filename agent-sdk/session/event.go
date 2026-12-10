@@ -202,6 +202,9 @@ type Event struct {
 	Invocation              *EventInvocation         `json:"invocation,omitempty"`
 	ContextUsage            *ContextUsageSnapshot    `json:"context_usage,omitempty"`
 	Compaction              *EventCompactionContext  `json:"compaction_context,omitempty"`
+	// IntermediateReply marks a published assistant message followed by new
+	// input in the same Turn. Its content is durable without ending the Turn.
+	IntermediateReply bool `json:"intermediate_reply,omitempty"`
 	// MessageID identifies one logical message across transient chunks and its
 	// canonical durable event. It is semantic event state, not display metadata.
 	MessageID   string            `json:"message_id,omitempty"`

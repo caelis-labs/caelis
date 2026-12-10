@@ -226,7 +226,7 @@ func TestIdleCompactionNarrowClaimsAndRecovery(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			t.Run("coverage_and_protocol", func(t *testing.T) {
 				f := newIdleFixture(t, backend)
-				for _, kind := range []string{"count", "revision", "id", "seq", "protocol"} {
+				for _, kind := range []string{"count", "revision", "id", "seq", "protocol", "retained inputs"} {
 					event := session.CloneEvent(f.event)
 					data, _ := session.CheckpointDataFromEvent(event)
 					switch kind {
@@ -238,6 +238,8 @@ func TestIdleCompactionNarrowClaimsAndRecovery(t *testing.T) {
 						data.SummarizedThroughID = "not-the-source"
 					case "seq":
 						data.SummarizedThroughSeq--
+					case "retained inputs":
+						data.RetainedInputIDs = []string{"old-user-input"}
 					case "protocol":
 						event.Protocol = &session.EventProtocol{Method: "arbitrary"}
 					}

@@ -242,7 +242,7 @@ func idleCheckpointHash(event *Event) (string, error) {
 		}
 	}
 	data, ok := CheckpointDataFromEvent(event)
-	if !ok || data.ContractVersion != 1 || data.Revision <= 0 || data.SourceEventCount <= 0 || data.SummarizedThroughSeq == 0 || data.SummarizedThroughID == "" {
+	if !ok || data.ContractVersion != 1 || len(data.RetainedInputIDs) != 0 || data.Revision <= 0 || data.SourceEventCount <= 0 || data.SummarizedThroughSeq == 0 || data.SummarizedThroughID == "" {
 		return "", idleDenied("invalid checkpoint coverage")
 	}
 	return idleFingerprint(event)

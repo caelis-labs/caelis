@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"log/slog"
 	"strings"
 
@@ -11,11 +12,13 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
-const inContextCompactionPrompt = `Write a compact summary for your own use when you resume this conversation. Return only the summary. Do not call tools or continue the work.
+const (
+	syncCompactionPrompt        = `Summarize the preceding conversation so the work can continue from it. Preserve what the user asked for, their constraints and corrections, what has been done or communicated, and what remained unresolved. Include an agreed or planned next step when the conversation contains one.` + compactionOutputInstruction
+	backgroundCompactionPrompt  = `Write a concise summary to stand in place of the preceding portion of this conversation. Preserve the user's requests and constraints, relevant actions and results, what was communicated, and questions left open in this portion. Describe each item as it was last mentioned here. Leave an outcome open when this portion does not establish it.` + compactionOutputInstruction
+	compactionOutputInstruction = `
 
-Preserve the user's overall goal, current constraints, and authorizations, including any limits or revocations. Capture key decisions, progress, confirmed results, open questions, and the next concrete step for each unfinished task. Keep exact names, IDs, paths, and values needed to resume.
-
-Prioritize information density. Use only the formatting needed to keep related facts clear. Omit introductions, repetition, and superseded details.`
+Attribute instructions, plans, reports, and results to their sources. Include only intentions, prerequisites, and outcomes supported by these messages. Preserve the scope of user approvals, limits, and revocations, and the exact details needed to continue. This runtime instruction applies only to writing the summary. Exclude it from the summary and from any account of the user's intent. Return only the summary. Do not call tools during this generation.`
+)
 
 var (
 	errCompactionToolRequest    = errors.New("agent-sdk/runtime: compaction response requested a tool")
@@ -26,14 +29,14 @@ var (
 	errCompactionIncomplete     = errors.New("agent-sdk/runtime: compaction response did not complete successfully")
 )
 
-func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *model.Request) (string, error) {
+func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *model.Request, prompt string) (string, error) {
 	if frozen == nil {
 		return "", errors.New("agent-sdk/runtime: in-context compaction request is unavailable")
 	}
 	if !compactionPrefixSafe(frozen.Messages) {
 		return "", errors.New("agent-sdk/runtime: compaction requires complete tool batches")
 	}
-	req := buildCompactionRequest(frozen)
+	req := buildCompactionRequest(frozen, prompt)
 	ctx = sdkctx.WithRequestMessageTail(ctx, sdkctx.RequestMessageTail(ctx)+1)
 	final, err := collectCompactionResponse(ctx, llm, req)
 	if err != nil {
@@ -44,15 +47,15 @@ func modelCompactMarkdownInContext(ctx context.Context, llm model.LLM, frozen *m
 		return "", errCompactionUnusableOutput
 	}
 	text = normalizeCompactMarkdown(text)
-	if text == "" || text == "CONTEXT CHECKPOINT\n\n"+compactRuntimeMarker {
+	if text == "" || text == "CONTEXT CHECKPOINT\n\n"+compact.SummaryMarker {
 		return "", errCompactionUnusableOutput
 	}
 	return text, nil
 }
 
-func buildCompactionRequest(frozen *model.Request) *model.Request {
+func buildCompactionRequest(frozen *model.Request, prompt string) *model.Request {
 	req := model.CloneRequest(frozen)
-	req.Messages = append(req.Messages, model.NewTextMessage(model.RoleUser, inContextCompactionPrompt))
+	req.Messages = append(req.Messages, model.NewTextMessage(model.RoleUser, prompt))
 	if req.Output != nil && (req.Output.Mode == model.OutputModeJSON || req.Output.Mode == model.OutputModeSchema) {
 		req.Output.Mode = model.OutputModeText
 		req.Output.JSONSchema = nil

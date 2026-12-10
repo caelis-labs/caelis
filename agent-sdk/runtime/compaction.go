@@ -154,6 +154,10 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 	if req.Session.SessionID != "" {
 		ctx = model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{SessionAffinity: req.Session.SessionID})
 	}
+	prompt := syncCompactionPrompt
+	if req.Coverage != nil {
+		prompt = backgroundCompactionPrompt
+	}
 	limit := 0
 	for attempt := 0; ; attempt++ {
 		if req.Coverage == nil && (partial || limit > 0) {
@@ -173,7 +177,7 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		if attempt == 0 {
 			notifyCompactionStarted(ctx)
 		}
-		text, err := modelCompactMarkdownInContext(ctx, req.Model, source.InContextRequest)
+		text, err := modelCompactMarkdownInContext(ctx, req.Model, source.InContextRequest, prompt)
 		if err == nil {
 			compactText = text
 			break
@@ -186,12 +190,21 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		limit = len(compact.EventsAfterLatestCompact(source.Events))
 	}
 	covered := compact.EventsAfterLatestCompact(source.Events)
+	var retained []*session.Event
+	// Idle handoff already verifies the completed foreground dispatch and answer.
+	if req.Coverage == nil || trigger != "idle_candidate" {
+		retained = retainedCompactionInputs(source.Events, lifecycleScopeFromContext(ctx).turnID)
+	}
+	var retainedIDs []string
+	for _, input := range retained {
+		retainedIDs = append(retainedIDs, input.ID)
+	}
 	if req.Coverage == nil && (partial || limit > 0) {
 		before := 0
 		for _, message := range source.InContextRequest.Messages {
 			before += estimateMessageTokens(message)
 		}
-		if estimateTextTokens(compactText) >= before {
+		if estimateTextTokens(compact.ModelSummaryText(compactText))+estimatePromptEventsTokens(retained) >= before {
 			return compact.Result{}, noCompactionPrefix("checkpoint did not reduce covered context")
 		}
 	}
@@ -203,9 +216,10 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		Generator:            "model_context",
 		Trigger:              strings.TrimSpace(trigger),
 		SourceEventCount:     len(covered),
+		RetainedInputIDs:     retainedIDs,
 	}
 	compactEvent := buildCompactEvent(req.Session, compactText, data)
-	promptEvents := compact.PromptEventsFromLatestCompact(append([]*session.Event{compactEvent}, delta[len(covered):]...))
+	promptEvents := compact.PromptEventsFromLatestCompact(append(append(retained, compactEvent), delta[len(covered):]...))
 	usage := c.snapshotUsage(req, promptEventsWithPending(promptEvents, req.PendingEvents))
 	data.TotalTokens = usage.TotalTokens
 	data.ContextWindowTokens = usage.ContextWindowTokens
