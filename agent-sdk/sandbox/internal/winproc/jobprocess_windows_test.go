@@ -90,7 +90,9 @@ func TestStartPipesStdinStdoutAndStderr(t *testing.T) {
 func TestStartContainsAndDrainsDescendantAtCreation(t *testing.T) {
 	powershell := powershellPath(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	script := fmt.Sprintf(`$p=Start-Process powershell.exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru; Set-Content -LiteralPath '%s' -Value $p.Id`, pidFile)
+	// Use the root process handle and PID file so that inherited stdio cannot
+	// hold up the test waiting for pipe EOF before the Job is drained.
+	script := fmt.Sprintf(`$p=Start-Process powershell.exe -NoNewWindow -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru; Set-Content -LiteralPath '%s' -Value $p.Id`, pidFile)
 	process, err := StartJobProcess(JobProcessConfig{Application: powershell, Args: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script}, Env: os.Environ()})
 	if err != nil {
 		t.Fatalf("StartJobProcess() error = %v", err)

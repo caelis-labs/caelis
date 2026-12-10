@@ -17,7 +17,9 @@ import (
 
 func TestStartPlacesTTYDescendantInKillOnCloseJobAtCreation(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	script := fmt.Sprintf(`$p=Start-Process powershell.exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru; Set-Content -LiteralPath '%s' -Value $p.Id`, pidFile)
+	// The child can share the pseudoconsole. Wait for the root process handle
+	// and read the PID file, then drain the Job before closing the pseudoconsole.
+	script := fmt.Sprintf(`$p=Start-Process powershell.exe -NoNewWindow -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30') -PassThru; Set-Content -LiteralPath '%s' -Value $p.Id`, pidFile)
 	process, err := StartConPTY(ConPTYConfig{
 		Application: "powershell.exe",
 		Args:        []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script},
