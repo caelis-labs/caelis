@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.93.4](https://github.com/caelis-labs/caelis/compare/v0.93.3...v0.93.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **acp:** preserve partial usage updates with acp-go-sdk v1.12.0 ([#371](https://github.com/caelis-labs/caelis/issues/371)) ([a7f0d2b](https://github.com/caelis-labs/caelis/commit/a7f0d2bce692fa2c0bf9b9274914910433c7a8fd))
+* bump built-in Desktop World to v0.7.1 ([#374](https://github.com/caelis-labs/caelis/issues/374)) ([ce6671d](https://github.com/caelis-labs/caelis/commit/ce6671d6d603352f708518e16a881c5dd36a78ea))
+* return recoverable Code Mode tool failures as values ([#373](https://github.com/caelis-labs/caelis/issues/373)) ([413e3af](https://github.com/caelis-labs/caelis/commit/413e3af1f0e0b4db99a886652c2c04eba4fc1a25))
+
 ## [0.93.3](https://github.com/caelis-labs/caelis/compare/v0.93.2...v0.93.3) (2026-12-10)
 
 
