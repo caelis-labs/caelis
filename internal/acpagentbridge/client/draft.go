@@ -34,6 +34,8 @@ type draftSession struct {
 	terminals      map[string]*draftTerminal
 	tools          map[string]*draftTool
 	narrativeKey   string
+	usageSize      uint64
+	usageUsed      uint64
 	cost           json.RawMessage
 	costCacheBytes int
 	cacheBytes     int

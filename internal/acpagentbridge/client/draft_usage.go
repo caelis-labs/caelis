@@ -6,8 +6,8 @@ import (
 	"github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
-// The draft patches cost independently of the context gauge. Materialize it
-// here so the shared live and durable owners keep receiving complete snapshots.
+// V2 patches size, used and cost independently. Live and durable consumers
+// receive complete snapshots, with zero for a cleared or unreported counter.
 func (d *draftClient) decodeUsage(sessionID string, raw json.RawMessage) (UsageUpdate, error) {
 	var usage v2.SessionUsageUpdate
 	if err := json.Unmarshal(raw, &usage); err != nil {
@@ -33,6 +33,13 @@ func (d *draftClient) decodeUsage(sessionID string, raw json.RawMessage) (UsageU
 		}
 		session.cost, session.costCacheBytes = cost, len(cost)
 	}
+	if usage.SizeState() == v2.NullableFieldAbsent {
+		update.Size = session.usageSize
+	}
+	if usage.UsedState() == v2.NullableFieldAbsent {
+		update.Used = session.usageUsed
+	}
+	session.usageSize, session.usageUsed = update.Size, update.Used
 	cost = session.cost
 	d.mu.Unlock()
 	// Decoding a fresh value also detaches opaque metadata from the cache.
