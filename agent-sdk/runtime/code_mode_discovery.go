@@ -79,29 +79,33 @@ func codeModeCallPath(name string) string {
 	return "tools.call(" + string(raw) + ", args)"
 }
 
-func (h *codeModeHost) Search(ctx context.Context, request codemode.SearchRequest) (reply codemode.Reply, discoveryErr error) {
+func (h *codeModeHost) Search(requestCtx context.Context, request codemode.SearchRequest) (reply codemode.Reply, discoveryErr error) {
 	name := request.Name
 	failureRecorded := false
+	if err := requestCtx.Err(); err != nil {
+		return reply, err
+	}
 	h.mu.Lock()
-	closed := h.closed || h.ctx.Err() != nil
+	if h.closed || h.ctx.Err() != nil {
+		h.mu.Unlock()
+		return reply, tool.NewError(errorcode.FailedPrecondition, "code mode host admission is closed")
+	}
+	h.pending++
 	h.mu.Unlock()
 	defer func() {
 		discoveryErr = withMCPDiscoveryEntryHint(discoveryErr, "tools.search({name})")
-		if discoveryErr != nil {
-			h.mu.Lock()
-			h.isError = true
-			if !failureRecorded {
-				h.failures = append(h.failures, codeModeFailure{Tool: "search", Outcome: codemode.OutcomeFailed, Code: string(errorcode.CodeOf(discoveryErr))})
-			}
-			h.mu.Unlock()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if !failureRecorded {
+			h.recordFailureLocked(requestCtx, "tools.search", reply, discoveryErr)
 		}
+		h.pending--
+		h.closeDrainLocked()
 	}()
-	if err := ctx.Err(); err != nil {
-		return reply, err
-	}
-	if closed {
-		return reply, tool.NewError(errorcode.FailedPrecondition, "code mode host admission is closed")
-	}
+	ctx, cancel := context.WithCancel(requestCtx)
+	defer cancel()
+	stop := context.AfterFunc(h.ctx, cancel)
+	defer stop()
 	if err := request.Validate(); err != nil {
 		return reply, err
 	}

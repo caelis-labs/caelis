@@ -56,8 +56,8 @@ return "BOT_BINDINGS_" + "OK";
 			"BOT_STALE": `
 if (typeof savedProfileTools !== "object") throw Error("test lost the worker");
 async function absent(call) {
-  try { await call(); } catch (error) { return error.code === "not_found"; }
-  return false;
+  const result = await call();
+  return result.ok === false && result.code === "not_found";
 }
 for (const [name, saved] of Object.entries(savedProfileTools)) {
   if (typeof globalThis[name] !== "undefined" || typeof tools.native[name] !== "undefined" ||
@@ -368,8 +368,8 @@ const page = await tools.search({query:"ListThreads"});
 if (page.tools.some(tool => tool.name === "ListThreads")) throw Error("collaboration was discovered");
 if (typeof savedListThreads !== "function") throw Error("original worker was lost");
 async function absent(call) {
-  try { await call(); } catch (error) { return error.code === "not_found"; }
-  return false;
+  const result = await call();
+  return result.ok === false && result.code === "not_found";
 }
 if (!await absent(() => savedListThreads({})) ||
     !await absent(() => tools.call("ListThreads",{})) ||

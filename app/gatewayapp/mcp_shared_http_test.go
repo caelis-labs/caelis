@@ -136,7 +136,7 @@ func TestServeSharesLatestMCPAcrossNativeAndApplicationSessions(t *testing.T) {
 	provider := &atomicCapabilityProvider{scripts: map[string]string{
 		"SHARED_MCP_PIN":        `return await tools.search({name:"context7__lookup"});`,
 		"SHARED_MCP_HOLD":       `return await tools.call("context7__lookup",{});`,
-		"SHARED_MCP_STALE":      `try { await tools.call("context7__lookup",{}); } catch(e) { return "OBSERVED_CODE_"+e.code; } return "UNEXPECTED_DISPATCH";`,
+		"SHARED_MCP_STALE":      `const result = await tools.call("context7__lookup",{}); return result.ok === false ? "OBSERVED_CODE_"+result.code : "UNEXPECTED_DISPATCH";`,
 		"SHARED_MCP_REDISCOVER": `await tools.search({name:"context7__lookup"}); return await tools.call("context7__lookup",{});`,
 	}}
 	host := startApplicationHTTPHost(t, store, workspace, provider)

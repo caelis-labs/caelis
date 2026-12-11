@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"sync"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
@@ -148,47 +148,40 @@ func (t runtimeCodeModeTool) execute(ctx context.Context, call tool.Call, source
 	if completed.err == nil {
 		result.Content, completed.err = host.returnedParts(completed.output)
 	}
-	var payload map[string]any
-	var unknown bool
-	if len(host.failures) > 0 {
-		for _, failure := range host.failures {
-			if failure.Outcome == codemode.OutcomeUnknown {
-				unknown = true
-				break
-			}
+	unknown := false
+	for _, failure := range host.failures {
+		if failure.Outcome == codemode.OutcomeUnknown {
+			unknown = true
+			break
 		}
-		payload = host.failurePayload(completed.err != nil)
 	}
 	observation.ScriptCompletion = "completed"
-	if completed.err != nil || host.fatal != nil {
-		observation.ScriptCompletion = "failed"
-		// Normalize once before foreground delivery or Task persistence. Keep
-		// private Host causes out of the public diagnostic and error string.
+	if completed.err != nil || host.fatal != nil || unknown {
 		publicErr := completed.err
-		if unknown {
-			publicErr = codemode.PublicHostError(call.Name, tool.NewError(errorcode.UnknownOutcome, "tool outcome is unknown"))
-		} else if host.fatal != nil {
+		if completed.err != nil || host.fatal != nil {
+			observation.ScriptCompletion = "failed"
+		}
+		if host.fatal != nil && !errorcode.Is(completed.err, codemode.ErrorCodeJavaScript) {
 			publicErr = codemode.PublicHostError(call.Name, host.fatal)
+		}
+		if publicErr == nil {
+			publicErr = codemode.PublicHostError(call.Name, errorcode.New(errorcode.UnknownOutcome, "tool outcome is unknown"))
 		}
 		diagnostic := tool.ErrorPayload(publicErr)
 		code, _ := diagnostic["error_code"].(string)
-		for key, value := range payload {
-			diagnostic[key] = value
+		if unknown {
+			// The uncertain child determines settlement, while the diagnostic
+			// describes what stopped the script.
+			code = string(errorcode.UnknownOutcome)
+			diagnostic["error_code"] = code
+		}
+		if len(host.failures) != 0 {
+			for key, value := range host.failurePayload(observation.ScriptCompletion == "failed") {
+				diagnostic[key] = value
+			}
 		}
 		appendCodeModePayload(&result, diagnostic)
-		// Outcome classification follows the normalized disposition, including
-		// an unknown effect among concurrently failed calls.
-		return result, &codemode.ExecutionError{Message: publicErr.Error(), Code: tool.ErrorCode(code), Err: errors.Join(host.fatal, completed.err, host.firstCallError)}
-	}
-	if payload != nil {
-		appendCodeModePayload(&result, payload)
-	}
-	if host.isError {
-		if unknown {
-			const message = "tool outcome is unknown; do not replay"
-			return result, tool.WrapError(errorcode.UnknownOutcome, tool.FailedReply(message), message)
-		}
-		return result, tool.FailedReply("one or more script tool calls failed")
+		return result, &codemode.ExecutionError{Message: publicErr.Error(), Code: tool.ErrorCode(code), Err: errors.Join(host.fatal, completed.err)}
 	}
 	return result, nil
 }
@@ -220,25 +213,23 @@ func codeModeDefinitionDigest(def tool.Definition) [32]byte {
 }
 
 type codeModeHost struct {
-	origins        cipher.AEAD
-	failureBytes   int
-	receiptCtx     context.Context
-	ctx            context.Context
-	cancel         context.CancelFunc
-	owner          runtimeCodeModeTool
-	parent         tool.Call
-	limits         codemode.Limits
-	targets        map[string]codeModeTarget
-	bindings       map[string]tool.Binding
-	failures       []codeModeFailure
-	firstCallError error
-	mu             sync.Mutex
-	closed         bool
-	drained        chan struct{}
-	drainClosed    bool
-	pending        int
-	calls          int
-	isError        bool
+	origins      cipher.AEAD
+	failureBytes int
+	receiptCtx   context.Context
+	ctx          context.Context
+	cancel       context.CancelFunc
+	owner        runtimeCodeModeTool
+	parent       tool.Call
+	limits       codemode.Limits
+	targets      map[string]codeModeTarget
+	bindings     map[string]tool.Binding
+	failures     []codeModeFailure
+	mu           sync.Mutex
+	closed       bool
+	drained      chan struct{}
+	drainClosed  bool
+	pending      int
+	calls        int
 
 	fatal error
 	*codeModeResults
@@ -301,27 +292,15 @@ func (h *codeModeHost) CallJSON(ctx context.Context, name string, args json.RawM
 }
 
 func (h *codeModeHost) call(requestCtx context.Context, name string, arguments json.RawMessage, discovery, jsonOutput bool) (returned codemode.Reply, callError error) {
+	admitted := false
 	defer func() {
 		callError = withMCPDiscoveryEntryHint(callError, "tools.search({name})")
-		if callError != nil || returned.IsError || returned.Outcome == codemode.OutcomeUnknown {
-			h.mu.Lock()
-			h.isError = true
-			if callError != nil && h.firstCallError == nil {
-				h.firstCallError = callError
-			}
-			outcome := returned.Outcome
-			if outcome == "" {
-				outcome = codemode.OutcomeFailed
-			}
-			failure := codeModeFailure{Tool: name, CallID: returned.CallID, Outcome: outcome}
-			if code := errorcode.CodeOf(callError); code != errorcode.Unknown {
-				failure.Code = string(code)
-			}
-			if returned.CallID != "" {
-				h.retainFailureReply(&failure, returned)
-			}
-			h.failures = append(h.failures, failure)
-			h.mu.Unlock()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.recordFailureLocked(requestCtx, name, returned, callError)
+		if admitted {
+			h.pending--
+			h.closeDrainLocked()
 		}
 	}()
 
@@ -342,13 +321,8 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	h.calls++
 	ordinal := h.calls
 	h.pending++
+	admitted = true
 	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		h.pending--
-		h.closeDrainLocked()
-		h.mu.Unlock()
-	}()
 	if raw := bytes.TrimSpace(arguments); len(raw) == 0 || raw[0] != '{' {
 		return codemode.Reply{}, tool.NewError(tool.ErrorCodeInvalidInput, "host arguments must be a JSON object")
 	}
@@ -427,38 +401,41 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	if persistErr == nil {
 		receipt, persistErr = h.appendToolFact(ctx, call, &referenced, callErr, target)
 	}
-	if persistErr != nil {
-		h.fail(persistErr)
-		callErr = errors.Join(callErr, persistErr)
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.isError = h.isError || callErr != nil
-	if outcome == codemode.OutcomeUnknown && callErr == nil {
-		callErr = errorcode.New(errorcode.UnknownOutcome, "tool outcome is unknown; do not replay")
+	if persistErr != nil {
+		h.failLocked(persistErr)
+		return codemode.Reply{CallID: callID, IsError: true, Outcome: outcome}, errors.Join(callErr, persistErr)
 	}
-
-	if callErr != nil {
-		// A published failed receipt settles an ordinary tool failure. The
-		// producer remains admitted; the failure flag/receipt is never erased.
-		if h.ctx.Err() == nil && persistErr == nil && (settledCodeModeToolError(callErr) || discovery && errorcode.Is(callErr, errorcode.ResourceExhausted)) {
-			reply, projectErr := h.project(callID, referenced, outcome, target.definition, receipt)
-			if projectErr == nil {
-				reply.IsError = true
-				if tool.HasFailedReply(callErr) && errorcode.CodeOf(callErr) == errorcode.Unknown {
-					return reply, nil
-				}
-				return reply, callErr
+	if callErr == nil {
+		return h.project(callID, referenced, outcome, target.definition, receipt)
+	}
+	// A settled failure leaves admission open. An explicitly supplied receipt
+	// for an uncertain effect is still observable, with unknown settlement.
+	if h.ctx.Err() == nil && requestCtx.Err() == nil && (codemode.IsRecoverableCallError(callErr) ||
+		outcome == codemode.OutcomeUnknown && tool.HasFailedReply(callErr)) {
+		reply, projectErr := h.project(callID, referenced, outcome, target.definition, receipt)
+		if projectErr == nil {
+			if message := tool.FailedReplyMessage(callErr); message != "" && errorcode.CodeOf(callErr) == errorcode.Unknown {
+				reply.FailureMessage = message[:min(len(message), 512)]
+				return reply, nil
 			}
-			callErr = errors.Join(callErr, projectErr)
+			return reply, callErr
 		}
-		// Persistence, transport and authority failures still stop the producer.
-		h.fatal = errors.Join(h.fatal, callErr)
-		h.closed = true
-		h.cancel()
-		return codemode.Reply{CallID: callID, IsError: true, Outcome: outcome}, callErr
+		if errorcode.Is(projectErr, errorcode.ResourceExhausted) {
+			return reply, errors.Join(callErr, projectErr)
+		}
+		callErr = errors.Join(callErr, projectErr)
 	}
-	return h.project(callID, referenced, outcome, target.definition, receipt)
+	if h.ctx.Err() == nil && requestCtx.Err() == nil {
+		var refusal *policy.RefusalError
+		if errors.As(callErr, &refusal) {
+			h.failLocked(codemode.NewPublicPermissionError(refusal.Error()))
+		} else {
+			h.failLocked(callErr)
+		}
+	}
+	return codemode.Reply{CallID: callID, IsError: true, Outcome: outcome}, callErr
 }
 
 func codeModeOutcome(err error) string {
@@ -474,11 +451,17 @@ func codeModeOutcome(err error) string {
 
 func (h *codeModeHost) fail(err error) {
 	h.mu.Lock()
-	h.fatal = errors.Join(h.fatal, err)
+	defer h.mu.Unlock()
+	h.failLocked(err)
+}
+
+func (h *codeModeHost) failLocked(err error) {
+	if h.fatal == nil {
+		h.fatal = err
+	}
 	h.closed = true
 	h.cancel()
 	h.closeDrainLocked()
-	h.mu.Unlock()
 }
 
 func (h *codeModeHost) appendToolFact(ctx context.Context, call tool.Call, result *tool.Result, callErr error, target codeModeTarget) (*session.Event, error) {
@@ -504,31 +487,4 @@ func (h *codeModeHost) appendToolFact(ctx context.Context, call tool.Call, resul
 		publish(event)
 	}
 	return receipt, nil
-}
-
-// Only the ToolResult owner publishes this result after durable persistence
-// delivery. An unclassified/transport/authority error never grants continuation.
-func settledCodeModeToolError(err error) bool {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		children := joined.Unwrap()
-		if len(children) == 0 {
-			return false
-		}
-		for _, child := range children {
-			if !settledCodeModeToolError(child) {
-				return false
-			}
-		}
-		return true
-	}
-	if tool.HasFailedReply(err) {
-		return true
-	}
-	switch errorcode.CodeOf(err) {
-	case tool.ErrorCodeInvalidInput, errorcode.InvalidArgument, tool.ErrorCodeNotFound, tool.ErrorCodeOldTextNotFound, tool.ErrorCodeTooManyMatches, tool.ErrorCodeUnexpectedMatchCount:
-		return true
-	case errorcode.Unknown:
-		return errors.Is(err, fs.ErrNotExist)
-	}
-	return false
 }

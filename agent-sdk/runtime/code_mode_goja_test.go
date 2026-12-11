@@ -419,7 +419,7 @@ func TestJSExecStaleSchemaRejectsOldArgumentsBeforeEffect(t *testing.T) {
 			source.mu.Lock()
 			source.items = []tool.Tool{tool.NamedTool{Def: next, Invoke: invoke}}
 			source.mu.Unlock()
-			return []model.ToolCall{{ID: "stale", Name: codemode.ToolName, Args: `{"code":"try {await tools.call('fixture__changing',{script:'old'});}catch(e){return {caught:e.message};}"}`}}
+			return []model.ToolCall{{ID: "stale", Name: codemode.ToolName, Args: `{"code":"return await tools.call('fixture__changing',{script:'old'});"}`}}
 		}
 		return nil
 	}}
@@ -431,7 +431,7 @@ func TestJSExecStaleSchemaRejectsOldArgumentsBeforeEffect(t *testing.T) {
 	for _, e := range events {
 		if e.Tool != nil && e.Tool.ID == "stale" && e.Type == session.EventTypeToolResult {
 			raw, _ := json.Marshal(e.Tool.Output)
-			if e.Tool.Status != "failed" || !bytes.Contains(raw, []byte("schema changed")) || !bytes.Contains(raw, []byte("tools.search")) {
+			if e.Tool.Status != "completed" || !bytes.Contains(raw, []byte("schema changed")) || !bytes.Contains(raw, []byte("tools.search")) {
 				t.Fatalf("stale call lacked actionable error: %s", raw)
 			}
 			checked = true

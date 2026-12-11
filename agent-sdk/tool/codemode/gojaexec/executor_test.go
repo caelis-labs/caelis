@@ -182,18 +182,18 @@ func TestFailedReplyPreservesOutcomeClassification(t *testing.T) {
 	for _, outcome := range []string{codemode.OutcomeFailed, codemode.OutcomeUnknown} {
 		t.Run(outcome, func(t *testing.T) {
 			h := testHost{call: func(context.Context, string, json.RawMessage) (codemode.Reply, error) {
-				return codemode.Reply{Outcome: outcome, IsError: true, Parts: []codemode.Part{{Kind: "json", JSON: json.RawMessage(`{"error":"rejected before dispatch"}`)}}}, nil
+				return codemode.Reply{CallID: "original", Outcome: outcome, IsError: true, Parts: []codemode.Part{{Kind: "json", JSON: json.RawMessage(`{"error":"rejected before dispatch"}`)}}}, nil
 			}}
-			_, err := (&Executor{}).Execute(t.Context(), fixed(`return await tools.call("Target",{});`), codemode.Limits{}, h)
-			if err == nil {
-				t.Fatal("failed reply became success")
+			code := `try {return await tools.call("Target",{});}catch(e){return {code:e.code,outcome:e.outcome,call_id:e.call_id,message:e.message};}`
+			out, err := (&Executor{}).Execute(t.Context(), fixed(code), codemode.Limits{}, h)
+			if err != nil || !strings.Contains(string(out.Value), `"outcome":"`+outcome+`"`) || !strings.Contains(string(out.Value), `"call_id":"original"`) {
+				t.Fatalf("outcome or identity lost: %s (%v)", out.Value, err)
 			}
-			unknown := strings.Contains(strings.ToLower(err.Error()), "unknown outcome")
-			if outcome == codemode.OutcomeFailed && !strings.Contains(err.Error(), "rejected before dispatch") {
-				t.Fatal("original factual error lost")
+			if outcome == codemode.OutcomeFailed && !strings.Contains(string(out.Value), `"ok":false,"code":"tool_failed","message":"rejected before dispatch"`) {
+				t.Fatalf("original business error lost: %s", out.Value)
 			}
-			if unknown != (outcome == codemode.OutcomeUnknown) {
-				t.Fatalf("outcome=%s error=%v", outcome, err)
+			if outcome == codemode.OutcomeUnknown && !strings.Contains(string(out.Value), "do not replay") {
+				t.Fatalf("uncertain effect guidance lost: %s", out.Value)
 			}
 		})
 	}

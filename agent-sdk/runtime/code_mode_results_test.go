@@ -131,13 +131,8 @@ return {content: file.content, done: !file.has_more};`, "1: business-value", ""}
 const {data: file} = await Read({path: "large.log", limit: 1});
 if (file.content.length !== 153603) throw Error("Read page length changed");
 return {content: file.content.slice(0, 4), done: !file.has_more};`, "1: x", ""},
-		{"caught_failure", `
-let failure;
-try {
-  await Read({path: "missing.txt"});
-} catch (e) {
-  failure = {code: e.code, message: e.message};
-}
+		{"missing_file", `
+const failure = await Read({path: "missing.txt"});
 const {data: file} = await Read({path: "input.txt"});
 return {content: file.content, done: !file.has_more, failure};`, "1: business-value", "not_found"},
 		{"grep_then_read", `
@@ -184,11 +179,11 @@ return {content: file.content, done: !file.has_more};`, "2: follow-up-value", ""
 			}
 			visible := errorDeliveryModelResult(t, driver.requests[1], "business")
 			raw := errorDeliveryJSON(t, visible.Content)
-			if visible.IsError != (tc.wantErrorCode != "") || !bytes.Contains(raw, []byte(`"content":"`+tc.wantContent+`"`)) || !bytes.Contains(raw, []byte(`"done":true`)) {
+			if visible.IsError || !bytes.Contains(raw, []byte(`"content":"`+tc.wantContent+`"`)) || !bytes.Contains(raw, []byte(`"done":true`)) {
 				t.Fatalf("business result not available: %s", raw)
 			}
 			if tc.wantErrorCode != "" && !bytes.Contains(raw, []byte(`"code":"`+tc.wantErrorCode+`"`)) {
-				t.Fatalf("caught error code not available: %s", raw)
+				t.Fatalf("failure code not available: %s", raw)
 			}
 		})
 	}
@@ -240,7 +235,7 @@ func TestCodeModeMCPBusinessContract(t *testing.T) {
 		{"copied_fallback_references", `return {...await live.fallback({})};`, "media", true},
 		{"selected_after_delete", `const response=await live.value({});const r=response.data;r.content=response.media;delete r.content;return {record:r,image:response.media[0]};`, "record", true},
 		{"schema", `const s=await tools.search({name:'live__value'});if(s.output_format!=='body'||!s.output_schema.properties.name)throw Error('output contract missing');return await live.value({});`, "9223372036854775807", true},
-		{"invalid_schema", `try{await live.invalid({});throw Error('resolved invalid output');}catch(e){if(!e.result||e.result!==e.reply||typeof e.result.text!=='function'||!e.result.text().includes('outputSchema')||e.result.text().includes('MCP arguments'))throw Error('invalid diagnostic contract');let rejected=false;try{e.result.json()}catch(parseError){rejected=true}if(!rejected)throw Error('promoted unverified structured content');return {caught:true,diagnostic:e.result.text()};}`, "unverified", false},
+		{"invalid_schema", `const r=await live.invalid({});if(r.ok!==false||r.result.data!==undefined||r.result.text.includes('MCP arguments')||!r.message.includes('outputSchema'))throw Error('invalid diagnostic contract');return {diagnostic:r.result.text};`, "unverified", false},
 		{"missing_schema_result", `return await live.missing({});`, "outputSchema requires structuredContent", false},
 		{"null_schema_result", `return await live.null_result({});`, "structuredContent must be a JSON object", false},
 		{"non_object_result", `return await live.non_object({});`, "structuredContent must be a JSON object", false},
@@ -250,7 +245,7 @@ func TestCodeModeMCPBusinessContract(t *testing.T) {
 		{"modern_invalid", `return await live.invalid({});`, "outputSchema", false},
 		{"modern_missing", `return await live.missing({});`, "outputSchema requires structuredContent", false},
 		{"exact_echo_only", `const r=await live.echo({});if(Object.keys(r.data).length!==0||r.text!=="before\n{ }\nafter")throw Error('changed content: '+r.text);return r;`, "before", false},
-		{"failed_schema", `return await live.failed({});`, "business failure", false},
+		{"failed_schema", `const r=await live.failed({});if(r.ok!==false||r.message!=="business failure")throw Error("missing business failure");return r.result;`, "business failure", false},
 		{"failed_missing_schema_result", `return await live.failed_missing({});`, "business failure", false},
 		{"raw_json_collision", `const r=await live.collision({});if(r.data.raw_json!=='business-raw')throw Error('lost business field');return r;`, "business-raw", true},
 	} {
@@ -412,8 +407,7 @@ func TestCodeModeMCPBusinessContract(t *testing.T) {
 				t.Fatalf("effects=%d requests=%d", effects.Load(), len(driver.requests))
 			}
 			visible := errorDeliveryModelResult(t, driver.requests[len(stages)], "business")
-			wantError := strings.HasSuffix(tc.name, "_result") || tc.name == "invalid_schema" || tc.name == "failed_schema" || tc.name == "modern_invalid" || tc.name == "modern_missing"
-			if visible.IsError != wantError {
+			if visible.IsError {
 				t.Fatalf("unexpected script disposition: %s", errorDeliveryJSON(t, visible.Content))
 			}
 			raw, _ := json.Marshal(visible.Content)
@@ -982,8 +976,8 @@ func TestCodeModeScriptCompletionSurvivesCanonicalErrors(t *testing.T) {
 	}{
 		{"normal", `return 42;`, "completed", false},
 		{"ordinary_json", `return {metadata:{code_mode_script_completion:"failed"}};`, "completed", false},
-		{"caught", `try {await tools.call("Bad",{});}catch(e){}return {recovered:true};`, "completed", true},
-		{"uncaught_tool", `await tools.call("Bad",{});`, "failed", true},
+		{"handled", `const r=await tools.call("Bad",{});return {recovered:r.ok===false};`, "completed", false},
+		{"tool_failure", `return await tools.call("Bad",{});`, "completed", false},
 		{"uncaught_script", `throw Error("script failure");`, "failed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

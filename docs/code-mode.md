@@ -46,8 +46,10 @@ description, applicable MCP service and method metadata, and `call_path`, but
 not schemas. A `query` matches all its terms, case-insensitively, and ranks
 exact name, service and method matches ahead of weaker matches. Without a
 query, entries are in name order. Pass a non-null `next` as `after` with the
-same query. An empty page does not establish that a connecting service has
-no tools.
+same query. Search ignores extra options, including `max_results`. The directory
+controls page size. Known fields must have the documented types. Exact selectors
+`name` and `names` each exclude the other known fields. An empty page does not
+establish that a connecting service has no tools.
 
 `await tools.search({name})` returns one plain object with the complete input
 schema, optional `output_schema`, original service metadata and `call_path`.
@@ -86,15 +88,32 @@ tokens. To return a subset, select data or text and any original media reference
 you want to deliver. JavaScript numbers may round. Encode BigInt as a string and
 omit undefined fields or use null. An omitted return is null.
 
-Inspect `error.message`, `error.code` and `error.result` when present;
-`error.reply` aliases `error.result`. Script and local validation errors may
-omit these properties. Only a failed tool's diagnostic Body retains the legacy
-readers. `error.result.text()` joins text and diagnostic JSON in content order
-with newlines, and `error.result.json()` parses that entire string as a single
-JSON document. Empty text or multiple independent documents produce a parsing
-error. Unverified structured output is not exposed by those readers. Returning
-`error.result` directly still delivers its original reply; to select a diagnostic
-attachment, return the original reference from `error.result.media`.
+Recoverable validation errors and explicit tool failures fulfill with
+`{ok:false, code, message, outcome, call_id?}`. Check `result.ok === false`
+before reading the successful Body or search shape. The `call_id` identifies
+the original Host invocation when one was recorded. The optional `result.result`
+contains diagnostic `text` and original `media` references. Its text includes
+any raw diagnostic JSON. Select that Body or its original media explicitly to
+deliver it. Returning the failure value itself sends the compact fields.
+
+```javascript
+const [file, directory] = await Promise.all([
+  Read({path: "input.json"}),
+  tools.search({query: "Read"}),
+]);
+return {
+  file: file.ok === false ? file : file.data.content,
+  directory: directory.ok === false ? directory : directory.tools,
+};
+```
+
+An ordinary failure leaves the other calls in a batch running. A genuinely
+failed script or Host can still reject or stop the execution. When an unknown
+outcome can be delivered as a rejection, its code is `unknown_outcome` and
+`error.call_id` identifies the original invocation. The Goja adapter retains
+`error.result` and its `reply` alias for these exceptional Host replies.
+Its diagnostic readers `text()` and `json()` remain available while those
+replies use the exception path.
 
 ## Continuous environment
 
@@ -176,24 +195,20 @@ execution. Explicit search can refresh a tool already declared to the model by
 reading the current directory of the same request's MCP source. It does not
 rewrite existing prompt slices or model tool arrays.
 
-Tool-specific error codes and effect details stay in the reply's original content.
-Catching does not erase failed records. For a batch, return explicit JSON
-fields from each error, such as its message and optional code. An uncaught
-script exception produces `javascript_error` plus the Runtime-retained failed
-replies, including original call IDs and JSON tokens. Caught failures retain
-compact disposition records and explicitly selected output. JavaScript
-exception properties do not determine execution outcomes or attachment
-identity. Model delivery and Task completion
-use the same public diagnostics; internal Host causes stay private. Permission
-messages are generic unless the Runtime owner explicitly marks a fixed diagnostic
-as public. Uncaught failures retain media handles as JSON evidence without
-attaching images. To deliver a diagnostic image, catch the error and return its
-original media reference. An unknown outcome must never be replayed blindly.
+Tool-specific codes and effect details remain in the original reply. An ordinary
+failure retains its own audit receipt. The script and its Task can complete
+successfully, delivering the script's selected output. A fatal error reports
+the original actionable cause and summarizes affected calls by outcome and
+original call ID. If another call has an unknown outcome, the outer settlement
+retains that status alongside the cause. Observe the original receipt and avoid
+replaying the effect. JavaScript objects cannot change an execution receipt or
+grant attachment identity. Private Host causes stay internal. Runtime-owned
+permission refusals can supply a public diagnostic.
+
 Arguments follow each tool's schema, including required exact strings. Direct
 calls, generated call paths, and tool search retain the Runtime-owned source,
 schema, policy, approval, Guardian, cancellation, tool facts, media and budget
-checks. A stale schema requires a fresh search before a later call; old arguments
-are never automatically executed.
+checks. A stale schema requires a fresh search before a later call.
 
 Sources may implement `tool.NamedSource` for exact name lookup.
 Lookup grants no authority; both admission boundaries and the final dispatch check
@@ -228,10 +243,10 @@ errors.
 The model receives only explicitly selected summaries and original media.
 Actual child names, exact arguments, results, failures, unknown outcomes and
 receipts remain in the existing audit/event chain. Filtering must not convert
-failed or unknown execution to success. A caught, durably settled ordinary tool
-failure permits subsequent calls and a final summary while retaining the failed
-receipt and overall error flag. Cancellation, authority, persistence, transport
-and unknown-effect failures still stop the script.
+failed or unknown child execution to success. A durably settled ordinary tool
+failure leaves the script in control of its output. Cancellation, authority,
+persistence and transport failures can still stop the script. An unresolved
+child effect remains unknown even if the script returned a value.
 
 TUI gives each script invocation its own `Running script` / `Ran script`
 disclosure with the existing Explored indentation. Actual child calls appear as
@@ -243,7 +258,7 @@ style. Model narration and unrelated direct calls remain outside. MCP arguments
 are not interpreted to invent domain summaries.
 
 The group dot uses the recorded script completion, independently of cumulative
-`IsError` and Task state. A caught child failure remains red on that call while a
+`IsError` and Task state. A child failure remains red on that call while a
 normally completed script has a normal dot. An uncaught exception has a red dot.
 Older records without this observation do not infer script failure from child
 errors. Zero-child scripts still have their own running or terminal entry.

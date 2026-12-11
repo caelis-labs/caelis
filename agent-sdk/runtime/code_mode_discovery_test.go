@@ -53,7 +53,7 @@ func TestReviewSimpleSearchSchemaBudget(t *testing.T) {
 			}
 			code := `const s=await tools.search({query:"fixture"});if(s.tools.length!==2||s.tools.some(t=>"input_schema" in t))throw Error("directory lost summaries");return s;`
 			if exact {
-				code = `let rejected=false;try{await tools.search({name:"fixture__huge"});}catch(e){rejected=true;}if(!rejected)throw Error("oversized schema accepted");await tools.call("fixture__huge",{});return {done:true};`
+				code = `const r=await tools.search({name:"fixture__huge"});if(r.ok!==false||r.code!=="resource_exhausted")throw Error("oversized schema accepted");await tools.call("fixture__huge",{});return {done:true};`
 			}
 			m := &mcpScriptModel{steps: func(i int, _ *model.Request) []model.ToolCall {
 				if i == 0 {
@@ -70,7 +70,7 @@ func TestReviewSimpleSearchSchemaBudget(t *testing.T) {
 					t.Logf("failed %s: %+v", e.Tool.Name, e.Tool.Output)
 				}
 			}
-			if exact && (!failed || effects != 1) || !exact && (failed || effects > 1) {
+			if failed || exact && effects != 1 || !exact && effects > 1 {
 				t.Fatalf("exact=%v failed=%v effects=%d", exact, failed, effects)
 			}
 		})
@@ -174,7 +174,7 @@ func TestJSExecManagerLookupFinalAdmissionRejectsSourceChange(t *testing.T) {
 				case 0:
 					return h1Script(`return await tools.search({name:"live__read"});`)
 				case 1:
-					return h1Script(`await tools.call("live__read",{value:1});`)
+					return h1Script(`return await tools.call("live__read",{value:1});`)
 				}
 				return nil
 			}}
@@ -188,8 +188,8 @@ func TestJSExecManagerLookupFinalAdmissionRejectsSourceChange(t *testing.T) {
 					failed = true
 				}
 			}
-			if !failed {
-				t.Fatal("final admission error hidden")
+			if failed != (change == "revoke") {
+				t.Fatal("script completion differs from final admission disposition")
 			}
 			if change == "schema" {
 				raw, _ := json.Marshal(driver.requests[len(driver.requests)-1].Messages)
@@ -388,7 +388,7 @@ func TestJSExecH1SessionReuseAndPermissionRevocation(t *testing.T) {
 			m.mainCalls = 0
 			m.main = func(i int, _ *model.Request) []model.ToolCall {
 				if i == 0 {
-					return h1Script(`await tools.call("a__target",{value:3});`)
+					return h1Script(`return await tools.call("a__target",{value:3});`)
 				}
 				return nil
 			}
@@ -402,8 +402,19 @@ func TestJSExecH1SessionReuseAndPermissionRevocation(t *testing.T) {
 					failed = true
 				}
 			}
-			if !failed {
-				t.Fatal("revocation/stale was not visible")
+			if failed != (change == "permission") {
+				t.Fatal("script completion differs from permission/schema disposition")
+			}
+			if change == "schema" {
+				found := false
+				for _, event := range events {
+					if event.Type == session.EventTypeToolResult && event.Tool != nil && event.Tool.Name == codemode.ToolName {
+						found = event.Tool.Output["code"] == "stale_revision"
+					}
+				}
+				if !found {
+					t.Fatal("missing stale revision result")
+				}
 			}
 			if directory := os.Getenv("CAELIS_H1_EVIDENCE"); directory != "" {
 				if err := os.MkdirAll(directory, 0700); err != nil {
@@ -453,7 +464,7 @@ func TestJSExecH1HintPreservesDescriptionsAndStoredSnapshots(t *testing.T) {
 	if !strings.Contains(text, "Search for unknown tools or arguments") || strings.Contains(text, "tools.search(") || strings.Contains(text, "tools.describe") || strings.Contains(text, "output.") {
 		t.Fatal("guidance should contain preferences without duplicating API details")
 	}
-	for _, contract := range []string{"tools.search(", "{name}", "tools.search()", "{query?,after?}", "input_schema", "output_schema", "call_path", "error.message, error.code and error.result when present", "stale_revision"} {
+	for _, contract := range []string{"tools.search(", "{name}", "tools.search()", "{query?,after?}", "input_schema", "output_schema", "call_path", "{ok:false,code,message,outcome,call_id?}", "stale_revision"} {
 		if !strings.Contains(description, contract) {
 			t.Fatalf("js_exec description lost API contract %q", contract)
 		}
@@ -502,7 +513,7 @@ func TestJSExecH1HintPreservesDescriptionsAndStoredSnapshots(t *testing.T) {
 
 }
 
-func TestJSExecSearchRejectsUnsupportedObject(t *testing.T) {
+func TestJSExecSearchReturnsInvalidSelectors(t *testing.T) {
 	t.Parallel()
 	store, active, _ := codeModeStore(t)
 	s := h1Directory(0)
@@ -515,11 +526,11 @@ func TestJSExecSearchRejectsUnsupportedObject(t *testing.T) {
 	events, _ := runCodeMode(t, store, active, h1Spec(s, m), nil, nil)
 
 	for _, e := range events {
-		if e.Tool != nil && e.Tool.Name == codemode.ToolName && e.Tool.Status == "failed" {
+		if e.Tool != nil && e.Tool.Name == codemode.ToolName && e.Tool.Status == "completed" && e.Tool.Output["code"] == "invalid_input" {
 			return
 		}
 	}
-	t.Fatal("invalid query was hidden")
+	t.Fatal("missing structured invalid search result")
 }
 
 // A static MCP Tool is legal assembled input. Discovering it must not duplicate
@@ -822,9 +833,8 @@ func TestCodeModeSearchRefreshesModelFunctionInCurrentScript(t *testing.T) {
 	event, events := runSearchContractResult(t, source, []tool.Tool{old, publish}, `
 if((await docs__read({oldValue:"old"})).data.oldValue!=="old")throw Error("old binding unavailable");
 await PublishRefresh({});
-let stale;
-try { await docs__read({oldValue:"stale"}); } catch (e) { stale=e.code; }
-if(stale!=="stale_revision")throw Error("expected stale binding before search: "+stale);
+const stale=await docs__read({oldValue:"stale"});
+if(stale.ok!==false||stale.code!=="stale_revision")throw Error("expected stale binding before search: "+stale.code);
 const page=await tools.search({query:"docs read"});
 if(page.tools.length!==1||page.tools[0].description!=="Read docs v2")throw Error("directory did not refresh");
 const entry=await tools.search({name:"docs__read"});
@@ -835,8 +845,7 @@ if(entry.input_schema.required[0]!=="newValue")throw Error("schema did not refre
   const result=await eval(entry.call_path);
   return {contract:result.data.newValue==="current"};
 }`)
-	result, _ := event.Tool.Output["result"].(map[string]any)
-	if event.Meta[codemode.MetadataScriptCompletion] != "completed" || result["contract"] != true {
+	if event.Meta[codemode.MetadataScriptCompletion] != "completed" || event.Tool.Output["contract"] != true {
 		t.Fatalf("script did not recover from stale binding: %+v", event.Tool.Output)
 	}
 	if binding := codeModeBindings(events)[old.Def.Name]; binding != mcp.BindingForDefinition(current.Def) {
@@ -867,7 +876,7 @@ func TestCodeModeExactNameDoesNotFallBackToFilter(t *testing.T) {
 	def := fixtureMCPDefinition("v1")
 	source.publish(tool.NamedTool{Def: def})
 	event, _ := runSearchContractResult(t, source, nil, `return await tools.search({name:"docs"});`)
-	if event.Tool.Status != "failed" || !strings.Contains(fmt.Sprint(event.Tool.Output), "not_found") {
+	if event.Tool.Status != "completed" || event.Tool.Output["code"] != "not_found" {
 		t.Fatalf("exact miss = %+v", event.Tool.Output)
 	}
 }
@@ -1158,9 +1167,9 @@ func TestCodeModeMinimalModelInterface(t *testing.T) {
 		"tools.search({names})", "{name,error_code}", "in input order",
 		"result.data is schema-checked structured output", "undefined if absent", "null if JSON null",
 		"result.text joins only text blocks", "Return the original Body to preserve raw JSON", "original result.media references", "Omit undefined",
-		"error.result.text() joins text and raw JSON, and .json() parses it", "Return the whole error Body or its original media",
-		"runtime.state()", "reset:true", "error.message, error.code and error.result",
-		"stale_revision, search again and rebuild args", "Check child outcomes before retrying", "Never replay unknown outcomes",
+		"Search ignores extra options", "{ok:false,code,message,outcome,call_id?}", "r.ok===false",
+		"r.result holds diagnostic text and original media", "Select it explicitly",
+		"runtime.state()", "reset:true", "stale_revision, search again and rebuild args", "Never replay unknown outcomes",
 	} {
 		if !strings.Contains(description, contract) {
 			t.Fatalf("missing js_exec contract %q", contract)

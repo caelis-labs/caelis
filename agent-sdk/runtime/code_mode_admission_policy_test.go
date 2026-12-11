@@ -96,7 +96,7 @@ func TestCodeModeRevalidatesMCPAndGenerationAfterApproval(t *testing.T) {
 						return nil, errors.New("allowed call failed")
 					}
 				case "deny":
-					if err != nil || !reply.IsError {
+					if !errorcode.Is(err, errorcode.PermissionDenied) || !reply.IsError {
 						return nil, errors.New("approval rejection lost")
 					}
 				default:
@@ -358,10 +358,10 @@ func TestCodeModeSequentialBindingRequiresExplicitRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantV2 := int32(0)
-			wantBinding, wantState := "serial-v1", "failed"
+			wantBinding := "serial-v1"
 			if refresh {
 				wantV2 = 1
-				wantBinding, wantState = "serial-v2", "completed"
+				wantBinding = "serial-v2"
 			}
 			if effectsV1.Load() != 1 || effectsV2.Load() != wantV2 {
 				t.Fatalf("effects v1=%d v2=%d; want 1/%d", effectsV1.Load(), effectsV2.Load(), wantV2)
@@ -371,8 +371,8 @@ func TestCodeModeSequentialBindingRequiresExplicitRefresh(t *testing.T) {
 				t.Fatalf("Tasks=%d error=%v", len(entries), err)
 			}
 			for _, entry := range entries {
-				if entry.Metadata["parent_call"] == "script-b" && string(entry.State) != wantState {
-					t.Fatalf("second Task state=%s want %s", entry.State, wantState)
+				if entry.Metadata["parent_call"] == "script-b" && string(entry.State) != "completed" {
+					t.Fatalf("second Task state=%s; want completed", entry.State)
 				}
 				if entry.Running {
 					t.Fatal("script remained running")
@@ -384,7 +384,7 @@ func TestCodeModeSequentialBindingRequiresExplicitRefresh(t *testing.T) {
 			if !refresh {
 				result := errorDeliveryModelResult(t, driver.requests[len(driver.requests)-1], "script-b")
 				raw := string(errorDeliveryJSON(t, result.Content))
-				if !result.IsError || !strings.Contains(raw, "tools.search") {
+				if result.IsError || !strings.Contains(raw, "stale_revision") || !strings.Contains(raw, "tools.search") {
 					t.Fatal(raw)
 				}
 			}

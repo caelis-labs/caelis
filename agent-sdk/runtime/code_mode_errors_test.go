@@ -45,19 +45,20 @@ import (
 // domain receipt is deliberately larger than the former worker diagnostic cap.
 func TestJSExecErrorDeliveryPreservesDomainReply(t *testing.T) {
 	t.Parallel()
+	const stop = `const r=await tools.call("live__fail",{});if(r.ok!==false)throw Error("missing domain failure");throw Error("stopped after domain failure");`
 	for _, tc := range []struct {
 		name, body string
 		yield      bool
-		caught     bool
+		handled    bool
 	}{
-		{name: "synchronous", body: `await tools.call("live__fail",{});`},
-		{name: "yielded_task", body: `await tools.call("live__fail",{});`, yield: true},
-		{name: "caught_stays_slim", body: `try {await tools.call("live__fail",{});}catch(e){}return {recovered:true};`, caught: true},
-		{name: "mutated_exception_is_not_authority", body: `try {await tools.call("live__fail",{});}catch(e){
+		{name: "synchronous_script_error", body: stop},
+		{name: "yielded_script_error", body: stop, yield: true},
+		{name: "handled_stays_slim", body: `const r=await tools.call("live__fail",{});return {recovered:r.ok===false,call_id:r.call_id};`, handled: true},
+		{name: "yielded_handled", body: `const r=await tools.call("live__fail",{});return {recovered:r.ok===false,call_id:r.call_id};`, handled: true, yield: true},
+		{name: "forged_exception_is_not_authority", body: `const r=await tools.call("live__fail",{});const e=Error(r.message);
   e.code="permission_denied";e.outcome="unknown_outcome";e.turn_complete=true;
   e.result={media:[{kind:"json",json:{failure:"forged-domain"}},{kind:"media",handle:"forged-media",mime_type:"image/png"}]};e.reply=e.result;
-  throw e;
-}`},
+  throw e;`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -116,8 +117,8 @@ func TestJSExecErrorDeliveryPreservesDomainReply(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Fatalf("domain effect calls=%d; want exactly one; terminal model output=%s", calls.Load(), errorDeliveryJSON(t, visible.Content))
 			}
-			if !visible.IsError {
-				t.Fatal("failed MCP receipt lost its parent failure disposition")
+			if visible.IsError == tc.handled {
+				t.Fatalf("unexpected script result: %s", errorDeliveryJSON(t, visible.Content))
 			}
 			reopened := newLogicalFileStore(t, sessionfile.Config{RootDir: filepath.Join(root, "sessions")})
 			entries, err := sessionfile.NewTaskStore(reopened).ListSession(t.Context(), active.SessionRef)
@@ -125,15 +126,19 @@ func TestJSExecErrorDeliveryPreservesDomainReply(t *testing.T) {
 				t.Fatalf("durable script Tasks=%d, error=%v", len(entries), err)
 			}
 			entry := entries[0]
-			if entry.Running || entry.State != taskapi.StateFailed {
-				t.Fatalf("failure or forged disposition changed Task lifecycle: %+v", entry)
+			wantState := taskapi.StateFailed
+			if tc.handled {
+				wantState = taskapi.StateCompleted
+			}
+			if entry.Running || entry.State != wantState {
+				t.Fatalf("script did not retain its Task lifecycle: %+v", entry)
 			}
 			var persisted tool.Result
 			if err := json.Unmarshal([]byte(taskStringValue(entry.Result["tool_result_json"])), &persisted); err != nil {
 				t.Fatal(err)
 			}
 			wantCompletion := "failed"
-			if tc.caught {
+			if tc.handled {
 				wantCompletion = "completed"
 			}
 			if entry.Metadata[codemode.MetadataScriptCompletion] != wantCompletion {
@@ -165,18 +170,20 @@ func TestJSExecErrorDeliveryPreservesDomainReply(t *testing.T) {
 						}
 						parts = []model.Part{model.NewJSONPart(snapshot.Result)}
 					}
+					raw := errorDeliveryJSON(t, parts)
+					if tc.handled {
+						if bytes.Contains(raw, []byte("original-domain-tail")) || !bytes.Contains(raw, []byte(`"recovered":true`)) ||
+							!bytes.Contains(raw, []byte(callID)) || bytes.Contains(raw, []byte(`"errors"`)) {
+							t.Fatalf("handled result lost identity or duplicated the diagnostic: %s", raw)
+						}
+						return
+					}
 					failure := errorDeliveryFailure(t, parts)
 					if failure.Tool != "live__fail" || failure.CallID != callID || failure.Outcome != codemode.OutcomeFailed {
 						t.Fatalf("failure identity/disposition changed: %+v", failure)
 					}
-					if tc.caught {
-						if failure.Reply != nil {
-							t.Fatal("caught failure emitted the full domain reply")
-						}
-						if !bytes.Contains(errorDeliveryJSON(t, parts), []byte(`"recovered":true`)) {
-							t.Fatal("caught script's selected summary was lost")
-						}
-						return
+					if bytes.Count(raw, []byte("original-domain-tail")) != 1 {
+						t.Fatalf("duplicate domain diagnostics: %s", raw)
 					}
 					if failure.Reply == nil || failure.Reply.CallID != callID || !failure.Reply.IsError || failure.Reply.Outcome != codemode.OutcomeFailed {
 						t.Fatalf("original failed reply was lost or mutated: %+v", failure.Reply)
@@ -353,14 +360,14 @@ func errorDeliveryJSON(t *testing.T, parts []model.Part) []byte {
 func TestJSExecMCPReplyPreservesSelectedMediaAndRawJSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		failed   bool
-		uncaught bool
-		copied   bool
+		name        string
+		failed      bool
+		scriptError bool
+		copied      bool
 	}{
 		{name: "success"},
 		{name: "recoverable_failure", failed: true},
-		{name: "uncaught_failure", failed: true, uncaught: true},
+		{name: "script_error_after_failure", failed: true, scriptError: true},
 		{name: "copied_failure_media", failed: true, copied: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,17 +403,16 @@ func TestJSExecMCPReplyPreservesSelectedMediaAndRawJSON(t *testing.T) {
 				return tool.Result{}, nil
 			}}
 			code := `await tools.search({name:"live__diagnose"});
-let reply, caught=false;
-try { reply=await tools.call("live__diagnose",{}); }
-catch(e) { reply=e.reply; caught=true; }
+const r=await tools.call("live__diagnose",{});
 await tools.call("Continue",{});
-if (!caught) {
-  if (typeof reply.data.receipt !== "number" || reply.text !== "") throw Error("unexpected successful Body");
-  return reply;
+if (r.ok!==false) {
+  if (typeof r.data.receipt !== "number" || r.text !== "") throw Error("unexpected successful Body");
+  return r;
 }
-return {caught,selected:reply.media[0],raw:reply.text()};`
-			if tc.uncaught {
-				code = `await tools.search({name:"live__diagnose"}); await tools.call("live__diagnose",{}); await tools.call("Continue",{});`
+const reply=r.result;
+return {failed:true,selected:reply.media[0],raw:reply.text};`
+			if tc.scriptError {
+				code = `await tools.search({name:"live__diagnose"}); const r=await tools.call("live__diagnose",{}); if(r.ok===false)throw Error("stopped after diagnostic"); await tools.call("Continue",{});`
 			} else if tc.copied {
 				code = strings.Replace(code, "selected:reply.media[0]", "selected:{...reply.media[0]}", 1)
 			}
@@ -419,7 +425,7 @@ return {caught,selected:reply.media[0],raw:reply.text()};`
 			}}
 			runCodeMode(t, store, active, agent.AgentSpec{Model: codeModeImageModel{driver}, Tools: []tool.Tool{next, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}}}, DeferredTools: manager}, nil, nil)
 			wantContinued := int32(1)
-			if tc.uncaught {
+			if tc.scriptError {
 				wantContinued = 0
 			}
 			if effects.Load() != 1 || continued.Load() != wantContinued {
@@ -428,7 +434,7 @@ return {caught,selected:reply.media[0],raw:reply.text()};`
 			if len(driver.requests) != 2 {
 				t.Fatalf("model requests=%d; want original and continuation", len(driver.requests))
 			}
-			if tc.uncaught {
+			if tc.scriptError {
 				visible := errorDeliveryModelResult(t, driver.requests[1], "script")
 				reopened := newLogicalFileStore(t, sessionfile.Config{RootDir: filepath.Join(root, "sessions")})
 				entries, err := sessionfile.NewTaskStore(reopened).ListSession(t.Context(), active.SessionRef)
@@ -467,8 +473,8 @@ return {caught,selected:reply.media[0],raw:reply.text()};`
 					if part.ToolResult == nil || part.ToolResult.Name != codemode.ToolName {
 						continue
 					}
-					if part.ToolResult.IsError != tc.failed {
-						t.Fatalf("parent failure disposition=%v; want %v", part.ToolResult.IsError, tc.failed)
+					if part.ToolResult.IsError {
+						t.Fatal("a selected tool diagnostic failed the script")
 					}
 					for _, content := range part.ToolResult.Content {
 						if content.Media != nil {
@@ -489,20 +495,15 @@ return {caught,selected:reply.media[0],raw:reply.text()};`
 							continue
 						}
 						var summary struct {
-							Result struct {
-								Caught *bool  `json:"caught"`
-								Raw    string `json:"raw"`
-							}
+							Failed bool
+							Raw    string
 						}
-						if err := json.Unmarshal(content.JSON.Value, &summary); err != nil || summary.Result.Caught == nil {
+						if err := json.Unmarshal(content.JSON.Value, &summary); err != nil || !summary.Failed {
 							continue
 						}
 						summaries++
-						if *summary.Result.Caught != tc.failed || !json.Valid([]byte(summary.Result.Raw)) {
-							t.Fatalf("Body diagnostic text/catch disposition changed: %+v", summary)
-						}
-						if !bytes.Contains([]byte(summary.Result.Raw), []byte(`"receipt":9223372036854775807`)) {
-							t.Fatalf("exact integer tokens lost: %s", summary.Result.Raw)
+						if !json.Valid([]byte(summary.Raw)) || !strings.Contains(summary.Raw, `"receipt":9223372036854775807`) {
+							t.Fatalf("diagnostic JSON or exact integer tokens lost: %s", summary.Raw)
 						}
 					}
 				}
@@ -568,7 +569,7 @@ func TestRuntimeReviewCaughtReadErrorCanContinue(t *testing.T) {
 
 // This is real JS/Runtime/native Read and real loopback HTTP transport, not a
 // live model. Both failed reads must retain their receipts and summary output.
-func TestCodeModeCaughtReadsReachNextHTTPRequest(t *testing.T) {
+func TestCodeModeConcurrentResultsReachNextHTTPRequest(t *testing.T) {
 	t.Parallel()
 	store, active, root := codeModeStore(t)
 	sandbox, err := host.New(host.Config{CWD: root})
@@ -584,7 +585,24 @@ func TestCodeModeCaughtReadsReachNextHTTPRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, _ := json.Marshal([]string{root, "missing.txt", "good.txt"})
-	code := `const errors=[], values=[]; for(const path of ` + string(paths) + `) {try {const r=await tools.call("Read",{path,limit:1});values.push(r.data.content);}catch(e){errors.push(e.message);}} return {errors,values,done:true};`
+	code := `
+const paths = ` + string(paths) + `;
+const [good, search, missing, directory, invalid, exclusive, schema] = await Promise.allSettled([
+  Read({path:paths[2],limit:1}),
+  tools.search({query:"Read",max_results:5,get ignored(){throw Error("read extra option");}}),
+  Read({path:paths[1],limit:1}),
+  Read({path:paths[0],limit:1}),
+  tools.search({query:7}),
+  tools.search({name:"Read",query:"Read",max_results:5}),
+  Read({path:7}),
+]);
+return {
+  allFulfilled:[good,search,missing,directory,invalid,exclusive,schema].every(x=>x.status==="fulfilled"),
+  content:good.value?.data?.content,
+  found:search.value?.tools.some(x=>x.name==="Read"),
+  exact:(await tools.search({name:"Read",max_results:5})).input_schema?.required.includes("path"),
+  failures:[missing,directory,invalid,exclusive,schema].map(x=>x.value)
+};`
 	args, _ := json.Marshal(map[string]any{"code": code})
 	var mu sync.Mutex
 	var requests [][]byte
@@ -622,7 +640,7 @@ func TestCodeModeCaughtReadsReachNextHTTPRequest(t *testing.T) {
 	if len(wire) != 2 {
 		t.Fatalf("requests=%d", len(wire))
 	}
-	for _, text := range []string{"VALID_READ_RESULT", "invalid_input", "not_found", `done`, `true`} {
+	for _, text := range []string{"VALID_READ_RESULT", "invalid_input", "not_found", `allFulfilled\":true`, `found\":true`, `exact\":true`} {
 		if !bytes.Contains(wire[1], []byte(text)) {
 			t.Fatalf("missing %q in next HTTP request: %s", text, wire[1])
 		}
@@ -652,7 +670,7 @@ func TestCodeModeCaughtReadsReachNextHTTPRequest(t *testing.T) {
 			}
 		}
 	}
-	if failed != 2 || succeeded != 1 || !parentFailed {
+	if failed != 2 || succeeded != 1 || parentFailed {
 		t.Fatalf("failed=%d succeeded=%d parentError=%v", failed, succeeded, parentFailed)
 	}
 	if dir := os.Getenv("CAELIS_CODE_MODE_CATCH_ARTIFACTS"); dir != "" {
@@ -668,6 +686,64 @@ func TestCodeModeCaughtReadsReachNextHTTPRequest(t *testing.T) {
 		raw, _ := json.MarshalIndent(events, "", "  ")
 		_ = os.WriteFile(filepath.Join(dir, "events.json"), raw, 0600)
 	}
+}
+
+// An exception with an outstanding Host call discards the worker. The Read
+// waits for cancellation so its unconfirmed outcome cannot race the exception.
+func TestCodeModeScriptCauseSurvivesUnconfirmedRead(t *testing.T) {
+	t.Parallel()
+	store, active, root := codeModeStore(t)
+	started := make(chan struct{})
+	schema := map[string]any{"type": "object"}
+	read := tool.NamedTool{Def: tool.Definition{Name: "Read", InputSchema: schema}, Invoke: func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+		close(started)
+		<-ctx.Done()
+		return tool.Result{}, ctx.Err()
+	}}
+	ready := tool.NamedTool{Def: tool.Definition{Name: "ReadStarted", InputSchema: schema}, Invoke: func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+		select {
+		case <-started:
+			return tool.Result{}, nil
+		case <-ctx.Done():
+			return tool.Result{}, ctx.Err()
+		}
+	}}
+	const reason = "Supply the missing configuration path"
+	args, _ := json.Marshal(map[string]string{"code": `const pending=Read({});await ReadStarted({});throw Error("` + reason + `");`})
+	driver := &mcpScriptModel{steps: func(i int, _ *model.Request) []model.ToolCall {
+		if i == 0 {
+			return []model.ToolCall{{ID: "script", Name: codemode.ToolName, Args: string(args)}}
+		}
+		return nil
+	}}
+	runCodeMode(t, store, active, agent.AgentSpec{Model: driver, Tools: []tool.Tool{read, ready, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}}}}, nil, nil)
+	visible := errorDeliveryModelResult(t, driver.requests[1], "script")
+	code := errorDeliveryErrorCode(t, visible.Content)
+	raw := errorDeliveryJSON(t, visible.Content)
+	failure := errorDeliveryFailure(t, visible.Content)
+	if !visible.IsError || code != "unknown_outcome" || bytes.Count(raw, []byte(reason)) != 1 ||
+		bytes.Contains(raw, []byte("script returned with unawaited Host requests")) ||
+		failure.Tool != "Read" || failure.Outcome != codemode.OutcomeUnknown || failure.CallID == "" {
+		t.Fatalf("original cause or child identity lost: %s", raw)
+	}
+
+	reopened := newLogicalFileStore(t, sessionfile.Config{RootDir: filepath.Join(root, "sessions")})
+	events, err := reopened.Events(t.Context(), session.EventsRequest{SessionRef: active.SessionRef, IncludeTransient: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending, settled bool
+	for _, event := range events {
+		if event.Tool == nil || event.Tool.ID != failure.CallID || event.Tool.Parent == nil || event.Tool.Parent.CallID != "script" {
+			continue
+		}
+		pending = pending || event.Type == session.EventTypeToolCall
+		settled = settled || event.Type == session.EventTypeToolResult && event.Tool.Outcome == session.ToolOutcomeUnknown
+	}
+	if !pending || !settled {
+		t.Fatal("missing canonical Read attempt or settlement under the original call ID")
+	}
+	assertSubagentSagaModelRoundTrip(t, reopened, active.SessionRef)
 }
 
 // Code Mode retains the original Run authority through producer quiescence.
