@@ -72,7 +72,26 @@ func (m *guardianPrelaunchMainModel) Generate(_ context.Context, req *model.Requ
 		case 2:
 			for _, item := range req.Messages {
 				for _, part := range item.ToolResults() {
-					if part.ToolUseID == "initial-read" && part.IsError {
+					if part.ToolUseID != "initial-read" {
+						continue
+					}
+					failed := part.IsError
+					if m.nested {
+						failed = false
+						for _, content := range part.Content {
+							var result struct {
+								OK      *bool
+								Outcome string
+								CallID  string `json:"call_id"`
+							}
+							if content.JSON != nil && json.Unmarshal(content.JSON.Value, &result) == nil &&
+								result.OK != nil && !*result.OK && result.Outcome == codemode.OutcomeFailed && result.CallID != "" {
+								failed = !part.IsError
+								break
+							}
+						}
+					}
+					if failed {
 						message = model.NewMessage(model.RoleAssistant, model.NewToolUsePart("host-retry", shell.RunCommandToolName, m.current))
 					}
 				}
