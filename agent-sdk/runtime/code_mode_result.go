@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
@@ -21,10 +23,42 @@ type codeModeFailure struct {
 	Reply   *codemode.Reply `json:"reply,omitempty"`
 }
 
+// Record the original child disposition before releasing its producer. A
+// cancellation caused by a failed script or another child is secondary.
+func (h *codeModeHost) recordFailureLocked(requestCtx context.Context, name string, reply codemode.Reply, err error) {
+	if err == nil && !reply.IsError && reply.Outcome != codemode.OutcomeFailed && reply.Outcome != codemode.OutcomeUnknown {
+		return
+	}
+	var projected bool
+	if h.codeModeResults != nil {
+		_, projected = h.replyParts[reply.CallID]
+	}
+	knownUnknownReply := reply.Outcome == codemode.OutcomeUnknown && tool.HasFailedReply(err) && projected
+	if h.ctx.Err() != nil || requestCtx.Err() != nil {
+		if reply.CallID == "" && errorcode.Is(err, errorcode.Cancelled) {
+			return
+		}
+	} else if !knownUnknownReply && !codemode.IsRecoverableCallError(err) {
+		h.failLocked(err)
+	}
+	outcome := reply.Outcome
+	if outcome == "" {
+		outcome = codemode.OutcomeFailed
+	}
+	failure := codeModeFailure{Tool: name, CallID: reply.CallID, Outcome: outcome}
+	if err != nil {
+		failure.Code = string(codemode.PublicHostError(name, err).Code)
+	}
+	if len(reply.Parts) != 0 {
+		h.retainFailureReply(&failure, reply)
+	}
+	h.failures = append(h.failures, failure)
+}
+
 // Failed replies are the only durable-result bodies held by the Host past an
 // individual call. Keep compact disposition and receipt identity at capacity.
 func (h *codeModeHost) retainFailureReply(failure *codeModeFailure, reply codemode.Reply) {
-	size := 128 + len(reply.CallID) + len(reply.BodyText) + len(reply.Value)
+	size := 128 + len(reply.CallID)
 	for _, part := range reply.Parts {
 		size += 64 + len(part.Text) + len(part.JSON) + len(part.Handle) + len(part.MimeType)
 	}
@@ -32,6 +66,9 @@ func (h *codeModeHost) retainFailureReply(failure *codeModeFailure, reply codemo
 		return
 	}
 	reply.Origin = ""
+	reply.BodyText = ""
+	reply.Value = nil
+	reply.FailureMessage = ""
 	h.failureBytes += size
 	failure.Reply = &reply
 }

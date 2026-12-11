@@ -64,6 +64,26 @@ func TestUnifiedJSMarkUsesExecutionObservationNotCumulativeError(t *testing.T) {
 		}
 	}
 }
+func TestUnifiedJSRendersScriptCauseBeforeUnconfirmedChildDetail(t *testing.T) {
+	events := unifiedScriptEvents("failed")
+	const reason = "Supply the missing configuration path"
+	events[5].Tool.Outcome = session.ToolOutcomeUnknown
+	events[5].Tool.Content[0].Text = `{"error":"` + reason + `","error_code":"unknown_outcome","errors":[{"tool":"Read","call_id":"script1Read","outcome":"unknown_outcome"}],"instruction":"Do not replay unknown effects; inspect the original receipt."}`
+	for _, replay := range []bool{false, true} {
+		m, block := groupedCanonicalModel(t, events, "main", replay)
+		ctx := m.blockRenderContext(100)
+		text := joinRenderedPlain(block.Render(ctx))
+		if strings.Count(text, reason) != 1 || strings.Contains(text, "unknown_outcome") || !strings.Contains(text, "Read script1Read.txt") {
+			t.Fatalf("compact diagnostic, replay=%v:\n%s", replay, text)
+		}
+		clickScriptToken(t, m, block, ctx, acpToolPanelClickToken("script1"))
+		text = joinRenderedPlain(block.Render(ctx))
+		if strings.Count(text, reason) != 1 || !strings.Contains(text, "unknown_outcome") || !strings.Contains(text, "Do not replay") {
+			t.Fatalf("expanded diagnostic, replay=%v:\n%s", replay, text)
+		}
+	}
+}
+
 func TestUnifiedJSIndependentGroupsHistoryAndNarrow(t *testing.T) {
 	for _, scope := range []string{"main", "child"} {
 		for _, replay := range []bool{false, true} {

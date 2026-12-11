@@ -56,6 +56,34 @@ type replyBudgetError struct{ message string }
 func (e *replyBudgetError) Error() string             { return e.message }
 func (e *replyBudgetError) ErrorCode() errorcode.Code { return errorcode.ResourceExhausted }
 
+// IsRecoverableCallError reports whether an invocation can expose err as a
+// script value once the Host has satisfied its admission and receipt obligations.
+func IsRecoverableCallError(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		for _, child := range children {
+			if !IsRecoverableCallError(child) {
+				return false
+			}
+		}
+		return len(children) != 0
+	}
+	switch errorcode.CodeOf(err) {
+	case tool.ErrorCodeInvalidInput, errorcode.InvalidArgument, tool.ErrorCodeNotFound, tool.ErrorCodeStaleRevision,
+		tool.ErrorCodeOldTextNotFound, tool.ErrorCodeTooManyMatches, tool.ErrorCodeUnexpectedMatchCount, errorcode.ResourceExhausted:
+		return true
+	case errorcode.Unknown:
+		return tool.HasFailedReply(err) || errors.Is(err, fs.ErrNotExist)
+	default:
+		// Typed transport, authority and uncertain-effect errors take precedence
+		// over a diagnostic body attached by the tool.
+		return false
+	}
+}
+
 // PublicHostError projects a Host failure for JavaScript, model and Task output.
 // Only typed input details, explicitly safe permission diagnostics and fixed
 // recovery guidance cross this boundary; transport bodies, credentials and
@@ -75,7 +103,10 @@ func PublicHostError(name string, err error) *tool.ToolError {
 		label = "unknown"
 		code = errorcode.Unknown
 	}
-	message := name + " [" + label + "]"
+	message := "[" + label + "]"
+	if name != "" {
+		message = name + " " + message
+	}
 	switch code {
 	case tool.ErrorCodeStaleRevision:
 		return tool.NewError(code, message+": tool schema changed; use tools.search again and revise arguments before calling.")
@@ -105,12 +136,15 @@ func PublicHostError(name string, err error) *tool.ToolError {
 		return tool.NewError(code, message+": "+detail)
 	}
 	var validation *tool.ToolError
-	if code == tool.ErrorCodeInvalidInput && errors.As(err, &validation) && validation.Err == nil {
+	if (code == tool.ErrorCodeInvalidInput || code == errorcode.InvalidArgument) && errors.As(err, &validation) && validation.Err == nil {
 		detail := validation.Message
 		if len(detail) > 768 {
 			detail = detail[:768]
 		}
 		return tool.NewError(code, message+": "+detail)
+	}
+	if code == tool.ErrorCodeNotFound {
+		return tool.NewError(code, message+": tool or requested resource was not found")
 	}
 	return tool.NewError(code, message+": Host request failed")
 }

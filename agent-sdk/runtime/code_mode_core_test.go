@@ -1085,7 +1085,7 @@ func TestCodeModeDurableBodiesStayUsableAcrossSmallBudgetScripts(t *testing.T) {
 	}
 }
 
-func TestCodeModeUnknownOutcomePrecedesJavaScriptError(t *testing.T) {
+func TestCodeModeUnknownSettlementPreservesJavaScriptError(t *testing.T) {
 	t.Parallel()
 	store, active, _ := codeModeStore(t)
 	var effects atomic.Int32

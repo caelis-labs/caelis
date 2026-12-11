@@ -51,19 +51,22 @@ func TestUncaughtDiagnosticUsesOutputBudget(t *testing.T) {
 	}
 }
 
-func TestCaughtValidationDetailAndTransportRedaction(t *testing.T) {
+func TestValidationResultAndTransportRedaction(t *testing.T) {
 	t.Parallel()
 	h := testHost{call: func(context.Context, string, json.RawMessage) (codemode.Reply, error) {
 		return codemode.Reply{}, tool.NewError(tool.ErrorCodeInvalidInput, `required $.path: missing path`)
 	}}
-	out, err := (&Executor{}).Execute(t.Context(), fixed(`try {await tools.call("Read",{});} catch(e) {return {message:e.message,code:e.code};}`), codemode.Limits{}, h)
+	out, err := (&Executor{}).Execute(t.Context(), fixed(`return await tools.call("Read",{});`), codemode.Limits{}, h)
 	for _, want := range []string{"Read", "invalid_input", "$.path", "missing path"} {
 		if err != nil || !strings.Contains(string(out.Value), want) {
 			t.Fatalf("%s %v", out.Value, err)
 		}
 	}
-	var caught struct{ Code string }
-	if err = json.Unmarshal(out.Value, &caught); err != nil || caught.Code != "invalid_input" {
+	var caught struct {
+		Code string
+		OK   *bool
+	}
+	if err = json.Unmarshal(out.Value, &caught); err != nil || caught.Code != "invalid_input" || caught.OK == nil || *caught.OK {
 		t.Fatalf("typed Host code lost: %s (%v)", out.Value, err)
 	}
 	h = testHost{call: func(context.Context, string, json.RawMessage) (codemode.Reply, error) {

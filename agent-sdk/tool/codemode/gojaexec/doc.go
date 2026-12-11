@@ -12,8 +12,9 @@
 // Returning a Body directly preserves the original blocks and raw JSON tokens;
 // selected values carry only explicitly returned original media identities.
 // Decoded values use JavaScript Number semantics. BigInt must be returned as a
-// string. Only failed diagnostic Bodies retain the text() and json() readers:
-// text() includes raw JSON blocks, and json() parses the whole diagnostic text.
+// string. Recoverable call errors fulfill with a failure value with ok:false.
+// Its optional diagnostic Body must be selected explicitly. Exceptional Host
+// replies continue to reject and may carry the text() and json() readers.
 //
 // There are no default fs, network, shell, environment or module APIs. The worker
 // inherits no application handles or credentials. This is capability isolation,

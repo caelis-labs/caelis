@@ -21,8 +21,16 @@
   const del=Function.prototype.call.bind(Set.prototype.delete);
   const forEach=Function.prototype.call.bind(Set.prototype.forEach);
   const origins=new WeakMapType(), replies=new WeakMapType(), toolGlobals=new SetType();
+  class InvalidJSON extends ErrorType {}
+  function failure(code, message, outcome="failed", callID, result) {
+    const value={ok:false,code,message,outcome};
+    if(callID) define(value,"call_id",{value:callID,enumerable:true});
+    if(result) define(value,"result",{value:result});
+    return freeze(value);
+  }
+  const invalid=message=>failure("invalid_input",message);
   let limits, state, preferredPaths;
-  function ownReply(reply, diagnostic = false) {
+  function ownReply(reply, legacy = false) {
     const media=[], mediaHandles=new SetType();
     let mediaCount=0;
     for(let i=0;i<(reply.parts||[]).length;i++) {
@@ -34,8 +42,8 @@
       }
     }
     const body={media:freeze(media)};
-    const text=reply.body_text;
-    if(diagnostic) {
+    const text=reply.body_text||"";
+    if(legacy) {
       // Failed replies keep the legacy readers for diagnostic scripts.
       let read=false, json;
       define(body,"text",{value:()=>text});
@@ -46,7 +54,7 @@
       define(body,"data",{value:hasData ? reply.value : undefined,enumerable:hasData});
     }
     const selector=reply.origin||reply.call_id;
-    weakSet(replies,body,{selector,mediaCount,parts:selector?undefined:reply.parts,diagnosticText:diagnostic?text:undefined});
+    weakSet(replies,body,{selector,mediaCount,parts:selector?undefined:reply.parts,diagnosticText:legacy?text:undefined});
     return freeze(body);
   }
   // Output encoding bounds bytes before appending. Argument encoding has no
@@ -81,7 +89,7 @@
     }
     function visit(v, depth, inspect, path) {
       path=path||"$";
-      function invalid(reason) {return new ErrorType("invalid_input at "+slice(path,0,256)+": "+reason);}
+      function invalid(reason) {return new InvalidJSON("invalid_input at "+slice(path,0,256)+": "+reason);}
       if (depth > 128) throw invalid("JSON depth exceeded");
       if (v === null) return put("null",4);
       switch (typeof v) {
@@ -141,17 +149,25 @@
   function decode(raw, search = false) {
     const envelope=parse(raw), reply=parse(envelope.raw);
     if (envelope.error || reply.is_error || reply.outcome==="failed" || reply.outcome==="unknown_outcome") {
+      const unknown=reply.outcome==="unknown_outcome";
       let message=envelope.error || "Tool call failed";
-      if(reply.outcome==="unknown_outcome") message="Unknown outcome; do not replay";
+      if(unknown && !envelope.error) message="Unknown outcome; do not replay";
       else if(!envelope.error) {
         const parts=reply.parts||[];
         for(let i=0;i<parts.length;i++) {
           const p=parts[i], detail=p.kind==="text"?p.text:p.kind==="json"&&p.json?p.json.error:null;
-          if(typeof detail==="string") {message="Tool call failed: "+slice(detail,0,1024);break;}
+          const reason=typeof detail==="string"?detail:detail&&(detail.message||detail.code);
+          if(typeof reason==="string"&&reason) {message=slice(reason,0,1024);break;}
         }
       }
+      const code=envelope.code||(unknown?"unknown_outcome":"tool_failed");
+      if(!envelope.reject && !unknown) {
+        const result=reply.parts?.length ? ownReply(reply) : undefined;
+        return failure(code,message,reply.outcome==="succeeded"?"succeeded":"failed",reply.call_id,result);
+      }
       const e=new ErrorType(message);e.reply=ownReply(reply,true);e.result=e.reply;
-      e.code=envelope.code||(reply.outcome==="unknown_outcome"?"unknown_outcome":"tool_failed");
+      e.code=code;e.outcome=unknown?"unknown_outcome":reply.outcome||"failed";
+      if(reply.call_id) e.call_id=reply.call_id;
       throw e;
     }
     if(search) {
@@ -174,35 +190,45 @@
     return ownReply(reply);
   }
   const api=assign(create(null),{
-    call(name,args,options) {
-      if(typeof name!=="string" || name.length>1024 || args===null || typeof args!=="object" || isArray(args))
-        throw new ErrorType("tools.call(name,args) requires a name string and JSON object");
-      if(options===undefined) return then(rpc("call",name,encode(args)),decode);
-      if(options===null||typeof options!=="object"||isArray(options)||keys(options).length!==1||!own(options,"output")||options.output!=="json")
-        throw new ErrorType("tool call options only accept {output:'json'}");
-      return then(rpc("call_json",name,encode(args)),decode);
+    async call(name,args,options) {
+      if(typeof name!=="string" || !name.length || name.length>1024 || args===null || typeof args!=="object" || isArray(args))
+        return invalid("tools.call(name,args) requires a non-empty name string and JSON object");
+      let method="call";
+      if(options!==undefined) {
+        if(options===null||typeof options!=="object"||isArray(options)||keys(options).length!==1||!own(options,"output")||options.output!=="json")
+          return invalid("tool call options only accept {output:'json'}");
+        method="call_json";
+      }
+      let encoded;
+      try { encoded=encode(args); }
+      catch(e) {
+        if(e instanceof InvalidJSON) return invalid(e.message);
+        throw e;
+      }
+      return then(rpc(method,name,encoded),decode);
     },
-    search(query={}) {
-      if(!query||typeof query!=="object"||isArray(query))throw new ErrorType("tools.search requires an object");
-      const names=keys(query), request={};
+    async search(query={}) {
+      if(!query||typeof query!=="object"||isArray(query))return invalid("tools.search requires an object");
+      const names=keys(query), request=create(null);
       for(let i=0;i<names.length;i++){
-        const key=names[i], value=query[key];
+        const key=names[i];
+        if(key!=="name"&&key!=="names"&&key!=="query"&&key!=="after")continue;
+        const value=query[key];
         if(key==="names") {
           const count=isArray(value)?value.length:0, list=[];
-          if(!integer(count)||count<1||count>16)throw new ErrorType("expected 1 to 16 tool names");
+          if(!integer(count)||count<1||count>16)return invalid("names requires 1 to 16 tool names");
           for(let j=0;j<count;j++) {
             const name=value[j];
-            if(typeof name!=="string"||!name.length||name.length>1024)throw new ErrorType("expected non-empty tool name");
+            if(typeof name!=="string"||!name.length||name.length>1024)return invalid("each name must be a non-empty string of at most 1024 characters");
             define(list,j,{value:name,enumerable:true});
           }
           request.names=list;
           continue;
         }
-        if(key!=="name"&&key!=="query"&&key!=="after")throw new ErrorType("unsupported tools.search field: "+key);
-        if(typeof value!=="string"||!value.length||value.length>1024)throw new ErrorType("expected non-empty search field");
+        if(typeof value!=="string"||!value.length||value.length>1024)return invalid(key+" must be a non-empty string of at most 1024 characters");
         request[key]=value;
       }
-      if((own(request,"name")||own(request,"names"))&&names.length!==1)throw new ErrorType("use name or names for exact lookup");
+      if((own(request,"name")||own(request,"names"))&&keys(request).length!==1)return invalid("use name or names for exact lookup");
       return then(rpc("search","",encode(request)),raw=>decode(raw,true));
     }
   });
@@ -220,7 +246,7 @@
   }
   function route(parent,key,name,path) {
     let invoke;
-    if(own(parent,key)) invoke=()=>{throw new ErrorType("ambiguous tool path: "+path);};
+    if(own(parent,key)) invoke=async()=>failure("too_many_matches","ambiguous tool path: "+path);
     else invoke=(args,options)=>tools.call(name,args,options);
     // Promise assimilation passes resolve/reject, never a JSON args object.
     // A tool literally called then remains available as then(args).

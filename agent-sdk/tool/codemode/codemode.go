@@ -59,10 +59,12 @@ type Reply struct {
 	// Origin is the Runtime locator for returning this original Body. It is private to the bridge.
 	Origin  string `json:"origin,omitempty"`
 	Outcome string `json:"outcome"`
-	Parts   []Part `json:"parts,omitempty"`
+	// FailureMessage is the public diagnostic selected by the tool.
+	FailureMessage string `json:"-"`
+	Parts          []Part `json:"parts,omitempty"`
 	// BodyText joins text parts in order for successful replies. Failure diagnostics
 	// also include JSON parts with their original tokens.
-	BodyText string `json:"body_text"`
+	BodyText string `json:"body_text,omitempty"`
 	// Value is explicitly structured, successful JSON, validated against an
 	// output schema when declared. Search supplies its typed result directly.
 	Value   json.RawMessage `json:"value,omitempty"`
@@ -285,7 +287,7 @@ Success returns a Body. result.data is schema-checked structured output (undefin
 
 await tools.search({query?,after?}) returns {tools,next:string|null}. Browse with tools.search() or query by service and method. Pass next as after with the same query. await tools.search({name}) returns and binds one entry. Read input_schema, call_path and output_format:"body". Optional output_schema describes .data. tools.search({names}) returns {tools:[{name,entry} or {name,error_code}]} in input order (1–16 names).
 
-Inspect error.message, error.code and error.result when present (reply alias). Return failures as plain JSON fields. error.result.text() joins text and raw JSON, and .json() parses it. Return the whole error Body or its original media. On stale_revision, search again and rebuild args. Check child outcomes before retrying. Never replay unknown outcomes. runtime.state() reports generation/execution.`
+Search ignores extra options. Recoverable call errors fulfill with {ok:false,code,message,outcome,call_id?}; check r.ok===false before using the success shape. If present, r.result holds diagnostic text and original media. Select it explicitly to include it. On stale_revision, search again and rebuild args. Never replay unknown outcomes; inspect the original call ID. runtime.state() reports generation/execution.`
 
 // Tool is a concrete declaration, retained until Runtime injects its Host.
 // Product assembly uses the fixed ToolName. Runtime binds one environment to each active Session.

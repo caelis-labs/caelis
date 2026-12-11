@@ -25,8 +25,17 @@ func (e failedReplyError) Error() string { return string(e) }
 
 // HasFailedReply reports whether err identifies an authoritative diagnostic reply.
 func HasFailedReply(err error) bool {
+	return FailedReplyMessage(err) != ""
+}
+
+// FailedReplyMessage returns the diagnostic from the original FailedReply,
+// without including messages from wrappers around it.
+func FailedReplyMessage(err error) string {
 	var reply failedReplyError
-	return errors.As(err, &reply)
+	if errors.As(err, &reply) {
+		return string(reply)
+	}
+	return ""
 }
 
 type ErrorCode = errorcode.Code

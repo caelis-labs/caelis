@@ -62,7 +62,7 @@ func TestNameCollisionsPreserveGlobalsAndQualifiedRoutes(t *testing.T) {
 		calls = append(calls, name)
 		return codemode.Reply{}, nil
 	}
-	code := `if(typeof Object!=='function'||typeof tools.call!=='function'||typeof mixed!=='undefined'||typeof dup!=='undefined')throw Error('global collision');let conflicts=0;for(const f of [tools.mcp.shared.run,tools.native.dup]){try{await f({});}catch(e){if(!e.message.includes('ambiguous tool path'))throw e;conflicts++;}}await tools.native.Object({});await tools.native.tools({});await tools.native.mixed({});await tools.mcp.mixed.run({});await tools.plugins.p1.shared.run({});await tools.plugins.p2.shared.run({});return conflicts;`
+	code := `if(typeof Object!=='function'||typeof tools.call!=='function'||typeof mixed!=='undefined'||typeof dup!=='undefined')throw Error('global collision');let conflicts=0;for(const f of [tools.mcp.shared.run,tools.native.dup]){const r=await f({});if(r.ok===false&&r.code==='too_many_matches')conflicts++;}await tools.native.Object({});await tools.native.tools({});await tools.native.mixed({});await tools.mcp.mixed.run({});await tools.plugins.p1.shared.run({});await tools.plugins.p2.shared.run({});return conflicts;`
 	out, err := (&Executor{}).Execute(t.Context(), fixed(code), codemode.Limits{}, h)
 	if err != nil || string(out.Value) != "2" {
 		t.Fatalf("%s %v", out.Value, err)
@@ -106,7 +106,7 @@ func TestNamedCallsShareValidationErrorsMediaAndBudgets(t *testing.T) {
 		}
 		return codemode.Reply{Parts: []codemode.Part{{Kind: "media", Handle: "original-media", MimeType: "image/png"}}}, nil
 	}
-	code := `const cyclic={};cyclic.self=cyclic;for(const arg of [null,[],{bad:undefined},cyclic,{bad:NaN},{bad:1n},{bad:()=>{}}]){try{await Read(arg);throw Error('accepted invalid args');}catch(e){if(e.message==='accepted invalid args')throw e;}}let failure;try{await Read({fail:true});}catch(e){if(!e.message.includes('fixture refusal'))throw e;failure=e.result.media[0];}const r=await Read({});return {selected:r.media[0],failure};`
+	code := `const cyclic={};cyclic.self=cyclic;for(const arg of [null,[],{bad:undefined},cyclic,{bad:NaN},{bad:1n},{bad:()=>{}}]){const r=await Read(arg);if(r.ok!==false||r.code!=='invalid_input')throw Error('accepted invalid args');}for(const r of await Promise.all([tools.call('雪'.repeat(400),{}),Read({}, {output:'text'})])){if(r.ok!==false||r.code!=='invalid_input')throw Error('accepted invalid call options');}const bad=await Read({fail:true});if(bad.ok!==false||bad.message!=='fixture refusal')throw Error('lost business failure');const failure=bad.result.media[0];const r=await Read({});return {selected:r.media[0],failure};`
 	out, err := (&Executor{}).Execute(t.Context(), fixed(code), codemode.Limits{}, h)
 	if err != nil || calls != 2 || len(out.Parts) != 2 || out.Parts[0].Handle != "original-media" || out.Parts[1].Handle != "failed-media" {
 		t.Fatalf("out=%+v calls=%d err=%v", out, calls, err)

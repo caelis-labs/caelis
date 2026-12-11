@@ -78,7 +78,11 @@ func WorkerMain() int {
 			return vm.ToValue(promise)
 		}
 		kind, name, args := call.Argument(0).String(), call.Argument(1).String(), call.Argument(2).String()
-		if (kind != "call" && kind != "call_json" && kind != "search") || len(name) > 1024 {
+		if len(name) > 1024 {
+			_ = resolve(`{"raw":"{}","error":"tool name exceeds 1024 bytes","code":"invalid_input"}`)
+			return vm.ToValue(promise)
+		}
+		if kind != "call" && kind != "call_json" && kind != "search" {
 			_ = reject("invalid Host request")
 			return vm.ToValue(promise)
 		}
@@ -263,7 +267,12 @@ func WorkerMain() int {
 		cpuStart = 0
 		cpuMu.Unlock()
 		if len(pending) != 0 {
-			_ = w.send(frameFatal, 0, []byte("script returned with unawaited Host requests"), limits.OutputBytes)
+			if runErr == nil {
+				runErr = errors.New("script returned with unawaited Host requests")
+			}
+			// Discard this worker, but report the script failure that caused the
+			// outstanding calls to be abandoned.
+			workerError(w, frameFatal, limits.OutputBytes, runErr)
 			return 1
 		}
 		if runErr == nil {
@@ -274,11 +283,11 @@ func WorkerMain() int {
 			_ = w.send(frameFatal, 0, []byte("execution interrupted"), limits.OutputBytes)
 			return 1
 		}
-		workerError(w, limits.OutputBytes, runErr)
+		workerError(w, frameError, limits.OutputBytes, runErr)
 	}
 }
 
-func workerError(w *wireWriter, budget int, err error) {
+func workerError(w *wireWriter, kind byte, budget int, err error) {
 	message := err.Error()
 	// Encoder exceptions are already safe, field-specific diagnostics; their
 	// bootstrap stack is not user source.
@@ -294,5 +303,5 @@ func workerError(w *wireWriter, budget int, err error) {
 			message = message[:budget]
 		}
 	}
-	_ = w.send(frameError, 0, []byte(message), budget)
+	_ = w.send(kind, 0, []byte(message), budget)
 }

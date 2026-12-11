@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/sandboxmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
@@ -71,8 +72,15 @@ func (decision Decision) Refusal(
 	raw, _ := json.Marshal(payload)
 	return tool.Result{
 		Content: []tool.ContentBlock{tool.StructuredContent{Value: raw}},
-	}, tool.FailedReply(errorText)
+	}, &RefusalError{reply: tool.FailedReply(errorText)}
 }
+
+// RefusalError represents a Policy or approval refusal with a public reply.
+type RefusalError struct{ reply error }
+
+func (e *RefusalError) Error() string             { return e.reply.Error() }
+func (e *RefusalError) ErrorCode() errorcode.Code { return errorcode.PermissionDenied }
+func (e *RefusalError) Unwrap() error             { return e.reply }
 
 // policyModelFeedback separates factual error text from one actionable model hint.
 func policyModelFeedback(decision Decision, outcome approval.Response) (errorText string, systemHint string) {

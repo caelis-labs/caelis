@@ -40,7 +40,7 @@ func TestCodeModeMCPOutputFormatAndHostReceipt(t *testing.T) {
 	}{
 		{"mixed", mixed, `const r=await dtw.exec(args);if(r.data!==undefined||r.media.length!==1||!r.text.includes("w1.e1"))throw Error("mixed Body changed");`, false, false},
 		{"typed", typed, `const r=await tools.call("dtw__exec",args,{output:"json"});if(r.data.view.elements[0].id!=="w1.e1"||r.text!=="")throw Error("typed Body changed");`, true, false},
-		{"failed", failed, `let r;try{await dtw.exec(args);}catch(e){r=e.result;if(!r.text().includes("selector_not_found"))throw Error("failed Body changed");}`, false, true},
+		{"failed", failed, `const failed=await dtw.exec(args);const r=failed.result;if(failed.ok!==false||!r.text.includes("selector_not_found"))throw Error("failed Body changed");`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,7 +104,7 @@ func TestCodeModeMCPOutputFormatAndHostReceipt(t *testing.T) {
 			}
 			got := errorDeliveryModelResult(t, driver.requests[1], "script")
 			visible, err := json.Marshal(got)
-			if err != nil || bytes.Contains(visible, []byte(summaryKey)) || bytes.Contains(visible, []byte("element_value_set")) || got.IsError != tc.fail {
+			if err != nil || bytes.Contains(visible, []byte(summaryKey)) || bytes.Contains(visible, []byte("element_value_set")) || got.IsError {
 				t.Fatalf("unexpected model result (or leaked host evidence): %s, %v", visible, err)
 			}
 			if tc.fail {

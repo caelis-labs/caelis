@@ -403,13 +403,19 @@ func (e *environment) Execute(ctx context.Context, source codemode.Source, limit
 						return
 					}
 					response := struct {
-						Raw   string `json:"raw"`
-						Error string `json:"error,omitempty"`
-						Code  string `json:"code,omitempty"`
-					}{Raw: string(raw)}
+						Raw    string `json:"raw"`
+						Error  string `json:"error,omitempty"`
+						Code   string `json:"code,omitempty"`
+						Reject bool   `json:"reject,omitempty"`
+					}{Raw: string(raw), Error: reply.FailureMessage}
 					if callErr != nil {
-						public := codemode.PublicHostError(req.Name, callErr)
+						name := req.Name
+						if req.Method == "search" {
+							name = "tools.search"
+						}
+						public := codemode.PublicHostError(name, callErr)
 						response.Error, response.Code = public.Message, string(public.Code)
+						response.Reject = !codemode.IsRecoverableCallError(callErr)
 					}
 					payload, _ := json.Marshal(response)
 					p.mu.Lock()
