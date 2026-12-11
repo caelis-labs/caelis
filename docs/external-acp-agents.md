@@ -44,8 +44,9 @@ with the original owner.
 
 The bridge retains message identities and materializes standard patch updates
 for canonical replay. Explicit null and empty values clear fields where the
-protocol defines a clear. Usage cost retains the previous value on omission,
-clears on null, and replaces on a value. Terminal chunks append decoded bytes;
+protocol defines a clear. In a v2 `usage_update`, `size`, `used`, and `cost`
+change independently: an omitted field retains its value for that Session,
+`null` clears it, and a supplied value replaces it. Terminal chunks append decoded bytes;
 terminal snapshots replace output. Native Codex user references retain their
 names and URIs. Native signed exit sentinels map to an exit status without an
 exit code. On connection loss the original native cleanup remains bounded to

@@ -20,9 +20,9 @@ func exitedWithStatReader(pid int, readFile func(string) ([]byte, error)) (bool,
 		return false, err
 	}
 	data, err := readFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if os.IsNotExist(err) {
-		// The process may have exited between probes, but a missing /proc
-		// mount or a different PID view must not hide a live process.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		// Reaping can make the stat open fail with ENOENT or its read fail
+		// with ESRCH. Confirm the PID is gone in our own process namespace.
 		if probeErr := syscall.Kill(pid, 0); errors.Is(probeErr, syscall.ESRCH) {
 			return true, nil
 		}

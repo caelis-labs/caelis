@@ -67,29 +67,34 @@ func TestDraftAlpha13EmptyPromptRejectedBeforeAdmission(t *testing.T) {
 	}
 }
 
-func TestDraftAlpha13UsageCostPatchesMaterializeSnapshots(t *testing.T) {
+func TestDraftUsagePatchesMaterializeSnapshots(t *testing.T) {
 	agent := &draftTestAgent{}
 	client, ctx, updates := newOutboundDraftFixture(t, agent, Config{})
 	if _, err := client.Initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []struct {
-		session, cost string
-		wantCost      bool
+		session, patch     string
+		wantSize, wantUsed uint64
+		wantCost           bool
 	}{
-		{"session", `,"cost":{"amount":1.5,"currency":"credits","_meta":{"n":9007199254740993}}`, true},
-		{"other", "", false},
-		{"session", "", true},
-		{"session", `,"cost":false`, true},
-		{"session", `,"cost":null`, false},
-		{"session", "", false},
+		{"session", `,"size":100,"used":2,"cost":{"amount":1.5,"currency":"credits","_meta":{"n":9007199254740993}}`, 100, 2, true},
+		{"other", `,"size":200`, 200, 0, false},
+		{"session", `,"used":5`, 100, 5, true},
+		{"session", `,"cost":false`, 100, 5, true},
+		{"session", `,"size":null`, 0, 5, true},
+		{"session", `,"size":80,"used":0`, 80, 0, true},
+		{"session", `,"used":3,"cost":null`, 80, 3, false},
+		{"session", `,"used":null`, 80, 0, false},
+		{"session", "", 80, 0, false},
+		{"other", "", 200, 0, false},
 	} {
-		if err := agent.update(ctx, step.session, json.RawMessage(`{"sessionUpdate":"usage_update","size":100,"used":2`+step.cost+`}`)); err != nil {
+		if err := agent.update(ctx, step.session, json.RawMessage(`{"sessionUpdate":"usage_update"`+step.patch+`}`)); err != nil {
 			t.Fatal(err)
 		}
 		update := requireDraftUpdate(t, ctx, updates).Update.(UsageUpdate)
-		if (update.Cost != nil) != step.wantCost {
-			t.Fatalf("session %s cost patch %s: %+v", step.session, step.cost, update)
+		if update.Size != step.wantSize || update.Used != step.wantUsed || (update.Cost != nil) != step.wantCost {
+			t.Fatalf("session %s patch %q: got %+v, want size=%d used=%d cost=%t", step.session, step.patch, update, step.wantSize, step.wantUsed, step.wantCost)
 		}
 		if step.wantCost {
 			if update.Cost.Amount != 1.5 || update.Cost.Currency != "credits" || string(update.Cost.Meta["n"]) != "9007199254740993" {
