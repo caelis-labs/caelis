@@ -67,7 +67,7 @@ func (r *Runtime) adoptCompactionCandidate(ctx context.Context, l *autoCompactGa
 	event.ID, event.IdempotencyKey = job.id, job.id
 	current := mainInvocationEvents(loaded.Events)
 	projected := compact.PromptEventsFromLatestCompact(append(session.CloneEvents(current), event))
-	if estimatePromptEventsTokens(projected) >= estimatePromptEventsTokens(compact.PromptEventsFromLatestCompact(current)) {
+	if estimatePromptEventsTokens(projected, job.llm) >= estimatePromptEventsTokens(compact.PromptEventsFromLatestCompact(current), job.llm) {
 		return nil, nil
 	}
 	persisted, err := r.persistContextArtifactUsing(ctx, &loaded.Session, turnID,

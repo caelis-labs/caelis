@@ -168,12 +168,18 @@ func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req co
 	fixed := *template
 	fixed.Messages = nil
 	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed, syncCompactionPrompt))
+	caps, _ := model.CapabilitiesOf(req.Model)
 	prefix := func(cut int) ([]*session.Event, []model.Message, int, error) {
 		events := delta[:cut]
 		if base != nil {
 			events = append(slices.Clone(base), events...)
 		}
 		messages, err := chat.ProjectMessages(ctx, req.Session, compact.PromptEventsFromLatestCompact(events))
+		if !caps.ImageInput || !caps.AudioInput {
+			for i, message := range messages {
+				messages[i], _ = requestmeta.HistoryMedia(message, caps)
+			}
+		}
 		total := overhead
 		for _, message := range messages {
 			total += estimateMessageTokens(message)

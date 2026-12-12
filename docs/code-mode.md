@@ -278,8 +278,10 @@ is folded. Original Task terminal updates settle the script without requiring a
 Task observation. Returned business data, including a running inner command Task,
 does not own the outer script's lifecycle. Commands and scripts have distinct
 Task handles. An admitted `RunCommand` with `in_progress` advances independently
-of the script. Use `Task.wait` with the command's original handle if its result
-is needed. Cancellation also uses the command handle.
+of the script. If the initial wait fails but the command producer confirms the
+process is running, `RunCommand` returns `in_progress` with the original handle.
+Do not rerun the command. Use `Task.wait` with that handle for the result.
+Cancellation also uses the command handle.
 Closing a script's Host or resetting the VM leaves an already submitted command
 under its original Run and Task authority.
 

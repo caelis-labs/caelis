@@ -50,8 +50,15 @@ func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 	const historyRepeats = 1100
 	for _, tag := range []string{"a", "b", "c", "d", "e"} {
 		input := strings.Repeat(tag+" ", historyRepeats) + tag
+		event := userTextEvent(input)
+		if tag == "a" {
+			// The original image would exhaust this prefix's budget. Both the
+			// rejected request and the rebuilt prefix must use its placeholder.
+			event.Message.Parts = append(event.Message.Parts, model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png"))
+			input += "\n[Historical image omitted: the current model does not support image input.]"
+		}
 		history = append(history, input)
-		appendTestEvent(t, store, active.SessionRef, userTextEvent(input))
+		appendTestEvent(t, store, active.SessionRef, event)
 	}
 	llm := &overflowPrefixModel{summary: "Keep the approved task, original receipts, and pending verification."}
 	size := estimateMessageTokens(model.NewTextMessage(model.RoleUser, history[0]))
@@ -79,6 +86,9 @@ func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 	}
 	if len(llm.requests) != 4 {
 		t.Fatalf("requests = %d, want rejected request, two summaries and one resumed dispatch", len(llm.requests))
+	}
+	if llm.requests[0].Messages[0].TextContent() != history[0] {
+		t.Fatal("initial dispatch did not project the historical user image")
 	}
 	first, second, resumed := llm.requests[1], llm.requests[2], llm.requests[3]
 	if want := []string{history[0], history[1], syncCompactionPrompt}; !reflect.DeepEqual(requestMessageTexts(first), want) {

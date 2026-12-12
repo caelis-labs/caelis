@@ -118,6 +118,98 @@ func TestContextEditDurableProjectionAndUnknownCommit(t *testing.T) {
 	}
 }
 
+func TestContextEditMediaFollowsAuthoringTurn(t *testing.T) {
+	t.Parallel()
+	image := model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png")
+	parts := []model.Part{model.NewTextPart("edited context"), image}
+	for _, mode := range []string{"replace", "append"} {
+		hooks := hook.Set{ModelPrepare: []hook.ModelPrepare{{Name: "edit", Apply: func(_ context.Context, e hook.PrepareContext, p hook.ModelPreparation) (hook.ModelPreparation, error) {
+			edit := &hook.ContextEdit{Source: e.ContextSource}
+			if mode == "replace" {
+				edit.ReplacePrefix = []model.Message{model.NewMessage(model.RoleUser, parts...)}
+			} else {
+				edit.Append = model.CloneParts(parts)
+			}
+			p.ContextEdit = edit
+			return p, nil
+		}}}}
+		for _, phase := range []string{"current", "reopen"} {
+			t.Run(mode+"/"+phase, func(t *testing.T) {
+				cfg := sessionfile.Config{RootDir: t.TempDir()}
+				active, err := newLogicalFileStore(t, cfg).StartSession(t.Context(), session.StartSessionRequest{AppName: "hooks", UserID: "context"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				run := func(probe *viewImageRuntimeModel, hooks hook.Set) error {
+					t.Helper()
+					rt, err := New(Config{Sessions: newLogicalFileStore(t, cfg), AgentFactory: chat.Factory{}, Hooks: hooks})
+					if err != nil {
+						t.Fatal(err)
+					}
+					result, err := rt.Run(t.Context(), agent.RunRequest{SessionRef: active.SessionRef, Input: "continue", AgentSpec: agent.AgentSpec{Model: probe}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer result.Handle.Close()
+					return result.Handle.WaitCompletion(t.Context())
+				}
+				text := &viewImageRuntimeModel{}
+				if phase == "current" {
+					err := run(text, hooks)
+					var capability *model.CapabilityError
+					if !errors.As(err, &capability) || capability.Capability != model.CapabilityImageInput || len(text.requests) != 0 {
+						t.Fatalf("current edit: err=%v requests=%d, want rejection before dispatch", err, len(text.requests))
+					}
+					return
+				}
+				vision := &viewImageRuntimeModel{imageInput: true}
+				if err := run(vision, hooks); err != nil {
+					t.Fatal(err)
+				}
+				observe := hook.Set{ModelPrepare: []hook.ModelPrepare{{Name: "observe", Apply: func(_ context.Context, _ hook.PrepareContext, p hook.ModelPreparation) (hook.ModelPreparation, error) {
+					if !model.DeriveContentRequiredCapabilities(model.Capabilities{}, p.Request).ImageInput {
+						t.Error("edit was projected before model selection")
+					}
+					return p, nil
+				}}}}
+				if err := run(text, observe); err != nil {
+					t.Fatalf("text continuation: %v (requests=%d)", err, len(text.requests))
+				}
+				if err := run(vision, hook.Set{}); err != nil {
+					t.Fatal(err)
+				}
+				if len(text.requests) != 1 || len(vision.requests) != 2 {
+					t.Fatalf("unexpected calls: vision=%d text=%d", len(vision.requests), len(text.requests))
+				}
+				prefix := vision.requests[0].Messages
+				if len(prefix) == 0 || len(vision.requests[1].Messages) < len(prefix) || len(text.requests[0].Messages) < len(prefix) || !reflect.DeepEqual(vision.requests[1].Messages[:len(prefix)], prefix) {
+					t.Fatal("switching back did not restore the original edit")
+				}
+				req := text.requests[0]
+				if req.Messages[len(prefix)-1].TextContent() != "edited context\n[Historical image omitted: the current model does not support image input.]" {
+					t.Fatal("missing historical placeholder for the prior edit")
+				}
+				if req.Source == nil || req.Source.MessagesHash != coverageFingerprint(t, req.Messages) {
+					t.Fatal("message proof did not cover the outgoing placeholder")
+				}
+				events, err := newLogicalFileStore(t, cfg).Events(t.Context(), session.EventsRequest{SessionRef: active.SessionRef})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var source []*session.Event
+				for _, event := range mainInvocationEvents(events) {
+					if event.Seq <= req.Source.SourceThroughSeq {
+						source = append(source, event)
+					}
+				}
+				if req.Source.SourcePrefixHash != coverageFingerprint(t, source) {
+					t.Fatal("source proof did not cover the original persisted events")
+				}
+			})
+		}
+	}
+}
+
 type contextEditAckStore struct {
 	*sessionfile.Store
 	mode   string

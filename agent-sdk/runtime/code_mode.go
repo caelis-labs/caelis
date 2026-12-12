@@ -377,7 +377,7 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	ctx = toolbinding.WithOccurrence(ctx, toolbinding.Allocate(target.tool, call), &parent, targetBinding)
 	call, synthetic, prepareErr := toolbinding.PrepareArguments(ctx, target.tool, call)
 	if prepareErr != nil && synthetic == nil {
-		return codemode.Reply{}, prepareErr
+		return codemode.Reply{}, codeModeHostError(prepareErr)
 	}
 	ctx = toolbinding.WithPrepared(ctx, call, synthetic, prepareErr)
 	if _, err := h.appendToolFact(ctx, call, nil, nil, target); err != nil {
@@ -393,6 +393,7 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	defer stopProgress()
 	result, callErr := toolbinding.Call(callCtx, target.tool, call, toolbinding.Dispatch{Model: h.owner.producingModel})
 	stopProgress()
+	callErr = codeModeHostError(callErr)
 	outcome := codeModeOutcome(callErr)
 	settle, stopSettlement := toolbinding.ResultSettlementContext(ctx)
 	referenced, persistErr := toolbinding.StageResultAttachments(settle, result)
@@ -404,6 +405,7 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if persistErr != nil {
+		persistErr = codeModeHostError(persistErr)
 		h.failLocked(persistErr)
 		return codemode.Reply{CallID: callID, IsError: true, Outcome: outcome}, errors.Join(callErr, persistErr)
 	}
@@ -413,10 +415,11 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 	// A settled failure leaves admission open. An explicitly supplied receipt
 	// for an uncertain effect is still observable, with unknown settlement.
 	if h.ctx.Err() == nil && requestCtx.Err() == nil && (codemode.IsRecoverableCallError(callErr) ||
-		outcome == codemode.OutcomeUnknown && tool.HasFailedReply(callErr)) {
+		outcome == codemode.OutcomeUnknown && errorcode.Is(callErr, errorcode.UnknownOutcome) && tool.HasFailedReply(callErr)) {
 		reply, projectErr := h.project(callID, referenced, outcome, target.definition, receipt)
 		if projectErr == nil {
-			if message := tool.FailedReplyMessage(callErr); message != "" && errorcode.CodeOf(callErr) == errorcode.Unknown {
+			if tool.HasFailedReply(callErr) && errorcode.CodeOf(callErr) == errorcode.Unknown {
+				message := receipt.Tool.Error
 				reply.FailureMessage = message[:min(len(message), 512)]
 				return reply, nil
 			}
@@ -440,6 +443,10 @@ func (h *codeModeHost) call(requestCtx context.Context, name string, arguments j
 
 func codeModeOutcome(err error) string {
 	err = hookrun.EffectError(err)
+	var completed *completedCommandError
+	if errors.As(err, &completed) {
+		return codemode.OutcomeSucceeded
+	}
 	if errorcode.Is(err, errorcode.UnknownOutcome) || errorcode.Is(err, errorcode.Cancelled) || errors.Is(err, context.Canceled) {
 		return codemode.OutcomeUnknown
 	}

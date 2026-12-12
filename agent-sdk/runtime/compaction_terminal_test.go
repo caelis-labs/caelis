@@ -456,18 +456,41 @@ func appendTestEventWithGuard(t *testing.T, h *asyncHarness, event *session.Even
 	}
 }
 
+func TestCompactionRejectsUnsupportedMediaInInstructions(t *testing.T) {
+	llm := &compactionTerminalModel{responses: []*model.Response{compactionTerminalResponse(model.FinishReasonStop)}}
+	frozen := &model.Request{
+		Instructions: []model.Part{model.NewMediaPart(model.MediaModalityAudio, model.MediaSource{Kind: model.MediaSourceInline, Data: "YQ=="}, "audio/wav", "instruction.wav")},
+		Messages:     []model.Message{model.NewTextMessage(model.RoleUser, "previous question")},
+	}
+	_, err := modelCompactMarkdownInContext(t.Context(), llm, frozen, syncCompactionPrompt)
+	var capability *model.CapabilityError
+	if !errors.As(err, &capability) || capability.Capability != model.CapabilityAudioInput || len(llm.requests) != 0 {
+		t.Fatalf("compaction: err=%v requests=%d, want audio rejection before dispatch", err, len(llm.requests))
+	}
+}
+
 func TestCompactionPreparedImageSource(t *testing.T) {
 	t.Parallel()
 	var data bytes.Buffer
 	if err := png.Encode(&data, image.NewGray(image.Rect(0, 0, 2100, 1100))); err != nil {
 		t.Fatal(err)
 	}
-	message := model.NewMessage(model.RoleUser, model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: base64.StdEncoding.EncodeToString(data.Bytes())}, "image/png", "screenshot.png"))
-	event := &session.Event{Type: session.EventTypeUser, Message: &message}
+	message := model.NewMessage(model.RoleUser,
+		model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: base64.StdEncoding.EncodeToString(data.Bytes())}, "image/png", "screenshot.png"),
+		model.NewMediaPart(model.MediaModalityAudio, model.MediaSource{Kind: model.MediaSourceInline, Data: "YQ=="}, "audio/wav", "clip.wav"))
+	event := &session.Event{Type: session.EventTypeUser, Message: &message, Scope: &session.EventScope{TurnID: "media-turn"}}
+	checkMedia := func(t *testing.T, req *model.Request) {
+		t.Helper()
+		required := model.DeriveContentRequiredCapabilities(model.Capabilities{}, req)
+		if !required.ImageInput || required.AudioInput || !strings.Contains(req.Messages[1].TextContent(), "[Historical audio omitted:") {
+			t.Fatal("expected prepared image and omitted audio in the foreground request")
+		}
+	}
 	for _, mode := range []string{"async", "idle"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "idle" {
 				h, actual := completedIdleSource(t, event)
+				checkMedia(t, actual)
 				job := prepareIdleJob(t, h)
 				if !reflect.DeepEqual(job.candidate.frozen.Messages[:len(actual.Messages)], actual.Messages) {
 					t.Fatal("idle lost prepared prefix")
@@ -481,6 +504,7 @@ func TestCompactionPreparedImageSource(t *testing.T) {
 			receiveSnapshotValue(t, h.llm.foreground)
 			h.llm.responses <- asyncToolResponse("first")
 			next := receiveSnapshotValue(t, h.llm.foreground)
+			checkMedia(t, next.request)
 			hash, err := requestmeta.Fingerprint(next.request.Messages)
 			if err != nil || next.request.Source == nil || next.request.Source.MessagesHash != hash || next.scope == nil || next.scope.job == nil {
 				t.Fatal("image normalization invalidated bound dispatch source")

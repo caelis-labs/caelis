@@ -39,7 +39,7 @@ func cloneModelPreparation(p hook.ModelPreparation) hook.ModelPreparation {
 	return p
 }
 
-func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *model.Request) (*model.Request, *model.Response, error) {
+func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *model.Request, history *chatHistory) (*model.Request, *model.Response, error) {
 	p := hook.ModelPreparation{Request: req}
 	editor, canEdit := ctx.(runtimeinput.ContextEditor)
 	if canEdit && len(hookrun.FromContext(ctx).Hooks.ModelPrepare) > 0 {
@@ -90,9 +90,10 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 					var projected []*session.Event
 					projected, err = editor.CommitContextEdit(e.LogicalRequestID, h.Name, *next.ContextEdit, a.validateModelRequest)
 					if err == nil {
-						next.Request.Messages, err = ProjectMessages(ctx, ctx.Session(), projected)
-						req.Messages = model.CloneMessages(next.Request.Messages)
+						*history, err = projectHistory(ctx, ctx.Session(), projected, e.TurnID)
 						if err == nil {
+							req.Messages = history.messages()
+							next.Request.Messages = req.Messages
 							a.summaryID = ""
 							if len(projected) > 0 {
 								a.summaryID = promptSummaryID(projected[0])
@@ -113,6 +114,9 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 	// ModelPrepare may select a different model. Apply the native media readers'
 	// presentation rule only after the model and tool presentation are final.
 	a.applyModelToolPresentation(p.Request)
+	if e.TurnID != "" {
+		p.Request = history.projectRequest(p.Request, a.model)
+	}
 	if err := model.ValidateRequestCapabilities(a.model, p.Request); err != nil {
 		return nil, nil, err
 	}

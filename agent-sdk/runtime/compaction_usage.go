@@ -22,18 +22,8 @@ func snapshotUsageWithResolvedWindowUsing(
 	checkpointSeq uint64,
 	useProviderSnapshot func(providerTokenSnapshot) bool,
 ) compact.UsageSnapshot {
-	usage, _, _ := snapshotUsageWithResolvedWindowDetails(promptEvents, window, cfg, checkpointSeq, useProviderSnapshot)
+	usage, _, _ := snapshotUsageWithResolvedWindowDetailsUsing(promptEvents, window, cfg, checkpointSeq, useProviderSnapshot, estimatePromptEventTokens)
 	return usage
-}
-
-func snapshotUsageWithResolvedWindowDetails(
-	promptEvents []*session.Event,
-	window int,
-	cfg CompactionConfig,
-	checkpointSeq uint64,
-	useProviderSnapshot func(providerTokenSnapshot) bool,
-) (compact.UsageSnapshot, providerTokenSnapshot, bool) {
-	return snapshotUsageWithResolvedWindowDetailsUsing(promptEvents, window, cfg, checkpointSeq, useProviderSnapshot, estimatePromptEventTokens)
 }
 
 func snapshotUsageWithResolvedWindowDetailsUsing(
@@ -324,10 +314,26 @@ func nestedMap(values map[string]any, path ...string) map[string]any {
 	return out
 }
 
-func estimatePromptEventsTokens(events []*session.Event) int {
+// Estimate the view used for generation, not the storage cost of omitted media.
+func promptEstimator(llm model.LLM) func(*session.Event) int {
+	caps, _ := model.CapabilitiesOf(llm)
+	if llm == nil || caps.AudioInput && caps.ImageInput {
+		return estimatePromptEventTokens
+	}
+	return func(event *session.Event) int {
+		if event != nil && event.Message != nil && !compact.IsCompactEvent(event) {
+			message, _ := requestmeta.HistoryMedia(*event.Message, caps)
+			return estimateMessageTokens(message)
+		}
+		return estimatePromptEventTokens(event)
+	}
+}
+
+func estimatePromptEventsTokens(events []*session.Event, llm model.LLM) int {
+	estimate := promptEstimator(llm)
 	total := 0
 	for _, event := range events {
-		total += estimatePromptEventTokens(event)
+		total += estimate(event)
 	}
 	return total
 }
@@ -570,9 +576,9 @@ func usageForModelRequest(
 ) (compact.UsageSnapshot, bool) {
 	window := resolveContextWindowTokens(llm, cfg.DefaultContextWindowTokens)
 	promptEvents := compact.PromptEventsFromLatestCompact(events)
-	usage, providerSnapshot, hasProviderSnapshot := snapshotUsageWithResolvedWindowDetails(promptEvents, window, cfg, usageCheckpointSeq(events), func(snapshot providerTokenSnapshot) bool {
+	usage, providerSnapshot, hasProviderSnapshot := snapshotUsageWithResolvedWindowDetailsUsing(promptEvents, window, cfg, usageCheckpointSeq(events), func(snapshot providerTokenSnapshot) bool {
 		return providerSnapshotCompatibleWithLLM(snapshot, llm)
-	})
+	}, promptEstimator(llm))
 	return usageWithModelRequestEstimate(usage, providerSnapshot, hasProviderSnapshot, req)
 }
 

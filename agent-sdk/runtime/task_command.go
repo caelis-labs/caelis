@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
@@ -41,6 +42,12 @@ func isCommandToolError(err error) bool {
 	_, ok := err.(*commandToolError)
 	return ok
 }
+
+// runningCommandWaitError records a failed wait that Status reconciled to a
+// live command on its original Task.
+type runningCommandWaitError struct{ error }
+
+func (e *runningCommandWaitError) Unwrap() error { return e.error }
 
 func commandRequestDigest(req taskapi.CommandStartRequest) (string, error) {
 	payload := struct {
@@ -657,13 +664,22 @@ func (tm *taskRuntime) reconcileCommandWaitError(ctx context.Context, task *comm
 		return fallback, errors.Join(waitErr, statusErr)
 	}
 	if statusErr != nil {
-		snapshot, persistErr := tm.markCommandUnknown(context.WithoutCancel(ctx), task, errors.Join(waitErr, statusErr))
-		return snapshot, errors.Join(waitErr, statusErr, persistErr)
+		cause := errors.Join(waitErr, statusErr)
+		snapshot, persistErr := tm.markCommandUnknown(context.WithoutCancel(ctx), task, cause)
+		if persistErr != nil {
+			// The last durable snapshot can still say running. Losing the
+			// write does not make the command's outcome knowable.
+			return snapshot, errorcode.Wrap(errorcode.UnknownOutcome, "", errors.Join(cause, persistErr))
+		}
+		return snapshot, cause
 	}
 	if status.Running {
 		task.mu.Lock()
 		snapshot := task.snapshotLocked(status)
 		task.mu.Unlock()
+		if snapshot.State == taskapi.StateRunning && snapshot.Running {
+			return snapshot, &runningCommandWaitError{waitErr}
+		}
 		return snapshot, waitErr
 	}
 	snapshot, completeErr := tm.reconcileCommandStatus(context.WithoutCancel(ctx), task, status)

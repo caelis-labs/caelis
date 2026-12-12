@@ -105,6 +105,7 @@ func IsCompactEvent(event *session.Event) bool {
 	return ok
 }
 
+// PromptEventsFromLatestCompact expands the latest checkpoint and its uncovered tail.
 func PromptEventsFromLatestCompact(events []*session.Event) []*session.Event {
 	visible := filterPromptVisibleEvents(events)
 	if len(visible) == 0 {
@@ -117,9 +118,19 @@ func PromptEventsFromLatestCompact(events []*session.Event) []*session.Event {
 	if data, ok := session.CheckpointDataFromEvent(visible[index]); ok {
 		out := make([]*session.Event, 0, len(visible[index:]))
 		if data.Purpose == session.CheckpointReplacement {
+			checkpoint := visible[index]
 			for i, m := range data.ReplacementMessages {
 				copy := model.CloneMessage(m)
-				out = append(out, &session.Event{ID: visible[index].ID + fmt.Sprintf("/view/%d", i), Type: session.EventTypeContext, Visibility: session.VisibilityCanonical, Actor: session.ActorRef{Kind: session.ActorKindSystem, Name: "context_replacement"}, Message: &copy})
+				view := &session.Event{
+					ID: checkpoint.ID + fmt.Sprintf("/view/%d", i), Type: session.EventTypeContext,
+					Visibility: session.VisibilityCanonical, Message: &copy,
+					Actor: session.ActorRef{Kind: session.ActorKindSystem, Name: "context_replacement"},
+				}
+				// Replacements belong to the editing Turn, not the covered inputs.
+				if checkpoint.Scope != nil {
+					view.Scope = &session.EventScope{TurnID: checkpoint.Scope.TurnID}
+				}
+				out = append(out, view)
 			}
 		} else if replacement := replacementTextEvent(visible[index]); replacement != nil {
 			out = append(out, replacement)

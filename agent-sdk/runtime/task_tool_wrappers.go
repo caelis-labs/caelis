@@ -221,6 +221,18 @@ func (t runtimeCommandTool) Call(ctx context.Context, call tool.Call) (tool.Resu
 		req.Yield = max(time.Until(started.time.Add(req.Yield)), 0)
 	}
 	snapshot, err := t.tasks.StartCommand(ctx, t.session, t.sessionRef, runtime, req)
+	// The approval continuation reports settlement failures to its own Run.
+	if !approved && isCodeModeChild(ctx) {
+		var waitErr *runningCommandWaitError
+		if errors.As(err, &waitErr) {
+			payload := taskToolPayload(snapshot)
+			payload["system_hint"] = "The command started and is still running. The initial wait failed. Use Task.wait with this handle. Do not rerun the command."
+			return taskSnapshotToolResultWithPayload(ctx, snapshot, payload)
+		}
+		if snapshot.State == taskapi.StateUnknownOutcome || err != nil && !isCommandToolError(err) {
+			return commandSettlementFailure(ctx, snapshot, err)
+		}
+	}
 	if err != nil {
 		if strings.TrimSpace(snapshot.Ref.TaskID) != "" {
 			payload := taskToolPayload(snapshot)
@@ -246,6 +258,27 @@ func (t runtimeCommandTool) Call(ctx context.Context, call tool.Call) (tool.Resu
 		return tool.Result{}, err
 	}
 	return taskSnapshotToolResult(ctx, snapshot)
+}
+
+// completedCommandError distinguishes a confirmed exit from a failure to
+// record it. Only the command producer's snapshot can establish that outcome.
+type completedCommandError struct{ error }
+
+func (e *completedCommandError) Unwrap() error { return e.error }
+
+func commandSettlementFailure(ctx context.Context, snapshot taskapi.Snapshot, err error) (tool.Result, error) {
+	var result tool.Result
+	if snapshot.Ref.TaskID != "" {
+		result, _ = taskSnapshotToolResult(ctx, snapshot)
+	}
+	switch {
+	case snapshot.State == taskapi.StateUnknownOutcome || snapshot.Running && errorcode.Is(err, errorcode.UnknownOutcome):
+		return result, tool.WrapError(errorcode.UnknownOutcome, err, "command outcome is unknown; do not replay")
+	case snapshot.State == taskapi.StateCompleted:
+		return result, &completedCommandError{tool.WrapError(errorcode.Internal, err, "command completed but recording its Task failed")}
+	default:
+		return result, tool.WrapError(errorcode.Internal, err, "command Task could not be settled")
+	}
 }
 
 func (t runtimeCommandTool) commandRequest(ctx context.Context, call tool.Call, runtime sandbox.Runtime) (taskapi.CommandStartRequest, error) {

@@ -32,6 +32,17 @@ effect until Runtime adopts it and Chat builds from the new history. The
 optional persist callback runs at provider start after admission accepts the
 request. Auxiliary requests use their own assembly or the frozen source request.
 
+After model selection, Chat replaces unsupported images and audio from prior
+Turns with text placeholders, including inside tool results. Current inputs,
+new context, live tool results and instructions still require the corresponding
+capability. Only the outgoing request changes. Switching back restores
+supported media from the Session without rerunning tools.
+
+Compaction uses the same media view. A frozen request binds the original
+Session events and the messages actually sent to the model. Once a checkpoint
+commits, its summary replaces the covered history except for explicitly
+retained inputs. A failed compaction leaves that history available.
+
 `runtime.Config.Hooks` accepts a `hook.Set` from `agent-sdk/hook` and snapshots
 its registrations for each Run. Input hooks receive the source, tool hooks
 receive detached occurrences and definitions, and model preparation and actual
@@ -488,10 +499,11 @@ MCP catalog refresh is checked at tool dispatch and does not itself mutate a
 checkpoint candidate. Current
 Runtime continuity is assembled again at adoption. Unpaired tool calls/results,
 new checkpoints, and candidates without a smaller projected context are rejected.
-Chat binds source coverage when assembling a request, only when its complete
-messages equal the observed canonical projection. The actual invocation-start
-hook runs after provider admission and image preparation; rejected admission does
-not start speculation. Speculation reuses that frozen
+Chat binds source coverage only when the complete messages before media
+substitution match the observed canonical projection. The source hash covers
+original events; the message hash covers the outgoing messages. The actual
+invocation-start hook runs after provider admission and image preparation;
+rejected admission does not start speculation. Speculation reuses that frozen
 request with a final user message, preserving instructions in their original
 wire positions, tool declarations and choice, reasoning, service tier, and
 output budgets. A structured output format is relaxed to text. Compaction
@@ -523,9 +535,11 @@ adapters currently use text checkpoints across models.
 Model-prepare context edits use the same checkpoint commit owner. Append adds a
 system-authored context event with typed source provenance. ReplacePrefix uses
 checkpoint contract 2 with purpose `context_replacement`, exact source coverage
-and typed replacement messages. Original input, tool, binding and approval facts
-remain immutable; Guardian reads original input evidence. Replacement tool groups
-must remain complete and retain their original call identities and arguments.
+and typed replacement messages. Each replacement belongs to the Turn that
+wrote the checkpoint, regardless of the age of the covered inputs. Original
+input, tool, binding and approval facts remain immutable; Guardian reads
+original input evidence. Replacement tool groups must remain complete and
+retain their original call identities and arguments.
 Summary contract 1 remains readable; unsupported event or checkpoint versions
 fail closed. Context replacement may increase the model view within its budget;
 it does not relax the smaller-prefix and ordered-tail rules for compaction.

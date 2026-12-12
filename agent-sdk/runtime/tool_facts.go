@@ -77,8 +77,15 @@ func (r *Runtime) appendToolFact(ctx context.Context, ref session.SessionRef, tu
 			toolbinding.ApplyResultPresentation(event, full, nil, "", observation.EventMeta(), toolbinding.TaskResultSourceMeta(false))
 		}
 		event.Tool.ErrorCode = string(errorcode.CodeOf(callErr))
-		event.Tool.ProcessingFailure = hookrun.ProcessingFailure(errors.Join(callErr, processingErr))
+		// Never include a tool's pre-transform diagnostic in a view failure.
+		event.Tool.ProcessingFailure = hookrun.ProcessingFailure(callErr)
+		if processingErr != nil && event.Tool.ProcessingFailure == nil {
+			event.Tool.ProcessingFailure = hookrun.ProcessingFailure(&hookrun.ProcessingError{Cause: processingErr, EffectError: effectErr})
+		}
 		event.Tool.Error = errorText(callErr)
+		if message := tool.FailedReplyMessage(callErr); message != "" && errorcode.CodeOf(callErr) == errorcode.Unknown && isCodeModeChild(ctx) {
+			event.Tool.Error = codeModeReplyDiagnostic(ctx, full, message)
+		}
 	}
 	cleanup, cancel := toolbinding.ResultSettlementContext(ctx)
 	defer cancel()

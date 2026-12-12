@@ -2091,12 +2091,13 @@ func TestHistoryRequiresMatchingOutcomesForWholeBatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			group := model.MessageFromToolCalls(model.RoleAssistant, []model.ToolCall{call, tc.second}, "")
 			replies := model.NewMessage(model.RoleTool, tc.reply, result)
-			history := []model.Message{before, group, replies, after}
-			want := []model.Message{before, after}
+			history := []historyMessage{{before, true}, {group, true}, {replies, true}, {after, false}}
+			want := []historyMessage{{before, true}, {after, false}}
 			if tc.keep {
-				want = history
+				want = []historyMessage{{before, true}, {group, true}, {replies, true}, {after, false}}
 			}
-			if got := normalizeToolCallHistory(history); !reflect.DeepEqual(got, want) {
+			got := normalizeToolCallHistory(history)
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("replayed messages = %+v, want %+v", got, want)
 			}
 		})
@@ -2612,7 +2613,7 @@ func TestCollectFinalResponseRejectsImagesForTextOnlyModel(t *testing.T) {
 			}},
 		},
 		{
-			name: "replayed ViewImage result after model switch",
+			name: "unprojected ViewImage result",
 			request: &model.Request{Messages: []model.Message{
 				model.NewMessage(model.RoleTool, model.Part{
 					Kind: model.PartKindToolResult,

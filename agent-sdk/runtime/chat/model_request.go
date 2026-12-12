@@ -6,6 +6,7 @@ import (
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
 )
 
 func (a *Agent) refreshModelRequest(ctx agent.Context) error {
@@ -50,13 +51,14 @@ func (a *Agent) AssembleCompactionRequest(ctx agent.Context) (model.LLM, *model.
 	if err := capture.refreshModelRequest(ctx); err != nil {
 		return nil, nil, nil, nil, err
 	}
-	messages, err := messagesFromContextChecked(ctx)
+	history, err := messagesFromContextChecked(ctx, "")
 	if err == nil {
 		if events := ctx.Events(); events.Len() > 0 {
 			capture.summaryID = promptSummaryID(events.At(0))
 		}
-		request := capture.modelRequest(messages, newToolVisibility(capture.tools))
+		request := capture.modelRequest(history.messages(), newToolVisibility(capture.tools))
 		capture.applyModelToolPresentation(request)
+		request = history.projectRequest(request, capture.model)
 		if _, err = capture.addSessionInstructions(ctx, request); err == nil {
 			return capture.model, request, capture.validateModelRequest, capture.releaseModelRequest, nil
 		}
@@ -65,6 +67,33 @@ func (a *Agent) AssembleCompactionRequest(ctx agent.Context) (model.LLM, *model.
 		capture.releaseModelRequest()
 	}
 	return nil, nil, nil, nil, err
+}
+
+// Only the normalized history has source turns. Live tool results and
+// steering appended by the loop are never eligible. A standalone compaction
+// assembles only history, with no active input turn.
+func (h chatHistory) projectRequest(req *model.Request, llm model.LLM) *model.Request {
+	caps, _ := model.CapabilitiesOf(llm)
+	if caps.AudioInput && caps.ImageInput {
+		return req
+	}
+	out := req
+	for i, entry := range h.prefix {
+		if !entry.prior {
+			continue
+		}
+		message, changed := requestmeta.HistoryMedia(entry.Message, caps)
+		if !changed {
+			continue
+		}
+		if out == req {
+			copy := *req
+			copy.Messages = slices.Clone(req.Messages)
+			out = &copy
+		}
+		out.Messages[i] = message
+	}
+	return out
 }
 
 func (a *Agent) modelRequest(messages []model.Message, visibility toolVisibility) *model.Request {

@@ -146,7 +146,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				a.releaseModelRequest()
 			}
 		}()
-		messages, historyErr := messagesFromContextChecked(ctx)
+		history, historyErr := messagesFromContextChecked(ctx, hookrun.FromContext(ctx).Evidence.TurnID)
 		if historyErr != nil {
 			yield(nil, historyErr)
 			return
@@ -163,7 +163,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 			var dispatchGate func() error
 			if resuming {
 				reading := true
-				_, err := a.drainPendingSubmissions(ctx, &messages, func(event *session.Event) bool {
+				_, err := a.drainPendingSubmissions(ctx, &history.live, func(event *session.Event) bool {
 					reading = yield(event, nil)
 					return reading
 				})
@@ -200,7 +200,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				final = &model.Response{Message: early.Message}
 				messageID = uuid.NewString()
 			} else {
-				assistantMessage, calls, final, messageID, requestPrefix, ok, err = a.collectCanonicalModelStep(ctx, &messages, watchdog, &visibility, dispatchGate, func(event *session.Event) bool {
+				assistantMessage, calls, final, messageID, requestPrefix, ok, err = a.collectCanonicalModelStep(ctx, &history, watchdog, &visibility, dispatchGate, func(event *session.Event) bool {
 					return yield(event, nil)
 				})
 				if errors.Is(err, errResumeInputPending) {
@@ -233,7 +233,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 					ok = yield(e, nil)
 					return ok
 				}
-				accepted, pendingErr := a.drainSubmissions(ctx, ctx.DrainSubmissions(), &messages, reply, publish)
+				accepted, pendingErr := a.drainSubmissions(ctx, ctx.DrainSubmissions(), &history.live, reply, publish)
 				if !ok {
 					return
 				}
@@ -254,10 +254,10 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 						return
 					}
 					hookrun.FromContext(ctx).CommitFeedback(feedback.ID)
-					messages = append(messages, *feedback.Message)
+					history.live = append(history.live, *feedback.Message)
 					continue
 				}
-				accepted, drainErr := a.drainFinalSubmissions(ctx, &messages, reply, publish)
+				accepted, drainErr := a.drainFinalSubmissions(ctx, &history.live, reply, publish)
 				if !ok {
 					return
 				}
@@ -273,7 +273,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 					yield(nil, err)
 					return
 				}
-				candidate, err = a.finishOutput(ctx, candidate, messages)
+				candidate, err = a.finishOutput(ctx, candidate, history)
 				if err != nil {
 					yield(nil, err)
 					return
@@ -285,7 +285,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				return
 			}
 
-			assistantMessage, err = a.finishOutput(ctx, assistantMessage, messages)
+			assistantMessage, err = a.finishOutput(ctx, assistantMessage, history)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -303,7 +303,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 					return
 				}
 			}
-			messages = append(messages, assistantMessage)
+			history.live = append(history.live, assistantMessage)
 			toolCtx := model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{
 				SessionAffinity: ctx.Session().SessionID,
 			})
@@ -322,8 +322,8 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				yield(nil, err)
 				return
 			}
-			messages = append(messages, toolMessages...)
-			accepted, drainErr := a.drainPendingSubmissions(ctx, &messages, func(event *session.Event) bool {
+			history.live = append(history.live, toolMessages...)
+			accepted, drainErr := a.drainPendingSubmissions(ctx, &history.live, func(event *session.Event) bool {
 				ok = yield(event, nil)
 				return ok
 			})
@@ -343,7 +343,7 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 
 func (a *Agent) collectCanonicalModelStep(
 	ctx agent.Context,
-	messages *[]model.Message,
+	history *chatHistory,
 	watchdog *generationWatchdog,
 	visibility *toolVisibility,
 	dispatchGate func() error,
@@ -358,7 +358,7 @@ func (a *Agent) collectCanonicalModelStep(
 			return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
 		}
 		*visibility = newToolVisibility(a.tools)
-		request := a.modelRequest(*messages, *visibility)
+		request := a.modelRequest(history.messages(), *visibility)
 		if invalidAttempts > 0 {
 			// The rejected envelope never entered Session or tool dispatch.
 			// Give this regeneration feedback without replaying malformed input.
@@ -368,17 +368,17 @@ func (a *Agent) collectCanonicalModelStep(
 		run := hookrun.FromContext(ctx)
 		logicalID, assembly := run.RequestAssembly(uuid.NewString)
 		requestContext := hook.RequestContext{TurnContext: run.Evidence, ConfigurationRevision: a.modelRevision, LogicalRequestID: logicalID, AssemblyRevision: assembly}
-		prepared, cached, prepareErr := a.prepareModel(ctx, hook.PrepareContext{RequestContext: requestContext}, request)
-		// ContextEdit updates the same Run context before tools, feedback or a
-		// stale assembly can continue. Only the checkpoint owner mutates it.
-		*messages = model.CloneMessages(request.Messages)
+		prepared, cached, prepareErr := a.prepareModel(ctx, hook.PrepareContext{RequestContext: requestContext}, request, history)
 		if prepareErr != nil {
 			if a.resolveModelRequest != nil && errors.Is(prepareErr, agent.ErrModelRequestSnapshotStale) {
 				continue
 			}
 			return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, prepareErr
 		}
+		canonical := request.Messages
 		request = prepared
+		// A provider must not mutate the canonical history of the next step.
+		request.Messages = model.CloneMessages(request.Messages)
 		var persistInstructions func(context.Context) error
 		if cached == nil {
 			var err error
@@ -387,7 +387,7 @@ func (a *Agent) collectCanonicalModelStep(
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
 			}
 		}
-		bindRequestSource(ctx, request)
+		bindRequestSource(ctx, request, canonical)
 		modelCtx := model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{
 			SessionAffinity: ctx.Session().SessionID,
 		})
@@ -449,7 +449,7 @@ func (a *Agent) collectCanonicalModelStep(
 			return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
 		}
 		if !run.Hooks.StreamMode.PublishesIncrementally() {
-			final.Message = normalizeAssistantCitations(final.Message, *messages)
+			final.Message = normalizeAssistantCitations(final.Message, canonical)
 		}
 
 		assistantMessage, calls, err := validateAssistantToolCalls(final.Message)
