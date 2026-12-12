@@ -3,9 +3,13 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/hook"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
@@ -21,6 +25,32 @@ type codeModeFailure struct {
 	Outcome string          `json:"outcome"`
 	Code    string          `json:"code,omitempty"`
 	Reply   *codemode.Reply `json:"reply,omitempty"`
+}
+
+// A hook's cause is not a tool diagnostic or a recoverable input error.
+// Keep the cause for Run completion and the effect for the child receipt.
+func codeModeHostError(err error) error {
+	var processing *hookrun.ProcessingError
+	var extension *hook.Error
+	if errors.As(err, &processing) || errors.As(err, &extension) {
+		return tool.WrapError(errorcode.Internal, err, "tool processing failed")
+	}
+	return err
+}
+
+// A result transform may have removed the tool's chosen diagnostic. Unless
+// it survived as a text block, let the bridge derive it from the checked reply.
+func codeModeReplyDiagnostic(ctx context.Context, result tool.Result, message string) string {
+	run := hookrun.FromContext(ctx)
+	if len(run.Hooks.ToolInvoke) == 0 && len(run.Hooks.ToolResult) == 0 {
+		return message
+	}
+	for _, block := range result.Content {
+		if text, ok := block.(tool.Text); ok && strings.TrimSpace(string(text)) == message {
+			return message
+		}
+	}
+	return ""
 }
 
 // Record the original child disposition before releasing its producer. A

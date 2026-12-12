@@ -10,7 +10,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-func bindRequestSource(ctx agent.Context, req *model.Request) {
+func bindRequestSource(ctx agent.Context, req *model.Request, canonical []model.Message) {
 	// Only this projection can certify the observed Session history.
 	req.Source = nil
 	tracker := requestmeta.FromContext(ctx)
@@ -18,10 +18,10 @@ func bindRequestSource(ctx agent.Context, req *model.Request) {
 		return
 	}
 	events := tracker.Events()
-	// Use the same normalized projection as request history, including origins.
-	// The fingerprint below still binds the complete observed source events.
+	// Verify before media substitution, but bind the actual outgoing messages
+	// to the complete observed event prefix, including the original media.
 	projected, err := ProjectMessages(ctx, ctx.Session(), compact.PromptEventsFromLatestCompact(events))
-	if err != nil || !reflect.DeepEqual(req.Messages, projected) {
+	if err != nil || !reflect.DeepEqual(canonical, projected) {
 		return
 	}
 	through := session.LastEventSeq(events)

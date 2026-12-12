@@ -90,7 +90,7 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 					var projected []*session.Event
 					projected, err = editor.CommitContextEdit(e.LogicalRequestID, h.Name, *next.ContextEdit, a.validateModelRequest)
 					if err == nil {
-						next.Request.Messages, err = ProjectMessages(ctx, ctx.Session(), projected)
+						next.Request.Messages, a.historical, err = projectHistory(ctx, ctx.Session(), projected, e.TurnID)
 						req.Messages = model.CloneMessages(next.Request.Messages)
 						if err == nil {
 							a.summaryID = ""
@@ -113,6 +113,9 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 	// ModelPrepare may select a different model. Apply the native media readers'
 	// presentation rule only after the model and tool presentation are final.
 	a.applyModelToolPresentation(p.Request)
+	if e.TurnID != "" {
+		p.Request = projectRequestHistory(p.Request, a.model, a.historical)
+	}
 	if err := model.ValidateRequestCapabilities(a.model, p.Request); err != nil {
 		return nil, nil, err
 	}

@@ -2094,9 +2094,13 @@ func TestHistoryRequiresMatchingOutcomesForWholeBatch(t *testing.T) {
 			history := []model.Message{before, group, replies, after}
 			want := []model.Message{before, after}
 			if tc.keep {
-				want = history
+				want = []model.Message{before, group, replies, after}
 			}
-			if got := normalizeToolCallHistory(history); !reflect.DeepEqual(got, want) {
+			got, kept := normalizeToolCallHistory(history, []bool{true, true, true, false})
+			if len(kept) != len(want) || !kept[0] || kept[len(kept)-1] {
+				t.Fatalf("normalized history lost turn identity: %v", kept)
+			}
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("replayed messages = %+v, want %+v", got, want)
 			}
 		})
@@ -2612,7 +2616,7 @@ func TestCollectFinalResponseRejectsImagesForTextOnlyModel(t *testing.T) {
 			}},
 		},
 		{
-			name: "replayed ViewImage result after model switch",
+			name: "unprojected ViewImage result",
 			request: &model.Request{Messages: []model.Message{
 				model.NewMessage(model.RoleTool, model.Part{
 					Kind: model.PartKindToolResult,

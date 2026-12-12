@@ -67,6 +67,9 @@ func collectCompactionResponse(ctx context.Context, llm model.LLM, req *model.Re
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := model.ValidateRequestCapabilities(llm, req); err != nil {
+		return nil, err
+	}
 	var final *model.Response
 	for event, err := range model.Generate(ctx, llm, req) {
 		if event != nil && event.AttemptReset != nil {

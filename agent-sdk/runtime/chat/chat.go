@@ -53,6 +53,7 @@ type Agent struct {
 
 	resolveSessionInstructions agent.SessionInstructionsResolver
 	summaryID                  string
+	historical                 []bool
 }
 
 // New returns one concrete chat agent.
@@ -146,7 +147,8 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				a.releaseModelRequest()
 			}
 		}()
-		messages, historyErr := messagesFromContextChecked(ctx)
+		messages, historical, historyErr := messagesFromContextChecked(ctx, hookrun.FromContext(ctx).Evidence.TurnID)
+		a.historical = historical
 		if historyErr != nil {
 			yield(nil, historyErr)
 			return
@@ -387,7 +389,7 @@ func (a *Agent) collectCanonicalModelStep(
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
 			}
 		}
-		bindRequestSource(ctx, request)
+		bindRequestSource(ctx, request, *messages)
 		modelCtx := model.WithProviderRequestMetadata(ctx, model.ProviderRequestMetadata{
 			SessionAffinity: ctx.Session().SessionID,
 		})

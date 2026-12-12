@@ -13,15 +13,15 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-func messagesFromContextChecked(ctx agent.Context) ([]model.Message, error) {
+func messagesFromContextChecked(ctx agent.Context, currentTurn string) ([]model.Message, []bool, error) {
 	if ctx == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	events := make([]*session.Event, 0, ctx.Events().Len())
 	for event := range ctx.Events().All() {
 		events = append(events, event)
 	}
-	return ProjectMessages(ctx, ctx.Session(), events)
+	return projectHistory(ctx, ctx.Session(), events, currentTurn)
 }
 
 func promptSummaryID(event *session.Event) string {
@@ -36,12 +36,31 @@ func promptSummaryID(event *session.Event) string {
 
 // ProjectMessages builds the ordinary Chat history from an already-selected Session view.
 func ProjectMessages(ctx context.Context, activeSession session.Session, events []*session.Event) ([]model.Message, error) {
+	messages, _, err := projectHistory(ctx, activeSession, events, "")
+	return messages, err
+}
+
+// Preserve turn ownership through batch ordering and normalization. The
+// current input is already durable by the time Chat reads the Session.
+func projectHistory(ctx context.Context, activeSession session.Session, events []*session.Event, currentTurn string) ([]model.Message, []bool, error) {
 	ordered, err := session.OrderToolFacts(events)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	events = ordered
 	out := make([]model.Message, 0, len(events))
+	historical := make([]bool, 0, len(events))
+	add := func(event *session.Event, message model.Message) {
+		turn := ""
+		if event.Scope != nil {
+			turn = event.Scope.TurnID
+		}
+		// Runtime scopes live inputs and results. Unscoped context, unlike
+		// old user/tool events, may have just been supplied by a hook.
+		prior := turn != currentTurn && (turn != "" || session.EventTypeOf(event) != session.EventTypeContext)
+		out = append(out, message)
+		historical = append(historical, currentTurn == "" || prior)
+	}
 	for i := 0; i < len(events); {
 		event := events[i]
 		if event == nil || !session.IsMainInvocationVisibleEvent(event) {
@@ -50,7 +69,7 @@ func ProjectMessages(ctx context.Context, activeSession session.Session, events 
 		}
 		if session.EventTypeOf(event) == session.EventTypeToolCall {
 			if message, next, ok := toolCallMessageFromEventRun(events, i); ok {
-				out = append(out, message)
+				add(event, message)
 				i = next
 				continue
 			}
@@ -61,10 +80,11 @@ func ProjectMessages(ctx context.Context, activeSession session.Session, events 
 			i++
 			continue
 		}
-		out = append(out, message)
+		add(event, message)
 		i++
 	}
-	return normalizeToolCallHistory(out), nil
+	out, historical = normalizeToolCallHistory(out, historical)
+	return out, historical, nil
 }
 
 func eventWithParticipantContextMeta(event *session.Event, activeSession session.Session) *session.Event {
@@ -172,11 +192,12 @@ func toolCallFromEventTool(event *session.Event) (model.ToolCall, bool) {
 	return call, true
 }
 
-func normalizeToolCallHistory(messages []model.Message) []model.Message {
+func normalizeToolCallHistory(messages []model.Message, historical []bool) ([]model.Message, []bool) {
 	if len(messages) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := make([]model.Message, 0, len(messages))
+	out := messages[:0]
+	kept := historical[:0]
 	for i := 0; i < len(messages); {
 		start := i
 		message := messages[i]
@@ -185,6 +206,7 @@ func normalizeToolCallHistory(messages []model.Message) []model.Message {
 		if len(calls) == 0 {
 			if message.ToolResultCount() == 0 {
 				out = append(out, message)
+				kept = append(kept, historical[start])
 			}
 			continue
 		}
@@ -216,9 +238,10 @@ func normalizeToolCallHistory(messages []model.Message) []model.Message {
 		}
 		if valid && len(required) == 0 {
 			out = append(out, messages[start:i]...)
+			kept = append(kept, historical[start:i]...)
 		}
 	}
-	return out
+	return out, kept
 }
 
 func messageFromInvocationEvent(ctx context.Context, event *session.Event) (model.Message, bool) {

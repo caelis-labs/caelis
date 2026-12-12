@@ -15,6 +15,23 @@ import (
 	"testing"
 )
 
+func TestCompactionBudgetCountsOnlyVisibleMedia(t *testing.T) {
+	event := userTextEvent("history")
+	event.Message.Parts = append(event.Message.Parts, model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png"))
+	events := []*session.Event{event}
+	cfg := CompactionConfig{Enabled: true, DefaultContextWindowTokens: 512, ReserveOutputTokens: 32, SafetyMarginTokens: 32}
+	llm := &viewImageRuntimeModel{}
+	projected := model.NewMessage(model.RoleUser, model.NewTextPart("history"), model.NewTextPart("[Historical image omitted: the current model does not support image input.]"))
+	result, err := newCodexStyleCompactor(cfg).Prepare(t.Context(), compact.Request{Model: llm, Events: events})
+	if err != nil || result.Compacted || result.Usage.TotalTokens != estimateMessageTokens(projected) {
+		t.Fatalf("pre-turn usage=%+v, err=%v, want placeholder without compaction", result.Usage, err)
+	}
+	usage, _ := usageForModelRequest(events, llm, &model.Request{Messages: []model.Message{projected}}, cfg)
+	if usage.TotalTokens != result.Usage.TotalTokens || estimatePromptEventsTokens(events, &viewImageRuntimeModel{imageInput: true}) <= usage.TotalTokens {
+		t.Fatalf("dispatch usage=%+v, want only supported media counted", usage)
+	}
+}
+
 func TestSnapshotUsageIncludesEstimatedPromptPrefix(t *testing.T) {
 	t.Parallel()
 	msg := model.NewTextMessage(model.RoleUser, "hello")

@@ -14,6 +14,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
+	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode/gojaexec"
@@ -381,6 +382,105 @@ func TestHooksCodeModeFullResultAndModelViewShareFact(t *testing.T) {
 					t.Fatal("failed result processing leaked original secret")
 				}
 			}
+		})
+	}
+}
+
+func TestCodeModeToolResultHookOwnsFailurePresentation(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"redact-reply", "redact-view-error", "resource-exhausted", "invalid-input"} {
+		t.Run(mode, func(t *testing.T) {
+			store, active, root := codeModeStore(t)
+			const private = "private-original-detail"
+			var effects, continued atomic.Int32
+			probe := tool.NamedTool{Def: tool.Definition{Name: "Probe"}, Invoke: func(context.Context, tool.Call) (tool.Result, error) {
+				effects.Add(1)
+				r := tool.Result{Content: []tool.ContentBlock{tool.Text(private)}}
+				if mode == "redact-reply" || mode == "redact-view-error" {
+					return r, tool.FailedReply(private)
+				}
+				return r, nil
+			}}
+			next := tool.NamedTool{Def: tool.Definition{Name: "Continue"}, Invoke: func(context.Context, tool.Call) (tool.Result, error) {
+				continued.Add(1)
+				return tool.Result{}, nil
+			}}
+			filter := hook.ToolResult{Name: "filter", Apply: func(_ context.Context, e hook.ToolContext, o hook.ToolOutcome) (tool.Result, error) {
+				if e.Tool.Name != "Probe" {
+					return o.Result, nil
+				}
+				switch mode {
+				case "resource-exhausted":
+					return tool.Result{}, errorcode.New(errorcode.ResourceExhausted, private)
+				case "invalid-input":
+					return tool.Result{}, tool.NewError(tool.ErrorCodeInvalidInput, private)
+				}
+				return tool.Result{Content: []tool.ContentBlock{tool.Text("filtered")}}, nil
+			}}
+			driver := &mcpScriptModel{steps: func(i int, _ *model.Request) []model.ToolCall {
+				if i != 0 {
+					return nil
+				}
+				return []model.ToolCall{{ID: "script", Name: codemode.ToolName, Args: `{"code":"const r=await Probe({});await Continue({});return {message:r.message,diagnostic:r.result?.text};"}`}}
+			}}
+			hooks := hook.Set{ToolResult: []hook.ToolResult{filter}}
+			wantEffect := session.ToolOutcomeSucceeded
+			if mode == "redact-view-error" {
+				wantEffect = session.ToolOutcomeFailed
+				hooks.ModelView = []hook.ModelView{{Name: "view", Apply: func(_ context.Context, e hook.ToolContext, m model.Message) (model.Message, error) {
+					if e.Tool.Name == "Probe" {
+						return model.Message{}, tool.NewError(tool.ErrorCodeInvalidInput, "view failed")
+					}
+					return m, nil
+				}}}
+			}
+			rt, err := New(Config{Sessions: store, TaskStore: sessionfile.NewTaskStore(store), AgentFactory: chat.Factory{}, Hooks: hooks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = rt.ReleaseCodeModeEnvironments() })
+			tools := []tool.Tool{probe, next, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}}}
+			run, err := rt.Run(t.Context(), agent.RunRequest{SessionRef: active.SessionRef, Input: "start", AgentSpec: agent.AgentSpec{Model: driver, Tools: tools}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer run.Handle.Close()
+			completion := run.Handle.WaitCompletion(t.Context())
+			reopened := newLogicalFileStore(t, sessionfile.Config{RootDir: filepath.Join(root, "sessions")})
+			entries, err := sessionfile.NewTaskStore(reopened).ListSession(t.Context(), active.SessionRef)
+			if err != nil || len(entries) != 1 || effects.Load() != 1 {
+				t.Fatalf("tasks=%d effects=%d err=%v completion=%v", len(entries), effects.Load(), err, completion)
+			}
+			events, err := reopened.Events(t.Context(), session.EventsRequest{SessionRef: active.SessionRef, IncludeTransient: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range map[string]any{"Task": entries[0].Result, "Session": events, "model": driver.requests} {
+				if strings.Contains(string(mustMarshalHook(t, value)), private) {
+					t.Errorf("%s contains unfiltered detail", name)
+				}
+			}
+			if mode == "redact-reply" {
+				if completion != nil || len(driver.requests) != 2 || continued.Load() != 1 || entries[0].State != taskapi.StateCompleted {
+					t.Fatalf("ordinary failure did not continue: %v", completion)
+				}
+				result := errorDeliveryModelResult(t, driver.requests[1], "script")
+				body := string(mustMarshalHook(t, result.Content))
+				if result.IsError || !strings.Contains(body, `"message":"filtered"`) || !strings.Contains(body, `"diagnostic":"filtered"`) {
+					t.Fatalf("expected filtered message and diagnostic: %s", body)
+				}
+				return
+			}
+			var hookErr *hook.Error
+			if !errors.As(completion, &hookErr) || continued.Load() != 0 || entries[0].State != taskapi.StateFailed || len(driver.requests) != 1 {
+				t.Fatalf("hook failure did not stop script: completion=%v continued=%d state=%s requests=%d", completion, continued.Load(), entries[0].State, len(driver.requests))
+			}
+			for _, event := range events {
+				if event.Type == session.EventTypeToolResult && event.Tool != nil && event.Tool.Name == "Probe" && event.Tool.Outcome == wantEffect && event.Tool.ProcessingFailure != nil {
+					return
+				}
+			}
+			t.Fatalf("missing %s effect with separate processing failure", wantEffect)
 		})
 	}
 }

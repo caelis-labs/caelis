@@ -32,6 +32,17 @@ effect until Runtime adopts it and Chat builds from the new history. The
 optional persist callback runs at provider start after admission accepts the
 request. Auxiliary requests use their own assembly or the frozen source request.
 
+After model selection, Chat replaces unsupported images and audio from prior
+Turns with text placeholders, including inside tool results. Current inputs,
+new tool results and instructions still require the corresponding capability.
+Only the outgoing request changes. Switching back restores supported media
+from the Session without rerunning tools.
+
+Compaction uses the same media view. A frozen request binds the original
+Session events and the messages actually sent to the model. Once a checkpoint
+commits, its summary replaces the covered history except for explicitly
+retained inputs. A failed compaction leaves that history available.
+
 `runtime.Config.Hooks` accepts a `hook.Set` from `agent-sdk/hook` and snapshots
 its registrations for each Run. Input hooks receive the source, tool hooks
 receive detached occurrences and definitions, and model preparation and actual

@@ -160,7 +160,7 @@ func (r *Runtime) PrepareIdleCompaction(ctx context.Context, ref session.Session
 		}
 	}
 	delta := compact.EventsAfterLatestCompact(events)
-	if estimatePromptEventsTokens(delta) < 16000 {
+	if estimatePromptEventsTokens(delta, snapshot.model) < 16000 {
 		return nil, nil
 	}
 	turns := map[string]bool{}

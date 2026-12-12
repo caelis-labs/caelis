@@ -148,7 +148,7 @@ func TestIdleCompactionCompletedSourceAndFileReplay(t *testing.T) {
 
 func TestIdleCompactionSourceAndCacheEligibility(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"queued_tail", "failed_final", "elapsed", "backwards_clock", "codex_never_expires"} {
+	for _, scenario := range []string{"queued_tail", "failed_final", "elapsed", "backwards_clock", "media_capabilities_changed", "codex_never_expires"} {
 		t.Run(scenario, func(t *testing.T) {
 			h, _ := completedIdleSource(t)
 			key := compactionSessionKey(h.active.SessionRef)
@@ -165,6 +165,10 @@ func TestIdleCompactionSourceAndCacheEligibility(t *testing.T) {
 				h.rt.clock = func() time.Time { return snapshot.startedAt.Add(271 * time.Second) }
 			case "backwards_clock":
 				h.rt.clock = func() time.Time { return snapshot.startedAt.Add(-time.Second) }
+			case "media_capabilities_changed":
+				next := newAsyncProbeModel()
+				next.imageInput = true
+				h.source.set(agent.ModelRequestSnapshot{Revision: "epoch-1", Model: &idleProbeModel{asyncProbeModel: next}})
 			case "codex_never_expires":
 				snapshot.model = &idleProbeModel{asyncProbeModel: h.llm, name: "magpie-codex"}
 				h.rt.compactionRequests[key] = snapshot

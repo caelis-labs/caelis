@@ -114,7 +114,12 @@ func sameCompactionModel(left, right model.LLM) bool {
 	}
 	leftProvider, leftModel := compactionModelIdentity(left)
 	rightProvider, rightModel := compactionModelIdentity(right)
-	return leftProvider != "" && leftProvider == rightProvider && leftModel != "" && leftModel == rightModel
+	// A frozen summary may omit media that a new binding could read, even
+	// when both bindings use the same provider and model name.
+	a, _ := model.CapabilitiesOf(left)
+	b, _ := model.CapabilitiesOf(right)
+	return leftProvider != "" && leftProvider == rightProvider && leftModel != "" && leftModel == rightModel &&
+		a.AudioInput == b.AudioInput && a.ImageInput == b.ImageInput
 }
 
 func compactionModelIdentity(llm model.LLM) (string, string) {

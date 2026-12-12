@@ -204,7 +204,7 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		for _, message := range source.InContextRequest.Messages {
 			before += estimateMessageTokens(message)
 		}
-		if estimateTextTokens(compact.ModelSummaryText(compactText))+estimatePromptEventsTokens(retained) >= before {
+		if estimateTextTokens(compact.ModelSummaryText(compactText))+estimatePromptEventsTokens(retained, req.Model) >= before {
 			return compact.Result{}, noCompactionPrefix("checkpoint did not reduce covered context")
 		}
 	}
@@ -238,9 +238,10 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 
 func (c *codexStyleCompactor) snapshotUsage(req compact.Request, promptEvents []*session.Event) compact.UsageSnapshot {
 	window := resolveContextWindowTokens(req.Model, c.cfg.DefaultContextWindowTokens)
-	return snapshotUsageWithResolvedWindowUsing(promptEvents, window, c.cfg, usageCheckpointSeq(req.Events), func(snapshot providerTokenSnapshot) bool {
+	usage, _, _ := snapshotUsageWithResolvedWindowDetailsUsing(promptEvents, window, c.cfg, usageCheckpointSeq(req.Events), func(snapshot providerTokenSnapshot) bool {
 		return req.Model == nil || providerSnapshotCompatibleWithLLM(snapshot, req.Model)
-	})
+	}, promptEstimator(req.Model))
+	return usage
 }
 
 func computeUsageSnapshotForModel(

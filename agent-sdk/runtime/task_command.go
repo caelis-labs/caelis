@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
@@ -657,8 +658,14 @@ func (tm *taskRuntime) reconcileCommandWaitError(ctx context.Context, task *comm
 		return fallback, errors.Join(waitErr, statusErr)
 	}
 	if statusErr != nil {
-		snapshot, persistErr := tm.markCommandUnknown(context.WithoutCancel(ctx), task, errors.Join(waitErr, statusErr))
-		return snapshot, errors.Join(waitErr, statusErr, persistErr)
+		cause := errors.Join(waitErr, statusErr)
+		snapshot, persistErr := tm.markCommandUnknown(context.WithoutCancel(ctx), task, cause)
+		if persistErr != nil {
+			// The last durable snapshot can still say running. Losing the
+			// write does not make the command's outcome knowable.
+			return snapshot, errorcode.Wrap(errorcode.UnknownOutcome, "", errors.Join(cause, persistErr))
+		}
+		return snapshot, cause
 	}
 	if status.Running {
 		task.mu.Lock()

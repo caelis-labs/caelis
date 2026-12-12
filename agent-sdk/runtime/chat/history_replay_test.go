@@ -18,7 +18,7 @@ import (
 )
 
 func messagesFromContext(ctx agent.Context) []model.Message {
-	messages, _ := messagesFromContextChecked(ctx)
+	messages, _, _ := messagesFromContextChecked(ctx, "")
 	return messages
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"iter"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/filesystem"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
@@ -67,6 +69,10 @@ func TestRuntimeViewImageUsesModelSelectedByPrepareHook(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			sessions, active := newTestSessionService(t, "view-image-prepare")
+			prior := userTextEvent("previous screenshot")
+			prior.Scope = &session.EventScope{TurnID: "past"}
+			prior.Message.Parts = append(prior.Message.Parts, model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png"))
+			appendTestEvent(t, sessions, active.SessionRef, prior)
 			viewImage, err := filesystem.NewViewImage(hostRuntimeForTest(t, active.CWD))
 			if err != nil {
 				t.Fatal(err)
@@ -104,6 +110,10 @@ func TestRuntimeViewImageUsesModelSelectedByPrepareHook(t *testing.T) {
 			if len(defaultModel.requests) != 0 || len(selected.requests) != 1 {
 				t.Fatalf("requests to default/selected model = %d/%d; want 0/1", len(defaultModel.requests), len(selected.requests))
 			}
+			parts := selected.requests[0].Messages[0].Parts
+			if len(parts) != 2 || (parts[1].Media != nil) != imageInput || (!imageInput && parts[1].Text == nil) {
+				t.Fatal("historical user image must follow the final model selection")
+			}
 			specs := selected.requests[0].Tools
 			if modelToolSpecNamesContain(specs, filesystem.ListenToolName) != selected.audioInput {
 				t.Fatal("Listen visibility must follow selected audio capability")
@@ -112,6 +122,28 @@ func TestRuntimeViewImageUsesModelSelectedByPrepareHook(t *testing.T) {
 				t.Fatalf("selected model (ImageInput=%v) received tools %+v", imageInput, specs)
 			}
 		})
+	}
+}
+
+func TestRuntimeRejectsUnsupportedCurrentImage(t *testing.T) {
+	t.Parallel()
+	sessions, active := newTestSessionService(t, "current-image")
+	core, err := New(Config{Sessions: sessions, AgentFactory: chat.Factory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	llm := &viewImageRuntimeModel{}
+	run, err := core.Run(t.Context(), agent.RunRequest{
+		SessionRef: active.SessionRef, Input: "inspect this",
+		ContentParts: []model.ContentPart{{Type: model.ContentPartImage, Data: runtimeViewImagePNG, MimeType: "image/png"}},
+		AgentSpec:    agent.AgentSpec{Model: llm},
+	})
+	if err == nil {
+		err = runnerError(run.Handle)
+	}
+	var capability *model.CapabilityError
+	if !errors.As(err, &capability) || capability.Capability != model.CapabilityImageInput || len(llm.requests) != 0 {
+		t.Fatalf("current attachment: err=%v requests=%d, want image rejection before dispatch", err, len(llm.requests))
 	}
 }
 
@@ -176,6 +208,12 @@ func TestRuntimeDynamicViewImageVisibilityIncludesCodeMode(t *testing.T) {
 
 func testDynamicMediaVisibility(t *testing.T, name string) {
 	store, active, root := codeModeStore(t)
+	prior := userTextEvent("previous observation")
+	prior.Scope = &session.EventScope{TurnID: "past"}
+	prior.Message.Parts = append(prior.Message.Parts,
+		model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png"),
+		model.NewMediaPart(model.MediaModalityAudio, model.MediaSource{Kind: model.MediaSourceInline, Data: "YQ=="}, "audio/wav", "clip.wav"))
+	appendTestEvent(t, store, active.SessionRef, prior)
 	viewImage, err := filesystem.NewViewImage(hostRuntimeForTest(t, root))
 	if err != nil {
 		t.Fatal(err)
@@ -204,20 +242,27 @@ func testDynamicMediaVisibility(t *testing.T, name string) {
 	tools := []tool.Tool{viewImage, listen, &codemode.Tool{Name: codemode.ToolName, Executor: executor}}
 	runCodeMode(t, store, active, agent.AgentSpec{ResolveModelRequest: func(context.Context) (agent.ModelRequestSnapshot, error) {
 		var llm model.LLM = capableModel
-		if len(capableModel.requests) > 0 {
+		if len(capableModel.requests) > 0 && len(textModel.requests) == 0 {
 			llm = textModel
 		}
 		return agent.ModelRequestSnapshot{Model: llm, Tools: tools, Validate: func(context.Context) (func(), error) {
 			return func() {}, nil
 		}}, nil
 	}}, nil, nil)
-	if len(capableModel.requests) != 1 || len(textModel.requests) != 2 || len(routesByStep) != 2 {
+	if len(capableModel.requests) != 2 || len(textModel.requests) != 1 || len(routesByStep) != 2 {
 		t.Fatalf("capable/text requests = %d/%d, Code Mode invocations = %d", len(capableModel.requests), len(textModel.requests), len(routesByStep))
 	}
-	for i, request := range []*model.Request{capableModel.requests[0], textModel.requests[0]} {
-		want := i == 0
+	for i, request := range []*model.Request{capableModel.requests[0], textModel.requests[0], capableModel.requests[1]} {
+		want := i != 1
+		media := model.DeriveContentRequiredCapabilities(model.Capabilities{}, request)
+		if media.ImageInput != (want && capableModel.imageInput) || media.AudioInput != (want && capableModel.audioInput) {
+			t.Errorf("step %d: historical media did not follow model reselection: %+v", i, media)
+		}
 		if got := modelToolSpecNamesContain(request.Tools, name); got != want {
 			t.Errorf("step %d: reader advertised = %v, want %v", i, got, want)
+		}
+		if i == len(routesByStep) {
+			break // The last response did not request a tool.
 		}
 		found := false
 		for _, route := range routesByStep[i] {

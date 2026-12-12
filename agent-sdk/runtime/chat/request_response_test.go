@@ -50,7 +50,7 @@ func TestRequestCoverageBindsNormalizedHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := model.CloneRequest(req)
-			bindRequestSource(ctx, req)
+			bindRequestSource(ctx, req, req.Messages)
 			if req.Source == nil {
 				t.Fatal("normalized canonical history has no source binding")
 			}
@@ -100,7 +100,7 @@ func TestRequestCoverageBindsOnlyExactTrackerProjection(t *testing.T) {
 				req.Messages = req.Messages[:1]
 			}
 			before := model.CloneRequest(req)
-			bindRequestSource(ctx, req)
+			bindRequestSource(ctx, req, req.Messages)
 			if (req.Source != nil) != (scenario == "exact") {
 				t.Fatalf("source = %+v, scenario %s", req.Source, scenario)
 			}
@@ -134,7 +134,7 @@ func TestRequestCoverageRejectsUnverifiedSources(t *testing.T) {
 		base, _ := requestmeta.WithTracker(t.Context(), events)
 		ctx := agent.NewContext(agent.ContextSpec{Context: base})
 		req := &model.Request{}
-		bindRequestSource(ctx, req)
+		bindRequestSource(ctx, req, req.Messages)
 		if req.Source != nil {
 			t.Fatalf("unprojectable tool history bound as empty messages: %+v", req.Source)
 		}
@@ -143,7 +143,7 @@ func TestRequestCoverageRejectsUnverifiedSources(t *testing.T) {
 	t.Run("unverified prefilled source", func(t *testing.T) {
 		ctx := agent.NewContext(agent.ContextSpec{Context: t.Context()})
 		req := &model.Request{Source: &model.RequestSource{SourceThroughSeq: 1}}
-		bindRequestSource(ctx, req)
+		bindRequestSource(ctx, req, req.Messages)
 		if req.Source != nil {
 			t.Fatalf("source survived without an observed history: %+v", req.Source)
 		}
