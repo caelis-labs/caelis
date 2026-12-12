@@ -188,6 +188,8 @@ func reasoningEffortRank(value string) (int, bool) {
 		return 6, true
 	case "ultra":
 		return 7, true
+	case "persistent":
+		return 8, true
 	default:
 		return 0, false
 	}

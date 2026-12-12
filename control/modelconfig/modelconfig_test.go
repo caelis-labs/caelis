@@ -377,7 +377,7 @@ func TestSelectableModelsUsesCurrentBundledCodexCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SelectableModels(codex) error = %v", err)
 	}
-	want := []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
+	want := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
 	if got := selectableModelNames(models); !slices.Equal(got, want) {
 		t.Fatalf("codex selectable models = %#v, want maintained fallback %#v", got, want)
 	}
@@ -391,15 +391,18 @@ func TestSelectableModelsUsesCurrentBundledCodexCatalog(t *testing.T) {
 func TestResolveCodexOAuthModelDefaultsUseSubscriptionCatalog(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
+	for _, name := range []string{"gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(name, func(t *testing.T) {
 			managed, err := ResolveModelDefaultsForEndpoint("codex", "", name)
 			if err != nil {
 				t.Fatal(err)
 			}
 			levels := []string{"low", "medium", "high", "xhigh", "max"}
-			if name == "gpt-6-sol" || name == "gpt-6.1-sol" || name == "gpt-6.1-terra" {
+			if name != "gpt-6-luna" {
 				levels = append(levels, "ultra")
+			}
+			if name == "gpt-6.3-astra" {
+				levels = append(levels, "persistent")
 			}
 			defaultEffort := "medium"
 			if name == "gpt-6.1-sol" || name == "gpt-6.1-terra" {
