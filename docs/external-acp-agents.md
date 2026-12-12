@@ -455,7 +455,12 @@ compaction.
 Declared session options appear as commands such as `/mode`, `/acp-model`,
 `/effort`, and `/priority`. The picker follows the Agent's groups and choices
 and shows the current value. A setting is displayed as changed after the Agent
-confirms it. Legacy modes supply `/mode` when there is no standard mode option.
+confirms it. A successful controller change consumes one Session revision.
+The live Agent supplies current values after reconnect. The command ledger
+records the operation outcome. The Host ignores older private
+`gateway.controller_config_*` copies and drops them on the next controller
+selection or provider change, without replaying the setter.
+Legacy modes supply `/mode` when there is no standard mode option.
 On name collisions, use `/agent:<command>` for the Agent command or
 `/config:<id>` for a setting that collides with a host command or another
 setting. Bound roles and addressable participants keep their host routes.

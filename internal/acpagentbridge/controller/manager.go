@@ -330,16 +330,21 @@ func (m *Manager) Deactivate(ctx context.Context, ref session.SessionRef) error 
 	return nil
 }
 
+// controllerRun returns the current connection, if this Manager has one.
+// Mutations recheck ownership under the run's operation or reconnect lock.
+func (m *Manager) controllerRun(sessionID string) *controllerRun {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.controllers[strings.TrimSpace(sessionID)]
+}
+
 // ActiveControllerBinding returns the exact binding owned by the current live
 // controller run, including a replacement remote Session created on reconnect.
 func (m *Manager) ActiveControllerBinding(_ context.Context, ref session.SessionRef) (session.ControllerBinding, bool, error) {
-	if m == nil {
-		return session.ControllerBinding{}, false, nil
-	}
-	ref = session.NormalizeSessionRef(ref)
-	m.mu.RLock()
-	run := m.controllers[ref.SessionID]
-	m.mu.RUnlock()
+	run := m.controllerRun(ref.SessionID)
 	if run == nil {
 		return session.ControllerBinding{}, false, nil
 	}
@@ -391,9 +396,7 @@ func (m *Manager) RunTurn(ctx context.Context, req controller.TurnRequest) (cont
 	if sessionID == "" {
 		sessionID = strings.TrimSpace(req.Session.SessionID)
 	}
-	m.mu.RLock()
-	run := m.controllers[sessionID]
-	m.mu.RUnlock()
+	run := m.controllerRun(sessionID)
 	if run == nil {
 		return nil, fmt.Errorf("%w for session %q", controller.ErrNotActive, sessionID)
 	}
@@ -475,9 +478,7 @@ func (m *Manager) ControllerStatus(_ context.Context, ref session.SessionRef) (C
 	if strings.TrimSpace(ref.SessionID) == "" {
 		return ControllerStatus{}, false, nil
 	}
-	m.mu.RLock()
-	run := m.controllers[ref.SessionID]
-	m.mu.RUnlock()
+	run := m.controllerRun(ref.SessionID)
 	if run == nil {
 		return ControllerStatus{}, false, nil
 	}
@@ -488,39 +489,27 @@ func (m *Manager) ControllerStatus(_ context.Context, ref session.SessionRef) (C
 
 func (m *Manager) SetControllerModel(ctx context.Context, req SetControllerModelRequest) (ControllerStatus, error) {
 	req.SessionRef = session.NormalizeSessionRef(req.SessionRef)
-	if strings.TrimSpace(req.SessionRef.SessionID) == "" {
-		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: session id is required")
-	}
-	m.mu.RLock()
-	run := m.controllers[req.SessionRef.SessionID]
-	m.mu.RUnlock()
-	if run == nil {
-		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: no active ACP controller for session %q", req.SessionRef.SessionID)
-	}
-	run.reconnectMu.Lock()
-	defer run.reconnectMu.Unlock()
-	if !m.isActiveControllerRun(run) {
-		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: controller run is no longer active")
-	}
-	run.mu.Lock()
-	actualEpoch := strings.TrimSpace(run.binding.EpochID)
-	run.mu.Unlock()
-	if expected := strings.TrimSpace(req.ExpectedControllerEpoch); expected != "" && actualEpoch != expected {
-		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: expected controller epoch %q, actual %q", expected, actualEpoch)
-	}
-	return run.setControllerModel(ctx, req, m.clock)
+	return m.configureController(req.SessionRef, req.ExpectedControllerEpoch, func(run *controllerRun) (ControllerStatus, error) {
+		return run.setControllerModel(ctx, req, m.clock)
+	})
 }
 
 func (m *Manager) SetControllerMode(ctx context.Context, req SetControllerModeRequest) (ControllerStatus, error) {
 	req.SessionRef = session.NormalizeSessionRef(req.SessionRef)
-	if strings.TrimSpace(req.SessionRef.SessionID) == "" {
+	return m.configureController(req.SessionRef, req.ExpectedControllerEpoch, func(run *controllerRun) (ControllerStatus, error) {
+		return run.setControllerMode(ctx, req, m.clock)
+	})
+}
+
+// Pin the same live connection from the epoch check through the remote
+// response. A reconnect must not move an option change to another controller.
+func (m *Manager) configureController(ref session.SessionRef, expectedEpoch string, apply func(*controllerRun) (ControllerStatus, error)) (ControllerStatus, error) {
+	if strings.TrimSpace(ref.SessionID) == "" {
 		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: session id is required")
 	}
-	m.mu.RLock()
-	run := m.controllers[req.SessionRef.SessionID]
-	m.mu.RUnlock()
+	run := m.controllerRun(ref.SessionID)
 	if run == nil {
-		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: no active ACP controller for session %q", req.SessionRef.SessionID)
+		return ControllerStatus{}, fmt.Errorf("%w for session %q", controller.ErrNotActive, ref.SessionID)
 	}
 	run.reconnectMu.Lock()
 	defer run.reconnectMu.Unlock()
@@ -530,10 +519,10 @@ func (m *Manager) SetControllerMode(ctx context.Context, req SetControllerModeRe
 	run.mu.Lock()
 	actualEpoch := strings.TrimSpace(run.binding.EpochID)
 	run.mu.Unlock()
-	if expected := strings.TrimSpace(req.ExpectedControllerEpoch); expected != "" && actualEpoch != expected {
+	if expected := strings.TrimSpace(expectedEpoch); expected != "" && actualEpoch != expected {
 		return ControllerStatus{}, fmt.Errorf("internal/acpagentbridge/controller: expected controller epoch %q, actual %q", expected, actualEpoch)
 	}
-	return run.setControllerMode(ctx, req, m.clock)
+	return apply(run)
 }
 
 func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun) (bool, error) {
@@ -639,12 +628,7 @@ func (m *Manager) reconnectControllerRun(ctx context.Context, run *controllerRun
 }
 
 func (m *Manager) isActiveControllerRun(run *controllerRun) bool {
-	if m == nil || run == nil {
-		return false
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.controllers[strings.TrimSpace(run.parentSessionID)] == run
+	return run != nil && m.controllerRun(run.parentSessionID) == run
 }
 
 func (m *Manager) shutdownControllerRun(ctx context.Context, run *controllerRun, closeRemote bool) {

@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"errors"
 	"time"
 
@@ -104,15 +103,4 @@ func (e *ConfigurationEffectError) Unwrap() error {
 func ConfigurationEffectStarted(err error) bool {
 	var effect *ConfigurationEffectError
 	return errors.As(err, &effect)
-}
-
-// StatusProvider is the product-facing remote controller status capability.
-type StatusProvider interface {
-	ControllerStatus(context.Context, session.SessionRef) (ControllerStatus, bool, error)
-}
-
-// Configurator is the product-facing remote controller config capability.
-type Configurator interface {
-	SetControllerModel(context.Context, SetControllerModelRequest) (ControllerStatus, error)
-	SetControllerMode(context.Context, SetControllerModeRequest) (ControllerStatus, error)
 }

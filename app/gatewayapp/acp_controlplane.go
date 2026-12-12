@@ -23,10 +23,22 @@ func (s *runtimeComposition) LoadHistory(ctx context.Context, req task.HistoryRe
 	s.mu.RLock()
 	controlPlane := s.acpControlPlane
 	s.mu.RUnlock()
-	if controlPlane == nil {
+	if controlPlane == nil || controlPlane.Subagents == nil {
 		return session.LoadedSession{}, fmt.Errorf("gatewayapp: ACP subagent history loader is unavailable")
 	}
-	return controlPlane.LoadHistory(ctx, req)
+	return controlPlane.Subagents.LoadHistory(ctx, req)
+}
+
+func (s *runtimeComposition) currentACPManager() *controller.Manager {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.acpControlPlane == nil {
+		return nil
+	}
+	return s.acpControlPlane.Controllers
 }
 
 func (s *runtimeComposition) delegationPlacementResolver(runtimeCfg stackRuntimeConfig) acpsubagent.PlacementResolver {

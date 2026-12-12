@@ -352,16 +352,7 @@ func reservedSlashCommandName(name string) bool {
 }
 
 func (s *runtimeComposition) ACPControllerStatus(ctx context.Context, ref session.SessionRef) (controller.ControllerStatus, bool, error) {
-	if s == nil {
-		return controller.ControllerStatus{}, false, nil
-	}
-	s.mu.RLock()
-	controlPlane := s.acpControlPlane
-	s.mu.RUnlock()
-	if controlPlane == nil {
-		return controller.ControllerStatus{}, false, nil
-	}
-	return controlPlane.ControllerStatus(ctx, session.NormalizeSessionRef(ref))
+	return s.currentACPManager().ControllerStatus(ctx, ref)
 }
 
 func (s *runtimeComposition) ListACPAgents() []ACPAgentInfo {

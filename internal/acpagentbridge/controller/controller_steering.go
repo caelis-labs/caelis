@@ -24,9 +24,7 @@ func (m *Manager) SteerController(ctx context.Context, req sdkcontroller.Control
 	if req.Commit == nil {
 		return errorcode.New(errorcode.InvalidArgument, "internal/acpagentbridge/controller: main steering commit is required")
 	}
-	m.mu.RLock()
-	run := m.controllers[req.SessionRef.SessionID]
-	m.mu.RUnlock()
+	run := m.controllerRun(req.SessionRef.SessionID)
 	if run == nil {
 		return mainControllerInputClosedError("main steering target is no longer active")
 	}
