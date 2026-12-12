@@ -51,9 +51,7 @@ type ModelLookup interface {
 }
 
 type AssemblyResolverConfig struct {
-	Sessions interface {
-		SnapshotState(context.Context, session.SessionRef) (map[string]any, error)
-	}
+	Sessions          session.StateReader
 	Assembly          assembly.ResolvedAssembly
 	DefaultModelAlias string
 	ContextWindow     int
@@ -72,23 +70,11 @@ type AssemblyResolverConfig struct {
 	ApprovalJudgmentResolver func(context.Context, session.SessionRef) (judgment.Evaluator, error)
 }
 
+// AssemblyResolver owns one detached configuration. Only ModelLookup and
+// DefaultModelAlias change after construction, always as a pair under mu.
 type AssemblyResolver struct {
-	mu sync.RWMutex
-
-	sessions interface {
-		SnapshotState(context.Context, session.SessionRef) (map[string]any, error)
-	}
-	assembly                      assembly.ResolvedAssembly
-	defaultModelAlias             string
-	contextWindow                 int
-	modelLookup                   ModelLookup
-	tools                         []tool.Tool
-	agentName                     string
-	baseMetadata                  map[string]any
-	toolAugmenter                 ToolAugmenter
-	approvalModelResolver         func(context.Context, session.SessionRef) (model.LLM, bool, error)
-	approvalJudgmentResolver      func(context.Context, session.SessionRef) (judgment.Evaluator, error)
-	approvalConfigurationSnapshot func(context.Context) (context.Context, error)
+	mu     sync.RWMutex
+	config AssemblyResolverConfig
 }
 
 type ToolAugmenter func(context.Context, ToolAugmentContext) (ToolAugmentation, error)
@@ -106,10 +92,6 @@ type ToolAugmentation struct {
 	ResolveSessionInstructions agent.SessionInstructionsResolver
 }
 
-type modelAliasLister interface {
-	ListModelAliases() []string
-}
-
 type modelAliasValidator interface {
 	HasAlias(string) bool
 }
@@ -118,24 +100,12 @@ func NewAssemblyResolver(cfg AssemblyResolverConfig) (*AssemblyResolver, error) 
 	if cfg.ModelLookup == nil {
 		return nil, fmt.Errorf("gateway: model lookup is required")
 	}
-	agentName := strings.TrimSpace(cfg.AgentName)
-	if agentName == "" {
-		agentName = "main"
-	}
-	return &AssemblyResolver{
-		sessions:                      cfg.Sessions,
-		assembly:                      assembly.CloneResolvedAssembly(cfg.Assembly),
-		defaultModelAlias:             strings.TrimSpace(cfg.DefaultModelAlias),
-		contextWindow:                 cfg.ContextWindow,
-		modelLookup:                   cfg.ModelLookup,
-		tools:                         append([]tool.Tool(nil), cfg.Tools...),
-		agentName:                     agentName,
-		baseMetadata:                  cloneMap(cfg.BaseMetadata),
-		toolAugmenter:                 cfg.ToolAugmenter,
-		approvalModelResolver:         cfg.ApprovalModelResolver,
-		approvalJudgmentResolver:      cfg.ApprovalJudgmentResolver,
-		approvalConfigurationSnapshot: cfg.ApprovalConfigurationSnapshot,
-	}, nil
+	cfg.AgentName = firstNonEmptyString(cfg.AgentName, "main")
+	cfg.DefaultModelAlias = strings.TrimSpace(cfg.DefaultModelAlias)
+	cfg.Assembly = assembly.CloneResolvedAssembly(cfg.Assembly)
+	cfg.Tools = append([]tool.Tool(nil), cfg.Tools...)
+	cfg.BaseMetadata = session.CloneState(cfg.BaseMetadata)
+	return &AssemblyResolver{config: cfg}, nil
 }
 
 // SetModelLookup replaces the model lookup used by ResolveTurn. This supports
@@ -146,8 +116,8 @@ func (r *AssemblyResolver) SetModelLookup(lookup ModelLookup, defaultAlias strin
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.modelLookup = lookup
-	r.defaultModelAlias = strings.TrimSpace(defaultAlias)
+	r.config.ModelLookup = lookup
+	r.config.DefaultModelAlias = strings.TrimSpace(defaultAlias)
 }
 
 func (r *AssemblyResolver) ResolveTurn(ctx context.Context, intent TurnIntent) (ResolvedTurn, error) {
@@ -156,31 +126,15 @@ func (r *AssemblyResolver) ResolveTurn(ctx context.Context, intent TurnIntent) (
 		return ResolvedTurn{}, err
 	}
 	snap := r.snapshot()
-	if snap.modelLookup == nil {
+	if snap.ModelLookup == nil {
 		return ResolvedTurn{}, fmt.Errorf("gateway: model lookup is required")
 	}
-	alias := resolveModelAliasWith(snap.modelLookup, snap.defaultModelAlias, state, intent.ModelHint)
-	modelResolution, err := snap.modelLookup.ResolveModel(ctx, alias, snap.contextWindow)
+	alias := resolveModelAliasWith(snap.ModelLookup, snap.DefaultModelAlias, state, intent.ModelHint)
+	modelResolution, err := snap.ModelLookup.ResolveModel(ctx, alias, snap.ContextWindow)
 	if err != nil {
 		return ResolvedTurn{}, err
 	}
-	spec, err := resolveAgentSpecWith(ctx, snap, intent, state, modelResolution)
-	if err != nil {
-		return ResolvedTurn{}, err
-	}
-
-	return ResolvedTurn{
-		RunRequest: agent.RunRequest{
-			SessionRef:   intent.SessionRef,
-			InputKind:    intent.InputKind,
-			Input:        intent.Input,
-			DisplayInput: strings.TrimSpace(intent.DisplayInput),
-			ContentParts: append([]model.ContentPart(nil), intent.ContentParts...),
-			Inputs:       agent.CloneAgentCommunicationInputs(intent.Inputs),
-			InputActor:   session.CloneActorRef(intent.InputActor),
-			AgentSpec:    spec,
-		},
-	}, nil
+	return snap.assembleTurn(ctx, intent, state, modelResolution)
 }
 
 func (r *AssemblyResolver) ResolveControllerTurn(ctx context.Context, intent TurnIntent) (ResolvedTurn, error) {
@@ -188,7 +142,11 @@ func (r *AssemblyResolver) ResolveControllerTurn(ctx context.Context, intent Tur
 	if err != nil {
 		return ResolvedTurn{}, err
 	}
-	spec, err := resolveAgentSpecWith(ctx, r.snapshot(), intent, state, ModelResolution{})
+	return r.snapshot().assembleTurn(ctx, intent, state, ModelResolution{})
+}
+
+func (cfg AssemblyResolverConfig) assembleTurn(ctx context.Context, intent TurnIntent, state map[string]any, resolution ModelResolution) (ResolvedTurn, error) {
+	spec, err := resolveAgentSpecWith(ctx, cfg, intent, state, resolution)
 	if err != nil {
 		return ResolvedTurn{}, err
 	}
@@ -209,15 +167,12 @@ func (r *AssemblyResolver) ResolveControllerTurn(ctx context.Context, intent Tur
 // ResolveApprovalModel resolves the configured approval-review model, falling
 // back to the model currently selected for the Session.
 func (r *AssemblyResolver) ResolveApprovalModel(ctx context.Context, ref session.SessionRef) (model.LLM, error) {
-	if r == nil {
-		return nil, fmt.Errorf("gateway: model lookup is required")
-	}
 	snap := r.snapshot()
-	if snap.modelLookup == nil {
+	if snap.ModelLookup == nil {
 		return nil, fmt.Errorf("gateway: model lookup is required")
 	}
-	if snap.approvalModelResolver != nil {
-		resolved, handled, err := snap.approvalModelResolver(ctx, ref)
+	if snap.ApprovalModelResolver != nil {
+		resolved, handled, err := snap.ApprovalModelResolver(ctx, ref)
 		if err != nil {
 			return nil, fmt.Errorf("gateway: resolve approval model: %w", err)
 		}
@@ -232,7 +187,7 @@ func (r *AssemblyResolver) ResolveApprovalModel(ctx context.Context, ref session
 	if err != nil {
 		return nil, err
 	}
-	model, err := snap.modelLookup.ResolveModel(ctx, resolveModelAliasWith(snap.modelLookup, snap.defaultModelAlias, state, ""), snap.contextWindow)
+	model, err := snap.ModelLookup.ResolveModel(ctx, resolveModelAliasWith(snap.ModelLookup, snap.DefaultModelAlias, state, ""), snap.ContextWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -253,78 +208,30 @@ func resolveModelAliasWith(lookup ModelLookup, defaultAlias string, state map[st
 	return alias
 }
 
-// ListModelAliases returns the known model aliases relevant to one session.
-// Session-local overrides are returned first, followed by resolver-known
-// aliases and the resolver default alias.
-func (r *AssemblyResolver) ListModelAliases(ctx context.Context, ref session.SessionRef) ([]string, error) {
-	state, err := r.snapshotState(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	snap := r.snapshot()
-	aliases := make([]string, 0, 4)
-	if alias := CurrentModelAlias(state); alias != "" {
-		if validator, ok := snap.modelLookup.(modelAliasValidator); !ok || validator.HasAlias(alias) {
-			aliases = append(aliases, alias)
-		}
-	}
-	if lister, ok := snap.modelLookup.(modelAliasLister); ok {
-		aliases = append(aliases, lister.ListModelAliases()...)
-	}
-	if snap.defaultModelAlias != "" {
-		aliases = append(aliases, snap.defaultModelAlias)
-	}
-	return dedupeOrderedStrings(aliases), nil
-}
-
-type assemblyResolverSnapshot struct {
-	assembly                      assembly.ResolvedAssembly
-	defaultModelAlias             string
-	contextWindow                 int
-	modelLookup                   ModelLookup
-	tools                         []tool.Tool
-	agentName                     string
-	baseMetadata                  map[string]any
-	toolAugmenter                 ToolAugmenter
-	approvalModelResolver         func(context.Context, session.SessionRef) (model.LLM, bool, error)
-	approvalJudgmentResolver      func(context.Context, session.SessionRef) (judgment.Evaluator, error)
-	approvalConfigurationSnapshot func(context.Context) (context.Context, error)
-}
-
-func (r *AssemblyResolver) snapshot() assemblyResolverSnapshot {
+// The assembly is read-only. Tools and metadata are copied when constructing
+// the per-turn AgentSpec, before they can escape to a caller.
+func (r *AssemblyResolver) snapshot() AssemblyResolverConfig {
 	if r == nil {
-		return assemblyResolverSnapshot{}
+		return AssemblyResolverConfig{}
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return assemblyResolverSnapshot{
-		assembly:                      assembly.CloneResolvedAssembly(r.assembly),
-		defaultModelAlias:             r.defaultModelAlias,
-		contextWindow:                 r.contextWindow,
-		modelLookup:                   r.modelLookup,
-		tools:                         append([]tool.Tool(nil), r.tools...),
-		agentName:                     r.agentName,
-		baseMetadata:                  cloneMap(r.baseMetadata),
-		toolAugmenter:                 r.toolAugmenter,
-		approvalModelResolver:         r.approvalModelResolver,
-		approvalJudgmentResolver:      r.approvalJudgmentResolver,
-		approvalConfigurationSnapshot: r.approvalConfigurationSnapshot,
-	}
+	return r.config
 }
 
 func (r *AssemblyResolver) snapshotState(ctx context.Context, ref session.SessionRef) (map[string]any, error) {
-	if r == nil || r.sessions == nil || strings.TrimSpace(ref.SessionID) == "" {
+	if r == nil || r.config.Sessions == nil || strings.TrimSpace(ref.SessionID) == "" {
 		return map[string]any{}, nil
 	}
-	state, err := r.sessions.SnapshotState(ctx, ref)
+	state, err := r.config.Sessions.SnapshotState(ctx, ref)
 	if err != nil {
 		return nil, wrapSessionError(err)
 	}
 	return state, nil
 }
 
-func resolveAgentSpecWith(ctx context.Context, snap assemblyResolverSnapshot, intent TurnIntent, state map[string]any, modelResolution ModelResolution) (agent.AgentSpec, error) {
-	metadata, err := resolveMetadataWith(snap.baseMetadata, snap.assembly, intent, state, modelResolution)
+func resolveAgentSpecWith(ctx context.Context, snap AssemblyResolverConfig, intent TurnIntent, state map[string]any, modelResolution ModelResolution) (agent.AgentSpec, error) {
+	metadata, err := resolveMetadataWith(snap.BaseMetadata, snap.Assembly, intent, state, modelResolution)
 	if err != nil {
 		return agent.AgentSpec{}, err
 	}
@@ -337,11 +244,11 @@ func resolveAgentSpecWith(ctx context.Context, snap assemblyResolverSnapshot, in
 		fastMode = false
 	}
 	modelResolution.FastMode = fastMode
-	tools := append([]tool.Tool(nil), snap.tools...)
+	tools := append([]tool.Tool(nil), snap.Tools...)
 	var deferredTools tool.Source
 	var resolveSessionInstructions agent.SessionInstructionsResolver
-	if snap.toolAugmenter != nil {
-		augmentation, err := snap.toolAugmenter(ctx, ToolAugmentContext{
+	if snap.ToolAugmenter != nil {
+		augmentation, err := snap.ToolAugmenter(ctx, ToolAugmentContext{
 			SessionRef: intent.SessionRef,
 			State:      cloneMap(state),
 			Session:    toolAugmentSessionContext(metadata, modelResolution),
@@ -364,7 +271,7 @@ func resolveAgentSpecWith(ctx context.Context, snap assemblyResolverSnapshot, in
 		request.ServiceTier = model.ServiceTierPriority
 	}
 	return agent.AgentSpec{
-		Name:                       snap.agentName,
+		Name:                       snap.AgentName,
 		Model:                      modelResolution.Model,
 		Tools:                      tools,
 		DeferredTools:              deferredTools,
@@ -382,7 +289,7 @@ func toolAugmentSessionContext(metadata map[string]any, modelResolution ModelRes
 		// an absent profile with an effort inherited from generic metadata.
 		return controlplacement.SessionContext{}
 	}
-	effort := strings.TrimSpace(stringMetadata(metadata, "reasoning_effort"))
+	effort := stringMetadata(metadata, "reasoning_effort")
 	if effort == "" {
 		// A ModelProfile always has an explicit effort capability. Provider
 		// models without reasoning selectors materialize that capability as the
@@ -397,22 +304,21 @@ func toolAugmentSessionContext(metadata map[string]any, modelResolution ModelRes
 }
 
 func resolveMetadataWith(baseMetadata map[string]any, resolved assembly.ResolvedAssembly, intent TurnIntent, state map[string]any, modelResolution ModelResolution) (map[string]any, error) {
-	metadata := cloneMap(baseMetadata)
+	metadata := session.CloneState(baseMetadata)
 	if metadata == nil {
 		metadata = map[string]any{}
 	}
 	if err := applyAssemblySelections(metadata, resolved, strings.TrimSpace(intent.ModeName), state); err != nil {
 		return nil, err
 	}
-	if policyProfile := CurrentPolicyProfile(state); policyProfile != "" {
-		metadata[policyapi.MetadataPolicyProfile] = policyProfile
-		delete(metadata, policyapi.MetadataLegacyPolicyMode)
-	} else if profile := metadataPolicyProfile(metadata); profile != "" {
-		metadata[policyapi.MetadataPolicyProfile] = profile
-		delete(metadata, policyapi.MetadataLegacyPolicyMode)
-	} else {
-		delete(metadata, policyapi.MetadataLegacyPolicyMode)
+	profile := CurrentPolicyProfile(state)
+	if profile == "" {
+		profile = policyapi.NormalizeProfileName(stringMetadata(metadata, policyapi.MetadataPolicyProfile))
 	}
+	if profile != "" {
+		metadata[policyapi.MetadataPolicyProfile] = profile
+	}
+	delete(metadata, policyapi.MetadataLegacyPolicyMode)
 	if reasoning := firstNonEmptyString(
 		CurrentReasoningEffort(state),
 		stringMetadata(metadata, "reasoning_effort"),
@@ -421,52 +327,36 @@ func resolveMetadataWith(baseMetadata map[string]any, resolved assembly.Resolved
 	); reasoning != "" {
 		metadata["reasoning_effort"] = reasoning
 	}
-	if len(metadata) == 0 {
-		return map[string]any{}, nil
-	}
 	return metadata, nil
 }
 
 // CurrentModelAlias returns the selected per-session model reference from one
 // session state snapshot. The value may be a stable model ID or a legacy alias.
 func CurrentModelAlias(state map[string]any) string {
-	if state == nil {
-		return ""
-	}
-	value, _ := state[StateCurrentModelAlias].(string)
-	return strings.TrimSpace(value)
+	return stringMetadata(state, StateCurrentModelAlias)
 }
 
 // CurrentReasoningEffort returns the selected per-session reasoning override
 // from one session state snapshot.
 func CurrentReasoningEffort(state map[string]any) string {
-	if state == nil {
-		return ""
-	}
-	value, _ := state[StateCurrentReasoningEffort].(string)
-	return strings.TrimSpace(value)
+	return stringMetadata(state, StateCurrentReasoningEffort)
 }
 
 // CurrentModelFastMode returns the explicit per-session fast-mode selection and
 // whether the durable state contains that selection.
 func CurrentModelFastMode(state map[string]any) (bool, bool) {
-	if state == nil {
-		return false, false
-	}
 	value, ok := state[StateCurrentModelFastMode].(bool)
 	return value, ok
 }
 
+// CurrentSessionModeOrDefault resolves the active approval mode for this Session.
 func CurrentSessionModeOrDefault(state map[string]any, fallback string) string {
 	return string(CurrentApprovalModeOrDefault(state, NormalizeApprovalMode(fallback)))
 }
 
+// CurrentPolicyProfile normalizes the Session policy override, if present.
 func CurrentPolicyProfile(state map[string]any) string {
-	if state == nil {
-		return ""
-	}
-	value, _ := state[StateCurrentPolicyProfile].(string)
-	return policyapi.NormalizeProfileName(value)
+	return policyapi.NormalizeProfileName(stringMetadata(state, StateCurrentPolicyProfile))
 }
 
 func applyAssemblySelections(metadata map[string]any, resolved assembly.ResolvedAssembly, requestedMode string, state map[string]any) error {
@@ -479,7 +369,7 @@ func applyAssemblySelections(metadata map[string]any, resolved assembly.Resolved
 		modeID = assembly.CurrentModeID(state)
 	}
 	if modeID == "" {
-		modeID = defaultAssemblyModeID(resolved)
+		modeID = assembly.DefaultModeID(resolved.Modes)
 	}
 	if modeID != "" {
 		mode, ok := assembly.LookupMode(resolved, modeID)
@@ -494,112 +384,20 @@ func applyAssemblySelections(metadata map[string]any, resolved assembly.Resolved
 		assembly.ApplyRuntimeOverrides(metadata, mode.Runtime)
 	}
 
-	for _, selection := range assemblyConfigSelections(resolved, state) {
-		option, ok := assembly.LookupConfigSelectOption(resolved, selection.ID, selection.Value)
-		if !ok {
+	selected := assembly.CurrentConfigValues(state)
+	for _, config := range resolved.Configs {
+		id := strings.TrimSpace(config.ID)
+		if id == "" {
 			continue
 		}
-		assembly.ApplyRuntimeOverrides(metadata, option.Runtime)
+		if option, ok := config.SelectedOption(selected[id]); ok {
+			assembly.ApplyRuntimeOverrides(metadata, option.Runtime)
+		}
 	}
 	return nil
 }
 
-func dedupeOrderedStrings(values []string) []string {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(values))
-	seen := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
-			continue
-		}
-		key := strings.ToLower(trimmed)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, trimmed)
-	}
-	return out
-}
-
-type assemblyConfigSelection struct {
-	ID    string
-	Value string
-}
-
-func assemblyConfigSelections(resolved assembly.ResolvedAssembly, state map[string]any) []assemblyConfigSelection {
-	selected := assembly.CurrentConfigValues(state)
-	out := make([]assemblyConfigSelection, 0, len(resolved.Configs))
-	for _, config := range resolved.Configs {
-		configID := strings.TrimSpace(config.ID)
-		if configID == "" {
-			continue
-		}
-		value := assemblyConfigValue(config, strings.TrimSpace(selected[configID]))
-		if value == "" {
-			continue
-		}
-		out = append(out, assemblyConfigSelection{ID: configID, Value: value})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func assemblyConfigValue(config assembly.ConfigOption, selected string) string {
-	if assemblyConfigHasValue(config, selected) {
-		return selected
-	}
-	if def := strings.TrimSpace(config.DefaultValue); assemblyConfigHasValue(config, def) {
-		return def
-	}
-	for _, option := range config.Options {
-		if value := strings.TrimSpace(option.Value); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func assemblyConfigHasValue(config assembly.ConfigOption, value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return false
-	}
-	for _, option := range config.Options {
-		if strings.TrimSpace(option.Value) == value {
-			return true
-		}
-	}
-	return false
-}
-
-func defaultAssemblyModeID(resolved assembly.ResolvedAssembly) string {
-	for _, one := range resolved.Modes {
-		if strings.EqualFold(strings.TrimSpace(one.ID), "default") {
-			return strings.TrimSpace(one.ID)
-		}
-	}
-	for _, one := range resolved.Modes {
-		if trimmed := strings.TrimSpace(one.ID); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func metadataPolicyProfile(metadata map[string]any) string {
-	return policyapi.NormalizeProfileName(stringMetadata(metadata, policyapi.MetadataPolicyProfile))
-}
-
 func stringMetadata(metadata map[string]any, key string) string {
-	if metadata == nil {
-		return ""
-	}
 	value, _ := metadata[key].(string)
 	return strings.TrimSpace(value)
 }
@@ -616,7 +414,7 @@ func firstNonEmptyString(values ...string) string {
 // ResolveApprovalJudgment selects an explicitly configured classifier. Nil
 // keeps the existing session-model fallback without constructing a fake LLM.
 func (r *AssemblyResolver) ResolveApprovalJudgment(ctx context.Context, ref session.SessionRef) (judgment.Evaluator, error) {
-	resolver := r.snapshot().approvalJudgmentResolver
+	resolver := r.snapshot().ApprovalJudgmentResolver
 	if resolver == nil {
 		return nil, nil
 	}
@@ -624,7 +422,7 @@ func (r *AssemblyResolver) ResolveApprovalJudgment(ctx context.Context, ref sess
 }
 
 func (r *AssemblyResolver) SnapshotApprovalConfiguration(ctx context.Context, _ session.SessionRef) (context.Context, error) {
-	if capture := r.snapshot().approvalConfigurationSnapshot; capture != nil {
+	if capture := r.snapshot().ApprovalConfigurationSnapshot; capture != nil {
 		return capture(ctx)
 	}
 	return ctx, nil

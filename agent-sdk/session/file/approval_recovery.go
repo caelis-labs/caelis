@@ -3,10 +3,10 @@ package file
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 var _ session.ApprovalRecoveryService = (*Store)(nil)
@@ -93,21 +93,7 @@ func (s *Store) pendingApprovalsForSession(ctx context.Context, ref session.Sess
 				return err
 			}
 		}
-		requestIDs := make([]string, 0, len(doc.PendingApprovals))
-		for requestID := range doc.PendingApprovals {
-			requestIDs = append(requestIDs, requestID)
-		}
-		sort.Strings(requestIDs)
-		for _, requestID := range requestIDs {
-			request := doc.PendingApprovals[requestID]
-			if request == nil {
-				continue
-			}
-			out = append(out, session.PendingApproval{
-				SessionRef: doc.Session.SessionRef, Revision: doc.Session.Revision,
-				Request: session.CloneEvent(request),
-			})
-		}
+		out = storetx.PendingApprovals(doc.Session, doc.PendingApprovals)
 		return nil
 	})
 	return out, err

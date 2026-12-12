@@ -88,7 +88,7 @@ func TestExperimentalHTTPMCPRefreshRetriesOwnedActiveManager(t *testing.T) {
 				t.Fatal(err)
 			}
 			doc.MCPServers = mcpconfig.Servers{"local": {Transport: mcp.TransportStreamableHTTP, URL: endpoint.URL}}
-			if err = stack.composition.authorities.store.Save(doc); err != nil {
+			if _, err = stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 				t.Fatal(err)
 			}
 			create := appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create-retry"}}
@@ -228,7 +228,7 @@ func TestExperimentalHTTPMCPRefreshRetriesOwnedActiveManager(t *testing.T) {
 				t.Fatal(err)
 			}
 			delete(doc.Experimental, experimental.MCPRefresh)
-			if err = stack.composition.authorities.store.Save(doc); err != nil {
+			if _, err = stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 				t.Fatal(err)
 			}
 			create.OperationID = "create-always-on"

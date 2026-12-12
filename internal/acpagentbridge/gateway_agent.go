@@ -41,15 +41,15 @@ func NewGatewayAgent(cfg GatewayAgentConfig) (*RuntimeAgent, error) {
 		SlashResultFormatter: cfg.SlashResultFormatter,
 		TaskStreamClient:     clients.Tasks,
 		SubagentInputClient:  clients.SubagentInputs,
-		AppName:              firstNonEmptyGatewayValue(cfg.AppName, "caelis"),
-		UserID:               firstNonEmptyGatewayValue(cfg.UserID, "local-user"),
+		AppName:              firstNonEmpty(cfg.AppName, "caelis"),
+		UserID:               firstNonEmpty(cfg.UserID, "local-user"),
 		WorkspaceKey:         cfg.WorkspaceKey,
 		WorkspaceCWD:         cfg.WorkspaceCWD,
 		AgentInfo:            &acpsdk.Implementation{Name: cfg.AppName, Version: version.String()},
 	})
 }
 
-func firstNonEmptyGatewayValue(values ...string) string {
+func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if value = strings.TrimSpace(value); value != "" {
 			return value

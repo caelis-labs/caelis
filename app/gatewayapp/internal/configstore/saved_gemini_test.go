@@ -40,7 +40,7 @@ func TestSavedGeminiImageCapabilitySurvivesLoadAndSave(t *testing.T) {
 				if err := model.ValidateRequestCapabilities(resolved.Model, request); err != nil {
 					t.Fatalf("saved Gemini image request rejected: %v", err)
 				}
-				if err := store.Save(doc); err != nil {
+				if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 					t.Fatal(err)
 				}
 			}

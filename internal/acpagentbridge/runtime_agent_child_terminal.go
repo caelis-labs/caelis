@@ -8,7 +8,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/names"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
-	"github.com/caelis-labs/caelis/control/display"
 	"github.com/caelis-labs/caelis/internal/acpbridge"
 )
 
@@ -67,7 +66,7 @@ func (p *acpChildTerminalProjector) track(env eventstream.Envelope, fallbackSess
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.childTurnStateLocked(
-		childTerminalSessionID(env.SessionID, fallbackSessionID),
+		firstNonEmpty(env.SessionID, fallbackSessionID),
 		strings.TrimSpace(env.ParentTool.ToolCallID),
 		strings.TrimSpace(env.TurnID),
 		true,
@@ -195,7 +194,7 @@ func (p *acpChildTerminalProjector) project(env eventstream.Envelope, fallbackSe
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	state, _ := p.childTurnStateLocked(
-		childTerminalSessionID(env.SessionID, fallbackSessionID),
+		firstNonEmpty(env.SessionID, fallbackSessionID),
 		parentCallID,
 		env.TurnID,
 		true,
@@ -222,7 +221,7 @@ func (p *acpChildTerminalProjector) projectLifecycle(env eventstream.Envelope, f
 	if parentCallID == "" || env.ParentTool.ToolName != names.StartThread {
 		return eventstream.SessionNotification{}, false
 	}
-	sessionID := childTerminalSessionID(env.SessionID, fallbackSessionID)
+	sessionID := firstNonEmpty(env.SessionID, fallbackSessionID)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -234,15 +233,13 @@ func (p *acpChildTerminalProjector) projectLifecycle(env eventstream.Envelope, f
 		state.finalResponse.DiscardMessage(session.ModelAttemptResetMessageID(env.Meta))
 		return eventstream.SessionNotification{}, true
 	}
-	status := observedSpawnStatus(nil, map[string]any{"state": env.Lifecycle.State})
+	status := spawnToolStatus(env.Lifecycle.State, eventstream.ToolStatusCompleted)
 	text := state.finalResponse.FinalText()
-	if status == eventstream.ToolStatusFailed {
-		text = strings.TrimSpace(env.Lifecycle.Reason)
-	} else if strings.TrimSpace(text) == "" {
+	if status == eventstream.ToolStatusFailed || strings.TrimSpace(text) == "" {
 		text = strings.TrimSpace(env.Lifecycle.Reason)
 	}
 	p.closeChildTurnLocked(key, state)
-	return childTerminalResultNotification(sessionID, parentCallID, status, text, nil), true
+	return childTerminalResultNotification(sessionID, parentCallID, status, text), true
 }
 
 // projectNotice consumes child notices without crossing the process boundary.
@@ -258,17 +255,16 @@ func (p *acpChildTerminalProjector) projectNotice(env eventstream.Envelope, fall
 	return eventstream.SessionNotification{}, true
 }
 
-func observedSpawnStatus(taskStatus *string, rawOutput map[string]any) string {
-	switch strings.ToLower(strings.TrimSpace(display.MapString(rawOutput, "state"))) {
+// Live terminal notifications and stored Spawn results use the same state
+// vocabulary. Only the latter carry an independent tool status as fallback.
+func spawnToolStatus(state, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
 	case "completed", "complete", "succeeded", "success", "done":
 		return eventstream.ToolStatusCompleted
 	case "failed", "interrupted", "cancelled", "canceled", "terminated", "timed_out", "timeout", "unknown_outcome":
 		return eventstream.ToolStatusFailed
 	}
-	if taskStatus != nil && strings.EqualFold(strings.TrimSpace(*taskStatus), eventstream.ToolStatusFailed) {
-		return eventstream.ToolStatusFailed
-	}
-	return eventstream.ToolStatusCompleted
+	return fallback
 }
 
 func childTerminalResultNotification(
@@ -276,15 +272,11 @@ func childTerminalResultNotification(
 	parentCallID string,
 	status string,
 	text string,
-	rawOutput map[string]any,
 ) eventstream.SessionNotification {
 	update := eventstream.ToolCallUpdate{
 		SessionUpdate: eventstream.UpdateToolCallInfo,
 		ToolCallID:    strings.TrimSpace(parentCallID),
 		Status:        &status,
-	}
-	if rawOutput != nil {
-		update.RawOutput = rawOutput
 	}
 	if strings.TrimSpace(text) != "" {
 		update.Content = []eventstream.ToolCallContent{{
@@ -296,13 +288,6 @@ func childTerminalResultNotification(
 		SessionID: strings.TrimSpace(sessionID),
 		Update:    update,
 	}
-}
-
-func childTerminalSessionID(sessionID string, fallbackSessionID string) string {
-	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
-		return sessionID
-	}
-	return strings.TrimSpace(fallbackSessionID)
 }
 
 // resetParent starts one authoritative presentation replacement. Actual child

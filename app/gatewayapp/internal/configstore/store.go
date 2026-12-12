@@ -68,96 +68,35 @@ type PersistedModelConfig struct {
 	Configs           []modelconfig.Config                 `json:"configs,omitempty"`
 }
 
+// Store reads and replaces one config.json. Its path is fixed at construction.
 type Store struct {
-	gate           *operationGate
-	pathMu         sync.RWMutex
-	migrationMu    sync.RWMutex
 	path           string
-	writeOps       AtomicWriteOps
-	backupWriteOps AtomicWriteOps
+	migrationMu    sync.RWMutex
 	migration      MigrationReport
+	backupWriteOps AtomicWriteOps
+
+	// WriteOps overrides filesystem operations for fault injection. AfterSave
+	// runs after the lock is released, including on committed durability errors.
+	// Configure these before sharing the Store.
+	WriteOps  AtomicWriteOps
+	AfterSave func()
 }
 
+// New opens the configuration location under root. An empty root disables persistence.
 func New(root string) *Store {
 	root = strings.TrimSpace(root)
 	if root == "" {
 		return nil
 	}
-	return &Store{
-		gate: newOperationGate(),
-		path: filepath.Join(root, "config.json"),
-	}
+	return &Store{path: filepath.Join(root, "config.json")}
 }
 
-type operationGate struct {
-	token chan struct{}
-}
-
-func newOperationGate() *operationGate {
-	gate := &operationGate{token: make(chan struct{}, 1)}
-	gate.token <- struct{}{}
-	return gate
-}
-
-func (g *operationGate) Lock() {
-	_ = g.LockContext(context.Background())
-}
-
-func (g *operationGate) LockContext(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-g.token:
-		if err := ctx.Err(); err != nil {
-			g.token <- struct{}{}
-			return err
-		}
-		return nil
-	}
-}
-
-func (g *operationGate) Unlock() {
-	g.token <- struct{}{}
-}
-
+// Path returns the configured file path.
 func (s *Store) Path() string {
 	if s == nil {
 		return ""
 	}
-	s.pathMu.RLock()
-	defer s.pathMu.RUnlock()
 	return s.path
-}
-
-func (s *Store) SetPath(path string) {
-	_ = s.SetPathContext(context.Background(), path)
-}
-
-func (s *Store) SetPathContext(ctx context.Context, path string) error {
-	if s == nil {
-		return nil
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	s.pathMu.Lock()
-	defer s.pathMu.Unlock()
-	path = strings.TrimSpace(path)
-	if path != s.path {
-		s.migrationMu.Lock()
-		s.migration = MigrationReport{}
-		s.migrationMu.Unlock()
-	}
-	s.path = path
-	return nil
 }
 
 // MigrationReport returns a detached report for the legacy conversion most
@@ -172,21 +111,22 @@ func (s *Store) MigrationReport() MigrationReport {
 	return cloneMigrationReport(s.migration)
 }
 
-func LoadAppConfig(root string) (AppConfig, error) {
-	store := New(root)
-	if store == nil {
-		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
+// LoadForUpdate checks the caller's expected revision before preparation
+// or external effects. A nil expectation allows the latest document. This
+// read does not reserve the revision: CompareAndSave checks it under lock.
+func (s *Store) LoadForUpdate(ctx context.Context, expected *uint64) (AppConfig, error) {
+	if s == nil {
+		return AppConfig{}, errors.New("gatewayapp: app config store unavailable")
 	}
-	return store.Load()
+	doc, err := s.LoadContext(ctx)
+	if err == nil && expected != nil && doc.ConfigurationRevision != *expected {
+		err = &ConfigurationRevisionConflict{Expected: *expected, Actual: doc.ConfigurationRevision}
+	}
+	return doc, err
 }
 
-// CompareAndSave atomically persists doc only when the current configuration
-// revision equals expected. The returned document carries the committed next
-// revision, including when a post-commit durability error is reported.
-func (s *Store) CompareAndSave(ctx context.Context, expected uint64, doc AppConfig) (AppConfig, error) {
-	return s.save(ctx, &expected, doc)
-}
-
+// AtomicWriteOps overrides individual filesystem operations for fault tests.
+// A nil field uses the platform implementation.
 type AtomicWriteOps struct {
 	CreateTemp func(string, string) (*os.File, error)
 	SyncFile   func(*os.File) error
@@ -226,17 +166,13 @@ func WriteCommitted(err error) bool {
 // MarkWriteCommitted classifies an error produced after a caller-owned commit
 // point so higher layers roll forward instead of reporting a rejected write.
 func MarkWriteCommitted(err error) error {
-	return writeCommittedError(err)
-}
-
-func writeCommittedError(err error) error {
 	if err == nil || WriteCommitted(err) {
 		return err
 	}
 	return &CommittedWriteError{err: err}
 }
 
-func AtomicWriteFile(path string, data []byte, perm os.FileMode, ops AtomicWriteOps) error {
+func atomicWriteFile(path string, data []byte, perm os.FileMode, ops AtomicWriteOps) error {
 	if ops.CreateTemp == nil {
 		ops.CreateTemp = os.CreateTemp
 	}
@@ -293,82 +229,65 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode, ops AtomicWrite
 	}
 	committed = true
 	if err := ops.Chmod(path, perm); err != nil {
-		return writeCommittedError(err)
+		return MarkWriteCommitted(err)
 	}
 	if err := ops.FsyncDir(dir); err != nil {
-		return writeCommittedError(err)
+		return MarkWriteCommitted(err)
 	}
 	return nil
 }
 
+// Keep endpoint-owned fields on one endpoint. Explicit records come before
+// inline records extracted from older model entries. Current-schema input
+// has already been checked for conflicts before this normalization.
 func normalizePersistedModelsForSave(models PersistedModelConfig) PersistedModelConfig {
-	models.Configs = append([]modelconfig.Config(nil), models.Configs...)
-	for i, raw := range models.Configs {
-		configured := raw
-		for _, endpoint := range models.ProviderEndpoints {
-			if endpoint.ID == raw.ProviderEndpointID {
-				configured = modelconfig.MergeConfigProviderEndpoint(raw, endpoint)
-				configured.ReasoningMode = raw.ReasoningMode
-				if raw.MaxOutputTok == 0 {
-					configured.MaxOutputTok = 0
-				}
-				break
-			}
+	rawEndpoints, rawConfigs := models.ProviderEndpoints, models.Configs
+	models.ProviderEndpoints = nil
+	models.Configs = nil
+	endpointIDs := make(map[string]struct{}, len(rawEndpoints))
+	addEndpoint := func(raw modelconfig.ProviderEndpointConfig) {
+		endpoint := modelconfig.SanitizePersistedProviderEndpoint(raw)
+		if endpoint.ID != "" && !recordIdentityExists(endpointIDs, endpoint.ID) {
+			models.ProviderEndpoints = append(models.ProviderEndpoints, endpoint)
 		}
-		configured = modelconfig.RestoreSavedCapabilities(configured)
-		raw.ContextWindowTokens, raw.MaxOutputTok = configured.ContextWindowTokens, configured.MaxOutputTok
-		raw.ImageInput, raw.ReasoningMode = configured.ImageInput, configured.ReasoningMode
-		raw.ReasoningLevels, raw.DefaultReasoningEffort, raw.SpeedModes = configured.ReasoningLevels, configured.DefaultReasoningEffort, configured.SpeedModes
-		models.Configs[i] = raw
 	}
-	for _, cfg := range models.Configs {
+	for _, endpoint := range rawEndpoints {
+		addEndpoint(endpoint)
+	}
+	modelIDs := make(map[string]struct{}, len(rawConfigs))
+	for _, raw := range rawConfigs {
+		cfg := restoreSavedModel(raw, rawEndpoints)
 		if modelconfig.ConfigCarriesProviderEndpointFields(cfg) {
-			models.ProviderEndpoints = append(models.ProviderEndpoints, modelconfig.ProviderEndpointFromConfig(cfg))
+			addEndpoint(modelconfig.ProviderEndpointFromConfig(cfg))
+		}
+		cfg = modelconfig.SanitizePersistedConfig(cfg)
+		if cfg.ID != "" && !recordIdentityExists(modelIDs, cfg.ID) {
+			models.Configs = append(models.Configs, cfg)
 		}
 	}
 	return models
 }
 
-func dedupeModelConfigsForSave(configs []modelconfig.Config) []modelconfig.Config {
-	if len(configs) == 0 {
-		return nil
-	}
-	out := make([]modelconfig.Config, 0, len(configs))
-	seen := make(map[string]struct{}, len(configs))
-	for _, cfg := range configs {
-		cfg = modelconfig.SanitizePersistedConfig(cfg)
-		if cfg.ID == "" {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(cfg.ID))
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, cfg)
-	}
-	return out
-}
-
-func dedupeProviderEndpointsForSave(endpoints []modelconfig.ProviderEndpointConfig) []modelconfig.ProviderEndpointConfig {
-	if len(endpoints) == 0 {
-		return nil
-	}
-	out := make([]modelconfig.ProviderEndpointConfig, 0, len(endpoints))
-	seen := make(map[string]struct{}, len(endpoints))
+// Resolve omitted capabilities against the original endpoint, without
+// copying its connection fields or runtime defaults into the model record.
+func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderEndpointConfig) modelconfig.Config {
+	configured := raw
 	for _, endpoint := range endpoints {
-		endpoint = modelconfig.SanitizePersistedProviderEndpoint(endpoint)
-		if endpoint.ID == "" {
+		if endpoint.ID != raw.ProviderEndpointID {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(endpoint.ID))
-		if _, ok := seen[key]; ok {
-			continue
+		configured = modelconfig.MergeConfigProviderEndpoint(raw, endpoint)
+		configured.ReasoningMode = raw.ReasoningMode
+		if raw.MaxOutputTok == 0 {
+			configured.MaxOutputTok = 0
 		}
-		seen[key] = struct{}{}
-		out = append(out, endpoint)
+		break
 	}
-	return out
+	configured = modelconfig.RestoreSavedCapabilities(configured)
+	raw.ContextWindowTokens, raw.MaxOutputTok = configured.ContextWindowTokens, configured.MaxOutputTok
+	raw.ImageInput, raw.ReasoningMode = configured.ImageInput, configured.ReasoningMode
+	raw.ReasoningLevels, raw.DefaultReasoningEffort, raw.SpeedModes = configured.ReasoningLevels, configured.DefaultReasoningEffort, configured.SpeedModes
+	return raw
 }
 
 // NormalizeBackend resolves one explicitly selected product sandbox backend.

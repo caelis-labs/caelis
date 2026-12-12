@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
@@ -19,13 +20,13 @@ const sessionModelRecoveryMaxAttempts = 3
 // inputs required by the revision-guarded repair; Runtime activation and Host
 // composition remain outside this component.
 type sessionModelRecovery struct {
-	store  *appConfigStore
+	store  *configstore.Store
 	pins   *sessionModelPinRegistry
 	lookup *modelLookup
 }
 
 func newSessionModelRecovery(
-	store *appConfigStore,
+	store *configstore.Store,
 	pins *sessionModelPinRegistry,
 	lookup *modelLookup,
 ) *sessionModelRecovery {
@@ -131,7 +132,7 @@ func (r *sessionModelRecovery) repairSessionModelSelection(
 		currentEffort := modelcatalog.NormalizeReasoningEffort(kernel.CurrentReasoningEffort(state))
 		currentFastMode, fastModePresent := kernel.CurrentModelFastMode(state)
 		if currentConfigured && fastModePresent &&
-			(currentEffort == "" || modelConfigSupportsReasoningEffort(currentConfig, currentEffort)) &&
+			(currentEffort == "" || modelconfig.SupportsReasoningEffort(currentConfig, currentEffort)) &&
 			(!currentFastMode || modelconfig.SupportsSpeedMode(currentConfig, "fast")) {
 			return active, nil
 		}
@@ -152,24 +153,15 @@ func (r *sessionModelRecovery) repairSessionModelSelection(
 			ExpectedRevision: &expectedRevision,
 			MutationGuard:    session.ControlMutationGuard(session.ControlMutationPurposeConfiguration),
 			Update: func(current map[string]any) (map[string]any, error) {
-				next := session.CloneState(current)
-				if next == nil {
-					next = map[string]any{}
-				}
 				if !hasFallback {
-					delete(next, kernel.StateCurrentModelAlias)
-					delete(next, kernel.StateCurrentReasoningEffort)
-					delete(next, kernel.StateCurrentModelFastMode)
-					return next, nil
+					return withSessionModel(current, "", "", false), nil
 				}
-				next[kernel.StateCurrentModelAlias] = fallback.ID
-				next[kernel.StateCurrentModelFastMode] = currentConfigured && currentFastMode && modelconfig.SupportsSpeedMode(currentConfig, "fast")
-				if currentEffort == "" || !modelConfigSupportsReasoningEffort(fallback, currentEffort) {
-					delete(next, kernel.StateCurrentReasoningEffort)
-				} else {
-					next[kernel.StateCurrentReasoningEffort] = currentEffort
+				effort := currentEffort
+				if effort != "" && !modelconfig.SupportsReasoningEffort(fallback, effort) {
+					effort = ""
 				}
-				return next, nil
+				fast := currentConfigured && currentFastMode && modelconfig.SupportsSpeedMode(currentConfig, "fast")
+				return withSessionModel(current, fallback.ID, effort, fast), nil
 			},
 		})
 		if err == nil {
@@ -200,7 +192,7 @@ func (r *sessionModelRecovery) loadModelCatalog(ctx context.Context) (*modelLook
 	}
 	catalog, err := newModelLookupFromDocument(doc, contextWindow)
 	if err == nil && r.pins != nil {
-		r.pins.syncConfiguredModels(catalog.Snapshot().Configs)
+		r.pins.syncConfiguredModels(catalog.configs)
 	}
 	return catalog, err
 }

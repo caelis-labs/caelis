@@ -45,7 +45,7 @@ func TestStoreLoadKeepsMigratedCredentialAfterCommittedWriteFault(t *testing.T) 
 				t.Fatal(err)
 			}
 			fault := errors.New(name + " failed")
-			store.writeOps = writeOps(path, fault)
+			store.WriteOps = writeOps(path, fault)
 
 			doc, loadErr := store.Load()
 			if !errors.Is(loadErr, fault) || !WriteCommitted(loadErr) {
@@ -100,7 +100,7 @@ func TestStoreLoadRollsBackMigratedCredentialBeforeWriteCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	fault := errors.New("rename failed")
-	store.writeOps = AtomicWriteOps{Rename: func(string, string) error { return fault }}
+	store.WriteOps = AtomicWriteOps{Rename: func(string, string) error { return fault }}
 
 	if _, err := store.Load(); !errors.Is(err, fault) || WriteCommitted(err) {
 		t.Fatalf("Load() error = %v, want uncommitted %v", err, fault)
@@ -180,9 +180,9 @@ func TestStoreSaveRefusesConflictingLegacyBackup(t *testing.T) {
 	}
 
 	store := New(root)
-	err := store.Save(AppConfig{})
+	_, err := store.CompareAndSave(t.Context(), AppConfig{})
 	if err == nil || !strings.Contains(err.Error(), "existing backup conflicts") || WriteCommitted(err) {
-		t.Fatalf("Save() error = %v, want ordinary backup conflict", err)
+		t.Fatalf("CompareAndSave() error = %v, want ordinary backup conflict", err)
 	}
 	if current, readErr := os.ReadFile(path); readErr != nil || !bytes.Equal(current, original) {
 		t.Fatalf("config after backup conflict = %q, %v", current, readErr)
@@ -208,9 +208,9 @@ func TestStoreSaveRejectsMalformedOrFutureDestinationWithoutRewrite(t *testing.T
 				t.Fatal(err)
 			}
 
-			err := New(root).Save(AppConfig{})
+			_, err := New(root).CompareAndSave(t.Context(), AppConfig{})
 			if err == nil || WriteCommitted(err) {
-				t.Fatalf("Save() error = %v, want ordinary source rejection", err)
+				t.Fatalf("CompareAndSave() error = %v, want ordinary source rejection", err)
 			}
 			if current, readErr := os.ReadFile(path); readErr != nil || !bytes.Equal(current, original) {
 				t.Fatalf("config after rejected Save = %q, %v", current, readErr)
@@ -313,7 +313,7 @@ func TestStoreLoadSkipsBadLegacyBindingAndDiscovery(t *testing.T) {
 	if _, err := store.Load(); err != nil {
 		t.Fatalf("second Load() error = %v", err)
 	}
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatalf("Save(current) error = %v", err)
 	}
 	afterCurrentOperations := store.MigrationReport()
@@ -389,7 +389,7 @@ func TestStoreLoadPreservesBytesWhenLegacyHasNoSafeContent(t *testing.T) {
 		t.Fatalf("MigrationReport() = %#v, want preserved source without backup", report)
 	}
 	saveStore := New(root)
-	if err := saveStore.Save(AppConfig{}); err != nil {
+	if _, err := saveStore.CompareAndSave(t.Context(), AppConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	backup, err := os.ReadFile(path + ".v1.bak")
@@ -439,7 +439,7 @@ func TestStoreReplacesUnusableLegacyOnlyOnCurrentSave(t *testing.T) {
 		t.Fatalf("migration report = %#v", report)
 	}
 	doc.Sandbox.ReadOnlySubpaths = []string{"private"}
-	saved, err := store.CompareAndSave(t.Context(), doc.ConfigurationRevision, doc)
+	saved, err := store.CompareAndSave(t.Context(), doc)
 	if err != nil || saved.ConfigurationRevision != 1 {
 		t.Fatalf("current save revision = %d, error = %v", saved.ConfigurationRevision, err)
 	}

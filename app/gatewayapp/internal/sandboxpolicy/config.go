@@ -6,7 +6,6 @@ import (
 	"runtime"
 	"strings"
 
-	policyapi "github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 )
 
@@ -130,59 +129,4 @@ func MergeConfig(stored configstore.SandboxConfig, override configstore.SandboxC
 		stored.RequestedType = "auto"
 	}
 	return configstore.DefaultSandboxConfig(stored)
-}
-
-func WithPolicyMetadata(metadata map[string]any, cfg configstore.SandboxConfig) map[string]any {
-	out := cloneMap(metadata)
-	if out == nil {
-		out = map[string]any{}
-	}
-	cfg = configstore.DefaultSandboxConfig(cfg)
-	if len(cfg.WritableRoots) > 0 {
-		out[policyapi.MetadataWritableRoots] = mergePolicyWriteRoots(out[policyapi.MetadataWritableRoots], cfg.WritableRoots)
-	}
-	out["policy_network_enabled"] = configstore.SandboxNetworkEnabled(cfg)
-	return out
-}
-
-func mergePolicyWriteRoots(existing any, values []string) []string {
-	out := make([]string, 0, len(values))
-	seen := map[string]struct{}{}
-	appendOne := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		if _, ok := seen[value]; ok {
-			return
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	switch typed := existing.(type) {
-	case []string:
-		for _, one := range typed {
-			appendOne(one)
-		}
-	case []any:
-		for _, one := range typed {
-			text, _ := one.(string)
-			appendOne(text)
-		}
-	}
-	for _, one := range values {
-		appendOne(one)
-	}
-	return out
-}
-
-func cloneMap(values map[string]any) map[string]any {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
-	return out
 }

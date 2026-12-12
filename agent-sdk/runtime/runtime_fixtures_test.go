@@ -28,6 +28,7 @@ import (
 	"iter"
 	"os"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1896,7 +1897,7 @@ type yieldProbeSandboxSession struct {
 	command       string
 	workdir       string
 	timeout       time.Duration
-	lastWait      time.Duration
+	waitMu        sync.Mutex
 	waitCalls     []time.Duration
 	waitDelay     time.Duration
 	waitErr       error
@@ -2004,8 +2005,10 @@ func (s *yieldProbeSandboxSession) Status(context.Context) (sandbox.SessionStatu
 }
 
 func (s *yieldProbeSandboxSession) Wait(_ context.Context, timeout time.Duration) (sandbox.SessionStatus, error) {
-	s.lastWait = timeout
+	// Completion and foreground observation may wait on the same process.
+	s.waitMu.Lock()
 	s.waitCalls = append(s.waitCalls, timeout)
+	s.waitMu.Unlock()
 	if s.waitDelay > 0 {
 		time.Sleep(s.waitDelay)
 	}
@@ -2013,6 +2016,15 @@ func (s *yieldProbeSandboxSession) Wait(_ context.Context, timeout time.Duration
 		return sandbox.SessionStatus{}, s.waitErr
 	}
 	return s.Status(context.Background())
+}
+
+func (s *yieldProbeSandboxSession) assertWaits(t *testing.T, want ...time.Duration) {
+	t.Helper()
+	s.waitMu.Lock()
+	defer s.waitMu.Unlock()
+	if !slices.Equal(s.waitCalls, want) {
+		t.Fatalf("sandbox waits = %v, want %v", s.waitCalls, want)
+	}
 }
 
 func (s *yieldProbeSandboxSession) Result(context.Context) (sandbox.CommandResult, error) {

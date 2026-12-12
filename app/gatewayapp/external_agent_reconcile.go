@@ -20,26 +20,11 @@ import (
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
-const committedExternalAgentObserveTimeout = 10 * time.Second
-
 type disconnectedACPFallback struct {
 	profile   modelprofile.ModelProfile
 	effort    string
 	fastMode  bool
 	placement sdkplacement.Placement
-}
-
-func (s *controlCommandBackend) reconcileCommittedExternalAgents(ctx context.Context) error {
-	if s == nil || s.composition == nil || s.composition.authorities.store == nil {
-		return errors.New("gatewayapp: external Agent configuration is unavailable")
-	}
-	reconcileCtx, cancel := context.WithTimeout(
-		context.WithoutCancel(contextOrBackground(ctx)),
-		committedExternalAgentObserveTimeout,
-	)
-	defer cancel()
-	_, err := s.composition.authorities.store.LoadContext(reconcileCtx)
-	return err
 }
 
 // reconcileDisconnectedACPAgent makes the committed Host removal immediately
@@ -524,29 +509,10 @@ func disconnectedACPFallbackController(fallback disconnectedACPFallback, now tim
 
 func disconnectedACPStateUpdate(fallback disconnectedACPFallback) session.AppendStateUpdate {
 	return func(_ []*session.Event, current map[string]any) (map[string]any, error) {
-		next := session.CloneState(current)
-		if next == nil {
-			next = map[string]any{}
+		if provider := fallback.profile.Backend.Provider; fallback.profile.Kind() == modelprofile.BackendProvider && provider != nil {
+			return withSessionModel(current, provider.ModelConfigID, fallback.effort, fallback.fastMode), nil
 		}
-		delete(next, stateControllerConfigEpoch)
-		delete(next, stateControllerConfigModel)
-		delete(next, stateControllerConfigReasoning)
-		delete(next, stateControllerConfigMode)
-		delete(next, stateControllerConfigOperationID)
-		if fallback.profile.Kind() == modelprofile.BackendProvider && fallback.profile.Backend.Provider != nil {
-			next[kernel.StateCurrentModelAlias] = fallback.profile.Backend.Provider.ModelConfigID
-			next[kernel.StateCurrentModelFastMode] = fallback.fastMode
-			if fallback.effort == "" {
-				delete(next, kernel.StateCurrentReasoningEffort)
-			} else {
-				next[kernel.StateCurrentReasoningEffort] = fallback.effort
-			}
-			return next, nil
-		}
-		delete(next, kernel.StateCurrentModelAlias)
-		delete(next, kernel.StateCurrentReasoningEffort)
-		delete(next, kernel.StateCurrentModelFastMode)
-		return next, nil
+		return withSessionModel(current, "", "", false), nil
 	}
 }
 

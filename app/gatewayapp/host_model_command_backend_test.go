@@ -177,14 +177,14 @@ func TestHostModelConnectUsesCanonicalDocumentAndDoesNotPersistSecretInLedger(t 
 	ctx := context.Background()
 	stack := newLocalStateTestHost(t)
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
-	external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
+	external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
 	doc, err := external.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc.Runtime.ApprovalMode = "manual"
 	doc.Runtime.PolicyProfile = "external-writer"
-	saved, err := external.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := external.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestHostModelConnectReusableAuthUsesCanonicalSnapshot(t *testing.T) {
 		if err != nil || connected.Outcome != appserver.OutcomeCommitted {
 			t.Fatalf("ConnectModel(initial) = %#v, %v", connected, err)
 		}
-		external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
+		external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
 		doc, err := external.LoadContext(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -314,7 +314,7 @@ func TestHostModelConnectReusableAuthUsesCanonicalSnapshot(t *testing.T) {
 				doc.Models.ProviderEndpoints[index].CredentialRef = ""
 			}
 		}
-		saved, err := external.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+		saved, err := external.CompareAndSave(ctx, doc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,7 +355,7 @@ func TestHostModelConnectReusableAuthUsesCanonicalSnapshot(t *testing.T) {
 		if err := stack.composition.authorities.apiKeyCredentials.Put(ctx, legacyRef, "legacy-secret"); err != nil {
 			t.Fatal(err)
 		}
-		external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
+		external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
 		doc, err := external.LoadContext(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -366,7 +366,7 @@ func TestHostModelConnectReusableAuthUsesCanonicalSnapshot(t *testing.T) {
 				doc.Models.ProviderEndpoints[index].CredentialRef = legacyRef
 			}
 		}
-		saved, err := external.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+		saved, err := external.CompareAndSave(ctx, doc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -402,8 +402,7 @@ func TestHostModelConnectReusableAuthUsesCanonicalSnapshot(t *testing.T) {
 		ctx := context.Background()
 		stack := newLocalStateTestHost(t)
 		principal := appserver.Principal{ID: stack.composition.authorities.userID}
-		before := stack.composition.lookup.Snapshot()
-		contextWindow := stack.composition.lookup.contextWindow
+		before := stack.composition.lookup.snapshot()
 		revision, err := stack.ControlStatus().ConfigurationRevision(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -417,7 +416,7 @@ func TestHostModelConnectReusableAuthUsesCanonicalSnapshot(t *testing.T) {
 		if err != nil || connected.Outcome != appserver.OutcomeCommitted {
 			t.Fatalf("ConnectModel(seed) = %#v, %v", connected, err)
 		}
-		stack.composition.lookup.Restore(before, contextWindow)
+		stack.composition.lookup.replaceCatalog(before)
 		result, commandErr := stack.ConfigurationCommands().ConnectModel(ctx, principal, appserver.ConnectModelRequest{
 			WriteBase: appserver.WriteBase{OperationID: "canonical-auth-reuse", ExpectedRevision: &connected.Revision},
 			Config: appserver.ConnectConfig{
@@ -587,7 +586,7 @@ func TestHostModelDeleteRestoresCredentialWhenConfigurationSaveFails(t *testing.
 		t.Fatalf("ConnectModel() = %#v, %v", connected, err)
 	}
 	failure := errors.New("delete config save failed")
-	stack.composition.authorities.store.saveHook = func(AppConfig) error { return failure }
+	stack.composition.authorities.store.WriteOps.SyncFile = func(*os.File) error { return failure }
 	deleted, deleteErr := stack.ConfigurationCommands().DeleteModel(ctx, principal, appserver.DeleteModelRequest{
 		WriteBase: appserver.WriteBase{OperationID: "retirement-rollback-delete", ExpectedRevision: &connected.Revision},
 		Model:     "custom/rollback-model",
@@ -623,7 +622,7 @@ func TestHostModelDeleteRetiresCredentialAfterLastReachableProfile(t *testing.T)
 		t.Fatalf("ConnectModel() = %#v, %v", connected, err)
 	}
 
-	external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
+	external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
 	doc, err := external.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -637,7 +636,7 @@ func TestHostModelDeleteRetiresCredentialAfterLastReachableProfile(t *testing.T)
 		t.Fatal(err)
 	}
 	doc.ModelProfiles = modelprofile.Remove(doc.ModelProfiles, modelprofile.BuildProviderID(orphan.ID))
-	saved, err := external.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := external.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +804,7 @@ func TestHostModelCommandPersistsUnknownWhenCredentialRollbackIsIncomplete(t *te
 	credentialRoot := filepath.Join(stack.composition.authorities.storeDir, "providers", "credentials")
 	configWrites := 0
 	wantErr := errors.New("model config precommit failed")
-	stack.composition.authorities.store.saveHook = func(AppConfig) error {
+	stack.composition.authorities.store.WriteOps.SyncFile = func(*os.File) error {
 		configWrites++
 		if err := os.Chmod(credentialRoot, 0o500); err != nil {
 			return errors.Join(wantErr, err)
@@ -845,41 +844,11 @@ func TestHostModelCommandPersistsUnknownWhenCredentialRollbackIsIncomplete(t *te
 	}
 }
 
-func TestHostModelCommandDoesNotGuessRevisionWhenCommittedWriteCannotBeReadBack(t *testing.T) {
+func TestHostModelCommandKeepsCommittedRevisionWhenReadbackFails(t *testing.T) {
 	stack := newLocalStateTestHost(t)
 	fault := errors.New("directory fsync after model CAS failed")
 	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
-	committedFault := stack.composition.authorities.store.saveHook
-	committedPath := stack.composition.authorities.store.path + ".committed-model"
-	pathBlocked := false
-	restore := func() {
-		if !pathBlocked {
-			return
-		}
-		if err := os.Remove(stack.composition.authorities.store.path); err != nil {
-			t.Fatalf("remove blocked config path: %v", err)
-		}
-		if err := os.Rename(committedPath, stack.composition.authorities.store.path); err != nil {
-			t.Fatalf("restore committed config: %v", err)
-		}
-		pathBlocked = false
-	}
-	t.Cleanup(restore)
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
-		committedErr := committedFault(doc)
-		if !configstore.WriteCommitted(committedErr) {
-			return committedErr
-		}
-		if err := os.Rename(stack.composition.authorities.store.path, committedPath); err != nil {
-			return errors.Join(committedErr, err)
-		}
-		if err := os.Mkdir(stack.composition.authorities.store.path, 0o700); err != nil {
-			_ = os.Rename(committedPath, stack.composition.authorities.store.path)
-			return errors.Join(committedErr, err)
-		}
-		pathBlocked = true
-		return committedErr
-	}
+	restore := blockReadAfterCommit(t, stack.composition.authorities.store)
 	expected, err := stack.ControlStatus().ConfigurationRevision(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -892,7 +861,8 @@ func TestHostModelCommandDoesNotGuessRevisionWhenCommittedWriteCannotBeReadBack(
 		},
 	}
 	result, err := stack.ConfigurationCommands().ConnectModel(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, request)
-	if !errors.Is(err, fault) || result.Outcome != appserver.OutcomeUnknown || result.Revision != 0 {
+	if err != nil || result.Outcome != appserver.OutcomeCommitted || result.Revision != expected+1 ||
+		!strings.Contains(result.Detail, fault.Error()) || !strings.Contains(result.Detail, "observe canonical model configuration") {
 		t.Fatalf("ConnectModel(committed readback failure) = %#v, %v", result, err)
 	}
 	if stack.composition.lookup.HasAlias("custom/readback-model") {
@@ -945,9 +915,9 @@ func TestHostModelCommandReconcilesNewerCanonicalRevisionBeforeLiveInstall(t *te
 	}
 	first := connect("reconcile-connect-first", "reconcile-first", revision)
 	second := connect("reconcile-connect-second", "reconcile-second", first.Revision)
-	external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
-	stack.composition.authorities.store.savedHook = func() {
-		stack.composition.authorities.store.savedHook = nil
+	external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
+	stack.composition.authorities.store.AfterSave = func() {
+		stack.composition.authorities.store.AfterSave = nil
 		doc, loadErr := external.LoadContext(ctx)
 		if loadErr != nil {
 			t.Errorf("external LoadContext: %v", loadErr)
@@ -965,7 +935,7 @@ func TestHostModelCommandReconcilesNewerCanonicalRevisionBeforeLiveInstall(t *te
 			t.Errorf("external SelectDefault: %v", loadErr)
 			return
 		}
-		if _, loadErr = external.CompareAndSave(ctx, doc.ConfigurationRevision, doc); loadErr != nil {
+		if _, loadErr = external.CompareAndSave(ctx, doc); loadErr != nil {
 			t.Errorf("external CompareAndSave: %v", loadErr)
 		}
 	}

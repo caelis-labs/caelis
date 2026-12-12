@@ -7,22 +7,15 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	sdkcontroller "github.com/caelis-labs/caelis/agent-sdk/runtime/controller"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
-	controller "github.com/caelis-labs/caelis/internal/acpagentbridge/controller"
+	"github.com/caelis-labs/caelis/internal/acpagentbridge/controller"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
-)
-
-const (
-	stateControllerConfigEpoch       = "gateway.controller_config_epoch"
-	stateControllerConfigModel       = "gateway.controller_config_model"
-	stateControllerConfigReasoning   = "gateway.controller_config_reasoning_effort"
-	stateControllerConfigMode        = "gateway.controller_config_mode"
-	stateControllerConfigOperationID = "gateway.controller_config_operation_id"
 )
 
 func (s *runtimeComposition) executeSessionConfigurationCommand(
@@ -62,12 +55,9 @@ func (s *runtimeComposition) executeSessionConfigurationCommand(
 }
 
 func (s *runtimeComposition) configureSessionControllerMode(ctx context.Context, req appserver.SessionControllerModeRequest) (appserver.CommandResult, error) {
-	active, err := s.checkSessionConfigurationCAS(ctx, req.WriteBase)
+	active, err := s.checkSessionConfiguration(ctx, req.WriteBase)
 	if err != nil {
-		return sessionCommandResult(active), classifyControlBackendError(err)
-	}
-	if err := s.rejectSessionConfigurationDuringTurn(active.SessionID); err != nil {
-		return sessionCommandResult(active), sessionConfigurationConflict(err)
+		return sessionCommandResult(active), err
 	}
 	if err := s.processSecurityPosture().validateSessionModeMutation(); err != nil {
 		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
@@ -75,46 +65,20 @@ func (s *runtimeComposition) configureSessionControllerMode(ctx context.Context,
 	if active.Controller.Kind != session.ControllerKindACP {
 		return sessionCommandResult(active), sessionConfigurationRejected("Session is not bound to an external ACP controller")
 	}
-	if _, found, err := s.ACPControllerStatus(ctx, active.SessionRef); err != nil {
-		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
-	} else if !found {
-		return sessionCommandResult(active), sessionConfigurationRejected("active ACP controller Runtime is unavailable")
-	}
-	_, err = s.setACPControllerMode(ctx, controller.SetControllerModeRequest{
+	_, err = s.currentACPManager().SetControllerMode(ctx, controller.SetControllerModeRequest{
 		SessionRef:              active.SessionRef,
 		ExpectedControllerEpoch: req.ExpectedControllerEpoch,
 		Mode:                    strings.TrimSpace(req.Mode),
 		ConfigID:                strings.TrimSpace(req.ConfigID),
 		Value:                   strings.TrimSpace(req.Value),
 	})
-	if err != nil {
-		if controller.ConfigurationEffectStarted(err) {
-			return sessionCommandResult(active), appserver.NewOutcomeError(appserver.OutcomeUnknown, err)
-		}
-		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
-	}
-	updated, stateErr := s.updateSessionStateAtRevision(ctx, active.SessionRef, active.Revision, func(state map[string]any) (map[string]any, error) {
-		next := session.CloneState(state)
-		if next == nil {
-			next = map[string]any{}
-		}
-		next[stateControllerConfigEpoch] = strings.TrimSpace(active.Controller.EpochID)
-		if req.Mode != "" {
-			next[stateControllerConfigMode] = strings.TrimSpace(req.Mode)
-		}
-		next[stateControllerConfigOperationID] = strings.TrimSpace(req.OperationID)
-		return next, nil
-	})
-	return sessionCommandResult(updated), classifyACPSelectionStateError("mode", stateErr)
+	return s.finishACPConfiguration(ctx, active, "mode", err)
 }
 
 func (s *runtimeComposition) configureSessionApprovalMode(ctx context.Context, req appserver.SessionModeRequest) (appserver.CommandResult, error) {
-	active, err := s.checkSessionConfigurationCAS(ctx, req.WriteBase)
+	active, err := s.checkSessionConfiguration(ctx, req.WriteBase)
 	if err != nil {
-		return sessionCommandResult(active), classifyControlBackendError(err)
-	}
-	if err := s.rejectSessionConfigurationDuringTurn(active.SessionID); err != nil {
-		return sessionCommandResult(active), sessionConfigurationConflict(err)
+		return sessionCommandResult(active), err
 	}
 	if err := s.processSecurityPosture().validateSessionModeMutation(); err != nil {
 		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
@@ -135,12 +99,9 @@ func (s *runtimeComposition) configureSessionApprovalMode(ctx context.Context, r
 }
 
 func (s *runtimeComposition) configureSessionModel(ctx context.Context, req appserver.SessionModelRequest) (appserver.CommandResult, error) {
-	active, err := s.checkSessionConfigurationCAS(ctx, req.WriteBase)
+	active, err := s.checkSessionConfiguration(ctx, req.WriteBase)
 	if err != nil {
-		return sessionCommandResult(active), classifyControlBackendError(err)
-	}
-	if err := s.rejectSessionConfigurationDuringTurn(active.SessionID); err != nil {
-		return sessionCommandResult(active), sessionConfigurationConflict(err)
+		return sessionCommandResult(active), err
 	}
 	if req.Clear {
 		if strings.TrimSpace(req.Model) != "" || strings.TrimSpace(req.ReasoningEffort) != "" || req.FastMode {
@@ -150,14 +111,7 @@ func (s *runtimeComposition) configureSessionModel(ctx context.Context, req apps
 			return sessionCommandResult(active), sessionConfigurationRejected("external ACP controller model cannot be cleared locally")
 		}
 		updated, clearErr := s.updateSessionStateAtRevision(ctx, active.SessionRef, active.Revision, func(state map[string]any) (map[string]any, error) {
-			next := session.CloneState(state)
-			if next == nil {
-				next = map[string]any{}
-			}
-			delete(next, kernel.StateCurrentModelAlias)
-			delete(next, kernel.StateCurrentReasoningEffort)
-			delete(next, kernel.StateCurrentModelFastMode)
-			return next, nil
+			return withSessionModel(state, "", "", false), nil
 		})
 		return sessionCommandResult(updated), classifyControlBackendError(clearErr)
 	}
@@ -210,7 +164,7 @@ func (s *runtimeComposition) configureSessionProviderProfile(
 		return sessionCommandResult(active), sessionConfigurationRejected("model catalog is unavailable")
 	}
 	reasoning := modelcatalog.NormalizeReasoningEffort(selected.Effort)
-	if reasoning != "" && !modelConfigSupportsReasoningEffort(configured, reasoning) {
+	if reasoning != "" && !modelconfig.SupportsReasoningEffort(configured, reasoning) {
 		return sessionCommandResult(active), sessionConfigurationRejected(fmt.Sprintf("model %q does not support reasoning effort %q", configured.ID, reasoning))
 	}
 	if fastMode && !modelconfig.SupportsSpeedMode(configured, "fast") {
@@ -228,18 +182,7 @@ func (s *runtimeComposition) configureSessionProviderProfile(
 		}
 	}
 	updateState := func(_ []*session.Event, state map[string]any) (map[string]any, error) {
-		next := session.CloneState(state)
-		if next == nil {
-			next = map[string]any{}
-		}
-		next[kernel.StateCurrentModelAlias] = configured.ID
-		next[kernel.StateCurrentModelFastMode] = fastMode
-		if reasoning == "" {
-			delete(next, kernel.StateCurrentReasoningEffort)
-		} else {
-			next[kernel.StateCurrentReasoningEffort] = reasoning
-		}
-		return next, nil
+		return withSessionModel(state, configured.ID, reasoning, fastMode), nil
 	}
 	var updated session.Session
 	if active.Controller.Kind == session.ControllerKindACP {
@@ -293,17 +236,7 @@ func (s *runtimeComposition) configureSessionACPProfile(
 		Source:                  "model_profile_selection",
 		Reason:                  "user selected ACP model profile",
 		StateUpdate: func(_ []*session.Event, state map[string]any) (map[string]any, error) {
-			next := session.CloneState(state)
-			if next == nil {
-				next = map[string]any{}
-			}
-			delete(next, kernel.StateCurrentModelAlias)
-			delete(next, kernel.StateCurrentReasoningEffort)
-			delete(next, kernel.StateCurrentModelFastMode)
-			delete(next, stateControllerConfigModel)
-			delete(next, stateControllerConfigReasoning)
-			delete(next, stateControllerConfigMode)
-			return next, nil
+			return withSessionModel(state, "", "", false), nil
 		},
 	})
 	finishPin(err == nil || session.IsCommitted(err))
@@ -315,42 +248,33 @@ func (s *runtimeComposition) configureACPControllerModel(
 	active session.Session,
 	req appserver.SessionModelRequest,
 ) (appserver.CommandResult, error) {
-	status, found, err := s.ACPControllerStatus(ctx, active.SessionRef)
-	if err != nil {
-		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
-	}
-	if !found {
-		return sessionCommandResult(active), sessionConfigurationRejected("active ACP controller Runtime is unavailable")
-	}
-	_ = status // The Manager performs option validation immediately before dispatch.
-	_, err = s.setACPControllerModel(ctx, controller.SetControllerModelRequest{
+	_, err := s.currentACPManager().SetControllerModel(ctx, controller.SetControllerModelRequest{
 		SessionRef:              active.SessionRef,
 		ExpectedControllerEpoch: req.ExpectedControllerEpoch,
 		Model:                   strings.TrimSpace(req.Model),
 		ReasoningEffort:         strings.TrimSpace(req.ReasoningEffort),
 	})
+	return s.finishACPConfiguration(ctx, active, "model", err)
+}
+
+func (s *runtimeComposition) finishACPConfiguration(ctx context.Context, active session.Session, selection string, err error) (appserver.CommandResult, error) {
 	if err != nil {
 		if controller.ConfigurationEffectStarted(err) {
 			return sessionCommandResult(active), appserver.NewOutcomeError(appserver.OutcomeUnknown, err)
 		}
+		if errors.Is(err, sdkcontroller.ErrNotActive) {
+			return sessionCommandResult(active), sessionConfigurationRejected("active ACP controller Runtime is unavailable")
+		}
 		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
 	}
+	// A successful remote mutation still consumes the observed revision. Its
+	// live value belongs to the controller and the receipt to the command ledger.
 	updated, stateErr := s.updateSessionStateAtRevision(ctx, active.SessionRef, active.Revision, func(state map[string]any) (map[string]any, error) {
 		next := session.CloneState(state)
-		if next == nil {
-			next = map[string]any{}
-		}
-		next[stateControllerConfigEpoch] = strings.TrimSpace(active.Controller.EpochID)
-		next[stateControllerConfigModel] = strings.TrimSpace(req.Model)
-		if effort := strings.TrimSpace(req.ReasoningEffort); effort == "" {
-			delete(next, stateControllerConfigReasoning)
-		} else {
-			next[stateControllerConfigReasoning] = effort
-		}
-		next[stateControllerConfigOperationID] = strings.TrimSpace(req.OperationID)
+		clearLegacyControllerSelection(next)
 		return next, nil
 	})
-	return sessionCommandResult(updated), classifyACPSelectionStateError("model", stateErr)
+	return sessionCommandResult(updated), classifyACPSelectionStateError(selection, stateErr)
 }
 
 func classifyACPSelectionStateError(selection string, err error) error {
@@ -364,12 +288,9 @@ func classifyACPSelectionStateError(selection string, err error) error {
 }
 
 func (s *runtimeComposition) configureSessionPresentationMode(ctx context.Context, req appserver.SessionPresentationModeRequest) (appserver.CommandResult, error) {
-	active, err := s.checkSessionConfigurationCAS(ctx, req.WriteBase)
+	active, err := s.checkSessionConfiguration(ctx, req.WriteBase)
 	if err != nil {
-		return sessionCommandResult(active), classifyControlBackendError(err)
-	}
-	if err := s.rejectSessionConfigurationDuringTurn(active.SessionID); err != nil {
-		return sessionCommandResult(active), sessionConfigurationConflict(err)
+		return sessionCommandResult(active), err
 	}
 	if err := s.processSecurityPosture().validateSessionModeMutation(); err != nil {
 		return sessionCommandResult(active), sessionConfigurationRejectedError(err)
@@ -386,12 +307,9 @@ func (s *runtimeComposition) configureSessionPresentationMode(ctx context.Contex
 }
 
 func (s *runtimeComposition) configureSessionPresentation(ctx context.Context, req appserver.SessionPresentationConfigRequest) (appserver.CommandResult, error) {
-	active, err := s.checkSessionConfigurationCAS(ctx, req.WriteBase)
+	active, err := s.checkSessionConfiguration(ctx, req.WriteBase)
 	if err != nil {
-		return sessionCommandResult(active), classifyControlBackendError(err)
-	}
-	if err := s.rejectSessionConfigurationDuringTurn(active.SessionID); err != nil {
-		return sessionCommandResult(active), sessionConfigurationConflict(err)
+		return sessionCommandResult(active), err
 	}
 	configID := strings.TrimSpace(req.ConfigID)
 	if isReservedPresentationConfigID(configID) {
@@ -408,31 +326,25 @@ func (s *runtimeComposition) configureSessionPresentation(ctx context.Context, r
 	return sessionCommandResult(updated), classifyControlBackendError(err)
 }
 
-func (s *runtimeComposition) checkSessionConfigurationCAS(ctx context.Context, base appserver.WriteBase) (session.Session, error) {
+func (s *runtimeComposition) checkSessionConfiguration(ctx context.Context, base appserver.WriteBase) (session.Session, error) {
 	active, err := s.checkControlCommandCAS(ctx, base)
 	if err != nil {
-		return active, err
+		return active, classifyControlBackendError(err)
 	}
 	expectedEpoch := strings.TrimSpace(base.ExpectedControllerEpoch)
 	actualEpoch := strings.TrimSpace(active.Controller.EpochID)
 	if expectedEpoch != actualEpoch {
-		return active, fmt.Errorf(
+		return active, classifyControlBackendError(fmt.Errorf(
 			"gatewayapp: expected controller epoch %q, actual %q: %w",
-			expectedEpoch,
-			actualEpoch,
-			session.ErrRevisionConflict,
-		)
+			expectedEpoch, actualEpoch, session.ErrRevisionConflict,
+		))
 	}
-	return active, nil
-}
-
-func (s *runtimeComposition) rejectSessionConfigurationDuringTurn(sessionID string) error {
 	if gateway := s.currentGateway(); gateway != nil {
-		if _, ok := gateway.ActiveTurn(strings.TrimSpace(sessionID)); ok {
-			return errors.New("gatewayapp: Session configuration cannot change while a Turn is active")
+		if _, ok := gateway.ActiveTurn(strings.TrimSpace(active.SessionID)); ok {
+			return active, sessionConfigurationConflict(errors.New("gatewayapp: Session configuration cannot change while a Turn is active"))
 		}
 	}
-	return nil
+	return active, nil
 }
 
 func (s *runtimeComposition) resolvedSessionAssembly() assembly.ResolvedAssembly {
@@ -443,32 +355,6 @@ func (s *runtimeComposition) resolvedSessionAssembly() assembly.ResolvedAssembly
 	resolved := assembly.CloneResolvedAssembly(s.activeRuntime.Assembly)
 	s.mu.RUnlock()
 	return resolved
-}
-
-func (s *runtimeComposition) setACPControllerModel(ctx context.Context, req controller.SetControllerModelRequest) (controller.ControllerStatus, error) {
-	if s == nil {
-		return controller.ControllerStatus{}, errors.New("gatewayapp: runtime engine unavailable")
-	}
-	s.mu.RLock()
-	controlPlane := s.acpControlPlane
-	s.mu.RUnlock()
-	if controlPlane == nil {
-		return controller.ControllerStatus{}, errors.New("gatewayapp: ACP control plane unavailable")
-	}
-	return controlPlane.SetControllerModel(ctx, req)
-}
-
-func (s *runtimeComposition) setACPControllerMode(ctx context.Context, req controller.SetControllerModeRequest) (controller.ControllerStatus, error) {
-	if s == nil {
-		return controller.ControllerStatus{}, errors.New("gatewayapp: runtime engine unavailable")
-	}
-	s.mu.RLock()
-	controlPlane := s.acpControlPlane
-	s.mu.RUnlock()
-	if controlPlane == nil {
-		return controller.ControllerStatus{}, errors.New("gatewayapp: ACP control plane unavailable")
-	}
-	return controlPlane.SetControllerMode(ctx, req)
 }
 
 func isReservedPresentationConfigID(configID string) bool {

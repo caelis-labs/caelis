@@ -130,9 +130,9 @@ func main() {
 			return buildSpec(ctx, active, llm, assembly, providers.Modes, providers.Config)
 		},
 		Modes:               providers.Modes,
-		ModeWriter:          providers.ModeWriter,
+		ModeWriter:          providers.Modes,
 		Config:              providers.Config,
-		ConfigWriter:        providers.ConfigWriter,
+		ConfigWriter:        providers.Config,
 		TaskStreams:         acptaskstream.New(controlTaskStreams),
 		TaskStreamPrincipal: acptaskstream.Principal{ID: "acp"},
 	})

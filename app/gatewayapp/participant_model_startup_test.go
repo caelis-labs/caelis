@@ -2,6 +2,7 @@ package gatewayapp
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 	"github.com/caelis-labs/caelis/control/agentbinding"
+	"github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/internal/acptest/draftpeer"
@@ -70,20 +72,13 @@ func TestDirectParticipantPinsProviderModelBeforeACPStartup(t *testing.T) {
 			}
 
 			cfg.StableACP = false // This substituted fixture implements only standard v2.
-			cfg.Command = os.Args[0]
-			cfg.Args = []string{"-test.run=^TestParticipantModelStartupHelperProcess$", "--"}
 			callsFile := filepath.Join(t.TempDir(), "session-calls")
+			peer := modelOptionTestPeer(child.SessionID, published, callsFile)
+			cfg.Command, cfg.Args = peer.Command, peer.Args
 			if cfg.Env == nil {
 				cfg.Env = make(map[string]string)
 			}
-			for key, value := range map[string]string{
-				"CAELIS_PARTICIPANT_MODEL_HELPER":   "1",
-				"CAELIS_PARTICIPANT_MODEL_SESSION":  child.SessionID,
-				"CAELIS_PARTICIPANT_MODEL_SELECTOR": published,
-				"CAELIS_PARTICIPANT_MODEL_CALLS":    callsFile,
-			} {
-				cfg.Env[key] = value
-			}
+			maps.Copy(cfg.Env, peer.Env)
 			if err := instance.acpControlPlane.UpdateAgents([]controlassembly.AgentConfig{cfg}); err != nil {
 				t.Fatal(err)
 			}
@@ -157,6 +152,19 @@ func TestDirectParticipantPinsProviderModelBeforeACPStartup(t *testing.T) {
 				t.Fatalf("child effort = %q, want high", got)
 			}
 		})
+	}
+}
+
+func modelOptionTestPeer(sessionID, selector, callsFile string) agents.Launcher {
+	return agents.Launcher{
+		Command: os.Args[0],
+		Args:    []string{"-test.run=^TestParticipantModelStartupHelperProcess$", "--"},
+		Env: map[string]string{
+			"CAELIS_PARTICIPANT_MODEL_HELPER":   "1",
+			"CAELIS_PARTICIPANT_MODEL_SESSION":  sessionID,
+			"CAELIS_PARTICIPANT_MODEL_SELECTOR": selector,
+			"CAELIS_PARTICIPANT_MODEL_CALLS":    callsFile,
+		},
 	}
 }
 

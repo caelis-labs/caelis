@@ -4,17 +4,11 @@ import (
 	"context"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 var _ session.IdleCompactionStore = (*Store)(nil)
 var _ session.CompactionReceiptStore = (*Store)(nil)
-
-type idleStoreMutation struct {
-	event        *session.Event
-	releaseFence bool
-	validate     func() error
-}
-type idleStoreUpdate func(*session.IdleCompactionState, session.SessionFence, session.LoadedSession) (idleStoreMutation, error)
 
 func (r *record) authorizeMutation(guard session.MutationGuard) error {
 	if err := session.AuthorizeMutationGuard(r.fence, guard); err != nil {
@@ -24,7 +18,7 @@ func (r *record) authorizeMutation(guard session.MutationGuard) error {
 	return nil
 }
 
-func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, update idleStoreUpdate) (*session.Event, error) {
+func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, update storetx.IdleUpdate) (*session.Event, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -41,20 +35,20 @@ func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, upd
 		return nil, err
 	}
 	var result *session.Event
-	if mutation.event != nil {
-		tx, err := s.prepareAppendTransactionForRecord(record, session.PrepareAppendTransactionRequest{Events: []*session.Event{mutation.event}})
+	if mutation.Event != nil {
+		tx, err := s.prepareAppendTransactionForRecord(record, session.PrepareAppendTransactionRequest{Events: []*session.Event{mutation.Event}})
 		if err != nil {
 			return nil, err
 		}
-		if mutation.validate != nil {
-			if err := mutation.validate(); err != nil {
+		if mutation.BeforeCommit != nil {
+			if err := mutation.BeforeCommit(); err != nil {
 				return nil, err
 			}
 		}
 		s.applyAppendTransactionToRecord(record, tx)
 		result = tx.Prepared.Events[0]
 	}
-	if mutation.releaseFence {
+	if mutation.ReleaseFence {
 		record.fence = session.SessionFence{}
 	}
 	record.idle = state
@@ -64,10 +58,10 @@ func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, upd
 // ReleaseSessionFenceForIdleCompaction is one atomic fence-to-window transition.
 func (s *Store) ReleaseSessionFenceForIdleCompaction(ctx context.Context, req session.ReleaseForIdleCompactionRequest) (session.IdleCompactionWindow, error) {
 	var window session.IdleCompactionWindow
-	_, err := s.idleTransaction(ctx, req.Release.SessionRef, func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (idleStoreMutation, error) {
+	_, err := s.idleTransaction(ctx, req.Release.SessionRef, func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (storetx.IdleMutation, error) {
 		var err error
 		window, err = state.Release(req, active, loaded, s.now())
-		return idleStoreMutation{releaseFence: err == nil}, err
+		return storetx.IdleMutation{ReleaseFence: err == nil}, err
 	})
 	return window, err
 }
@@ -75,39 +69,24 @@ func (s *Store) ReleaseSessionFenceForIdleCompaction(ctx context.Context, req se
 // IssueIdleCompactionGrant fixes one checkpoint and its nonrenewable 2s deadline.
 func (s *Store) IssueIdleCompactionGrant(ctx context.Context, req session.IssueIdleCompactionGrantRequest) (session.IdleCompactionGrant, error) {
 	var grant session.IdleCompactionGrant
-	_, err := s.idleTransaction(ctx, req.Window.SessionRef(), func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (idleStoreMutation, error) {
+	_, err := s.idleTransaction(ctx, req.Window.SessionRef(), func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (storetx.IdleMutation, error) {
 		var err error
 		grant, err = state.IssueGrant(req, active, loaded, s.now())
-		return idleStoreMutation{}, err
+		return storetx.IdleMutation{}, err
 	})
 	return grant, err
 }
 
 // AppendIdleCompactionCheckpoint consumes the grant in the checkpoint transaction.
 func (s *Store) AppendIdleCompactionCheckpoint(ctx context.Context, req session.AppendIdleCompactionCheckpointRequest) (*session.Event, error) {
-	return s.idleTransaction(ctx, req.Grant.SessionRef(), func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (idleStoreMutation, error) {
-		replay, err := session.IdleCheckpointReplay(loaded, req.Event, s.now())
-		if err != nil {
-			return idleStoreMutation{}, err
-		}
-		if replay != nil {
-			return idleStoreMutation{event: replay}, nil
-		}
-		if err := state.ValidateAppend(req, active, loaded, s.now()); err != nil {
-			return idleStoreMutation{}, err
-		}
-		// Keep an unconsumed validation snapshot; consumption and append commit together.
-		authority := session.CloneIdleCompactionState(*state)
-		state.Window.Consumed = true
-		return idleStoreMutation{event: req.Event, validate: func() error { return authority.ValidateAppend(req, active, loaded, s.now()) }}, nil
-	})
+	return s.idleTransaction(ctx, req.Grant.SessionRef(), storetx.IdleCheckpoint(req, s.now))
 }
 
 // RevokeIdleCompaction cannot revoke a later job's window.
 func (s *Store) RevokeIdleCompaction(ctx context.Context, window session.IdleCompactionWindow) error {
-	_, err := s.idleTransaction(ctx, window.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, _ session.LoadedSession) (idleStoreMutation, error) {
+	_, err := s.idleTransaction(ctx, window.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, _ session.LoadedSession) (storetx.IdleMutation, error) {
 		state.RevokeWindow(window)
-		return idleStoreMutation{}, nil
+		return storetx.IdleMutation{}, nil
 	})
 	return err
 }
@@ -115,27 +94,27 @@ func (s *Store) RevokeIdleCompaction(ctx context.Context, window session.IdleCom
 // BeginCompactionAttempt reserves a bounded accounting record before dispatch.
 func (s *Store) BeginCompactionAttempt(ctx context.Context, req session.BeginCompactionAttemptRequest) (session.CompactionReceiptTicket, error) {
 	var ticket session.CompactionReceiptTicket
-	_, err := s.idleTransaction(ctx, req.Window.SessionRef(), func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (idleStoreMutation, error) {
+	_, err := s.idleTransaction(ctx, req.Window.SessionRef(), func(state *session.IdleCompactionState, active session.SessionFence, loaded session.LoadedSession) (storetx.IdleMutation, error) {
 		var err error
 		ticket, err = state.BeginAttempt(req, active, loaded, s.now())
-		return idleStoreMutation{}, err
+		return storetx.IdleMutation{}, err
 	})
 	return ticket, err
 }
 
 // StageCompactionReceipt seals terminal accounting independently of the foreground fence.
 func (s *Store) StageCompactionReceipt(ctx context.Context, ticket session.CompactionReceiptTicket, result session.CompactionAttemptResult) error {
-	_, err := s.idleTransaction(ctx, ticket.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, _ session.LoadedSession) (idleStoreMutation, error) {
-		return idleStoreMutation{}, state.StageReceipt(ticket, result)
+	_, err := s.idleTransaction(ctx, ticket.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, _ session.LoadedSession) (storetx.IdleMutation, error) {
+		return storetx.IdleMutation{}, state.StageReceipt(ticket, result)
 	})
 	return err
 }
 
 // FinalizeCompactionReceipt atomically appends the sealed journal and clears pending state.
 func (s *Store) FinalizeCompactionReceipt(ctx context.Context, ticket session.CompactionReceiptTicket) error {
-	_, err := s.idleTransaction(ctx, ticket.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, loaded session.LoadedSession) (idleStoreMutation, error) {
+	_, err := s.idleTransaction(ctx, ticket.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, loaded session.LoadedSession) (storetx.IdleMutation, error) {
 		event, err := state.FinalizeReceipt(ticket, loaded)
-		return idleStoreMutation{event: event}, err
+		return storetx.IdleMutation{Event: event}, err
 	})
 	return err
 }
@@ -143,8 +122,8 @@ func (s *Store) FinalizeCompactionReceipt(ctx context.Context, ticket session.Co
 // CancelCompactionReservation reconciles a rejected start hook without billing
 // a provider request that the SDK proved it did not dispatch.
 func (s *Store) CancelCompactionReservation(ctx context.Context, req session.BeginCompactionAttemptRequest) error {
-	_, err := s.idleTransaction(ctx, req.Window.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, _ session.LoadedSession) (idleStoreMutation, error) {
-		return idleStoreMutation{}, state.CancelReservation(req)
+	_, err := s.idleTransaction(ctx, req.Window.SessionRef(), func(state *session.IdleCompactionState, _ session.SessionFence, _ session.LoadedSession) (storetx.IdleMutation, error) {
+		return storetx.IdleMutation{}, state.CancelReservation(req)
 	})
 	return err
 }

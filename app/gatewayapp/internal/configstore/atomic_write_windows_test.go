@@ -86,9 +86,9 @@ func TestAtomicWriteFileWindowsSharingViolationPreservesDestination(t *testing.T
 		}
 	})
 
-	writeErr := AtomicWriteFile(path, []byte("new-canonical-config"), 0o600, AtomicWriteOps{})
+	writeErr := atomicWriteFile(path, []byte("new-canonical-config"), 0o600, AtomicWriteOps{})
 	if writeErr == nil || WriteCommitted(writeErr) {
-		t.Fatalf("AtomicWriteFile() error = %v, want uncommitted sharing violation", writeErr)
+		t.Fatalf("atomicWriteFile() error = %v, want uncommitted sharing violation", writeErr)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {

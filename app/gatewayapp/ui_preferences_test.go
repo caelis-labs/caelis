@@ -5,26 +5,27 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/uipreferences"
 )
 
 func TestUIPreferencesPersistAndPreserveProductConfiguration(t *testing.T) {
 	root := t.TempDir()
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc.SchemaVersion = 2
 	doc.Sandbox.RequestedType = "host"
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	want := uipreferences.Preferences{SubagentLayout: uipreferences.Up, HorizontalRatio: 61, VerticalRatio: 37}
 	if err := store.SaveUIPreferences(t.Context(), want); err != nil {
 		t.Fatal(err)
 	}
-	reopened := newAppConfigStore(root)
+	reopened := configstore.New(root)
 	got, err := reopened.LoadUIPreferences(t.Context())
 	if err != nil || got != want {
 		t.Fatalf("reopened=%#v,%v", got, err)
@@ -41,7 +42,7 @@ func TestUIPreferencesPersistAndPreserveProductConfiguration(t *testing.T) {
 
 func TestUIPreferencesLegacyAndDefaultHaveNoTheme(t *testing.T) {
 	root := t.TempDir()
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	got, err := store.LoadUIPreferences(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -59,10 +60,10 @@ func TestUIPreferencesLegacyAndDefaultHaveNoTheme(t *testing.T) {
 	}
 	doc.SchemaVersion = 2
 	doc.UI = uipreferences.Preferences{SubagentLayout: uipreferences.Left, HorizontalRatio: 40, VerticalRatio: 45}
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
-	reopened := newAppConfigStore(root)
+	reopened := configstore.New(root)
 	got, err = reopened.LoadUIPreferences(t.Context())
 	if err != nil || got.Theme != "" || got.SubagentLayout != uipreferences.Left || got.HorizontalRatio != 40 || got.VerticalRatio != 45 {
 		t.Fatalf("legacy=%#v,%v", got, err)
@@ -76,7 +77,7 @@ func TestUIPreferencesPersistSelectedThemeName(t *testing.T) {
 		if err := store.SaveUIPreferences(t.Context(), uipreferences.Preferences{Theme: name}); err != nil {
 			t.Fatal(err)
 		}
-		reopened := newAppConfigStore(root)
+		reopened := configstore.New(root)
 		got, err := reopened.LoadUIPreferences(t.Context())
 		if err != nil || got.Theme != name {
 			t.Fatalf("theme %q reopen=%#v,%v", name, got, err)
@@ -143,14 +144,14 @@ func TestUIPreferencesConcurrentDisjointWrites(t *testing.T) {
 	done.Add(2)
 	go func() {
 		defer done.Done()
-		store := newAppConfigStore(root)
+		store := configstore.New(root)
 		ready.Done()
 		<-start
 		errs <- store.SaveUIPreferences(context.Background(), uipreferences.Preferences{Theme: "catppuccin"})
 	}()
 	go func() {
 		defer done.Done()
-		store := newAppConfigStore(root)
+		store := configstore.New(root)
 		ready.Done()
 		<-start
 		errs <- store.SaveUIPreferences(context.Background(), uipreferences.Preferences{SubagentLayout: uipreferences.Left})
@@ -164,7 +165,7 @@ func TestUIPreferencesConcurrentDisjointWrites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	saved, err := newAppConfigStore(root).Load()
+	saved, err := configstore.New(root).Load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,16 +177,16 @@ func TestUIPreferencesConcurrentDisjointWrites(t *testing.T) {
 	}
 }
 
-func seedUIPreferencesStore(t *testing.T, root string) *appConfigStore {
+func seedUIPreferencesStore(t *testing.T, root string) *configstore.Store {
 	t.Helper()
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc.SchemaVersion = 2
 	doc.Sandbox.RequestedType = "host"
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	return store

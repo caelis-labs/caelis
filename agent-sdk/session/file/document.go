@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 func (s *Store) readDocumentForRef(ref session.SessionRef) (persistedDocument, error) {
@@ -21,7 +21,7 @@ func (s *Store) readDocumentForRef(ref session.SessionRef) (persistedDocument, e
 	if err != nil {
 		return persistedDocument{}, err
 	}
-	if !matchesRef(doc.Session, normalized) {
+	if !storetx.MatchesRef(doc.Session.SessionRef, normalized) {
 		return persistedDocument{}, session.ErrSessionNotFound
 	}
 	return doc, nil
@@ -57,9 +57,6 @@ func (s *Store) readDocumentAt(path string) (persistedDocument, error) {
 		return persistedDocument{}, fmt.Errorf("%w: decode %s: %w", session.ErrUnreadableSession, path, err)
 	}
 	doc.Session = session.CloneSession(doc.Session)
-	if doc.State != nil {
-		doc.State = cloneState(doc.State)
-	}
 	doc.PendingApprovals = clonePendingApprovals(doc.PendingApprovals)
 	return doc, nil
 }
@@ -144,51 +141,27 @@ func (s *Store) writeDocumentInternal(ctx context.Context, doc persistedDocument
 	return nil
 }
 
-func (s *Store) writeDocumentAt(ctx context.Context, path string, doc persistedDocument) error {
+// forWrite gives the WAL and the standalone document the same v2 encoding.
+// The Store owns State under its lock. Only callers need a detached copy.
+func (doc persistedDocument) forWrite() persistedDocument {
 	doc.Kind = documentKind
 	doc.Version = documentVersion
 	doc.Session = session.CloneSession(doc.Session)
-	doc.State = cloneState(doc.State)
+	if doc.State == nil {
+		doc.State = map[string]any{}
+	}
 	doc.PendingApprovals = clonePendingApprovals(doc.PendingApprovals)
+	return doc
+}
 
+func (s *Store) writeDocumentAt(ctx context.Context, path string, doc persistedDocument) error {
+	doc = doc.forWrite()
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("agent-sdk/session/file: encode session %q: %w", doc.Session.SessionID, err)
 	}
-	data = append(data, '\n')
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := s.replaceDurableFile(ctx, fileOperationReplaceDocument, path, data, nil); err != nil {
 		return err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := s.durability.SyncFile(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := replaceFile(ctx, s.diagnostics, fileOperationReplaceDocument, tmpName, path); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return committedDocumentWrite(err)
-	}
-	if err := s.durability.SyncDirectory(dir); err != nil {
-		return committedDocumentWrite(err)
 	}
 	s.pathCache[doc.Session.SessionID] = path
 	return nil

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 )
 
@@ -26,7 +27,7 @@ func TestMigrateRetiredStoreLayoutUsesBuiltInCodexAndReclaimsCache(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	store := newAppConfigStore(storeDir)
+	store := configstore.New(storeDir)
 	doc := AppConfig{
 		SchemaVersion: 2,
 		ExternalAgents: controlagents.Configuration{
@@ -37,7 +38,7 @@ func TestMigrateRetiredStoreLayoutUsesBuiltInCodexAndReclaimsCache(t *testing.T)
 			Discoveries: []controlagents.DiscoverySnapshot{{ConnectionID: "codex", LaunchFingerprint: "legacy"}},
 		},
 	}
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := store.Load()
@@ -86,11 +87,11 @@ func TestMigrateRetiredStoreLayoutKeepsACPAgentsWhenBuiltInCodexUnavailable(t *t
 	if err := os.WriteFile(launcher, []byte("legacy"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store := newAppConfigStore(storeDir)
+	store := configstore.New(storeDir)
 	doc := AppConfig{SchemaVersion: 2, ExternalAgents: controlagents.Configuration{
 		Connections: []controlagents.Connection{{ID: "codex", Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindManaged, Command: launcher}}},
 	}}
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := store.Load()
@@ -118,14 +119,14 @@ func TestMigrateRetiredStoreLayoutKeepsCacheReferencedByAnotherConnection(t *tes
 	if err := os.MkdirAll(legacyRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store := newAppConfigStore(storeDir)
+	store := configstore.New(storeDir)
 	doc := AppConfig{SchemaVersion: 2, ExternalAgents: controlagents.Configuration{
 		Connections: []controlagents.Connection{
 			{ID: "codex", Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindManaged, Command: codexLauncher}},
 			{ID: "custom", Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindManaged, Command: customLauncher}},
 		},
 	}}
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := store.Load()

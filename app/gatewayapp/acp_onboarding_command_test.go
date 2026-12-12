@@ -28,7 +28,7 @@ import (
 )
 
 func TestACPPrepareCommandRecoversIntentOnlyReceiptWithoutRepeatingProcess(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	marker := filepath.Join(t.TempDir(), "starts")
 	expected := currentConfigurationRevision(t, stack)
@@ -88,7 +88,7 @@ func TestPrepareAndConnectInstalledAntigravity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("stdio fixture uses a POSIX launcher script")
 	}
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	ctx := t.Context()
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	revision := currentConfigurationRevision(t, stack)
@@ -139,7 +139,7 @@ func TestPrepareAndConnectInstalledAntigravity(t *testing.T) {
 func TestRetiredACPPreparationCannotResumeOnboarding(t *testing.T) {
 	for _, command := range []string{"agy_acp_server.par", "agy_acp_server.exe"} {
 		t.Run(command, func(t *testing.T) {
-			stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+			stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 			ctx := t.Context()
 			principal := appserver.Principal{ID: stack.composition.authorities.userID}
 			revision := currentConfigurationRevision(t, stack)
@@ -214,7 +214,7 @@ func TestControlCommandBackendRecoveryCapabilityIsExplicit(t *testing.T) {
 }
 
 func TestACPPrepareConcurrentRetryPreservesPostCommitWarningReceipt(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	marker := filepath.Join(t.TempDir(), "starts")
 	expected := currentConfigurationRevision(t, stack)
@@ -300,7 +300,7 @@ func TestACPPrepareConcurrentRetryPreservesPostCommitWarningReceipt(t *testing.T
 }
 
 func TestACPPrepareAndAuthenticationCommandsPersistExplicitChallenge(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	marker := filepath.Join(t.TempDir(), "starts")
 	expected := currentConfigurationRevision(t, stack)
@@ -339,7 +339,7 @@ func TestACPPrepareAndAuthenticationCommandsPersistExplicitChallenge(t *testing.
 }
 
 func TestConnectPreparedACPBatchPersistsLatestAuthentication(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	commands := stack.AgentCommands()
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	ctx := t.Context()
@@ -427,7 +427,7 @@ func TestConnectPreparedACPBatchPersistsLatestAuthentication(t *testing.T) {
 }
 
 func TestACPPrepareCancellationIsUnknownAndNeverRepeatsEffect(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	marker := filepath.Join(t.TempDir(), "starts")
 	expected := currentConfigurationRevision(t, stack)
@@ -470,7 +470,7 @@ func TestACPPrepareCancellationIsUnknownAndNeverRepeatsEffect(t *testing.T) {
 }
 
 func TestConnectPreparedACPCommitsExactPreparationAndReplaysReceipt(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	prepared := seedReadyACPPreparation(t, stack, principal.ID, "prepare-connect")
 	expected := currentConfigurationRevision(t, stack)
@@ -515,7 +515,7 @@ func TestConnectPreparedACPCommitsExactPreparationAndReplaysReceipt(t *testing.T
 }
 
 func TestConnectPreparedACPRejectsForeignOrChangedPreparation(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	prepared := seedReadyACPPreparation(t, stack, stack.composition.authorities.userID, "prepare-owned")
 	expected := currentConfigurationRevision(t, stack)
 	tests := []struct {
@@ -544,7 +544,7 @@ func TestConnectPreparedACPRejectsForeignOrChangedPreparation(t *testing.T) {
 }
 
 func TestConnectPreparedACPCASCommitsForFutureActivation(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	prepared := seedReadyACPPreparation(t, stack, principal.ID, "prepare-warning")
 	expected := currentConfigurationRevision(t, stack)
@@ -578,7 +578,7 @@ func TestConnectPreparedACPCASCommitsForFutureActivation(t *testing.T) {
 }
 
 func TestPrepareACPAuthenticationRejectsUnavailableTerminalCapabilityBeforeEffect(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	parent := seedNeedsAuthACPPreparation(t, stack, principal.ID, "prepare-terminal")
 	expected := currentConfigurationRevision(t, stack)

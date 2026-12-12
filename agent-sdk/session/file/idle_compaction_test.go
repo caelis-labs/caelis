@@ -9,6 +9,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/task"
 )
 
 func fileIdleCheckpoint(t *testing.T) (*Store, session.AppendIdleCompactionCheckpointRequest, *time.Time) {
@@ -95,5 +96,26 @@ func TestIdleCheckpointGrantExpiresDuringWALPreparation(t *testing.T) {
 	}
 	if len(loaded.Events) != 1 {
 		t.Fatal("expired checkpoint became durable")
+	}
+}
+
+func TestTaskWriteDiscardsIdleWindowBeforeReopen(t *testing.T) {
+	t.Parallel()
+	store, req, now := fileIdleCheckpoint(t)
+	ref := req.Grant.SessionRef()
+	entry := &task.Entry{TaskID: "running", Kind: task.KindCommand, Session: ref, State: task.StateRunning, Running: true}
+	if err := NewTaskStore(store).Upsert(t.Context(), entry); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newLogicalTestStore(t, Config{RootDir: store.rootDir, Clock: func() time.Time { return *now }})
+	if _, err := reopened.AppendIdleCompactionCheckpoint(t.Context(), req); !errors.Is(err, session.ErrIdleCompactionRevoked) {
+		t.Fatalf("grant after task write and reopen: %v", err)
+	}
+	doc, err := reopened.readDocumentForRef(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Idle.Window != nil {
+		t.Fatal("revoked window and grant still stored")
 	}
 }

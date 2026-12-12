@@ -35,7 +35,7 @@ func TestPluginServiceRemoveKeepsManagedInstallCacheForActiveRuntimes(t *testing
 		Managed:   true,
 		CacheRoot: cacheRoot,
 	}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatalf("save managed plugin config: %v", err)
 	}
 	activated := activateFutureAssemblyRuntime(t, stack, "managed-plugin-runtime")

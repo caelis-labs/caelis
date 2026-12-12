@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 )
@@ -12,7 +13,7 @@ import (
 // effort binding, custom delegation role, and named binding snapshot. Writes
 // are owned by the shared recoverable Agent command capability.
 type AgentBindingService struct {
-	store *appConfigStore
+	store *configstore.Store
 }
 
 // AgentBindings returns the read-only Control-owned Agent binding projection.

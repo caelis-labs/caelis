@@ -18,8 +18,8 @@ import (
 	"github.com/google/uuid"
 
 	appserver "github.com/caelis-labs/caelis/control/appserver"
-	"github.com/caelis-labs/caelis/internal/filelock"
 	"github.com/caelis-labs/caelis/internal/productpaths"
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 const (

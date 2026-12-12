@@ -5,13 +5,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/experimental"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
-	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
 	"github.com/caelis-labs/caelis/internal/productpaths"
 )
 
@@ -34,7 +32,7 @@ type stackRuntimeConfig struct {
 	Plugins                     []PluginConfig
 	BaseAssembly                assembly.ResolvedAssembly
 	Assembly                    assembly.ResolvedAssembly
-	BaseMetadata                map[string]any
+	ResolvedPrompt              string
 	EstimatedPromptPrefixTokens int
 }
 
@@ -81,25 +79,6 @@ func cloneStringSlicePreserveNil(in []string) []string {
 	return append([]string(nil), in...)
 }
 
-func approvalMode(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "manual":
-		return string(kernelimpl.ApprovalModeManual)
-	case "", "auto", "auto-review", "auto_review", "autoreview", "default", "plan", "full_control", "full_access":
-		return string(kernelimpl.ApprovalModeAutoReview)
-	default:
-		return string(kernelimpl.ApprovalModeAutoReview)
-	}
-}
-
-func policyMode(raw string) string {
-	return policyProfile(raw)
-}
-
-func policyProfile(raw string) string {
-	return policy.NormalizeModeName(raw)
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
@@ -107,17 +86,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func cloneMap(values map[string]any) map[string]any {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
-	return out
 }
 
 func clonePluginConfigs(values []PluginConfig) []PluginConfig {

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	sdkplacement "github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/agentregistry"
@@ -94,7 +95,7 @@ func spawnedCaelisSessionOptions(in controlagents.SessionOptions, mode string) c
 	}
 	// Built-in children share the Host's sandbox/policy configuration. Each
 	// Session owns its approval queue and Guardian, including automatic review.
-	out.ConfigValues[acpConfigModeID] = approvalMode(mode)
+	out.ConfigValues[acpConfigModeID] = string(approval.NormalizeMode(mode))
 	return out
 }
 
@@ -351,16 +352,7 @@ func reservedSlashCommandName(name string) bool {
 }
 
 func (s *runtimeComposition) ACPControllerStatus(ctx context.Context, ref session.SessionRef) (controller.ControllerStatus, bool, error) {
-	if s == nil {
-		return controller.ControllerStatus{}, false, nil
-	}
-	s.mu.RLock()
-	controlPlane := s.acpControlPlane
-	s.mu.RUnlock()
-	if controlPlane == nil {
-		return controller.ControllerStatus{}, false, nil
-	}
-	return controlPlane.ControllerStatus(ctx, session.NormalizeSessionRef(ref))
+	return s.currentACPManager().ControllerStatus(ctx, ref)
 }
 
 func (s *runtimeComposition) ListACPAgents() []ACPAgentInfo {

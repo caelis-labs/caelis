@@ -44,36 +44,24 @@ func (s *controlCommandBackend) persistWorkspaceTrust(
 			return appserver.CommandResult{}, err
 		}
 	}
-	expected := expectedConfigurationRevision(req.ExpectedRevision)
-	ctx = contextOrBackground(ctx)
-	if err := ctx.Err(); err != nil {
-		return appserver.CommandResult{}, err
-	}
-	doc, err := s.composition.authorities.store.LoadContext(ctx)
+	doc, result, err := s.loadConfigurationCommand(ctx, req.ExpectedRevision)
 	if err != nil {
-		return appserver.CommandResult{}, err
-	}
-	if doc.ConfigurationRevision != expected {
-		return configurationCommandResult(doc.ConfigurationRevision), &configstore.ConfigurationRevisionConflict{
-			Expected: expected,
-			Actual:   doc.ConfigurationRevision,
-		}
+		return result, err
 	}
 	if workspacetrust.Lookup(doc.WorkspaceTrust, workspace.CWD) == req.TrustLevel {
-		return configurationCommandResult(doc.ConfigurationRevision), nil
+		return result, nil
 	}
 	next, err := workspacetrust.Set(doc.WorkspaceTrust, workspace.CWD, req.TrustLevel)
 	if err != nil {
-		return configurationCommandResult(doc.ConfigurationRevision), errorcode.Wrap(
+		return result, errorcode.Wrap(
 			errorcode.InvalidArgument,
 			"gatewayapp: invalid workspace trust decision",
 			err,
 		)
 	}
 	doc.WorkspaceTrust = next
-	saved, persistErr := s.composition.authorities.store.CompareAndSave(ctx, expected, doc)
-	revision := configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-	result := configurationCommandResult(revision)
+	saved, persistErr := s.composition.authorities.store.CompareAndSave(ctx, doc)
+	result.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
 	if persistErr != nil && configstore.WriteCommitted(persistErr) {
 		result.Detail = "Workspace trust preference was saved, but durability could not be fully confirmed."
 		return result, nil

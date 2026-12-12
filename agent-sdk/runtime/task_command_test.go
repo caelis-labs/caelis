@@ -796,9 +796,10 @@ func TestStartCommandCleanupKeepsUnconfirmedExitUnknown(t *testing.T) {
 			if err == nil || got.Ref.TaskID == "" || got.State != taskapi.StateUnknownOutcome {
 				t.Fatalf("StartCommand() = %+v, %v; want original Task with unknown exit", got, err)
 			}
-			if got.SupportsInput || handle.lastWait != 10*time.Millisecond {
-				t.Fatalf("startup cleanup enabled stdin or skipped the bounded Wait: %+v, wait=%s", got, handle.lastWait)
+			if got.SupportsInput {
+				t.Fatalf("startup cleanup enabled stdin: %+v", got)
 			}
+			handle.assertWaits(t, 10*time.Millisecond)
 			entry, err := store.Get(t.Context(), got.Ref.TaskID)
 			if err != nil || entry.State != taskapi.StateUnknownOutcome || entry.Terminal.SessionID != handle.Ref().SessionID {
 				t.Fatalf("persisted cleanup = %+v, %v; want original command identity and unknown exit", entry, err)

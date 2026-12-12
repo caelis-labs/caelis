@@ -250,23 +250,13 @@ func CloneConfigOption(in ConfigOption) ConfigOption {
 
 // CurrentModeID returns the selected mode id from one session state snapshot.
 func CurrentModeID(state map[string]any) string {
-	if state == nil {
-		return ""
-	}
 	value, _ := state[StateCurrentModeID].(string)
 	return strings.TrimSpace(value)
 }
 
 // CurrentConfigValues returns the selected config values from one session state snapshot.
 func CurrentConfigValues(state map[string]any) map[string]string {
-	if state == nil {
-		return nil
-	}
-	raw, ok := state[StateCurrentConfigValues]
-	if !ok {
-		return nil
-	}
-	switch typed := raw.(type) {
+	switch typed := state[StateCurrentConfigValues].(type) {
 	case map[string]string:
 		return maps.Clone(typed)
 	case map[string]any:
@@ -333,6 +323,41 @@ func SetCurrentConfigValue(state map[string]any, configID string, value string) 
 	return out
 }
 
+// DefaultModeID selects the declared default, then the first named mode.
+func DefaultModeID(modes []ModeConfig) string {
+	for _, one := range modes {
+		if strings.EqualFold(strings.TrimSpace(one.ID), "default") {
+			return strings.TrimSpace(one.ID)
+		}
+	}
+	for _, one := range modes {
+		if trimmed := strings.TrimSpace(one.ID); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// SelectedOption resolves saved state against the current declaration.
+// A removed value falls back to the declared default, then the first named
+// choice. Explicit writes use LookupConfigSelectOption and reject unknowns.
+func (c ConfigOption) SelectedOption(value string) (ConfigSelectOption, bool) {
+	for _, candidate := range []string{strings.TrimSpace(value), strings.TrimSpace(c.DefaultValue)} {
+		if candidate == "" {
+			continue
+		}
+		if option, ok := c.LookupOption(candidate); ok {
+			return option, true
+		}
+	}
+	for _, option := range c.Options {
+		if strings.TrimSpace(option.Value) != "" {
+			return CloneConfigSelectOption(option), true
+		}
+	}
+	return ConfigSelectOption{}, false
+}
+
 // LookupMode returns one declared mode by id.
 func LookupMode(assembly ResolvedAssembly, modeID string) (ModeConfig, bool) {
 	modeID = strings.TrimSpace(modeID)
@@ -344,27 +369,23 @@ func LookupMode(assembly ResolvedAssembly, modeID string) (ModeConfig, bool) {
 	return ModeConfig{}, false
 }
 
-// LookupConfig returns one declared config by id.
-func LookupConfig(assembly ResolvedAssembly, configID string) (ConfigOption, bool) {
-	configID = strings.TrimSpace(configID)
-	for _, one := range assembly.Configs {
-		if strings.TrimSpace(one.ID) == configID {
-			return CloneConfigOption(one), true
+// LookupOption matches an explicit choice without falling back to a default.
+func (c ConfigOption) LookupOption(value string) (ConfigSelectOption, bool) {
+	value = strings.TrimSpace(value)
+	for _, one := range c.Options {
+		if strings.TrimSpace(one.Value) == value {
+			return CloneConfigSelectOption(one), true
 		}
 	}
-	return ConfigOption{}, false
+	return ConfigSelectOption{}, false
 }
 
 // LookupConfigSelectOption returns one declared select option by config id and value.
 func LookupConfigSelectOption(assembly ResolvedAssembly, configID string, value string) (ConfigSelectOption, bool) {
-	cfg, ok := LookupConfig(assembly, configID)
-	if !ok {
-		return ConfigSelectOption{}, false
-	}
-	value = strings.TrimSpace(value)
-	for _, one := range cfg.Options {
-		if strings.TrimSpace(one.Value) == value {
-			return CloneConfigSelectOption(one), true
+	configID = strings.TrimSpace(configID)
+	for _, cfg := range assembly.Configs {
+		if strings.TrimSpace(cfg.ID) == configID {
+			return cfg.LookupOption(value)
 		}
 	}
 	return ConfigSelectOption{}, false

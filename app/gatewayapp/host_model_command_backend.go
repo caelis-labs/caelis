@@ -17,7 +17,7 @@ import (
 )
 
 func (s *controlCommandBackend) executeHostModelConfigurationCommand(ctx context.Context, action appserver.Action, request any) (appserver.CommandResult, error) {
-	var result hostModelMutationResult
+	var result configurationMutation
 	var err error
 	switch req := request.(type) {
 	case appserver.ConnectModelRequest:
@@ -28,11 +28,11 @@ func (s *controlCommandBackend) executeHostModelConfigurationCommand(ctx context
 		}
 		candidate, preflightErr := s.preflightHostModelConnect(ctx, req.ExpectedRevision)
 		if preflightErr != nil {
-			return configurationCommandResult(configurationErrorRevision(preflightErr, 0)), classifyHostModelMutationError(hostModelMutationResult{}, preflightErr)
+			return configurationCommandResult(configurationErrorRevision(preflightErr, 0)), classifyHostModelMutationError(configurationMutation{}, preflightErr)
 		}
 		releaseAuthentication, gateErr := s.beginHostModelAuthentication(req.Config.Provider)
 		if gateErr != nil {
-			return configurationCommandResult(expectedConfigurationRevision(req.ExpectedRevision)), classifyHostModelMutationError(hostModelMutationResult{}, gateErr)
+			return configurationCommandResult(expectedConfigurationRevision(req.ExpectedRevision)), classifyHostModelMutationError(configurationMutation{}, gateErr)
 		}
 		if releaseAuthentication != nil {
 			defer releaseAuthentication()
@@ -44,7 +44,7 @@ func (s *controlCommandBackend) executeHostModelConfigurationCommand(ctx context
 				revision = *req.ExpectedRevision
 			}
 			return configurationCommandResult(revision), classifyHostModelMutationError(
-				hostModelMutationResult{Revision: revision, EffectStarted: authenticationStarted},
+				configurationMutation{Revision: revision, EffectStarted: authenticationStarted},
 				assembleErr,
 			)
 		}
@@ -306,7 +306,7 @@ func hostConnectModelSelections(cfg appserver.ConnectConfig) []modelconfig.Model
 	return selections
 }
 
-func classifyHostModelMutationError(result hostModelMutationResult, err error) error {
+func classifyHostModelMutationError(result configurationMutation, err error) error {
 	if err == nil {
 		return nil
 	}

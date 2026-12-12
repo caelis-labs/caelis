@@ -1,19 +1,20 @@
-package gatewayapp
+package configstore
 
 import (
 	"context"
 	"errors"
 
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/uipreferences"
 )
 
-func (s *appConfigStore) LoadUIPreferences(ctx context.Context) (uipreferences.Preferences, error) {
+// LoadUIPreferences returns preferences with product defaults applied.
+func (s *Store) LoadUIPreferences(ctx context.Context) (uipreferences.Preferences, error) {
 	doc, err := s.LoadContext(ctx)
 	return doc.UI.WithDefaults(), err
 }
 
-func (s *appConfigStore) SaveUIPreferences(ctx context.Context, p uipreferences.Preferences) error {
+// SaveUIPreferences merges a sparse preference change into the latest revision.
+func (s *Store) SaveUIPreferences(ctx context.Context, p uipreferences.Preferences) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
@@ -27,10 +28,10 @@ func (s *appConfigStore) SaveUIPreferences(ctx context.Context, p uipreferences.
 			return nil
 		}
 		doc.UI = merged
-		_, err = s.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+		_, err = s.CompareAndSave(ctx, doc)
 		// A proven pre-write revision conflict can be retried: reload product
 		// configuration and unrelated UI fields, then merge the same sparse update.
-		if !errors.Is(err, configstore.ErrConfigurationRevisionConflict) {
+		if !errors.Is(err, ErrConfigurationRevisionConflict) {
 			return err
 		}
 		if err := ctx.Err(); err != nil {

@@ -27,33 +27,28 @@ func (s *controlCommandBackend) executeConfigurationCommand(ctx context.Context,
 			errorcode.New(errorcode.InvalidArgument, "gatewayapp: invalid configuration command request"),
 		)
 	}
-	var revision uint64
-	var effectStarted bool
-	var err error
 	switch action {
 	case appserver.ActionSandboxBackend:
-		_, revision, err = s.setSandboxBackendAtRevision(ctx, req.Backend, req.ExpectedRevision)
-	case appserver.ActionSandboxPrepare:
-		_, revision, effectStarted, err = s.runSandboxLifecycleCommand(ctx, sandboxLifecycleCommand{
-			action: prepareSandboxRuntime,
-		}, req.ExpectedRevision)
-	case appserver.ActionSandboxReset:
-		_, revision, effectStarted, err = s.runSandboxLifecycleCommand(ctx, sandboxLifecycleCommand{
-			action: resetSandboxRuntime,
-		}, req.ExpectedRevision)
-	case appserver.ActionSandboxRefresh:
-		_, revision, effectStarted, err = s.runSandboxLifecycleCommand(ctx, sandboxLifecycleCommand{
-			refresh: true,
-		}, req.ExpectedRevision)
+		revision, err := s.setSandboxBackendAtRevision(ctx, req.Backend, req.ExpectedRevision)
+		return configurationCommandResult(revision), classifyConfigurationEffectError(err)
+	case appserver.ActionSandboxPrepare, appserver.ActionSandboxReset, appserver.ActionSandboxRefresh:
+		return s.runSandboxLifecycleCommand(ctx, action, req.ExpectedRevision)
 	default:
-		return configurationCommandResult(revision), configurationRejectedError(
+		return configurationCommandResult(0), configurationRejectedError(
 			errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("gatewayapp: unsupported sandbox command %q", action)),
 		)
 	}
-	if action != appserver.ActionSandboxBackend && !effectStarted {
-		return configurationCommandResult(revision), classifyConfigurationPreEffectError(err)
+}
+
+// loadConfigurationCommand returns the observed revision for no-ops, rejected
+// input and conflicts. A failed read has no revision to report.
+func (s *controlCommandBackend) loadConfigurationCommand(ctx context.Context, expected *uint64) (AppConfig, appserver.CommandResult, error) {
+	revision := expectedConfigurationRevision(expected)
+	doc, err := s.composition.authorities.store.LoadForUpdate(ctx, &revision)
+	if err != nil && !errors.Is(err, configstore.ErrConfigurationRevisionConflict) {
+		return AppConfig{}, appserver.CommandResult{}, err
 	}
-	return configurationCommandResult(revision), classifyConfigurationEffectError(err)
+	return doc, configurationCommandResult(doc.ConfigurationRevision), err
 }
 
 func configurationCommandResult(revision uint64) appserver.CommandResult {

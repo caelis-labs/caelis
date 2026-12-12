@@ -14,7 +14,6 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/controller"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	sessionmemory "github.com/caelis-labs/caelis/agent-sdk/session/memory"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
@@ -30,7 +29,7 @@ import (
 )
 
 func TestDisconnectACPRemovesSiblingProfilesAndAllBindingsWhileRetainingInstallation(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	installed := writeExternalAgentExecutable(t, t.TempDir(), "shared-acp")
 	connection := controlagents.Connection{
 		ID: "shared", Name: "Shared", Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindManaged, Command: installed},
@@ -45,7 +44,7 @@ func TestDisconnectACPRemovesSiblingProfilesAndAllBindingsWhileRetainingInstalla
 		{Handle: agentbinding.HandleOrbit, ProfileID: "acp:shared:sonnet", Effort: "none"},
 		{Handle: agentbinding.HandleReviewer, ProfileID: "acp:shared:opus", Effort: "none"},
 	}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +75,7 @@ func TestDisconnectACPRemovesSiblingProfilesAndAllBindingsWhileRetainingInstalla
 }
 
 func TestDisconnectACPRollsForwardAfterCommittedConfigWriteFault(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "committed-disconnect")
 	fault := errors.New("directory fsync after rename failed")
 	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
@@ -100,42 +99,12 @@ func TestDisconnectACPRollsForwardAfterCommittedConfigWriteFault(t *testing.T) {
 	}
 }
 
-func TestDisconnectACPCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+func TestDisconnectACPCommandKeepsCommittedRevisionWhenReadbackFails(t *testing.T) {
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "readback-disconnect")
 	fault := errors.New("directory fsync after disconnect CAS failed")
 	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
-	committedFault := stack.composition.authorities.store.saveHook
-	committedPath := stack.composition.authorities.store.path + ".committed-disconnect"
-	pathBlocked := false
-	restore := func() {
-		if !pathBlocked {
-			return
-		}
-		if err := os.Remove(stack.composition.authorities.store.path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(committedPath, stack.composition.authorities.store.path); err != nil {
-			t.Fatal(err)
-		}
-		pathBlocked = false
-	}
-	t.Cleanup(restore)
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
-		committedErr := committedFault(doc)
-		if !configstore.WriteCommitted(committedErr) {
-			return committedErr
-		}
-		if err := os.Rename(stack.composition.authorities.store.path, committedPath); err != nil {
-			return errors.Join(committedErr, err)
-		}
-		if err := os.Mkdir(stack.composition.authorities.store.path, 0o700); err != nil {
-			_ = os.Rename(committedPath, stack.composition.authorities.store.path)
-			return errors.Join(committedErr, err)
-		}
-		pathBlocked = true
-		return committedErr
-	}
+	restore := blockReadAfterCommit(t, stack.composition.authorities.store)
 	expected, err := stack.ControlStatus().ConfigurationRevision(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +114,8 @@ func TestDisconnectACPCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(
 		AgentID:   "readback-disconnect",
 	}
 	result, err := stack.AgentCommands().DisconnectACP(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, request)
-	if !errors.Is(err, fault) || result.Outcome != appserver.OutcomeUnknown || result.Revision != 0 {
+	if err != nil || result.Outcome != appserver.OutcomeCommitted || result.Revision != expected+1 ||
+		!strings.Contains(result.Detail, fault.Error()) || !strings.Contains(result.Detail, "reconcile disconnected external Agent") {
 		t.Fatalf("DisconnectACP(committed readback failure) = %#v, %v", result, err)
 	}
 	restore()
@@ -165,14 +135,14 @@ func TestDisconnectACPCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(
 func TestDisconnectACPCASAllowsOnlyOneConcurrentHostWriter(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	seed := newAppConfigStore(root)
+	seed := configstore.New(root)
 	doc, err := seed.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	connection := controlagents.Connection{ID: "shared", Launcher: controlagents.Launcher{Command: writeExternalAgentExecutable(t, t.TempDir(), "shared-acp")}}
 	doc.ExternalAgents, doc.ModelProfiles = disconnectTestCatalog(connection, "shared", "default")
-	if err := seed.Save(doc); err != nil {
+	if _, err := seed.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	doc, err = seed.LoadContext(ctx)
@@ -181,65 +151,10 @@ func TestDisconnectACPCASAllowsOnlyOneConcurrentHostWriter(t *testing.T) {
 	}
 	expected := doc.ConfigurationRevision
 
-	ready := make(chan struct{}, 1)
-	release := make(chan struct{})
-	var saveCalls atomic.Int32
-	makeStore := func() *appConfigStore {
-		store := newAppConfigStore(root)
-		store.saveHook = func(AppConfig) error {
-			saveCalls.Add(1)
-			ready <- struct{}{}
-			<-release
-			return nil
-		}
-		return store
-	}
-	sessions := sessionmemory.NewStore(sessionmemory.Config{})
-	first := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: makeStore()}, sessions: sessions}}
-	second := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: makeStore()}, sessions: sessions}}
-	testControlCommandBackend(first)
-	testControlCommandBackend(second)
-	type outcome struct {
-		result externalAgentMutationResult
-		err    error
-	}
-	results := make(chan outcome, 2)
-	var wait sync.WaitGroup
-	wait.Add(2)
-	mutate := func(stack *Stack) {
-		defer wait.Done()
-		result, _, mutationErr := stack.commandBackend.disconnectACPAtRevision(ctx, "shared", expected)
-		results <- outcome{result: result, err: mutationErr}
-	}
-	go mutate(first)
-	go mutate(second)
-	<-ready
-	close(release)
-	wait.Wait()
-	close(results)
-
-	committed := 0
-	conflicts := 0
-	for item := range results {
-		switch {
-		case item.err == nil:
-			committed++
-			if item.result.Revision != expected+1 {
-				t.Fatalf("committed revision = %d, want %d", item.result.Revision, expected+1)
-			}
-		case errors.Is(item.err, configstore.ErrConfigurationRevisionConflict):
-			conflicts++
-			if item.result.Revision != expected+1 {
-				t.Fatalf("conflict actual revision = %d, want %d", item.result.Revision, expected+1)
-			}
-		default:
-			t.Fatalf("disconnect mutation error = %v", item.err)
-		}
-	}
-	attempts := saveCalls.Load()
-	if committed != 1 || conflicts != 1 || attempts < 1 || attempts > 2 {
-		t.Fatalf("committed=%d conflicts=%d CAS attempts=%d, want 1/1/(1 or 2)", committed, conflicts, attempts)
-	}
+	checkConcurrentConfigWriters(t, root, expected, func(stack *Stack, _ string) (uint64, error) {
+		result, _, err := stack.commandBackend.disconnectACPAtRevision(ctx, "shared", expected)
+		return result.Revision, err
+	})
 	loaded, err := seed.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +165,7 @@ func TestDisconnectACPCASAllowsOnlyOneConcurrentHostWriter(t *testing.T) {
 }
 
 func TestDisconnectACPPersistsProfilesAndBindingsWithoutAssemblyRefresh(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	connection := controlagents.Connection{ID: "rollback", Launcher: controlagents.Launcher{Command: writeExternalAgentExecutable(t, t.TempDir(), "rollback-acp")}}
 	doc, err := stack.composition.authorities.store.Load()
 	if err != nil {
@@ -260,7 +175,7 @@ func TestDisconnectACPPersistsProfilesAndBindingsWithoutAssemblyRefresh(t *testi
 	doc.AgentBindings = agentbinding.Configuration{Bindings: []agentbinding.Binding{{
 		Handle: agentbinding.HandleZenith, ProfileID: "acp:rollback:opus", Effort: "none",
 	}}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -284,7 +199,7 @@ func TestDisconnectACPPersistsProfilesAndBindingsWithoutAssemblyRefresh(t *testi
 }
 
 func TestDisconnectACPRevokesActivatedSessionRuntimeImmediately(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	ctx := context.Background()
 	active, err := startGatewayAppTestSession(ctx, stack, "activated-before-disconnect")
@@ -340,7 +255,7 @@ func TestDisconnectACPRevokesActivatedSessionRuntimeImmediately(t *testing.T) {
 }
 
 func TestDisconnectACPRepairsDurableSessionBindingsImmediately(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	ctx := context.Background()
 	doc, err := stack.composition.authorities.store.LoadContext(ctx)
@@ -351,7 +266,7 @@ func TestDisconnectACPRepairsDurableSessionBindingsImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	active, err := stack.composition.sessions.StartSession(ctx, session.StartSessionRequest{
@@ -414,7 +329,7 @@ func TestDisconnectACPRepairsDurableSessionBindingsImmediately(t *testing.T) {
 }
 
 func TestDisconnectACPDormantParticipantCommittedRemovalReleasesTaskOutput(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	ctx := context.Background()
 	active, err := stack.composition.sessions.StartSession(ctx, session.StartSessionRequest{
@@ -532,7 +447,7 @@ func (s *committedRemoveParticipantSessionService) RemoveParticipantWithEvent(
 }
 
 func TestDisconnectACPRebindsLoadedControllerToACPConnectedAfterActivation(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	ctx := context.Background()
 	active, err := startGatewayAppTestSession(ctx, stack, "dynamic-acp-main")
 	if err != nil {
@@ -566,7 +481,7 @@ func TestDisconnectACPRebindsLoadedControllerToACPConnectedAfterActivation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -599,7 +514,7 @@ func TestDisconnectACPRebindsLoadedControllerToACPConnectedAfterActivation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -623,7 +538,7 @@ func TestDisconnectACPRebindsLoadedControllerToACPConnectedAfterActivation(t *te
 }
 
 func TestDisconnectACPRebindsLoadedControllerToProviderConnectedAfterActivation(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	ctx := context.Background()
 	active, err := startGatewayAppTestSession(ctx, stack, "dynamic-provider-fallback")
 	if err != nil {
@@ -683,7 +598,7 @@ func TestDisconnectACPRebindsLoadedControllerToProviderConnectedAfterActivation(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -722,7 +637,7 @@ func TestDisconnectACPRebindsLoadedControllerToProviderConnectedAfterActivation(
 }
 
 func TestDisconnectACPInterruptsActiveControllerTurnBeforeFallback(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	ctx := context.Background()
 	active, err := startGatewayAppTestSession(ctx, stack, "active-acp-disconnect")
 	if err != nil {
@@ -748,7 +663,7 @@ func TestDisconnectACPInterruptsActiveControllerTurnBeforeFallback(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -791,7 +706,7 @@ func TestDisconnectACPInterruptsActiveControllerTurnBeforeFallback(t *testing.T)
 }
 
 func TestPinnedACPSelectionRollbackPreservesNewerPlacementPublication(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	ctx := context.Background()
 	active, err := startGatewayAppTestSession(ctx, stack, "acp-selection-rollback")
 	if err != nil {
@@ -812,7 +727,7 @@ func TestPinnedACPSelectionRollbackPreservesNewerPlacementPublication(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	canonical := newPlacementSnapshot(doc)
@@ -843,7 +758,7 @@ func TestPinnedACPSelectionRollbackPreservesNewerPlacementPublication(t *testing
 }
 
 func TestDisconnectACPRepairsSessionToNoConfiguredWithoutFallback(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	ctx := context.Background()
 	agents, profiles := disconnectTestCatalog(controlagents.Connection{
 		ID: "codex", Launcher: controlagents.Launcher{Command: writeExternalAgentExecutable(t, t.TempDir(), "codex-acp")},
@@ -859,7 +774,7 @@ func TestDisconnectACPRepairsSessionToNoConfiguredWithoutFallback(t *testing.T) 
 	}
 	doc.ExternalAgents = agents
 	doc.ModelProfiles = profiles
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	active, err := stack.composition.sessions.StartSession(ctx, session.StartSessionRequest{
@@ -940,7 +855,7 @@ func persistDisconnectTestAgent(t *testing.T, stack *Stack, agentID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 }

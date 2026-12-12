@@ -39,7 +39,7 @@ func TestExperimentalLegacyRoleSurvivesConfigurationSave(t *testing.T) {
 		t.Fatal("load rewrote old role identity")
 	}
 	loaded.Experimental = experimental.Values{experimental.AsyncCompact: true}
-	saved, err := store.CompareAndSave(t.Context(), loaded.ConfigurationRevision, loaded)
+	saved, err := store.CompareAndSave(t.Context(), loaded)
 	if err != nil {
 		t.Fatal(err)
 	}

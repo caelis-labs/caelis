@@ -17,10 +17,12 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
+	"github.com/caelis-labs/caelis/internal/testenv"
 	"github.com/caelis-labs/caelis/surfaces/headless"
 )
 
@@ -121,38 +123,17 @@ func TestStackSessionRuntimeStateIgnoresRetiredModes(t *testing.T) {
 	}
 }
 
-func TestPolicyModeDefaultsUnknownAndLegacyValues(t *testing.T) {
-	t.Parallel()
-
-	tests := map[string]string{
-		"":                "workspace-write",
-		"default":         "workspace-write",
-		"plan":            "workspace-write",
-		"full_access":     "workspace-write",
-		"full_control":    "workspace-write",
-		"manual":          "workspace-write",
-		"auto-review":     "workspace-write",
-		"workspace_write": "workspace-write",
-		"unknown":         "unknown",
-	}
-	for input, want := range tests {
-		if got := policyMode(input); got != want {
-			t.Fatalf("policyMode(%q) = %q, want %q", input, got, want)
-		}
-	}
-}
-
 func TestNewLocalStackUsesRuntimeConfigApprovalAndPolicyProfile(t *testing.T) {
 	root := t.TempDir()
 	workdir := t.TempDir()
-	store := newAppConfigStore(root)
-	if err := store.Save(AppConfig{
+	store := configstore.New(root)
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{
 		Runtime: RuntimeConfig{
 			ApprovalMode:  "manual",
 			PolicyProfile: "workspace_write",
 		},
 	}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	stack, err := newGatewayAppTestStack(t, Config{
@@ -250,11 +231,11 @@ func TestModelLookupResolvesMiniMaxThroughProviderFactory(t *testing.T) {
 	}))
 	defer server.Close()
 
-	lookup, err := newModelLookup(nil, 204800)
+	lookup, err := newModelLookupFromDocument(AppConfig{}, 204800)
 	if err != nil {
 		t.Fatalf("newModelLookup() error = %v", err)
 	}
-	if _, err := lookup.Upsert(ModelConfig{
+	if _, err := lookup.upsert(ModelConfig{
 		Provider:   "minimax",
 		Model:      "MiniMax-M2",
 		BaseURL:    server.URL,
@@ -297,11 +278,11 @@ func TestModelLookupResolvesMiniMaxThroughProviderFactory(t *testing.T) {
 func TestModelLookupRequiresControlResolverForManagedCodexCredential(t *testing.T) {
 	t.Parallel()
 
-	lookup, err := newModelLookup(nil, 400000)
+	lookup, err := newModelLookupFromDocument(AppConfig{}, 400000)
 	if err != nil {
 		t.Fatalf("newModelLookup() error = %v", err)
 	}
-	if _, err := lookup.Upsert(ModelConfig{
+	if _, err := lookup.upsert(ModelConfig{
 		Provider:      "openai-codex",
 		API:           model.APIOpenAICodex,
 		Model:         "gpt-5.4",
@@ -388,7 +369,7 @@ func TestReloadedSessionHydratesMissingGrokContextWindow(t *testing.T) {
 		t.Fatalf("Close(first) error = %v", err)
 	}
 
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load(config) error = %v", err)
@@ -418,7 +399,7 @@ func TestReloadedSessionHydratesMissingGrokContextWindow(t *testing.T) {
 	})
 	doc.Models.ProviderEndpoints = append(doc.Models.ProviderEndpoints, modelconfig.ProviderEndpointFromConfig(deepSeek))
 	doc.Models.Configs = append(doc.Models.Configs, deepSeek)
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatalf("Save(config without Grok context) error = %v", err)
 	}
 
@@ -1547,7 +1528,7 @@ func TestSessionUsageSnapshotUsesActiveMainModelBaseline(t *testing.T) {
 
 func TestDefaultStoreDirUsesHomeDirectory(t *testing.T) {
 	home := t.TempDir()
-	setHomeForGatewayAppTest(t, home)
+	testenv.SetHome(t, home)
 	want := filepath.Join(home, ".caelis-dev", "default")
 	if got := defaultStoreDir(); got != want {
 		t.Fatalf("defaultStoreDir() = %q, want %q", got, want)

@@ -183,7 +183,7 @@ func (s *Store) repairSessionWorkspaceKey(ctx context.Context, repair WorkspaceK
 	if doc.Fence != nil {
 		doc.Fence.SessionRef.WorkspaceKey = repair.ReplacementWorkspaceKey
 	}
-	if err := s.writeRecoverableDocumentTransaction(ctx, doc, nil, nil); err != nil {
+	if err := s.commitTransaction(ctx, persistedTransaction{Document: doc}, nil, nil); err != nil {
 		return false, fmt.Errorf("agent-sdk/session/file: repair Session %q workspace key: %w", repair.SessionID, err)
 	}
 	delete(s.pathCache, repair.SessionID)

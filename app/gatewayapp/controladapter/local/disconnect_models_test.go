@@ -112,7 +112,7 @@ func TestSavedRetiredConnectionCanBeSelectedAndDeletedOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := configstore.AppConfig{SchemaVersion: configstore.SchemaVersionV2, Models: configstore.PersistedModelConfig{Configs: []modelconfig.Config{cfg}}, ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}}}
-	if err := configstore.New(storeDir).Save(doc); err != nil {
+	if _, err := configstore.New(storeDir).CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	host, err := gatewayapptest.NewStack(gatewayapp.Config{AppName: "caelis-test", UserID: "local-user", StoreDir: storeDir, WorkspaceCWD: root, SkillDirs: []string{}, Sandbox: gatewayapp.SandboxConfig{RequestedType: "host"}})

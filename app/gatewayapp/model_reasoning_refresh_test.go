@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -46,15 +47,15 @@ func TestReloadedNoSelectorProfilePreservesProviderReasoningDefault(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			store := newAppConfigStore(t.TempDir())
-			if err := store.Save(AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{cfg}}, ModelProfiles: modelprofile.Configuration{DefaultProfileID: profile.ID, DefaultEffort: "none", Profiles: []modelprofile.ModelProfile{profile}}}); err != nil {
-				t.Fatal(err)
-			}
-			lookup, err := newModelLookup(store, 128000)
-			if err != nil {
+			store := configstore.New(t.TempDir())
+			if _, err := store.CompareAndSave(t.Context(), AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{cfg}}, ModelProfiles: modelprofile.Configuration{DefaultProfileID: profile.ID, DefaultEffort: "none", Profiles: []modelprofile.ModelProfile{profile}}}); err != nil {
 				t.Fatal(err)
 			}
 			doc, err := store.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			lookup, err := newModelLookupFromDocument(doc, 128000)
 			if err != nil {
 				t.Fatal(err)
 			}

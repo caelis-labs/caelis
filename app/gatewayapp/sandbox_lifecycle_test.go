@@ -12,6 +12,8 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
@@ -36,25 +38,13 @@ func TestWindowsSandboxFallbackDoesNotWarn(t *testing.T) {
 	}
 }
 
-func (s *Stack) runSandboxLifecycle(ctx context.Context, action sandboxLifecycleAction) (SandboxStatus, error) {
-	target, err := s.commandBackend.selectSandboxLifecycleTarget(AppConfig{Sandbox: s.composition.sandbox}, nil)
-	if err != nil {
-		return SandboxStatus{}, err
-	}
-	if target.NoOp {
-		return s.runtimeProjection().SandboxStatus(), nil
-	}
-	defer func() { _ = target.Close() }()
-	return s.commandBackend.sandboxLifecycleStatus(target), action(ctx, target.Runtime)
-}
-
 func TestPrepareSandboxUsesCurrentLifecycleRuntime(t *testing.T) {
 	runtime := &sandboxLifecyclePrepareRuntime{
 		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
 	}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
+	stack := sandboxLifecycleTestStack(t, runtime, "windows")
 
-	status, err := stack.runSandboxLifecycle(context.Background(), prepareSandboxRuntime)
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxPrepare, appserver.SandboxRequest{})
 	if err != nil {
 		t.Fatalf("PrepareSandbox() error = %v", err)
 	}
@@ -64,7 +54,7 @@ func TestPrepareSandboxUsesCurrentLifecycleRuntime(t *testing.T) {
 	if runtime.closeCalls != 0 {
 		t.Fatalf("Close() calls = %d, want 0 for current runtime", runtime.closeCalls)
 	}
-	if got := status.ResolvedBackend; got != "windows" {
+	if got := stack.ControlStatus().Sandbox().ResolvedBackend; got != "windows" {
 		t.Fatalf("ResolvedBackend = %q, want windows", got)
 	}
 }
@@ -75,7 +65,7 @@ func TestSandboxStatusForWorkspaceDoesNotReuseStartupRuntimeSetup(t *testing.T) 
 		Name: "workspace", Scope: sandbox.SetupScopeWorkspace, Current: true,
 		Root: "/workspace", Counts: map[string]int{"write_roots": 2},
 	}}}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
+	stack := sandboxLifecycleTestStack(t, runtime, "windows")
 
 	startup := stack.ControlStatus().SandboxForWorkspace(session.WorkspaceRef{Key: "startup", CWD: "/workspace"})
 	if startup.WorkspaceSetupRoot != "/workspace" || startup.WorkspaceSetupWriteRoots != 2 {
@@ -87,36 +77,16 @@ func TestSandboxStatusForWorkspaceDoesNotReuseStartupRuntimeSetup(t *testing.T) 
 	}
 }
 
-func TestRepairSandboxFallsBackToPrepare(t *testing.T) {
-	runtime := &sandboxLifecyclePrepareRuntime{
+func TestRepairSandboxPrefersRepairAndFallsBackToPrepare(t *testing.T) {
+	preparer := &sandboxLifecyclePrepareRuntime{
 		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
 	}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
-
-	if _, err := stack.runSandboxLifecycle(context.Background(), sandbox.RepairRuntime); err != nil {
-		t.Fatalf("RepairSandbox() error = %v", err)
+	if err := sandbox.RepairRuntime(t.Context(), preparer); err != nil || preparer.prepareCalls != 1 {
+		t.Fatalf("repair fallback = %v, prepare calls = %d", err, preparer.prepareCalls)
 	}
-	if runtime.prepareCalls != 1 {
-		t.Fatalf("Prepare() calls = %d, want 1", runtime.prepareCalls)
-	}
-}
-
-func TestRepairSandboxPrefersRepair(t *testing.T) {
-	runtime := &sandboxLifecycleRepairRuntime{
-		sandboxLifecyclePrepareRuntime: &sandboxLifecyclePrepareRuntime{
-			sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
-		},
-	}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
-
-	if _, err := stack.runSandboxLifecycle(context.Background(), sandbox.RepairRuntime); err != nil {
-		t.Fatalf("RepairSandbox() error = %v", err)
-	}
-	if runtime.repairCalls != 1 {
-		t.Fatalf("Repair() calls = %d, want 1", runtime.repairCalls)
-	}
-	if runtime.prepareCalls != 0 {
-		t.Fatalf("Prepare() calls = %d, want 0 when Repair is available", runtime.prepareCalls)
+	repairer := &sandboxLifecycleRepairRuntime{sandboxLifecyclePrepareRuntime: preparer}
+	if err := sandbox.RepairRuntime(t.Context(), repairer); err != nil || repairer.repairCalls != 1 || preparer.prepareCalls != 1 {
+		t.Fatalf("repair = %v, repair/prepare calls = %d/%d", err, repairer.repairCalls, preparer.prepareCalls)
 	}
 }
 
@@ -125,7 +95,7 @@ func TestSandboxLifecycleUsesTemporaryRuntimeWhenCurrentCannotHandleLifecycle(t 
 	temp := &sandboxLifecyclePrepareRuntime{
 		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
 	}
-	stack := sandboxLifecycleTestStack(current, "windows")
+	stack := sandboxLifecycleTestStack(t, current, "windows")
 	stack.composition.workspace.CWD = "/workspace"
 	stack.composition.authorities.storeDir = "/store"
 
@@ -147,7 +117,7 @@ func TestSandboxLifecycleUsesTemporaryRuntimeWhenCurrentCannotHandleLifecycle(t 
 		return sandbox.LifecycleTarget{Runtime: temp, Config: cfg}, nil
 	}
 
-	status, err := stack.runSandboxLifecycle(context.Background(), prepareSandboxRuntime)
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxPrepare, appserver.SandboxRequest{})
 	if err != nil {
 		t.Fatalf("PrepareSandbox() error = %v", err)
 	}
@@ -160,8 +130,8 @@ func TestSandboxLifecycleUsesTemporaryRuntimeWhenCurrentCannotHandleLifecycle(t 
 	if temp.closeCalls != 1 {
 		t.Fatalf("temporary Close() calls = %d, want 1", temp.closeCalls)
 	}
-	if got := status.ResolvedBackend; got != "windows" {
-		t.Fatalf("ResolvedBackend = %q, want temporary runtime status windows", got)
+	if current.closeCalls != 0 || stack.composition.exec != current {
+		t.Fatal("preparing a temporary runtime replaced or closed the running one")
 	}
 }
 
@@ -169,7 +139,7 @@ func TestSandboxLifecycleSkipsHostBackend(t *testing.T) {
 	runtime := &sandboxLifecycleResetRuntime{
 		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendHost, sandbox.BackendHost),
 	}
-	stack := sandboxLifecycleTestStack(runtime, "host")
+	stack := sandboxLifecycleTestStack(t, runtime, "host")
 
 	var factoryCalls int
 	stack.commandBackend.sandboxLifecycleFactory = func(sandbox.Config, sandbox.Runtime) (sandbox.LifecycleTarget, error) {
@@ -177,7 +147,7 @@ func TestSandboxLifecycleSkipsHostBackend(t *testing.T) {
 		return sandbox.LifecycleTarget{NoOp: true}, nil
 	}
 
-	status, err := stack.runSandboxLifecycle(context.Background(), resetSandboxRuntime)
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxReset, appserver.SandboxRequest{})
 	if err != nil {
 		t.Fatalf("ResetSandbox() error = %v", err)
 	}
@@ -187,20 +157,20 @@ func TestSandboxLifecycleSkipsHostBackend(t *testing.T) {
 	if runtime.resetCalls != 0 {
 		t.Fatalf("Reset() calls = %d, want 0 for host backend", runtime.resetCalls)
 	}
-	if got := status.Route; got != "host" {
+	if got := stack.ControlStatus().Sandbox().Route; got != "host" {
 		t.Fatalf("Route = %q, want host", got)
 	}
 }
 
 func TestSandboxLifecycleFactoryError(t *testing.T) {
 	current := newSandboxLifecycleTestRuntime("", sandbox.BackendHost)
-	stack := sandboxLifecycleTestStack(current, "windows")
+	stack := sandboxLifecycleTestStack(t, current, "windows")
 	wantErr := errors.New("factory failed")
 	stack.commandBackend.sandboxLifecycleFactory = func(sandbox.Config, sandbox.Runtime) (sandbox.LifecycleTarget, error) {
 		return sandbox.LifecycleTarget{}, wantErr
 	}
 
-	_, err := stack.runSandboxLifecycle(context.Background(), resetSandboxRuntime)
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxReset, appserver.SandboxRequest{})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("ResetSandbox() error = %v, want %v", err, wantErr)
 	}
@@ -208,66 +178,38 @@ func TestSandboxLifecycleFactoryError(t *testing.T) {
 
 func TestSandboxLifecycleCurrentRuntimeWithoutCapabilityNoops(t *testing.T) {
 	runtime := newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows)
-	stack := sandboxLifecycleTestStack(runtime, "windows")
+	stack := sandboxLifecycleTestStack(t, runtime, "windows")
 	stack.composition.workspace.CWD = t.TempDir()
 	stack.composition.authorities.storeDir = t.TempDir()
 	stack.composition.authorities.sandboxHostAuthorityDir = t.TempDir()
-
-	status, err := stack.runSandboxLifecycle(context.Background(), prepareSandboxRuntime)
-	if err != nil {
-		t.Fatalf("PrepareSandbox() error = %v", err)
-	}
-	if got := status.ResolvedBackend; got != "windows" {
-		t.Fatalf("ResolvedBackend = %q, want stack runtime status windows", got)
-	}
-
-	status, err = stack.runSandboxLifecycle(context.Background(), resetSandboxRuntime)
-	if err != nil {
-		t.Fatalf("ResetSandbox() error = %v", err)
-	}
-	if got := status.ResolvedBackend; got != "windows" {
-		t.Fatalf("ResolvedBackend after reset = %q, want stack runtime status windows", got)
-	}
-	if runtime.closeCalls != 0 {
-		t.Fatalf("Close() calls = %d, want 0 for current runtime", runtime.closeCalls)
+	for _, action := range []appserver.Action{appserver.ActionSandboxPrepare, appserver.ActionSandboxReset} {
+		if _, err := stack.commandBackend.executeConfigurationCommand(t.Context(), action, appserver.SandboxRequest{}); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if got := stack.ControlStatus().Sandbox().ResolvedBackend; got != "windows" || runtime.closeCalls != 0 {
+			t.Fatalf("%s: active backend = %s, close calls = %d", action, got, runtime.closeCalls)
+		}
 	}
 }
 
-func TestSandboxLifecycleTemporaryRuntimeWithoutCapabilityReturnsTemporaryStatus(t *testing.T) {
+func TestSandboxLifecycleTemporaryRuntimeWithoutCapabilityClosesAndPreservesActiveRuntime(t *testing.T) {
 	current := newSandboxLifecycleTestRuntime("", sandbox.BackendHost)
 	temp := newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendCustom)
-	stack := sandboxLifecycleTestStack(current, "windows")
+	stack := sandboxLifecycleTestStack(t, current, "windows")
 	stack.commandBackend.sandboxLifecycleFactory = func(cfg sandbox.Config, _ sandbox.Runtime) (sandbox.LifecycleTarget, error) {
 		cfg.RequestedBackend = sandbox.BackendWindows
 		return sandbox.LifecycleTarget{Runtime: temp, Config: cfg}, nil
 	}
 
-	status, err := stack.runSandboxLifecycle(context.Background(), prepareSandboxRuntime)
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxPrepare, appserver.SandboxRequest{})
 	if err != nil {
 		t.Fatalf("PrepareSandbox() error = %v", err)
 	}
-	if got := status.ResolvedBackend; got != string(sandbox.BackendCustom) {
-		t.Fatalf("ResolvedBackend = %q, want temporary runtime status custom", got)
+	if got := stack.ControlStatus().Sandbox().ResolvedBackend; got != string(sandbox.BackendHost) {
+		t.Fatalf("temporary runtime leaked into active status: %q", got)
 	}
 	if temp.closeCalls != 1 {
 		t.Fatalf("temporary Close() calls = %d, want 1", temp.closeCalls)
-	}
-}
-
-func TestSandboxLifecyclePropagatesActionError(t *testing.T) {
-	wantErr := errors.New("prepare failed")
-	runtime := &sandboxLifecyclePrepareRuntime{
-		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
-		prepareErr:                  wantErr,
-	}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
-
-	status, err := stack.runSandboxLifecycle(context.Background(), prepareSandboxRuntime)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("PrepareSandbox() error = %v, want %v", err, wantErr)
-	}
-	if got := status.ResolvedBackend; got != "windows" {
-		t.Fatalf("ResolvedBackend = %q, want windows even on action error", got)
 	}
 }
 
@@ -279,7 +221,7 @@ func TestSandboxRefreshFailureLogsRawErrorAndKeepsUnknownOutcome(t *testing.T) {
 		refreshErr:                  refreshErr,
 	}
 	runtime.closeErr = closeErr
-	stack := sandboxLifecycleTestStack(newSandboxLifecycleTestRuntime("", sandbox.BackendHost), "windows")
+	stack := sandboxLifecycleTestStack(t, newSandboxLifecycleTestRuntime("", sandbox.BackendHost), "windows")
 	logger, logs := sandboxLifecycleTestDiagnostics()
 	stack.composition.authorities.diagnostics = logger
 	stack.commandBackend.sandboxLifecycleFactory = func(cfg sandbox.Config, _ sandbox.Runtime) (sandbox.LifecycleTarget, error) {
@@ -319,11 +261,11 @@ func TestSandboxRefreshCanceledDoesNotLogUnlessCloseFails(t *testing.T) {
 		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
 		refreshErr:                  context.Canceled,
 	}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
+	stack := sandboxLifecycleTestStack(t, runtime, "windows")
 	logger, logs := sandboxLifecycleTestDiagnostics()
 	stack.composition.authorities.diagnostics = logger
 
-	_, _, _, err := stack.commandBackend.runSandboxLifecycleCommand(context.Background(), sandboxLifecycleCommand{refresh: true}, nil)
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxRefresh, appserver.SandboxRequest{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("refresh canceled error = %v", err)
 	}
@@ -333,7 +275,7 @@ func TestSandboxRefreshCanceledDoesNotLogUnlessCloseFails(t *testing.T) {
 
 	aclErr := errors.New("ACL update denied")
 	runtime.refreshErr = errors.Join(aclErr, context.Canceled)
-	_, _, _, err = stack.commandBackend.runSandboxLifecycleCommand(context.Background(), sandboxLifecycleCommand{refresh: true}, nil)
+	_, err = stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxRefresh, appserver.SandboxRequest{})
 	if !errors.Is(err, aclErr) || !strings.Contains(logs.String(), aclErr.Error()) {
 		t.Fatalf("joined cancellation lost ACL failure: err=%v, logs=%q", err, logs.String())
 	}
@@ -349,7 +291,7 @@ func TestSandboxRefreshCanceledDoesNotLogUnlessCloseFails(t *testing.T) {
 		return sandbox.LifecycleTarget{Runtime: temp, Config: cfg}, nil
 	}
 	stack.composition.exec = newSandboxLifecycleTestRuntime("", sandbox.BackendHost)
-	_, _, _, err = stack.commandBackend.runSandboxLifecycleCommand(context.Background(), sandboxLifecycleCommand{refresh: true}, nil)
+	_, err = stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxRefresh, appserver.SandboxRequest{})
 	if !errors.Is(err, closeErr) {
 		t.Fatalf("canceled refresh with close error = %v, want %v", err, closeErr)
 	}
@@ -363,8 +305,8 @@ func TestSandboxRefreshNilDiagnosticsDoesNotPanic(t *testing.T) {
 		sandboxLifecycleTestRuntime: newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows),
 		refreshErr:                  errors.New("refresh failed"),
 	}
-	stack := sandboxLifecycleTestStack(runtime, "windows")
-	_, _, _, err := stack.commandBackend.runSandboxLifecycleCommand(context.Background(), sandboxLifecycleCommand{refresh: true}, nil)
+	stack := sandboxLifecycleTestStack(t, runtime, "windows")
+	_, err := stack.commandBackend.executeConfigurationCommand(t.Context(), appserver.ActionSandboxRefresh, appserver.SandboxRequest{})
 	if err == nil {
 		t.Fatal("Refresh() error = nil, want refresh failure")
 	}
@@ -400,7 +342,7 @@ func TestSandboxExplicitLifecycleFailuresStayErrorsWithoutRefreshLog(t *testing.
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stack := sandboxLifecycleTestStack(tt.runtime, "windows")
+			stack := sandboxLifecycleTestStack(t, tt.runtime, "windows")
 			logger, logs := sandboxLifecycleTestDiagnostics()
 			stack.composition.authorities.diagnostics = logger
 			result, err := stack.commandBackend.executeConfigurationCommand(context.Background(), tt.action, appserver.SandboxRequest{})
@@ -410,6 +352,9 @@ func TestSandboxExplicitLifecycleFailuresStayErrorsWithoutRefreshLog(t *testing.
 			var outcomeErr *appserver.OutcomeError
 			if !errors.As(err, &outcomeErr) || outcomeErr.Outcome != appserver.OutcomeUnknown || result.Outcome != appserver.OutcomeCommitted {
 				t.Fatalf("%s = %#v, %v, want unknown effect outcome", tt.name, result, err)
+			}
+			if got := stack.ControlStatus().Sandbox().ResolvedBackend; got != "windows" {
+				t.Fatalf("backend after failed %s = %q", tt.name, got)
 			}
 			if strings.Contains(logs.String(), "Windows sandbox refresh failed") {
 				t.Fatalf("%s wrote refresh diagnostics = %q", tt.name, logs.String())
@@ -422,7 +367,7 @@ func TestCloseWorkspaceResourcesRetainsFailedRuntimeForRetry(t *testing.T) {
 	closeErr := errors.New("close failed")
 	runtime := newSandboxLifecycleTestRuntime(sandbox.BackendHost, sandbox.BackendHost)
 	runtime.closeErr = closeErr
-	stack := sandboxLifecycleTestStack(runtime, "host")
+	stack := sandboxLifecycleTestStack(t, runtime, "host")
 
 	if err := stack.composition.closeWorkspaceResources(); !errors.Is(err, closeErr) {
 		t.Fatalf("first closeWorkspaceResources() error = %v, want %v", err, closeErr)
@@ -443,16 +388,21 @@ func TestCloseWorkspaceResourcesRetainsFailedRuntimeForRetry(t *testing.T) {
 	}
 }
 
-func sandboxLifecycleTestStack(runtime sandbox.Runtime, requestedBackend string) *Stack {
+func sandboxLifecycleTestStack(t *testing.T, runtime sandbox.Runtime, requestedBackend string) *Stack {
+	t.Helper()
 	configured := SandboxConfig{RequestedType: requestedBackend}
+	store := configstore.New(t.TempDir())
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{Sandbox: configured}); err != nil {
+		t.Fatal(err)
+	}
 	stack := &Stack{
 		composition: runtimeComposition{
-			authorities: runtimeHostAuthorities{storeDir: "/store"},
+			authorities: runtimeHostAuthorities{storeDir: "/store", store: store},
 			workspace:   session.WorkspaceRef{CWD: "/workspace"}, sandbox: configured,
 			process: &runtimeProcessState{sandboxPersisted: cloneSandboxConfig(configured)}, exec: runtime,
 		},
 	}
-	stack.composition.sandbox = mergeSandboxConfig(configured, stack.composition.runtimeProcessSnapshot().sandboxOverride)
+	stack.composition.sandbox = sandboxpolicy.MergeConfig(configured, SandboxConfig{})
 	stack.commandBackend = &controlCommandBackend{composition: &stack.composition}
 	return stack
 }
@@ -595,7 +545,7 @@ func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Sandbox.RequestedType = "windows"
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if doc, err = stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
@@ -629,7 +579,7 @@ func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if doc, err = stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	if err := repair("foreign-session", appserver.Principal{ID: "other-user"}, appserver.SandboxRequest{RepairSessionID: id}); !errors.Is(err, appserver.ErrUnauthorized) {
@@ -646,7 +596,7 @@ func TestSandboxRepairUsesOnlyAuthorizedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Sandbox.RequestedType = "host"
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	loaded, _, err := stack.sessionRuntimes.activateSession(ctx, id)
@@ -676,7 +626,7 @@ func TestDoctorInspectsAddressedWindowsWorkspace(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows sandbox diagnostics")
 	}
-	stack := sandboxLifecycleTestStack(newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows), "windows")
+	stack := sandboxLifecycleTestStack(t, newSandboxLifecycleTestRuntime(sandbox.BackendWindows, sandbox.BackendWindows), "windows")
 	stack.composition.authorities.storeDir = t.TempDir()
 	stack.composition.authorities.sandboxHostAuthorityDir = t.TempDir()
 	workspace := session.WorkspaceRef{Key: "other", CWD: t.TempDir()}

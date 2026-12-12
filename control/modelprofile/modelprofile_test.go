@@ -78,6 +78,19 @@ func TestCatalogUpsertAndRemoveArePure(t *testing.T) {
 	if next.Profiles[0].DisplayName != "Replacement" || current.Profiles[0].DisplayName == "Replacement" {
 		t.Fatalf("Upsert() current=%#v next=%#v", current, next)
 	}
+	// Lookup uses the first normalized identity and detaches only its result.
+	found, ok := Lookup(Configuration{Profiles: []ModelProfile{{}, provider, replacement}}, " Provider:ONE ")
+	if !ok || found.DisplayName != provider.DisplayName {
+		t.Fatalf("lookup = %+v, %v", found, ok)
+	}
+	found.Backend.Provider.ModelConfigID = "changed"
+	found.Effort.Choices[0].WireValue = "changed"
+	if provider.Backend.Provider.ModelConfigID != "one" || provider.Effort.Choices[0].WireValue != "high" {
+		t.Fatal("lookup result aliases input")
+	}
+	if _, ok := Lookup(Configuration{Profiles: []ModelProfile{{}}}, " "); ok {
+		t.Fatal("blank ID must not select an empty profile")
+	}
 	removed := Remove(next, provider.ID)
 	if len(removed.Profiles) != 0 || removed.DefaultProfileID != "" || removed.DefaultEffort != "" || removed.DefaultFastMode {
 		t.Fatalf("Remove() = %#v", removed)

@@ -53,7 +53,7 @@ func TestConnectStoresProviderAPIKeyBehindOpaqueReference(t *testing.T) {
 	if endpointProfile.CredentialRef == "" || !strings.HasPrefix(endpointProfile.CredentialRef, "apikey:") || endpointProfile.Token != "" || endpointProfile.PersistToken {
 		t.Fatalf("persisted provider credential = %#v", endpointProfile)
 	}
-	raw, err := os.ReadFile(stack.composition.authorities.store.path)
+	raw, err := os.ReadFile(stack.composition.authorities.store.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestConnectLegacyEnvironmentCredentialRollbackAllowsRetry(t *testing.T) {
 	})
 	ref := credentialstore.BuildReference(configured.Provider, configured.ProviderEndpointID)
 	writeLegacyEnvironmentCredentialForTest(t, stack.composition.authorities.storeDir, ref, "DEEPSEEK_API_KEY")
-	stack.composition.authorities.store.saveHook = func(AppConfig) error { return errors.New("save failed") }
+	stack.composition.authorities.store.WriteOps.SyncFile = func(*os.File) error { return errors.New("save failed") }
 
 	if _, err := stack.connectTestModel(configured); err == nil || !strings.Contains(err.Error(), "save failed") {
 		t.Fatalf("Connect() error = %v, want save failure", err)
@@ -126,7 +126,7 @@ func TestConnectLegacyEnvironmentCredentialRollbackAllowsRetry(t *testing.T) {
 		t.Fatalf("credential after rollback error = %v, want removed replacement", err)
 	}
 
-	stack.composition.authorities.store.saveHook = nil
+	stack.composition.authorities.store.WriteOps.SyncFile = nil
 	if _, err := stack.connectTestModel(configured); err != nil {
 		t.Fatalf("Connect() retry error = %v", err)
 	}
@@ -187,7 +187,7 @@ func TestConnectRollsBackNewProviderCredentialWhenConfigSaveFails(t *testing.T) 
 		Provider: "openai", API: model.APIOpenAI, Model: "gpt-rollback", BaseURL: "https://rollback.example/v1", Token: "secret",
 	})
 	ref := credentialstore.BuildReference(configured.Provider, configured.ProviderEndpointID)
-	stack.composition.authorities.store.saveHook = func(AppConfig) error { return errors.New("save failed") }
+	stack.composition.authorities.store.WriteOps.SyncFile = func(*os.File) error { return errors.New("save failed") }
 	if _, err := stack.connectTestModel(configured); err == nil || !strings.Contains(err.Error(), "save failed") {
 		t.Fatalf("Connect() error = %v", err)
 	}
@@ -221,7 +221,7 @@ func TestProviderCredentialCASLoserRestoresCommittedWinner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stack.composition.authorities.store.CompareAndSave(ctx, stale.ConfigurationRevision, stale); err == nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(ctx, stale); err == nil {
 		t.Fatal("stale AppConfig CAS unexpectedly committed")
 	} else {
 		var conflict *configstore.ConfigurationRevisionConflict
@@ -265,28 +265,13 @@ func TestConnectRollsForwardCredentialAfterCommittedConfigWriteFault(t *testing.
 	})
 	ref := credentialstore.BuildReference(configured.Provider, configured.ProviderEndpointID)
 	fault := errors.New("directory fsync failed")
-	invalidations := 0
-	stack.composition.authorities.store.savedHook = func() { invalidations++ }
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
-		doc = configstore.Normalize(doc)
-		if err := configstore.Validate(doc); err != nil {
-			return err
-		}
-		data, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			return err
-		}
-		return atomicWriteFile(stack.composition.authorities.store.path, data, 0o600, atomicWriteOps{
-			fsyncDir: func(string) error { return fault },
-		})
-	}
-
+	writes := installCommittedConfigSaveFault(t, stack, "fsync", fault)
 	profiles, err := stack.connectTestModels([]ModelConfig{configured})
 	if !errors.Is(err, fault) || !configstore.WriteCommitted(err) {
 		t.Fatalf("ConnectModels() error = %v, want committed %v", err, fault)
 	}
-	if len(profiles) != 1 || invalidations != 1 {
-		t.Fatalf("ConnectModels() profiles/invalidations = %d/%d, want 1/1", len(profiles), invalidations)
+	if len(profiles) != 1 || writes() != 1 {
+		t.Fatalf("ConnectModels() profiles/writes = %d/%d, want 1/1", len(profiles), writes())
 	}
 	if got, err := stack.composition.authorities.apiKeyCredentials.Get(context.Background(), ref); err != nil || got != "committed-secret" {
 		t.Fatalf("credential after committed config write = %q, %v", got, err)
@@ -362,7 +347,7 @@ func TestUseModelChangesDefaultWithoutOverwritingModelProfile(t *testing.T) {
 		!reflect.DeepEqual(doc.ModelProfiles.Profiles, originalDoc.ModelProfiles.Profiles) {
 		t.Fatalf("UseModel overwrote model/profile definitions:\nbefore: %#v\nafter:  %#v", originalDoc, doc)
 	}
-	rawConfig, readErr := os.ReadFile(stack.composition.authorities.store.path)
+	rawConfig, readErr := os.ReadFile(stack.composition.authorities.store.Path())
 	if readErr != nil {
 		t.Fatal(readErr)
 	}
@@ -495,7 +480,7 @@ func TestConnectModelsPersistsStandardProfilesAtomicallyAndKeepsExistingDefault(
 		t.Fatalf("provider connect created synthetic Agents: %#v", doc.ExternalAgents.Agents)
 	}
 
-	before := stack.composition.lookup.Snapshot()
+	before := stack.composition.lookup.snapshot()
 	_, err = stack.connectTestModels([]ModelConfig{
 		{Provider: "ollama", API: model.APIOllama, Model: "should-rollback"},
 		{Model: "invalid-without-provider"},
@@ -503,7 +488,7 @@ func TestConnectModelsPersistsStandardProfilesAtomicallyAndKeepsExistingDefault(
 	if err == nil {
 		t.Fatal("ConnectModels(invalid batch) error = nil")
 	}
-	after := stack.composition.lookup.Snapshot()
+	after := stack.composition.lookup.snapshot()
 	if !reflect.DeepEqual(after, before) || stack.composition.lookup.HasAlias("ollama/should-rollback") {
 		t.Fatalf("invalid batch leaked into lookup: before=%#v after=%#v", before, after)
 	}
@@ -727,7 +712,7 @@ func TestDeleteModelRollsBackAfterPreCommitConfigWriteFault(t *testing.T) {
 	modelID := profile.Backend.Provider.ModelConfigID
 	previousRuntimeID := stack.composition.runtimeProcessSnapshot().runtime.Model.ID
 	fault := errors.New("rename failed")
-	stack.composition.authorities.store.saveHook = func(AppConfig) error { return fault }
+	stack.composition.authorities.store.WriteOps.SyncFile = func(*os.File) error { return fault }
 
 	err = stack.deleteTestHostModel(ctx, session.SessionRef{}, modelID)
 	if !errors.Is(err, fault) || configstore.WriteCommitted(err) {
@@ -800,39 +785,6 @@ func TestDeleteModelPersistsCanonicalDeletionForFutureActivation(t *testing.T) {
 	if stack.composition.lookup.HasAlias(profile.Backend.Provider.ModelConfigID) {
 		t.Fatal("committed deletion did not roll forward to live lookup")
 	}
-}
-
-func installCommittedConfigSaveFault(t *testing.T, stack *Stack, stage string, fault error) func() int {
-	t.Helper()
-	writes := 0
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
-		writes++
-		doc = configstore.Normalize(doc)
-		doc.ConfigurationRevision++
-		if err := configstore.Validate(doc); err != nil {
-			return err
-		}
-		data, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			return err
-		}
-		ops := atomicWriteOps{}
-		switch stage {
-		case "chmod":
-			ops.chmod = func(path string, mode os.FileMode) error {
-				if path == stack.composition.authorities.store.path {
-					return fault
-				}
-				return os.Chmod(path, mode)
-			}
-		case "fsync":
-			ops.fsyncDir = func(string) error { return fault }
-		default:
-			t.Fatalf("unknown committed fault stage %q", stage)
-		}
-		return atomicWriteFile(stack.composition.authorities.store.path, data, 0o600, ops)
-	}
-	return func() int { return writes }
 }
 
 func requireCommittedConfigWriteError(t *testing.T, err error, fault error) {

@@ -27,7 +27,7 @@ func (s *Stack) ExperimentalFeatures() *appserver.ExperimentalService {
 }
 
 type experimentalReader struct {
-	store      *appConfigStore
+	store      *configstore.Store
 	registry   *sessionRuntimeRegistry
 	authorizer appserver.SessionAuthorizer
 }
@@ -63,14 +63,9 @@ func (s *controlCommandBackend) executeExperimentalCommand(ctx context.Context, 
 	if err := experimental.Validate(req.Values); err != nil {
 		return appserver.CommandResult{}, configurationRejectedError(errorcode.Wrap(errorcode.InvalidArgument, "invalid experimental features", err))
 	}
-	store := s.composition.authorities.store
-	doc, err := store.LoadContext(ctx)
+	doc, result, err := s.loadConfigurationCommand(ctx, req.ExpectedRevision)
 	if err != nil {
-		return appserver.CommandResult{}, classifyConfigurationPreEffectError(err)
-	}
-	expected := expectedConfigurationRevision(req.ExpectedRevision)
-	if doc.ConfigurationRevision != expected {
-		return configurationCommandResult(doc.ConfigurationRevision), classifyConfigurationPreEffectError(&configstore.ConfigurationRevisionConflict{Expected: expected, Actual: doc.ConfigurationRevision})
+		return result, classifyConfigurationPreEffectError(err)
 	}
 	next := experimental.Complete(doc.Experimental)
 	maps.Copy(next, req.Values)
@@ -78,11 +73,11 @@ func (s *controlCommandBackend) executeExperimentalCommand(ctx context.Context, 
 	_, legacyRefresh := doc.Experimental[experimental.MCPRefresh]
 	_, legacyRetirement := doc.Experimental[experimental.ToolRetirement]
 	if maps.Equal(next, experimental.Complete(doc.Experimental)) && !legacyRefresh && !legacyRetirement {
-		return configurationCommandResult(expected), nil
+		return result, nil
 	}
 	doc.Experimental = next
-	saved, err := store.CompareAndSave(ctx, expected, doc)
-	result := configurationCommandResult(configurationErrorRevision(err, saved.ConfigurationRevision))
+	saved, err := s.composition.authorities.store.CompareAndSave(ctx, doc)
+	result.Revision = configurationErrorRevision(err, saved.ConfigurationRevision)
 	if err != nil {
 		if configstore.WriteCommitted(err) {
 			return result, appserver.NewOutcomeError(appserver.OutcomeUnknown, errors.Join(errors.New("experimental configuration durability is unconfirmed; read the original operation and configuration"), err))

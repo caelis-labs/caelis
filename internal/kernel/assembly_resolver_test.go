@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"fmt"
 	"iter"
 	"sync"
 	"testing"
@@ -15,7 +16,7 @@ import (
 func TestAssemblyResolverAppliesAssemblyStateAndModelDefaults(t *testing.T) {
 	t.Parallel()
 
-	resolver, err := NewAssemblyResolver(AssemblyResolverConfig{
+	cfg := AssemblyResolverConfig{
 		Sessions: snapshotStateFunc(func(context.Context, session.SessionRef) (map[string]any, error) {
 			return map[string]any{
 				assembly.StateCurrentModeID: "plan",
@@ -70,12 +71,16 @@ func TestAssemblyResolverAppliesAssemblyStateAndModelDefaults(t *testing.T) {
 		}),
 		BaseMetadata: map[string]any{
 			"system_prompt": "base prompt",
+			"labels":        []string{"original"},
 		},
-	})
+	}
+	resolver, err := NewAssemblyResolver(cfg)
 	if err != nil {
 		t.Fatalf("NewAssemblyResolver() error = %v", err)
 	}
 
+	cfg.Assembly.Configs[0].Options[1].Runtime.ExtraWriteRoots[0] = "/caller"
+	cfg.BaseMetadata["labels"].([]string)[0] = "caller"
 	turn, err := resolver.ResolveTurn(context.Background(), TurnIntent{
 		SessionRef: session.SessionRef{SessionID: "s1"},
 		Input:      "hello",
@@ -96,6 +101,23 @@ func TestAssemblyResolverAppliesAssemblyStateAndModelDefaults(t *testing.T) {
 	if got := meta[policyapi.MetadataPolicyProfile]; got != policyapi.ProfileWorkspaceWrite {
 		t.Fatalf("policy_profile = %#v", got)
 	}
+	check := func(meta map[string]any) {
+		t.Helper()
+		if got := meta["labels"].([]string)[0]; got != "original" {
+			t.Fatalf("resolver shares mutable metadata with %s", got)
+		}
+		if got := meta[policyapi.MetadataWritableRoots].([]string)[0]; got != "/tmp/ws" {
+			t.Fatalf("writable root = %q, want /tmp/ws", got)
+		}
+	}
+	check(meta)
+	meta["labels"].([]string)[0] = "previous turn"
+	meta[policyapi.MetadataWritableRoots].([]string)[0] = "/previous"
+	next, err := resolver.ResolveControllerTurn(t.Context(), TurnIntent{SessionRef: session.SessionRef{SessionID: "s1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(next.RunRequest.AgentSpec.Metadata)
 }
 
 func TestAssemblyResolverMapsFastModeToRequestServiceTier(t *testing.T) {
@@ -511,37 +533,40 @@ func TestAssemblyResolverConcurrentSetModelLookupAndResolveTurn(t *testing.T) {
 		t.Fatalf("NewAssemblyResolver() error = %v", err)
 	}
 
+	intent := TurnIntent{SessionRef: session.SessionRef{SessionID: "s1"}}
+	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 200; j++ {
-				resolver.SetModelLookup(namedModelLookup("mini"), "mini")
+	for _, name := range []string{"mini", "large"} {
+		wg.Go(func() {
+			<-start
+			for range 200 {
+				resolver.SetModelLookup(namedModelLookup(name), name)
 			}
-		}()
-	}
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 200; j++ {
-				if _, err := resolver.ResolveTurn(context.Background(), TurnIntent{SessionRef: session.SessionRef{SessionID: "s1"}}); err != nil {
-					t.Errorf("ResolveTurn() error = %v", err)
-					return
-				}
-				if _, err := resolver.ListModelAliases(context.Background(), session.SessionRef{SessionID: "s1"}); err != nil {
-					t.Errorf("ListModelAliases() error = %v", err)
+		})
+		wg.Go(func() {
+			<-start
+			for range 200 {
+				if _, err := resolver.ResolveTurn(t.Context(), intent); err != nil {
+					t.Error(err)
 					return
 				}
 			}
-		}()
+		})
 	}
+	close(start)
 	wg.Wait()
+	resolver.SetModelLookup(namedModelLookup("large"), "large")
+	turn, err := resolver.ResolveTurn(t.Context(), intent)
+	if err != nil || turn.RunRequest.AgentSpec.Model.Name() != "large" {
+		t.Fatalf("last model lookup was not applied: %v", err)
+	}
 }
 
 func namedModelLookup(name string) ModelLookup {
-	return modelLookupFunc(func(context.Context, string, int) (ModelResolution, error) {
+	return modelLookupFunc(func(_ context.Context, alias string, _ int) (ModelResolution, error) {
+		if alias != name {
+			return ModelResolution{}, fmt.Errorf("lookup %q received default alias %q", name, alias)
+		}
 		return ModelResolution{Model: fakeLLM{name: name}}, nil
 	})
 }

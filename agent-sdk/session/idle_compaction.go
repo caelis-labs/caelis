@@ -110,14 +110,16 @@ type IdleCompactionWindowRecord struct {
 	CandidateHash  string               `json:"candidate_hash,omitempty"`
 	CandidateID    string               `json:"candidate_id,omitempty"`
 	Consumed       bool                 `json:"consumed,omitempty"`
-	Revoked        bool                 `json:"revoked,omitempty"`
+	// Earlier v2 writers kept revoked windows. Reject them until v2 retires.
+	Revoked bool `json:"revoked,omitempty"`
 }
 
 // Invalidate revokes checkpoint authority without revoking actual-attempt accounting.
+// Backends that persist conditionally can compare Epoch before and after.
 func (s *IdleCompactionState) Invalidate() {
-	s.Epoch++
 	if s.Window != nil {
-		s.Window.Revoked = true
+		s.Epoch++
+		s.Window = nil
 	}
 }
 
@@ -200,7 +202,7 @@ func (s *IdleCompactionState) Release(req ReleaseForIdleCompactionRequest, activ
 	if !found || proof.EventCount > count {
 		return IdleCompactionWindow{}, idleDenied("coverage proof does not name source events")
 	}
-	s.Invalidate()
+	s.Epoch++
 	s.Window = &IdleCompactionWindowRecord{Source: source, Epoch: s.Epoch, ClaimDigest: sessionFenceClaimDigest(req.window.token), ExpiresAt: now.Add(180 * time.Second)}
 	window := req.window
 	window.expiresAt = s.Window.ExpiresAt

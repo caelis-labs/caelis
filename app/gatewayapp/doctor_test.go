@@ -18,7 +18,7 @@ func TestConfigMigrationWarningsUseProcessSnapshot(t *testing.T) {
 	t.Parallel()
 
 	composition := &runtimeComposition{authorities: runtimeHostAuthorities{
-		store: newAppConfigStore(t.TempDir()),
+		store: configstore.New(t.TempDir()),
 		configMigration: configstore.MigrationReport{
 			FromSchema: 1,
 			Migrated:   true,

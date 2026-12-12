@@ -293,11 +293,6 @@ func newStackWithAssemblyForToolTest(t *testing.T, resolved assembly.ResolvedAss
 
 // Kept as a semantic alias for focused catalog tests that need an initially
 // empty ModelProfile set. Guardian and Reviewer are always available scenes.
-func newStackForToolTestWithoutProfiles(t *testing.T, resolved assembly.ResolvedAssembly) *Stack {
-	t.Helper()
-	return newStackForToolTest(t, resolved)
-}
-
 func newStackForToolTest(t *testing.T, resolved assembly.ResolvedAssembly) *Stack {
 	t.Helper()
 	workdir := t.TempDir()

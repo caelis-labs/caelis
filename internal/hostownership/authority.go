@@ -13,8 +13,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/caelis-labs/caelis/internal/filelock"
 	"github.com/caelis-labs/caelis/internal/productpaths"
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 // Filename is the canonical product Host authority-lock filename.

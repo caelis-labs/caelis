@@ -1,7 +1,6 @@
 package assembly_test
 
 import (
-	"context"
 	"testing"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
@@ -11,102 +10,52 @@ import (
 	assemblyapi "github.com/caelis-labs/caelis/internal/controlassembly"
 )
 
-func TestProvidersFromAssemblyModeAndConfig(t *testing.T) {
+func TestRemovedChoiceDoesNotRewriteSession(t *testing.T) {
 	sessions := inmemory.NewStore(inmemory.Config{})
-	started, err := sessions.StartSession(context.Background(), session.StartSessionRequest{
-		AppName: "caelis",
-		UserID:  "user-1",
-		Workspace: session.WorkspaceRef{
-			Key: "ws-1",
-			CWD: "/tmp/ws-1",
-		},
-	})
+	started, err := sessions.StartSession(t.Context(), session.StartSessionRequest{AppName: "caelis", UserID: "user-1"})
 	if err != nil {
-		t.Fatalf("StartSession() error = %v", err)
+		t.Fatal(err)
 	}
-	assembly := assemblyapi.ResolvedAssembly{
-		Modes: []assemblyapi.ModeConfig{
-			{ID: "default", Name: "Default"},
-			{ID: "plan", Name: "Plan"},
-		},
-		Configs: []assemblyapi.ConfigOption{{
-			ID:           "effort",
-			Name:         "Effort",
-			DefaultValue: "balanced",
-			Options: []assemblyapi.ConfigSelectOption{
-				{Value: "balanced", Name: "Balanced"},
-				{Value: "deep", Name: "Deep"},
-			},
-		}},
+	assembly := assemblyapi.ResolvedAssembly{Configs: []assemblyapi.ConfigOption{{
+		ID: "effort", DefaultValue: "balanced",
+		Options: []assemblyapi.ConfigSelectOption{{Value: "balanced"}, {Value: "deep"}},
+	}}}
+	cfg := bridgeassembly.ProviderConfig{Assembly: assembly, Sessions: sessions, AppName: "caelis", UserID: "user-1"}
+	providers := bridgeassembly.ProvidersFromAssembly(cfg)
+	req := acpsdk.SetSessionConfigOptionRequest{ValueId: &acpsdk.SetSessionConfigOptionValueId{
+		SessionId: acpsdk.SessionId(started.SessionID), ConfigId: "effort", Value: "deep",
+	}}
+	if _, err := providers.Config.SetSessionConfigOption(t.Context(), req); err != nil {
+		t.Fatal(err)
 	}
-
-	providers := bridgeassembly.ProvidersFromAssembly(bridgeassembly.ProviderConfig{
-		Assembly: assembly,
-		Sessions: sessions,
-		AppName:  "caelis",
-		UserID:   "user-1",
-	})
-	if providers.Modes == nil || providers.ModeWriter == nil || providers.Config == nil || providers.ConfigWriter == nil {
-		t.Fatalf("ProvidersFromAssembly() = %#v, want all capabilities", providers)
-	}
-
-	session, err := sessions.Session(context.Background(), started.SessionRef)
+	// Reload a different declaration over the same Session. A removed option
+	// falls back for display, but cannot be selected or erase the saved choice.
+	saved, err := sessions.Session(t.Context(), started.SessionRef)
 	if err != nil {
-		t.Fatalf("Session() error = %v", err)
+		t.Fatal(err)
 	}
-
-	state, err := providers.Modes.SessionModes(context.Background(), session)
-	if err != nil {
-		t.Fatalf("SessionModes() error = %v", err)
+	assembly.Configs[0].Options = []assemblyapi.ConfigSelectOption{{Value: "quick"}, {Value: "balanced"}}
+	changed := bridgeassembly.ProvidersFromAssembly(cfg)
+	options, err := changed.Config.SessionConfigOptions(t.Context(), started)
+	if err != nil || len(options) != 1 || options[0].Select.CurrentValue != "balanced" {
+		t.Fatalf("removed choice fallback = %#v, %v", options, err)
 	}
-	if got := string(state.CurrentModeId); got != "default" {
-		t.Fatalf("CurrentModeID = %q, want %q", got, "default")
+	if _, err := changed.Config.SetSessionConfigOption(t.Context(), req); err == nil {
+		t.Fatal("accepted a removed value")
 	}
-
-	if _, err := providers.ModeWriter.SetSessionMode(context.Background(), acpsdk.SetSessionModeRequest{
-		SessionId: acpsdk.SessionId(session.SessionID),
-		ModeId:    "plan",
-	}); err != nil {
-		t.Fatalf("SetSessionMode() error = %v", err)
+	current, err := sessions.Session(t.Context(), started.SessionRef)
+	if err != nil || current.Revision != saved.Revision {
+		t.Fatalf("fallback or rejected write changed revision %d to %d: %v", saved.Revision, current.Revision, err)
 	}
-
-	state, err = providers.Modes.SessionModes(context.Background(), session)
-	if err != nil {
-		t.Fatalf("SessionModes() after set error = %v", err)
-	}
-	if got := string(state.CurrentModeId); got != "plan" {
-		t.Fatalf("CurrentModeID after set = %q, want %q", got, "plan")
-	}
-
-	options, err := providers.Config.SessionConfigOptions(context.Background(), session)
-	if err != nil {
-		t.Fatalf("SessionConfigOptions() error = %v", err)
-	}
-	if got, want := len(options), 1; got != want {
-		t.Fatalf("len(SessionConfigOptions) = %d, want %d", got, want)
-	}
-	if got := string(options[0].Select.CurrentValue); got != "balanced" {
-		t.Fatalf("default config value = %#v, want balanced", got)
-	}
-
-	resp, err := providers.ConfigWriter.SetSessionConfigOption(context.Background(), acpsdk.SetSessionConfigOptionRequest{
-		ValueId: &acpsdk.SetSessionConfigOptionValueId{
-			SessionId: acpsdk.SessionId(session.SessionID),
-			ConfigId:  "effort",
-			Value:     "deep",
-		},
-	})
-	if err != nil {
-		t.Fatalf("SetSessionConfigOption() error = %v", err)
-	}
-	if got := string(resp.ConfigOptions[0].Select.CurrentValue); got != "deep" {
-		t.Fatalf("updated config value = %#v, want deep", got)
+	options, err = providers.Config.SessionConfigOptions(t.Context(), started)
+	if err != nil || len(options) != 1 || options[0].Select.CurrentValue != "deep" {
+		t.Fatalf("saved choice = %#v, %v", options, err)
 	}
 }
 
 func TestProvidersFromAssemblyEmptyPreservesAbsentCapabilities(t *testing.T) {
-	providers := bridgeassembly.ProvidersFromAssembly(bridgeassembly.ProviderConfig{})
-	if providers.Modes != nil || providers.ModeWriter != nil || providers.Config != nil || providers.ConfigWriter != nil {
+	providers := bridgeassembly.ProvidersFromAssembly(bridgeassembly.ProviderConfig{Sessions: inmemory.NewStore(inmemory.Config{})})
+	if providers.Modes != nil || providers.Config != nil {
 		t.Fatalf("ProvidersFromAssembly(empty) = %#v, want no capabilities", providers)
 	}
 }

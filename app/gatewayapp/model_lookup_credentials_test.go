@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -125,7 +126,7 @@ func TestRuntimeCredentialSnapshotPinsLateModelAndProcessLocalChildCopy(t *testi
 		t.Fatal(err)
 	}
 	defer finishCredential(false)
-	if _, err := runtimeLookup.upsert(configured, false); err != nil {
+	if _, err := runtimeLookup.upsert(configured); err != nil {
 		t.Fatal(err)
 	}
 	finishCredential(true)
@@ -156,7 +157,7 @@ func TestRuntimeCredentialSnapshotPinsLateModelAndProcessLocalChildCopy(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := childLookup.upsert(childPin, false); err != nil {
+	if _, err := childLookup.upsert(childPin); err != nil {
 		t.Fatal(err)
 	}
 	if err := childLookup.pinAPIKeyCredentials(ctx, []string{childPin.CredentialRef}); err != nil {
@@ -302,7 +303,7 @@ func TestHostCredentialRetirementRecoveryRestoresPreCASDeletion(t *testing.T) {
 		t.Fatalf("ConnectModel() = %#v, %v", connected, err)
 	}
 	ref := retainedAPIKeyReference("custom", "", baseURL)
-	storeRoot := filepath.Dir(stack.composition.authorities.store.path)
+	storeRoot := filepath.Dir(stack.composition.authorities.store.Path())
 	helper := exec.Command(os.Args[0], "-test.run=^TestHostCredentialRetirementRecoveryRestoresPreCASDeletion$")
 	helper.Env = append(os.Environ(),
 		helperRootEnv+"="+storeRoot,
@@ -320,7 +321,7 @@ func TestHostCredentialRetirementRecoveryRestoresPreCASDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverProviderCredentialRetirements(ctx, newAppConfigStore(storeRoot), restartedCredentials); err != nil {
+	if err := recoverProviderCredentialRetirements(ctx, configstore.New(storeRoot), restartedCredentials); err != nil {
 		t.Fatal(err)
 	}
 	if source, err := restartedCredentials.LookupSource(ctx, ref); err != nil || source.APIKey != "retirement-crash-recovery-secret" {
@@ -348,13 +349,13 @@ func TestHostCredentialRetirementRecoveryPreservesPostCASDeletion(t *testing.T) 
 		if _, err := credentials.BeginRetirement(ctx, []string{os.Getenv(helperRefEnv)}, revision); err != nil {
 			panic(err)
 		}
-		store := newAppConfigStore(root)
-		doc, err := store.LoadContext(ctx)
+		store := configstore.New(root)
+		doc, err := store.LoadForUpdate(ctx, &revision)
 		if err != nil {
 			panic(err)
 		}
 		doc.ModelProfiles = modelprofile.Remove(doc.ModelProfiles, os.Getenv(helperProfileIDEnv))
-		if _, err := store.CompareAndSave(ctx, revision, doc); err != nil {
+		if _, err := store.CompareAndSave(ctx, doc); err != nil {
 			panic(err)
 		}
 		// Reproduce abrupt loss after the AppConfig CAS but before receipt
@@ -384,7 +385,7 @@ func TestHostCredentialRetirementRecoveryPreservesPostCASDeletion(t *testing.T) 
 		t.Fatal(err)
 	}
 	ref := retainedAPIKeyReference("custom", "", baseURL)
-	storeRoot := filepath.Dir(stack.composition.authorities.store.path)
+	storeRoot := filepath.Dir(stack.composition.authorities.store.Path())
 	helper := exec.Command(os.Args[0], "-test.run=^TestHostCredentialRetirementRecoveryPreservesPostCASDeletion$")
 	helper.Env = append(os.Environ(),
 		helperRootEnv+"="+storeRoot,
@@ -400,7 +401,7 @@ func TestHostCredentialRetirementRecoveryPreservesPostCASDeletion(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverProviderCredentialRetirements(ctx, newAppConfigStore(storeRoot), restartedCredentials); err != nil {
+	if err := recoverProviderCredentialRetirements(ctx, configstore.New(storeRoot), restartedCredentials); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := restartedCredentials.LookupSource(ctx, ref); !errors.Is(err, os.ErrNotExist) {
@@ -456,7 +457,7 @@ func TestRuntimeCredentialSnapshotIgnoresOrphanModelWithRetiredCredential(t *tes
 		t.Fatal(err)
 	}
 	doc.ModelProfiles = modelprofile.Remove(doc.ModelProfiles, modelprofile.BuildProviderID(orphanConfig.ID))
-	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}

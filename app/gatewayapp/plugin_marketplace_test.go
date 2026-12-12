@@ -127,8 +127,8 @@ func TestInstallFromRegisteredMarketplaceRefetchesMissingRoot(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	doc.PluginMarketplaces[0].Root = filepath.Join(tmp, "missing-cache-root")
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	info, err := stack.plugins().Install(ctx, "demo-plugin@demo-market")

@@ -12,6 +12,7 @@ func TestNormalizeProfileName(t *testing.T) {
 		"auto_review":          "",
 		"default":              ProfileWorkspaceWrite,
 		"plan":                 ProfileWorkspaceWrite,
+		"full_control":         ProfileWorkspaceWrite,
 		"full_access":          ProfileWorkspaceWrite,
 		"workspace_write":      ProfileWorkspaceWrite,
 		"workspace-write":      ProfileWorkspaceWrite,

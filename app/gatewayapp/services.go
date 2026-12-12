@@ -76,31 +76,25 @@ func (s *Stack) ControlStatus() StatusService {
 }
 
 func (s *Stack) PresentationSource(modes presentationModeReader, useFallbackModes bool, configs presentationConfigReader) PresentationSource {
+	source := gatewayPresentationSource{fallbackConfig: configs}
+	if useFallbackModes {
+		source.fallbackModes = modes
+	}
 	if s == nil {
-		return newGatewayPresentationSource(gatewayPresentationSourceDeps{}, modes, useFallbackModes, configs)
+		return source
 	}
 	composition := &s.composition
-	status := composition.Status()
-	agents := composition.Agents()
-	bindingStatus := s.AgentBindings()
-	lookup := composition.lookup
-	return newGatewayPresentationSource(gatewayPresentationSourceDeps{
-		sessions:         composition.sessions,
-		profiles:         composition.authorities.sessionProfiles,
-		appName:          composition.authorities.appName,
-		userID:           composition.authorities.userID,
-		fullAccessModeFn: func() bool { return composition.processSecurityPosture().FullAccessMode },
-		runtimeStateFn:   status.SessionRuntimeState,
-		modelSnapshotFn: func() persistedModelConfig {
-			if lookup == nil {
-				return persistedModelConfig{}
-			}
-			return lookup.Snapshot()
-		},
-		bindingStatusFn:    bindingStatus.AgentBindingStatus,
-		controllerStatusFn: agents.ControllerStatus,
-		listAgentsFn:       agents.List,
-	}, modes, useFallbackModes, configs)
+	source.sessions = composition.sessions
+	source.profiles = composition.authorities.sessionProfiles
+	source.appName = composition.authorities.appName
+	source.userID = composition.authorities.userID
+	source.fullAccessModeFn = func() bool { return composition.processSecurityPosture().FullAccessMode }
+	source.runtimeStateFn = composition.Status().SessionRuntimeState
+	source.modelSnapshotFn = composition.lookup.presentationModels
+	source.bindingStatusFn = s.AgentBindings().AgentBindingStatus
+	source.controllerStatusFn = composition.Agents().ControllerStatus
+	source.listAgentsFn = composition.Agents().List
+	return source
 }
 
 func (s ModelService) ListAliases(ctx context.Context, ref session.SessionRef) ([]string, error) {

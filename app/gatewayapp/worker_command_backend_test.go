@@ -24,7 +24,7 @@ func TestWorkerCreationSelectsProviderFromACPHostDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err = stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	stack.composition.invalidateOwnPlacementSnapshot()
@@ -70,7 +70,7 @@ func TestCommonSessionCreationSelectsWorkerModelWithoutApplicationGrant(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err = stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	stack.composition.invalidateOwnPlacementSnapshot()

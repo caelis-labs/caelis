@@ -37,18 +37,19 @@ func (r *blockingProviderUsageReader) SubscriptionUsage(context.Context) (provid
 func TestModelServiceProviderUsageSupportsGrokOAuthCredential(t *testing.T) {
 	t.Parallel()
 
-	lookup, err := newModelLookup(nil, 500000)
+	lookup, err := newModelLookupFromDocument(AppConfig{}, 500000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lookup.Upsert(ModelConfig{
+	modelID, err := lookup.upsert(ModelConfig{
 		Provider:      "xai",
 		API:           model.APIXAIResponses,
 		Model:         "grok-4.5",
 		BaseURL:       modelconfig.GrokOAuthBaseURL,
 		CredentialRef: modelconfig.GrokOAuthCredentialRef,
 		AuthType:      model.AuthOAuthToken,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	reader := &grokProviderUsageReader{}
@@ -62,7 +63,7 @@ func TestModelServiceProviderUsageSupportsGrokOAuthCredential(t *testing.T) {
 	}
 	service := stack.Models()
 
-	snapshot, found, err := service.ProviderUsage(context.Background(), lookup.DefaultAlias())
+	snapshot, found, err := service.ProviderUsage(context.Background(), modelID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestModelServiceProviderUsageSupportsGrokOAuthCredential(t *testing.T) {
 			t.Fatalf("ProviderUsage() did not publish asynchronous snapshot: %#v", snapshot)
 		}
 		time.Sleep(time.Millisecond)
-		snapshot, found, err = service.ProviderUsage(context.Background(), lookup.DefaultAlias())
+		snapshot, found, err = service.ProviderUsage(context.Background(), modelID)
 		if err != nil || !found {
 			t.Fatalf("ProviderUsage() refresh read = snapshot:%#v found:%v error:%v", snapshot, found, err)
 		}
@@ -88,18 +89,19 @@ func TestModelServiceProviderUsageSupportsGrokOAuthCredential(t *testing.T) {
 func TestModelServiceProviderUsageDoesNotWaitForProvider(t *testing.T) {
 	t.Parallel()
 
-	lookup, err := newModelLookup(nil, 500000)
+	lookup, err := newModelLookupFromDocument(AppConfig{}, 500000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lookup.Upsert(ModelConfig{
+	modelID, err := lookup.upsert(ModelConfig{
 		Provider:      "xai",
 		API:           model.APIXAIResponses,
 		Model:         "grok-4.5",
 		BaseURL:       modelconfig.GrokOAuthBaseURL,
 		CredentialRef: modelconfig.GrokOAuthCredentialRef,
 		AuthType:      model.AuthOAuthToken,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	reader := &blockingProviderUsageReader{
@@ -122,7 +124,7 @@ func TestModelServiceProviderUsageDoesNotWaitForProvider(t *testing.T) {
 
 	returned := make(chan struct{})
 	go func() {
-		_, _, _ = service.ProviderUsage(context.Background(), lookup.DefaultAlias())
+		_, _, _ = service.ProviderUsage(context.Background(), modelID)
 		close(returned)
 	}()
 	select {

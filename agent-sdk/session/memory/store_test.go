@@ -7,47 +7,8 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
-
-func TestStoreStartSessionRejectsConflictingIdentity(t *testing.T) {
-	t.Parallel()
-
-	store := NewStore(Config{})
-	ctx := context.Background()
-	req := session.StartSessionRequest{
-		AppName: "app", UserID: "owner", PreferredSessionID: "shared",
-		Workspace: session.WorkspaceRef{Key: "workspace"},
-		Title:     "original title",
-	}
-	original, err := store.StartSession(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tt := range []struct {
-		name      string
-		changeRef func(*session.StartSessionRequest)
-	}{
-		{"app", func(req *session.StartSessionRequest) { req.AppName = "other" }},
-		{"user", func(req *session.StartSessionRequest) { req.UserID = "other" }},
-		{"workspace", func(req *session.StartSessionRequest) { req.Workspace.Key = "other" }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			conflicting := req
-			tt.changeRef(&conflicting)
-			got, err := store.StartSession(ctx, conflicting)
-			if !errors.Is(err, session.ErrInvalidSession) || got.SessionID != "" {
-				t.Fatalf("conflicting StartSession returned session %q and err %v", got.SessionID, err)
-			}
-		})
-	}
-	req.Title = "ignored on reuse"
-	reused, err := store.StartSession(ctx, req)
-	if err != nil || reused.SessionRef != original.SessionRef || reused.Title != original.Title {
-		t.Fatalf("same-identity StartSession returned %#v, %v", reused, err)
-	}
-}
 
 func TestStoreAppendAndListCanonicalEvents(t *testing.T) {
 	t.Parallel()
@@ -113,25 +74,6 @@ func TestStoreAppendAndListCanonicalEvents(t *testing.T) {
 	}
 }
 
-func TestStoreExecutionConfigCreationBoundAndDetached(t *testing.T) {
-	store := NewStore(Config{})
-	ctx := context.Background()
-	config := &sandbox.ExecutionConfig{Environment: sandbox.EnvironmentConfig{Set: map[string]string{"MODE": "test"}}}
-	active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "user", ExecutionConfig: config})
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.Environment.Set["MODE"] = "changed input"
-	active.ExecutionConfig.Environment.Set["MODE"] = "changed result"
-	loaded, err := store.Session(ctx, active.SessionRef)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ExecutionConfig == nil || loaded.ExecutionConfig.Environment.Set["MODE"] != "test" {
-		t.Fatalf("stored execution config = %#v, want creation-bound detached value", loaded.ExecutionConfig)
-	}
-}
-
 func TestStoreUpdateState(t *testing.T) {
 	t.Parallel()
 
@@ -162,86 +104,6 @@ func TestStoreUpdateState(t *testing.T) {
 	}
 	if got := state["mode"]; got != "chat" {
 		t.Fatalf("state[mode] = %v, want %q", got, "chat")
-	}
-}
-
-func TestCompoundTransactionIdentityDoesNotReapplyStateOnRetry(t *testing.T) {
-	t.Parallel()
-
-	store := NewStore(Config{SessionIDGenerator: func() string { return "sess-compound-retry" }})
-	service := store
-	created, err := service.StartSession(context.Background(), session.StartSessionRequest{AppName: "caelis", UserID: "user-1"})
-	if err != nil {
-		t.Fatalf("StartSession() error = %v", err)
-	}
-	message := model.NewTextMessage(model.RoleUser, "compound retry")
-	event := &session.Event{ID: "event-compound-retry", IdempotencyKey: "fact:compound-retry", Type: session.EventTypeUser, Message: &message}
-	stateCalls := 0
-	req := session.AppendEventsAndUpdateStateRequest{
-		SessionRef:     created.SessionRef,
-		TransactionID:  "transaction-compound-retry",
-		MutationDigest: "compound-count-v1",
-		Events:         []*session.Event{event},
-		UpdateState: func(_ []*session.Event, state map[string]any) (map[string]any, error) {
-			stateCalls++
-			state["count"] = float64(stateCalls)
-			return state, nil
-		},
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		if _, err := service.AppendEventsAndUpdateState(context.Background(), req); err != nil {
-			t.Fatalf("AppendEventsAndUpdateState(attempt %d) error = %v", attempt+1, err)
-		}
-	}
-	loaded, err := service.LoadSession(context.Background(), session.LoadSessionRequest{SessionRef: created.SessionRef})
-	if err != nil {
-		t.Fatalf("LoadSession() error = %v", err)
-	}
-	if stateCalls != 1 || loaded.State["count"] != float64(1) || len(loaded.Events) != 1 || loaded.Session.Revision != 1 {
-		t.Fatalf("retry outcome = calls %d revision %d state %#v events %#v, want one complete transaction", stateCalls, loaded.Session.Revision, loaded.State, loaded.Events)
-	}
-	changedMessage := model.NewTextMessage(model.RoleUser, "changed transaction payload")
-	changed := req
-	changed.Events = []*session.Event{{ID: "event-compound-changed", IdempotencyKey: "fact:compound-changed", Type: session.EventTypeUser, Message: &changedMessage}}
-	if _, err := service.AppendEventsAndUpdateState(context.Background(), changed); err == nil {
-		t.Fatal("changed payload with reused TransactionID succeeded, want conflict")
-	} else {
-		var conflict *session.EventConflictError
-		if !errors.As(err, &conflict) {
-			t.Fatalf("changed transaction error = %v, want *EventConflictError", err)
-		}
-	}
-	pureStateCalls := 0
-	pureState := session.AppendEventsAndUpdateStateRequest{
-		SessionRef: created.SessionRef, TransactionID: "transaction-pure-state",
-		MutationDigest: "pure-state-v1",
-		UpdateState: func(_ []*session.Event, state map[string]any) (map[string]any, error) {
-			pureStateCalls++
-			state["pure"] = "applied"
-			return state, nil
-		},
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		if _, err := service.AppendEventsAndUpdateState(context.Background(), pureState); err != nil {
-			t.Fatalf("pure-state AppendEventsAndUpdateState(attempt %d) error = %v", attempt+1, err)
-		}
-	}
-	loaded, err = service.LoadSession(context.Background(), session.LoadSessionRequest{SessionRef: created.SessionRef})
-	if err != nil {
-		t.Fatalf("LoadSession(after pure state) error = %v", err)
-	}
-	if pureStateCalls != 1 || loaded.State["pure"] != "applied" || loaded.Session.Revision != 2 {
-		t.Fatalf("pure-state retry = calls %d revision %d state %#v, want one separately identified commit", pureStateCalls, loaded.Session.Revision, loaded.State)
-	}
-	changedPure := pureState
-	changedPure.MutationDigest = "pure-state-v2"
-	if _, err := service.AppendEventsAndUpdateState(context.Background(), changedPure); err == nil {
-		t.Fatal("pure-state TransactionID reused with a different mutation digest succeeded")
-	} else {
-		var conflict *session.EventConflictError
-		if !errors.As(err, &conflict) {
-			t.Fatalf("changed pure-state digest error = %v, want *EventConflictError", err)
-		}
 	}
 }
 
@@ -365,58 +227,6 @@ func TestStoreRejectsInvalidJSONStateWithoutMutation(t *testing.T) {
 	}
 	if got := state["value"]; got != "before" {
 		t.Fatalf("state after invalid replacement = %v, want before", got)
-	}
-}
-
-func TestServiceAppendEventCASAndIdempotentRetry(t *testing.T) {
-	t.Parallel()
-
-	service := NewStore(Config{SessionIDGenerator: func() string { return "sess-cas" }})
-	ctx := context.Background()
-	created, err := service.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "user-1"})
-	if err != nil {
-		t.Fatalf("StartSession() error = %v", err)
-	}
-	message := model.NewTextMessage(model.RoleUser, "stable retry")
-	event := &session.Event{ID: "event-stable", Type: session.EventTypeUser, Message: &message}
-	zero := uint64(0)
-	first, err := service.AppendEvent(ctx, session.AppendEventRequest{
-		SessionRef:       created.SessionRef,
-		ExpectedRevision: &zero,
-		Event:            event,
-	})
-	if err != nil {
-		t.Fatalf("AppendEvent(first) error = %v", err)
-	}
-	if first.Seq != 1 {
-		t.Fatalf("first.Seq = %d, want 1", first.Seq)
-	}
-	_, err = service.AppendEvent(ctx, session.AppendEventRequest{
-		SessionRef:       created.SessionRef,
-		ExpectedRevision: &zero,
-		Event:            &session.Event{ID: "event-other", Type: session.EventTypeUser, Message: &message},
-	})
-	if !errors.Is(err, session.ErrRevisionConflict) {
-		t.Fatalf("AppendEvent(stale) error = %v, want ErrRevisionConflict", err)
-	}
-	one := uint64(1)
-	retried, err := service.AppendEvent(ctx, session.AppendEventRequest{
-		SessionRef:       created.SessionRef,
-		ExpectedRevision: &one,
-		Event:            event,
-	})
-	if err != nil {
-		t.Fatalf("AppendEvent(retry) error = %v", err)
-	}
-	if retried.Seq != first.Seq {
-		t.Fatalf("retry seq = %d, want existing %d", retried.Seq, first.Seq)
-	}
-	loaded, err := service.LoadSession(ctx, session.LoadSessionRequest{SessionRef: created.SessionRef})
-	if err != nil {
-		t.Fatalf("LoadSession() error = %v", err)
-	}
-	if loaded.Session.Revision != 1 || len(loaded.Events) != 1 {
-		t.Fatalf("loaded after retry = revision %d events %d, want 1/1", loaded.Session.Revision, len(loaded.Events))
 	}
 }
 

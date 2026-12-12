@@ -392,8 +392,9 @@ identical retry returns the original facts. `session.AcquireFencedWriter` and
 `session.MarshalEventJSON` and `session.UnmarshalEventJSON` preserve the
 durable encoding, including supported schema upgrades and inline media.
 
-The reference stores use [appendtx](../agent-sdk/session/internal/appendtx)
-to find previously committed events by ID or idempotency key. The file store
+The reference stores share [transaction preparation](../agent-sdk/session/internal/storetx)
+for Session identity, creation-bound settings, pending approval snapshots and
+lookup of committed events by ID or idempotency key. The file store
 rechecks a preloaded log index under the write lock, including records appended
 by a different writer. The memory store updates its index only when the batch
 commits. When investigating a retry, check the original event and key first,
@@ -593,6 +594,12 @@ then a two-second grant for one fixed checkpoint. Store validation checks the
 source stamp, epoch, coverage, fixed payload and revision at the actual commit
 point. This capability cannot authorize arbitrary transcript/state writes or
 survive foreground acquisition. Unknown writes are read back by original identity.
+
+`IdleCompactionState.Invalidate` clears an existing window and advances its
+epoch. Stores that persist conditionally must save this change even though
+`Window` is now nil. Compare `Epoch` before and after invalidation. Older v2
+records with a revoked window still deny the grant. Pending attempt receipts
+remain independently recoverable.
 
 The Anthropic adapter disables SDK-internal retries; Core owns each attempt so
 admission, timing, receipts and idle attempt limits cannot be bypassed.

@@ -176,8 +176,8 @@ func checkPreRefreshCodexUpgrade(t *testing.T, wire string, wantFast bool) {
 	}
 	checkLoaded(loaded)
 
-	if err := store.Save(loaded); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := store.CompareAndSave(t.Context(), loaded); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	reloaded, err := store.Load()
 	if err != nil {

@@ -14,7 +14,7 @@ import (
 )
 
 func TestDelegationAgentHandleKeepsACPPlacementIdentity(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	profile := modelprofile.ModelProfile{
 		ID: "acp:grok:deep", DisplayName: "Grok Deep",
 		Backend: modelprofile.Backend{ACP: &modelprofile.ACPBackend{AgentID: "grok", RemoteModelID: "deep"}},
@@ -23,18 +23,22 @@ func TestDelegationAgentHandleKeepsACPPlacementIdentity(t *testing.T) {
 			Choices:       []modelprofile.EffortChoice{{Canonical: "none"}},
 		},
 	}
-	if err := stack.composition.authorities.store.Save(AppConfig{
-		ExternalAgents: controlagents.Configuration{
-			Connections: []controlagents.Connection{{
-				ID: "grok", Name: "Grok", Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindExecutable, Command: "grok-acp"},
-			}},
-			Agents: []controlagents.Agent{{ID: "grok", Name: "Grok", ConnectionID: "grok"}},
-		},
-		ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}},
-		AgentBindings: agentbinding.Configuration{Bindings: []agentbinding.Binding{{
-			Handle: agentbinding.HandleZenith, ProfileID: profile.ID, Effort: "none",
-		}}},
-	}); err != nil {
+	store := stack.composition.authorities.store
+	doc, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.ExternalAgents = controlagents.Configuration{
+		Connections: []controlagents.Connection{{
+			ID: "grok", Name: "Grok", Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindExecutable, Command: "grok-acp"},
+		}},
+		Agents: []controlagents.Agent{{ID: "grok", Name: "Grok", ConnectionID: "grok"}},
+	}
+	doc.ModelProfiles.Profiles = append(doc.ModelProfiles.Profiles, profile)
+	doc.AgentBindings = agentbinding.Configuration{Bindings: []agentbinding.Binding{{
+		Handle: agentbinding.HandleZenith, ProfileID: profile.ID, Effort: "none",
+	}}}
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -60,7 +64,7 @@ func TestDelegationAgentHandleKeepsACPPlacementIdentity(t *testing.T) {
 }
 
 func TestSelfDelegationPlacementTracksEffectiveSessionModelAndEffort(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	firstProfile, err := stack.connectTestModel(ModelConfig{
 		Provider: "ollama", API: model.APIOllama, Model: "session-model-a",
 		ContextWindowTokens: 111111,
@@ -106,7 +110,7 @@ func TestSelfDelegationPlacementTracksEffectiveSessionModelAndEffort(t *testing.
 }
 
 func TestDelegationSpawnConfigurationOmitsSelfWithoutLocalSessionSelection(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	agents, targets, err := stack.composition.delegationSpawnConfiguration(controlplacement.SessionContext{})
 	if err != nil {
 		t.Fatalf("delegationSpawnConfiguration() error = %v", err)
@@ -175,7 +179,7 @@ func TestDelegatedModelAgentIdentityNamesParticipant(t *testing.T) {
 }
 
 func TestDelegationPlacementRejectsConfigurationDrift(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	profile, err := stack.connectTestModel(ModelConfig{
 		Provider: "ollama", API: model.APIOllama, Model: "drift-model", BaseURL: "http://one.example",
 	})
@@ -196,7 +200,7 @@ func TestDelegationPlacementRejectsConfigurationDrift(t *testing.T) {
 			doc.Models.Configs[index].ContextWindowTokens++
 		}
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatalf("Save(changed) error = %v", err)
 	}
 	_, err = stack.composition.resolveDelegationPlacement(t.Context(), taskapi.TargetRequest{Target: targets["self"]}, stack.composition.activeRuntime)

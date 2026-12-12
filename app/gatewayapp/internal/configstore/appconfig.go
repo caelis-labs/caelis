@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/agentregistry"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/experimental"
@@ -81,6 +82,9 @@ func validate(doc AppConfig, validateMCP bool) error {
 	}
 	agentByConnection := make(map[string]string, len(doc.ExternalAgents.Agents))
 	for _, agent := range controlagents.ListAgents(doc.ExternalAgents) {
+		if !agentregistry.ExternalAgentNameAllowed(agent.ID) {
+			return fmt.Errorf("gatewayapp: external Agent %q conflicts with a product command or system Agent", agent.ID)
+		}
 		connectionID := strings.TrimSpace(agent.ConnectionID)
 		if connectionID == "" {
 			return fmt.Errorf("gatewayapp: external Agent %q must reference an ACP connection", agent.ID)
@@ -105,30 +109,26 @@ func validate(doc AppConfig, validateMCP bool) error {
 		return fmt.Errorf("gatewayapp: invalid workspace trust: %w", err)
 	}
 
-	endpointIDs := make(map[string]struct{}, len(doc.Models.ProviderEndpoints))
 	endpointsByID := make(map[string]modelconfig.ProviderEndpointConfig, len(doc.Models.ProviderEndpoints))
 	for _, raw := range doc.Models.ProviderEndpoints {
 		endpoint := modelconfig.NormalizeProviderEndpoint(raw)
 		if endpoint.ID == "" || endpoint.Provider == "" {
 			return fmt.Errorf("gatewayapp: provider endpoint requires an ID and provider")
 		}
-		if _, exists := endpointIDs[endpoint.ID]; exists {
+		if _, exists := endpointsByID[endpoint.ID]; exists {
 			return fmt.Errorf("gatewayapp: duplicate provider endpoint %q", endpoint.ID)
 		}
-		endpointIDs[endpoint.ID] = struct{}{}
 		endpointsByID[endpoint.ID] = endpoint
 	}
-	modelIDs := make(map[string]struct{}, len(doc.Models.Configs))
 	modelConfigs := make(map[string]modelconfig.Config, len(doc.Models.Configs))
 	for _, raw := range doc.Models.Configs {
 		configured := modelconfig.NormalizeConfig(raw)
 		if configured.ID == "" || strings.TrimSpace(configured.Model) == "" {
 			return fmt.Errorf("gatewayapp: provider model requires an ID and model")
 		}
-		if _, exists := modelIDs[configured.ID]; exists {
+		if _, exists := modelConfigs[configured.ID]; exists {
 			return fmt.Errorf("gatewayapp: duplicate provider model %q", configured.ID)
 		}
-		modelIDs[configured.ID] = struct{}{}
 		endpoint, ok := endpointsByID[configured.ProviderEndpointID]
 		if !ok {
 			return fmt.Errorf(
@@ -146,7 +146,7 @@ func validate(doc AppConfig, validateMCP bool) error {
 	for _, profile := range profiles.Profiles {
 		switch profile.Kind() {
 		case modelprofile.BackendProvider:
-			if _, ok := modelIDs[profile.Backend.Provider.ModelConfigID]; !ok {
+			if _, ok := modelConfigs[profile.Backend.Provider.ModelConfigID]; !ok {
 				return fmt.Errorf("gatewayapp: provider profile %q references unknown model %q", profile.ID, profile.Backend.Provider.ModelConfigID)
 			}
 		case modelprofile.BackendACP:
@@ -174,8 +174,6 @@ func Normalize(doc AppConfig) AppConfig {
 	doc.SchemaVersion = SchemaVersionV2
 	doc = promoteLegacyModelDefault(doc)
 	doc.Models = normalizePersistedModelsForSave(doc.Models)
-	doc.Models.Configs = dedupeModelConfigsForSave(doc.Models.Configs)
-	doc.Models.ProviderEndpoints = dedupeProviderEndpointsForSave(doc.Models.ProviderEndpoints)
 	doc.ExternalAgents = controlagents.NormalizeConfiguration(doc.ExternalAgents)
 	doc.ModelProfiles = modelprofile.NormalizeConfiguration(doc.ModelProfiles)
 	refreshProviderProfiles(&doc)
@@ -258,17 +256,16 @@ func validateCurrentRecordIdentities(doc AppConfig) error {
 		return err
 	}
 
-	endpointIDs := make(map[string]struct{}, len(doc.Models.ProviderEndpoints))
 	endpointsByID := make(map[string]modelconfig.ProviderEndpointConfig, len(doc.Models.ProviderEndpoints))
 	for _, raw := range doc.Models.ProviderEndpoints {
 		endpoint := modelconfig.SanitizePersistedProviderEndpoint(raw)
-		id := endpoint.ID
-		if id != "" && recordIdentityExists(endpointIDs, id) {
-			return fmt.Errorf("gatewayapp: duplicate provider endpoint %q", id)
+		if endpoint.ID == "" {
+			continue
 		}
-		if id != "" {
-			endpointsByID[id] = endpoint
+		if _, exists := endpointsByID[endpoint.ID]; exists {
+			return fmt.Errorf("gatewayapp: duplicate provider endpoint %q", endpoint.ID)
 		}
+		endpointsByID[endpoint.ID] = endpoint
 	}
 	modelIDs := make(map[string]struct{}, len(doc.Models.Configs))
 	for _, raw := range doc.Models.Configs {

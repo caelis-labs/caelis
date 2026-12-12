@@ -8,23 +8,13 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	modelprofilebuilder "github.com/caelis-labs/caelis/control/modelprofile/builder"
 )
 
-// hostModelMutationResult separates the durable configuration receipt from
-// post-commit observation warnings. EffectStarted is used only to choose a
-// conservative recoverable outcome when the durable effect cannot be proven.
-type hostModelMutationResult struct {
-	Revision      uint64
-	EffectStarted bool
-	Warning       error
-}
-
-func (s *controlCommandBackend) connectModelsAtRevision(ctx context.Context, configs []ModelConfig, expected *uint64) (result hostModelMutationResult, returnErr error) {
+func (s *controlCommandBackend) connectModelsAtRevision(ctx context.Context, configs []ModelConfig, expected *uint64) (result configurationMutation, returnErr error) {
 	if s == nil {
 		return result, fmt.Errorf("gatewayapp: stack is unavailable")
 	}
@@ -53,7 +43,7 @@ func (s *controlCommandBackend) connectModelsAtRevision(ctx context.Context, con
 
 	modelIDs := make([]string, 0, len(prepared))
 	for _, cfg := range prepared {
-		modelID, upsertErr := candidate.upsert(cfg, false)
+		modelID, upsertErr := candidate.upsert(cfg)
 		if upsertErr != nil {
 			return result, fmt.Errorf("gatewayapp: invalid model config: %w", upsertErr)
 		}
@@ -87,40 +77,26 @@ func (s *controlCommandBackend) connectModelsAtRevision(ctx context.Context, con
 			if err != nil {
 				return result, fmt.Errorf("gatewayapp: select default model profile: %w", err)
 			}
-			candidate.SetDefaultWithFastMode(profile.Backend.Provider.ModelConfigID, doc.ModelProfiles.DefaultEffort, doc.ModelProfiles.DefaultFastMode)
 			break
 		}
 	}
-	doc.Models = candidate.Snapshot()
+	doc.Models = candidate.providerConfig()
 
-	saved, persistWarning, persistErr := s.persistModelConfiguration(ctx, doc)
-	if persistErr != nil {
-		result.EffectStarted = configstore.WriteCommitted(persistErr)
-		result.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-		if result.EffectStarted {
-			// The canonical document may already reference the stable endpoint
-			// credential. Accept the replacement before releasing its lock and
-			// reconcile live state only from a fresh canonical read. If that read
-			// remains unavailable, keep the receipt unknown and leave live state
-			// unchanged instead of installing an unobserved candidate.
-			commitErr := credentialTxn.commit()
-			installErr := s.observeCommittedModelConfiguration(ctx, saved)
-			return result, errors.Join(
-				persistErr,
-				wrapOptionalError("gatewayapp: commit provider credentials", commitErr),
-				wrapOptionalError("gatewayapp: roll forward unobserved model configuration", installErr),
-			)
-		}
-		return result, persistErr
+	result, err = s.commitConfiguration(ctx, doc, "model")
+	if err != nil {
+		return result, err
 	}
-	credentialCommitWarning := wrapOptionalError("gatewayapp: commit provider credentials", credentialTxn.commit())
-	result.EffectStarted = true
-	result.Revision = saved.ConfigurationRevision
-	result.Warning = errors.Join(persistWarning, credentialCommitWarning, s.observeCommittedModelConfiguration(ctx, saved))
+	// A committed document can already reference the replacement credential.
+	// Release it before observing the latest catalog, even on a durability warning.
+	result.Warning = errors.Join(
+		result.Warning,
+		wrapOptionalError("gatewayapp: commit provider credentials", credentialTxn.commit()),
+		s.observeCommittedModelConfiguration(ctx, result.Revision),
+	)
 	return result, nil
 }
 
-func (s *controlCommandBackend) useHostModelAtRevision(ctx context.Context, alias string, reasoningEffort string, fastMode bool, expected *uint64) (result hostModelMutationResult, returnErr error) {
+func (s *controlCommandBackend) useHostModelAtRevision(ctx context.Context, alias string, reasoningEffort string, fastMode bool, expected *uint64) (result configurationMutation, returnErr error) {
 	if s == nil {
 		return result, fmt.Errorf("gatewayapp: stack is unavailable")
 	}
@@ -166,21 +142,11 @@ func (s *controlCommandBackend) useHostModelAtRevision(ctx context.Context, alia
 		return result, err
 	}
 
-	saved, persistWarning, persistErr := s.persistModelConfiguration(ctx, doc)
-	if persistErr != nil {
-		result.EffectStarted = configstore.WriteCommitted(persistErr)
-		result.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-		if result.EffectStarted {
-			persistErr = errors.Join(
-				persistErr,
-				wrapOptionalError("gatewayapp: roll forward unobserved model configuration", s.observeCommittedModelConfiguration(ctx, saved)),
-			)
-		}
-		return result, persistErr
+	result, err = s.commitConfiguration(ctx, doc, "model")
+	if err != nil {
+		return result, err
 	}
-	result.EffectStarted = true
-	result.Revision = saved.ConfigurationRevision
-	result.Warning = errors.Join(persistWarning, s.observeCommittedModelConfiguration(ctx, saved))
+	result.Warning = errors.Join(result.Warning, s.observeCommittedModelConfiguration(ctx, result.Revision))
 	return result, nil
 }
 
@@ -198,12 +164,9 @@ func (s *controlCommandBackend) loadModelConfigurationCandidate(ctx context.Cont
 	); err != nil {
 		return AppConfig{}, nil, err
 	}
-	doc, err := s.composition.authorities.store.LoadContext(contextOrBackground(ctx))
+	doc, err := s.composition.authorities.store.LoadForUpdate(ctx, expected)
 	if err != nil {
-		return AppConfig{}, nil, err
-	}
-	if expected != nil && doc.ConfigurationRevision != *expected {
-		return doc, nil, &configstore.ConfigurationRevisionConflict{Expected: *expected, Actual: doc.ConfigurationRevision}
+		return doc, nil, err
 	}
 	s.composition.lookup.mu.RLock()
 	contextWindow := s.composition.lookup.contextWindow
@@ -215,21 +178,10 @@ func (s *controlCommandBackend) loadModelConfigurationCandidate(ctx context.Cont
 	return doc, candidate, nil
 }
 
-func (s *controlCommandBackend) persistModelConfiguration(ctx context.Context, doc AppConfig) (AppConfig, error, error) {
-	saved, err := s.composition.authorities.store.CompareAndSave(contextOrBackground(ctx), doc.ConfigurationRevision, doc)
-	if err != nil && !configstore.WriteCommitted(err) {
-		return saved, nil, err
-	}
-	if saved.ConfigurationRevision == 0 {
-		return saved, nil, errors.Join(err, errors.New("gatewayapp: committed model configuration revision is unknown"))
-	}
-	return saved, wrapOptionalError("gatewayapp: model configuration durability warning", err), nil
-}
-
 // observeCommittedModelConfiguration refreshes Host catalog/status state after
 // a CAS commit. Ordinary additions and default changes do not rebuild activated
 // Session Runtimes; explicit profile deletion is reconciled separately below.
-func (s *controlCommandBackend) observeCommittedModelConfiguration(ctx context.Context, committed AppConfig) error {
+func (s *controlCommandBackend) observeCommittedModelConfiguration(ctx context.Context, committedRevision uint64) error {
 	if s == nil || s.composition.lookup == nil || s.composition.authorities.store == nil {
 		return errors.New("gatewayapp: model lookup unavailable after configuration commit")
 	}
@@ -239,11 +191,11 @@ func (s *controlCommandBackend) observeCommittedModelConfiguration(ctx context.C
 	if err != nil {
 		return fmt.Errorf("gatewayapp: observe canonical model configuration after commit: %w", err)
 	}
-	if committed.ConfigurationRevision > 0 && doc.ConfigurationRevision < committed.ConfigurationRevision {
+	if doc.ConfigurationRevision < committedRevision {
 		return fmt.Errorf(
 			"gatewayapp: canonical model configuration revision %d is older than committed revision %d",
 			doc.ConfigurationRevision,
-			committed.ConfigurationRevision,
+			committedRevision,
 		)
 	}
 	candidate, err := s.composition.canonicalModelLookup(doc)
@@ -272,10 +224,9 @@ func (s *runtimeComposition) canonicalModelLookup(doc AppConfig) (*modelLookup, 
 }
 
 func (s *runtimeComposition) installCanonicalModelLookup(doc AppConfig, candidate *modelLookup) {
-	snapshot := candidate.Snapshot()
-	s.lookup.Restore(snapshot, candidate.contextWindow)
+	s.lookup.replaceCatalog(candidate.snapshot())
 	if pins := s.authorities.sessionModelPins; pins != nil {
-		pins.syncConfiguredModels(snapshot.Configs)
+		pins.syncConfiguredModels(candidate.configs)
 	}
 	s.invalidateOwnPlacementSnapshot()
 	s.setRuntimeDefaultProfile(doc.ModelProfiles)
@@ -284,7 +235,7 @@ func (s *runtimeComposition) installCanonicalModelLookup(doc AppConfig, candidat
 	}
 }
 
-func rollbackModelCredentials(txn *providerCredentialTransaction, cause error, result *hostModelMutationResult) error {
+func rollbackModelCredentials(txn *providerCredentialTransaction, cause error, result *configurationMutation) error {
 	rollbackErr := txn.rollback()
 	if rollbackErr == nil {
 		return cause
@@ -293,12 +244,4 @@ func rollbackModelCredentials(txn *providerCredentialTransaction, cause error, r
 		result.EffectStarted = true
 	}
 	return errors.Join(cause, fmt.Errorf("gatewayapp: rollback provider credentials: %w", rollbackErr))
-}
-
-func configurationErrorRevision(err error, fallback uint64) uint64 {
-	var conflict *configstore.ConfigurationRevisionConflict
-	if errors.As(err, &conflict) {
-		return conflict.Actual
-	}
-	return fallback
 }

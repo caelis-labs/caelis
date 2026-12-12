@@ -5,26 +5,10 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/agent-sdk/session/file"
 	"github.com/caelis-labs/caelis/agent-sdk/session/memory"
 )
-
-type appendContractStore interface {
-	session.ManagedService
-	session.PagedReader
-	session.EventBatchStateService
-}
-
-func newAppendContractStore(t *testing.T, backend string, nextID func() string) appendContractStore {
-	t.Helper()
-	if backend == "file" {
-		return sdkctx.UseLogicalFileStore(t, file.NewStore(file.Config{RootDir: t.TempDir(), EventIDGenerator: nextID}))
-	}
-	return inmemory.NewStore(inmemory.Config{EventIDGenerator: nextID})
-}
 
 func TestStoreAppendIdentityAcrossBatches(t *testing.T) {
 	for _, backend := range []string{"memory", "file"} {
@@ -35,7 +19,7 @@ func TestStoreAppendIdentityAcrossBatches(t *testing.T) {
 				ids = ids[1:]
 				return id
 			}
-			store := newAppendContractStore(t, backend, nextID)
+			store, _ := newAppendContractStore(t, backend, nextID)
 			ctx := t.Context()
 			active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "test", UserID: "owner"})
 			if err != nil {
@@ -86,16 +70,6 @@ func TestStoreAppendIdentityAcrossBatches(t *testing.T) {
 			if loaded.Events[0].Message.TextContent() != "one" || loaded.Events[1].Message.TextContent() != "two" {
 				t.Fatal("changing append results also changed committed history")
 			}
-			empty, err := store.AppendEventsAndUpdateState(ctx, session.AppendEventsAndUpdateStateRequest{
-				SessionRef: active.SessionRef, TransactionID: "state-only", MutationDigest: "cursor=4",
-				UpdateState: func(_ []*session.Event, state map[string]any) (map[string]any, error) {
-					state["cursor"] = 4
-					return state, nil
-				},
-			})
-			if err != nil || empty == nil || len(empty) != 0 {
-				t.Fatalf("state-only result = %#v, %v", empty, err)
-			}
 		})
 	}
 }
@@ -103,7 +77,7 @@ func TestStoreAppendIdentityAcrossBatches(t *testing.T) {
 func TestStoreEventsPageStreamsCanonicalAndMirrorBySequence(t *testing.T) {
 	for _, backend := range []string{"memory", "file"} {
 		t.Run(backend, func(t *testing.T) {
-			store := newAppendContractStore(t, backend, nil)
+			store, _ := newAppendContractStore(t, backend, nil)
 			ctx := t.Context()
 			active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "user-1"})
 			if err != nil {

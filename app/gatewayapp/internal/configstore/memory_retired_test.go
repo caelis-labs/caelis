@@ -38,7 +38,7 @@ func TestRetiredMemoryConfigurationLoadsWithoutValidationOrRewrite(t *testing.T)
 				}
 			}
 			doc.Runtime.ApprovalMode = "manual"
-			if err := store.Save(doc); err != nil {
+			if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 				t.Fatal(err)
 			}
 			loaded, err := store.Load()

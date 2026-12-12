@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/control/modelconfig/internal/retrytransport"
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 const (
@@ -267,7 +268,7 @@ func (m *Manager) accessToken(ctx context.Context, clientOverride *http.Client) 
 }
 
 func (m *Manager) refreshWithFileLockLocked(ctx context.Context, client *http.Client) (err error) {
-	lock, err := acquireCredentialFileLock(ctx, m.credentialPath+".lock")
+	lock, err := filelock.Acquire(ctx, m.credentialPath+".lock")
 	if err != nil {
 		return fmt.Errorf("grokauth: acquire credential refresh lock: %w", err)
 	}

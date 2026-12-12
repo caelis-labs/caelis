@@ -546,24 +546,10 @@ func emitACPNotice(
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateAgentMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: text},
-			MessageID: firstNonEmptyNoticeMessageID(
-				strings.TrimSpace(env.ProjectionID),
-				strings.TrimSpace(env.EventID),
-				strings.TrimSpace(env.Cursor),
-				strings.TrimSpace(fallbackMessageID),
-			),
-			Meta: jsonvalue.CloneMap(env.Meta),
+			MessageID:     firstNonEmpty(env.ProjectionID, env.EventID, env.Cursor, fallbackMessageID),
+			Meta:          jsonvalue.CloneMap(env.Meta),
 		},
 	}, outboundFilter)
-}
-
-func firstNonEmptyNoticeMessageID(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func emitFilteredSessionUpdate(ctx context.Context, cb PromptCallbacks, notification eventstream.SessionNotification, outboundFilter *acpNarrativeFilter) error {

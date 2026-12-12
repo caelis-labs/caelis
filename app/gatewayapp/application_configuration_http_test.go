@@ -217,7 +217,7 @@ func startApplicationHTTPHostWithSavedModels(t *testing.T, storeDir, workspace s
 				t.Fatal(err)
 			}
 		}
-		if err := configstore.New(storeDir).Save(doc); err != nil {
+		if _, err := configstore.New(storeDir).CompareAndSave(t.Context(), doc); err != nil {
 			t.Fatal(err)
 		}
 	}

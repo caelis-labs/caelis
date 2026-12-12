@@ -154,19 +154,14 @@ func (h pluginHost) UpdatePluginState(ctx context.Context, mutation plugin.Mutat
 		return fmt.Errorf("plugin service: plugin state mutation is required")
 	}
 
-	oldDoc, err := h.composition.authorities.store.LoadContext(ctx)
+	var expected *uint64
+	if revision, ok := plugin.ExpectedRevisionFromContext(ctx); ok {
+		expected = &revision
+	}
+	store := h.composition.authorities.store
+	oldDoc, err := store.LoadForUpdate(ctx, expected)
 	if err != nil {
 		return err
-	}
-	expected := oldDoc.ConfigurationRevision
-	if revision, ok := plugin.ExpectedRevisionFromContext(ctx); ok {
-		expected = revision
-		if oldDoc.ConfigurationRevision != expected {
-			return &configstore.ConfigurationRevisionConflict{
-				Expected: expected,
-				Actual:   oldDoc.ConfigurationRevision,
-			}
-		}
 	}
 	state := pluginStateFromAppConfig(oldDoc)
 	if err := mutation.Apply(&state); err != nil {
@@ -179,16 +174,13 @@ func (h pluginHost) UpdatePluginState(ctx context.Context, mutation plugin.Mutat
 	if err := h.composition.validateAgentAssemblyCandidate(nextDoc); err != nil {
 		return err
 	}
-	_, persistErr := h.composition.authorities.store.CompareAndSave(ctx, expected, nextDoc)
+	_, persistErr := store.CompareAndSave(ctx, nextDoc)
 	if persistErr != nil && !configstore.WriteCommitted(persistErr) {
 		return persistErr
 	}
 	var afterCommitErr error
 	if mutation.AfterCommit != nil {
-		afterCommitErr = mutation.AfterCommit(state.Clone())
-		if afterCommitErr != nil && (persistErr == nil || configstore.WriteCommitted(persistErr)) {
-			afterCommitErr = configstore.MarkWriteCommitted(afterCommitErr)
-		}
+		afterCommitErr = configstore.MarkWriteCommitted(mutation.AfterCommit(state.Clone()))
 	}
 	return errors.Join(persistErr, afterCommitErr)
 }

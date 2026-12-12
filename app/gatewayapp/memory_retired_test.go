@@ -27,7 +27,7 @@ func TestRetiredMemoryAPIAcceptsLegacyShapeAndRejectsWithoutSaving(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(stack.composition.authorities.store.path)
+	before, err := os.ReadFile(stack.composition.authorities.store.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestRetiredMemoryAPIAcceptsLegacyShapeAndRejectsWithoutSaving(t *testing.T)
 			if commandErr == nil || !strings.Contains(commandErr.Error(), "Core Memory is retired") || result.Outcome != appserver.OutcomeRejected {
 				t.Fatalf("retired API = %#v, %v", result, commandErr)
 			}
-			after, err := os.ReadFile(stack.composition.authorities.store.path)
+			after, err := os.ReadFile(stack.composition.authorities.store.Path())
 			if err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("retired API wrote configuration: %v", err)
 			}

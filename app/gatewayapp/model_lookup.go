@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,30 +18,25 @@ import (
 	"github.com/caelis-labs/caelis/internal/version"
 )
 
+// modelCatalog is the replaceable part of a lookup. Its default is derived
+// from ModelProfiles. Credential resolvers belong to the Runtime and are
+// never replaced by catalog refreshes or pinned selection rollback.
+type modelCatalog struct {
+	configs           map[string]ModelConfig
+	providerEndpoints map[string]ProviderEndpointConfig
+	contextWindow     int
+	defaultID         string
+	defaultEffort     string
+	defaultFastMode   bool
+}
+
 type modelLookup struct {
-	mu                         sync.RWMutex
-	configs                    map[string]ModelConfig
-	providerEndpoints          map[string]ProviderEndpointConfig
-	contextWindow              int
-	defaultID                  string
-	defaultEffort              string
-	defaultFastMode            bool
+	mu sync.RWMutex
+	modelCatalog
 	resolveHTTPClient          func(context.Context, ModelConfig) (*http.Client, error)
 	resolveTransportHTTPClient func(context.Context, ModelConfig) (*http.Client, error)
 	resolveAPIKey              func(context.Context, string) (string, error)
 	pinnedAPIKeys              *runtimeAPIKeySnapshot
-}
-
-func newModelLookup(store *appConfigStore, contextWindow int) (*modelLookup, error) {
-	doc := AppConfig{}
-	if store != nil {
-		var err error
-		doc, err = store.Load()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return newModelLookupFromDocument(doc, contextWindow)
 }
 
 // newModelLookupFromDocument constructs an isolated candidate from canonical
@@ -47,24 +44,33 @@ func newModelLookup(store *appConfigStore, contextWindow int) (*modelLookup, err
 // stale process-local lookup can never overwrite fields written by another
 // Host process.
 func newModelLookupFromDocument(doc AppConfig, contextWindow int) (*modelLookup, error) {
-	lookup := &modelLookup{
-		configs:           map[string]ModelConfig{},
-		providerEndpoints: map[string]ProviderEndpointConfig{},
+	lookup := &modelLookup{modelCatalog: modelCatalog{
+		configs:           make(map[string]ModelConfig, len(doc.Models.Configs)),
+		providerEndpoints: make(map[string]ProviderEndpointConfig, len(doc.Models.ProviderEndpoints)),
 		contextWindow:     contextWindow,
-	}
-	for _, item := range doc.Models.ProviderEndpoints {
-		if _, err := lookup.UpsertProviderEndpoint(item); err != nil {
-			return nil, err
+	}}
+	for _, raw := range doc.Models.ProviderEndpoints {
+		endpoint := modelconfig.NormalizeProviderEndpoint(raw)
+		if endpoint.Provider == "" {
+			return nil, fmt.Errorf("gatewayapp: provider is required")
 		}
+		lookup.providerEndpoints[strings.ToLower(endpoint.ID)] = endpoint
 	}
 	for _, item := range doc.Models.Configs {
-		if _, err := lookup.upsert(item, false); err != nil {
+		if _, err := lookup.upsertLocked(item); err != nil {
 			return nil, err
 		}
 	}
 	defaults := modelprofile.NormalizeConfiguration(doc.ModelProfiles)
 	if profile, ok := modelprofile.Lookup(defaults, defaults.DefaultProfileID); ok && profile.Backend.Provider != nil {
-		lookup.SetDefaultWithFastMode(profile.Backend.Provider.ModelConfigID, defaults.DefaultEffort, defaults.DefaultFastMode)
+		if cfg, ok := lookup.configs[strings.ToLower(profile.Backend.Provider.ModelConfigID)]; ok {
+			lookup.defaultID = cfg.ID
+			lookup.defaultEffort = firstNonEmpty(defaults.DefaultEffort, cfg.ReasoningEffort, cfg.DefaultReasoningEffort, "none")
+			lookup.defaultFastMode = defaults.DefaultFastMode
+			if cfg.ContextWindowTokens > 0 {
+				lookup.contextWindow = cfg.ContextWindowTokens
+			}
+		}
 	}
 	return lookup, nil
 }
@@ -109,15 +115,6 @@ func (l *modelLookup) DefaultFastMode() bool {
 	return l.defaultFastMode
 }
 
-func (l *modelLookup) ListModelAliases() []string {
-	choices := l.ListModelChoices()
-	aliases := make([]string, 0, len(choices))
-	for _, choice := range choices {
-		aliases = append(aliases, choice.Alias)
-	}
-	return dedupeNonEmptyStrings(aliases)
-}
-
 func (l *modelLookup) ListModelChoices() []ModelChoice {
 	if l == nil {
 		return nil
@@ -130,20 +127,10 @@ func (l *modelLookup) ListModelChoices() []ModelChoice {
 			choices = append(choices, l.modelChoiceLocked(cfg))
 		}
 	}
-	rest := make([]ModelConfig, 0, len(l.configs))
-	for id, cfg := range l.configs {
-		if modelconfig.IsJudgment(cfg) || strings.EqualFold(id, l.defaultID) {
-			continue
+	for _, cfg := range l.orderedConfigsLocked() {
+		if !modelconfig.IsJudgment(cfg) && !strings.EqualFold(cfg.ID, l.defaultID) {
+			choices = append(choices, l.modelChoiceLocked(cfg))
 		}
-		rest = append(rest, cfg)
-	}
-	sort.Slice(rest, func(i, j int) bool {
-		left := strings.ToLower(strings.TrimSpace(rest[i].Alias + " " + rest[i].ID))
-		right := strings.ToLower(strings.TrimSpace(rest[j].Alias + " " + rest[j].ID))
-		return left < right
-	})
-	for _, cfg := range rest {
-		choices = append(choices, l.modelChoiceLocked(cfg))
 	}
 	return choices
 }
@@ -158,7 +145,7 @@ func (l *modelLookup) modelChoiceLocked(cfg ModelConfig) ModelChoice {
 		ProviderEndpointID: cfg.ProviderEndpointID,
 		EndpointID:         cfg.EndpointID,
 		BaseURL:            cfg.BaseURL,
-		Detail:             modelChoiceDetail(cfg),
+		Detail:             modelconfig.ChoiceDetail(cfg),
 	}
 }
 
@@ -242,39 +229,18 @@ func (l *modelLookup) HasAlias(alias string) bool {
 	return ok || errors.Is(err, modelconfig.ErrAmbiguousSelector)
 }
 
-func (l *modelLookup) UpsertProviderEndpoint(endpoint ProviderEndpointConfig) (string, error) {
-	if l == nil {
-		return "", fmt.Errorf("gatewayapp: model lookup is nil")
-	}
-	endpoint = normalizeProviderEndpointConfig(endpoint)
-	if endpoint.Provider == "" {
-		return "", fmt.Errorf("gatewayapp: provider is required")
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.providerEndpoints == nil {
-		l.providerEndpoints = map[string]ProviderEndpointConfig{}
-	}
-	l.providerEndpoints[strings.ToLower(endpoint.ID)] = endpoint
-	return endpoint.ID, nil
-}
-
-func (l *modelLookup) Upsert(cfg ModelConfig) (string, error) {
-	return l.upsert(cfg, true)
-}
-
-func (l *modelLookup) upsert(cfg ModelConfig, setDefault bool) (string, error) {
+func (l *modelLookup) upsert(cfg ModelConfig) (string, error) {
 	if l == nil {
 		return "", fmt.Errorf("gatewayapp: model lookup is nil")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.upsertLocked(cfg, setDefault)
+	return l.upsertLocked(cfg)
 }
 
-func (l *modelLookup) upsertLocked(cfg ModelConfig, setDefault bool) (string, error) {
+func (l *modelLookup) upsertLocked(cfg ModelConfig) (string, error) {
 	rawConfig := cfg
-	cfg = normalizeModelConfig(cfg)
+	cfg = modelconfig.NormalizeConfig(cfg)
 	if l.configs == nil {
 		l.configs = map[string]ModelConfig{}
 	}
@@ -286,28 +252,23 @@ func (l *modelLookup) upsertLocked(cfg ModelConfig, setDefault bool) (string, er
 		endpoint = modelconfig.ApplyConfigProviderEndpointFields(endpoint, rawConfig)
 		cfg.Provider = firstNonEmpty(cfg.Provider, endpoint.Provider)
 		cfg.EndpointID = firstNonEmpty(cfg.EndpointID, endpoint.EndpointID)
-		cfg = normalizeModelConfig(cfg)
+		cfg = modelconfig.NormalizeConfig(cfg)
 	}
 	if cfg.Provider == "" || cfg.Model == "" {
 		return "", fmt.Errorf("gatewayapp: provider and model are required")
 	}
 	if !ok {
-		endpoint = providerEndpointFromModelConfig(cfg)
+		endpoint = modelconfig.ProviderEndpointFromConfig(cfg)
 	}
 	l.providerEndpoints[strings.ToLower(endpoint.ID)] = endpoint
 	for id, existing := range l.configs {
 		if strings.EqualFold(strings.TrimSpace(existing.ProviderEndpointID), endpoint.ID) {
-			l.configs[id] = mergeModelConfigProviderEndpoint(existing, endpoint)
+			l.configs[id] = modelconfig.MergeConfigProviderEndpoint(existing, endpoint)
 		}
 	}
 	cfg.ProviderEndpointID = endpoint.ID
-	cfg = mergeModelConfigProviderEndpoint(cfg, endpoint)
+	cfg = modelconfig.MergeConfigProviderEndpoint(cfg, endpoint)
 	l.configs[strings.ToLower(cfg.ID)] = cfg
-	if setDefault && !modelconfig.IsJudgment(cfg) {
-		l.defaultID = cfg.ID
-		l.defaultEffort = firstNonEmpty(cfg.ReasoningEffort, cfg.DefaultReasoningEffort, "none")
-		l.defaultFastMode = false
-	}
 	if cfg.ContextWindowTokens > 0 && !modelconfig.IsJudgment(cfg) {
 		l.contextWindow = cfg.ContextWindowTokens
 	}
@@ -325,16 +286,15 @@ func (l *modelLookup) beginPinnedUpsert(cfg ModelConfig) ([]ModelConfig, func(bo
 		return nil, nil, fmt.Errorf("gatewayapp: model lookup is nil")
 	}
 	l.mu.Lock()
-	before := l.snapshotLocked()
-	beforeContextWindow := l.contextWindow
-	configuredID, err := l.upsertLocked(cfg, false)
+	before := l.cloneCatalog()
+	configuredID, err := l.upsertLocked(cfg)
 	if err != nil {
 		l.mu.Unlock()
 		return nil, nil, err
 	}
 	configured := l.configs[strings.ToLower(strings.TrimSpace(configuredID))]
 	affected := make([]ModelConfig, 0, len(l.configs))
-	for _, current := range l.snapshotLocked().Configs {
+	for _, current := range l.orderedConfigsLocked() {
 		if strings.EqualFold(strings.TrimSpace(current.ProviderEndpointID), configured.ProviderEndpointID) {
 			affected = append(affected, current)
 		}
@@ -343,7 +303,7 @@ func (l *modelLookup) beginPinnedUpsert(cfg ModelConfig) ([]ModelConfig, func(bo
 	return affected, func(committed bool) {
 		once.Do(func() {
 			if !committed {
-				l.restoreLocked(before, beforeContextWindow)
+				l.modelCatalog = before
 			}
 			l.mu.Unlock()
 		})
@@ -371,65 +331,33 @@ func (l *modelLookup) Delete(alias string) error {
 	if !l.providerEndpointReferencedLocked(cfg.ProviderEndpointID) {
 		delete(l.providerEndpoints, strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID)))
 	}
-	if strings.EqualFold(l.defaultID, cfg.ID) {
-		l.defaultID = ""
-		l.defaultEffort = ""
-		l.defaultFastMode = false
-		ids := make([]string, 0, len(l.configs))
-		for id, candidate := range l.configs {
-			if !modelconfig.IsJudgment(candidate) {
-				ids = append(ids, id)
-			}
-		}
-		sort.Strings(ids)
-		if len(ids) > 0 {
-			l.defaultID = l.configs[ids[0]].ID
-		}
-	}
+	// deleteModelSelection chooses a replacement in ModelProfiles. Only the
+	// provider records of this isolated candidate will be saved.
 	return nil
 }
 
-func (l *modelLookup) SetDefault(alias string, effort ...string) {
-	selectedEffort := ""
-	if len(effort) > 0 {
-		selectedEffort = effort[0]
+func (c modelCatalog) cloneCatalog() modelCatalog {
+	c.providerEndpoints = maps.Clone(c.providerEndpoints)
+	c.configs = maps.Clone(c.configs)
+	for id, cfg := range c.configs {
+		c.configs[id] = cloneSessionModelConfig(cfg)
 	}
-	l.SetDefaultWithFastMode(alias, selectedEffort, false)
+	return c
 }
 
-func (l *modelLookup) SetDefaultWithFastMode(alias string, effort string, fastMode bool) {
-	if l == nil {
-		return
-	}
-	key := strings.ToLower(strings.TrimSpace(alias))
-	if key == "" {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if cfg, ok, err := l.resolveConfigLocked(alias); err == nil && ok {
-		l.defaultID = cfg.ID
-		l.defaultEffort = strings.ToLower(strings.TrimSpace(effort))
-		l.defaultFastMode = fastMode
-		if l.defaultEffort == "" {
-			l.defaultEffort = firstNonEmpty(cfg.ReasoningEffort, cfg.DefaultReasoningEffort, "none")
-		}
-		if cfg.ContextWindowTokens > 0 {
-			l.contextWindow = cfg.ContextWindowTokens
-		}
-	}
-}
-
-func (l *modelLookup) Snapshot() persistedModelConfig {
-	if l == nil {
-		return persistedModelConfig{}
-	}
+func (l *modelLookup) snapshot() modelCatalog {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.snapshotLocked()
+	return l.cloneCatalog()
 }
 
-func (l *modelLookup) snapshotLocked() persistedModelConfig {
+func (l *modelLookup) replaceCatalog(catalog modelCatalog) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.modelCatalog = catalog
+}
+
+func (l *modelLookup) orderedConfigsLocked() []ModelConfig {
 	configs := make([]ModelConfig, 0, len(l.configs))
 	for _, cfg := range l.configs {
 		configs = append(configs, cloneSessionModelConfig(cfg))
@@ -437,82 +365,33 @@ func (l *modelLookup) snapshotLocked() persistedModelConfig {
 	sort.Slice(configs, func(i, j int) bool {
 		return strings.ToLower(strings.TrimSpace(configs[i].Alias+" "+configs[i].ID)) < strings.ToLower(strings.TrimSpace(configs[j].Alias+" "+configs[j].ID))
 	})
-	endpoints := make([]ProviderEndpointConfig, 0, len(l.providerEndpoints))
-	for _, endpoint := range l.providerEndpoints {
-		endpoints = append(endpoints, endpoint)
-	}
+	return configs
+}
+
+// providerConfig exports only endpoint and model records. The legacy
+// models.default_* keys are input to configstore migration, never a selection.
+func (l *modelLookup) providerConfig() persistedModelConfig {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	endpoints := slices.Collect(maps.Values(l.providerEndpoints))
 	sort.Slice(endpoints, func(i, j int) bool {
-		return strings.ToLower(strings.TrimSpace(endpoints[i].ID)) < strings.ToLower(strings.TrimSpace(endpoints[j].ID))
+		return strings.ToLower(endpoints[i].ID) < strings.ToLower(endpoints[j].ID)
 	})
-	defaultAlias := ""
-	if cfg, ok := l.configs[strings.ToLower(strings.TrimSpace(l.defaultID))]; ok {
-		defaultAlias = cfg.Alias
-	}
-	return persistedModelConfig{
-		DefaultAlias:      defaultAlias,
-		DefaultID:         l.defaultID,
-		DefaultEffort:     l.defaultEffort,
-		DefaultFastMode:   l.defaultFastMode,
-		ProviderEndpoints: endpoints,
-		Configs:           configs,
-	}
+	return persistedModelConfig{ProviderEndpoints: endpoints, Configs: l.orderedConfigsLocked()}
 }
 
-func (l *modelLookup) Restore(snapshot persistedModelConfig, contextWindow int) {
+func (l *modelLookup) presentationModels() ([]ModelConfig, string) {
 	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.restoreLocked(snapshot, contextWindow)
-}
-
-func (l *modelLookup) restoreLocked(snapshot persistedModelConfig, contextWindow int) {
-	l.configs = map[string]ModelConfig{}
-	l.providerEndpoints = map[string]ProviderEndpointConfig{}
-	for _, endpoint := range snapshot.ProviderEndpoints {
-		endpoint = normalizeProviderEndpointConfig(endpoint)
-		if endpoint.ID != "" {
-			l.providerEndpoints[strings.ToLower(endpoint.ID)] = endpoint
-		}
-	}
-	for _, cfg := range snapshot.Configs {
-		cfg = normalizeModelConfig(cfg)
-		if cfg.ID != "" {
-			l.configs[strings.ToLower(cfg.ID)] = cfg
-		}
-	}
-	l.defaultID = strings.TrimSpace(snapshot.DefaultID)
-	l.defaultEffort = strings.ToLower(strings.TrimSpace(snapshot.DefaultEffort))
-	l.defaultFastMode = snapshot.DefaultFastMode
-	l.contextWindow = contextWindow
-	if l.defaultID == "" && strings.TrimSpace(snapshot.DefaultAlias) != "" {
-		if cfg, ok, err := l.resolveConfigLocked(snapshot.DefaultAlias); err == nil && ok {
-			l.defaultID = cfg.ID
-		}
-	}
-	if l.defaultID != "" && l.defaultEffort == "" {
-		if cfg, ok := l.configs[strings.ToLower(strings.TrimSpace(l.defaultID))]; ok {
-			l.defaultEffort = firstNonEmpty(cfg.ReasoningEffort, cfg.DefaultReasoningEffort, "none")
-		}
-	}
-}
-
-func (l *modelLookup) Config(alias string) (ModelConfig, bool) {
-	if l == nil {
-		return ModelConfig{}, false
-	}
-	key := strings.ToLower(strings.TrimSpace(alias))
-	if key == "" {
-		return ModelConfig{}, false
+		return nil, ""
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	cfg, ok, err := l.resolveConfigLocked(key)
-	if err != nil || !ok {
-		return ModelConfig{}, false
-	}
-	return cfg, true
+	return l.orderedConfigsLocked(), l.defaultID
+}
+
+func (l *modelLookup) Config(alias string) (ModelConfig, bool) {
+	cfg, ok, err := l.ResolveConfigIfPresent(alias)
+	return cfg, ok && err == nil
 }
 
 func (l *modelLookup) ResolveConfig(alias string) (ModelConfig, error) {
@@ -570,7 +449,7 @@ func (l *modelLookup) providerEndpointReferencedLocked(profileID string) bool {
 }
 
 func (l *modelLookup) hydrateModelConfigLocked(cfg ModelConfig) ModelConfig {
-	cfg = normalizeModelConfig(cfg)
+	cfg = modelconfig.NormalizeConfig(cfg)
 	if l == nil || strings.TrimSpace(cfg.ProviderEndpointID) == "" {
 		return cfg
 	}
@@ -578,45 +457,13 @@ func (l *modelLookup) hydrateModelConfigLocked(cfg ModelConfig) ModelConfig {
 	if !ok {
 		return cfg
 	}
-	cfg = mergeModelConfigProviderEndpoint(cfg, endpoint)
+	cfg = modelconfig.MergeConfigProviderEndpoint(cfg, endpoint)
 	if cfg.ContextWindowTokens <= 0 {
 		if defaults, err := modelconfig.ResolveModelDefaultsForEndpoint(cfg.Provider, cfg.BaseURL, cfg.Model); err == nil {
 			cfg.ContextWindowTokens = defaults.ContextWindowTokens
 		}
 	}
 	return cfg
-}
-
-func modelChoiceDetail(cfg ModelConfig) string {
-	return modelconfig.ChoiceDetail(cfg)
-}
-
-func modelChoiceFromConfig(cfg ModelConfig) ModelChoice {
-	return modelconfig.ChoiceFromConfig(cfg)
-}
-
-func dedupeModelChoices(choices []ModelChoice) []ModelChoice {
-	return modelconfig.DedupeChoices(choices)
-}
-
-func normalizeModelConfig(cfg ModelConfig) ModelConfig {
-	return modelconfig.NormalizeConfig(cfg)
-}
-
-func normalizeProviderEndpointConfig(endpoint ProviderEndpointConfig) ProviderEndpointConfig {
-	return modelconfig.NormalizeProviderEndpoint(endpoint)
-}
-
-func providerEndpointFromModelConfig(cfg ModelConfig) ProviderEndpointConfig {
-	return modelconfig.ProviderEndpointFromConfig(cfg)
-}
-
-func mergeModelConfigProviderEndpoint(cfg ModelConfig, endpoint ProviderEndpointConfig) ModelConfig {
-	return modelconfig.MergeConfigProviderEndpoint(cfg, endpoint)
-}
-
-func modelConfigSupportsReasoningEffort(cfg ModelConfig, effort string) bool {
-	return modelconfig.SupportsReasoningEffort(cfg, effort)
 }
 
 // resolveProviderCredentials hydrates one activation-owned provider configuration

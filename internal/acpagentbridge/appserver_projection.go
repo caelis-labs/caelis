@@ -1,35 +1,66 @@
 package acpagentbridge
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 )
 
-func acpPresentationSnapshot(snapshot appserver.PresentationSnapshot) (*acpsdk.SessionModeState, []acpsdk.SessionConfigOption, []acpsdk.AvailableCommand) {
+// sessionOptions is shared by new, load and resume. Product clients get
+// both projections from one snapshot. Direct-runtime conformance can supply
+// either reader independently.
+func (a *RuntimeAgent) sessionOptions(ctx context.Context, active session.Session) (*acpsdk.SessionModeState, []acpsdk.SessionConfigOption, error) {
+	if a.presentationClient != nil {
+		snapshot, err := a.presentationClient.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: active.SessionID})
+		if err != nil {
+			return nil, nil, err
+		}
+		return acpPresentationModes(snapshot.Modes), acpPresentationConfigOptions(snapshot.ConfigOptions), nil
+	}
 	var modes *acpsdk.SessionModeState
-	if snapshot.Modes != nil && snapshot.Modes.Target != appserver.PresentationModeTargetApproval {
-		modes = &acpsdk.SessionModeState{CurrentModeId: acpsdk.SessionModeId(snapshot.Modes.CurrentModeID)}
-		for _, mode := range snapshot.Modes.AvailableModes {
-			mapped := acpsdk.SessionMode{Id: acpsdk.SessionModeId(mode.ID), Name: mode.Name}
-			if description := strings.TrimSpace(mode.Description); description != "" {
-				mapped.Description = &description
-			}
-			modes.AvailableModes = append(modes.AvailableModes, mapped)
+	var options []acpsdk.SessionConfigOption
+	var err error
+	if a.modes != nil {
+		modes, err = a.modes.SessionModes(ctx, active)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
-	configs := acpPresentationConfigOptions(snapshot.ConfigOptions)
-	commands := make([]acpsdk.AvailableCommand, 0, len(snapshot.Commands))
-	for _, command := range snapshot.Commands {
+	if a.config != nil {
+		options, err = a.config.SessionConfigOptions(ctx, active)
+	}
+	return modes, options, err
+}
+
+func acpPresentationModes(state *appserver.PresentationModeState) *acpsdk.SessionModeState {
+	if state == nil || state.Target == appserver.PresentationModeTargetApproval {
+		return nil
+	}
+	modes := &acpsdk.SessionModeState{CurrentModeId: acpsdk.SessionModeId(state.CurrentModeID)}
+	for _, mode := range state.AvailableModes {
+		mapped := acpsdk.SessionMode{Id: acpsdk.SessionModeId(mode.ID), Name: mode.Name}
+		if description := strings.TrimSpace(mode.Description); description != "" {
+			mapped.Description = &description
+		}
+		modes.AvailableModes = append(modes.AvailableModes, mapped)
+	}
+	return modes
+}
+
+func acpAvailableCommands(input []appserver.PresentationCommand) []acpsdk.AvailableCommand {
+	commands := make([]acpsdk.AvailableCommand, 0, len(input))
+	for _, command := range input {
 		mapped := acpsdk.AvailableCommand{Name: command.Name, Description: command.Description}
 		if command.Input != nil {
 			mapped.Input = &acpsdk.AvailableCommandInput{Unstructured: &acpsdk.UnstructuredCommandInput{Hint: command.Input.Hint}}
 		}
 		commands = append(commands, mapped)
 	}
-	return modes, configs, commands
+	return commands
 }
 
 func acpPresentationConfigOptions(options []appserver.PresentationConfigOption) []acpsdk.SessionConfigOption {

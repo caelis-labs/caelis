@@ -300,7 +300,7 @@ func draftPermissionRequest(sessionID string, approval *session.ProtocolApproval
 	if err != nil {
 		return v2.RequestPermissionRequest{}, err
 	}
-	request := v2.RequestPermissionRequest{SessionId: v2.SessionId(sessionID), Title: firstNonEmptyNoticeMessageID(wire.Title, "Permission required"), Description: wire.Description}
+	request := v2.RequestPermissionRequest{SessionId: v2.SessionId(sessionID), Title: firstNonEmpty(wire.Title, "Permission required"), Description: wire.Description}
 	if wire.ToolCall.ToolCallID != "" {
 		var fields map[string]json.RawMessage
 		if err := draftJSONConvert(wire.ToolCall, &fields); err != nil {
@@ -319,7 +319,7 @@ func draftPermissionRequest(sessionID string, approval *session.ProtocolApproval
 		}
 		request.Subject = &v2.RequestPermissionSubject{ToolCall: &v2.RequestPermissionSubjectToolCall{Type: "tool_call", ToolCall: tool}}
 		if wire.Title == "" && wire.ToolCall.Title != nil {
-			request.Title = firstNonEmptyNoticeMessageID(*wire.ToolCall.Title, "Permission required")
+			request.Title = firstNonEmpty(*wire.ToolCall.Title, "Permission required")
 		}
 	}
 	if err := draftJSONConvert(wire.Options, &request.Options); err != nil {
@@ -375,8 +375,7 @@ func (a *DraftAgent) draftRefreshPresentation(ctx context.Context, sessionID str
 	if err != nil {
 		return err
 	}
-	_, configs, available := acpPresentationSnapshot(snapshot)
-	options, err := draftConfigOptions(configs)
+	options, err := draftConfigOptions(acpPresentationConfigOptions(snapshot.ConfigOptions))
 	if err != nil {
 		return err
 	}
@@ -388,6 +387,7 @@ func (a *DraftAgent) draftRefreshPresentation(ctx context.Context, sessionID str
 		return err
 	}
 	if commands {
+		available := acpAvailableCommands(snapshot.Commands)
 		if err := draftJSONConvert(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": draftCommands(available)}, &update); err != nil {
 			return err
 		}

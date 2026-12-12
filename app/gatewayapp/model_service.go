@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
 )
@@ -91,7 +92,7 @@ func (s *runtimeComposition) ListModelChoices(ctx context.Context, ref session.S
 		}
 		if modelRef := kernelimpl.CurrentModelAlias(state); modelRef != "" {
 			if cfg, ok := s.lookup.Config(modelRef); ok {
-				choice := modelChoiceFromConfig(cfg)
+				choice := modelconfig.ChoiceFromConfig(cfg)
 				choice.ProfileID = modelprofile.BuildProviderID(cfg.ID)
 				choices = append(choices, choice)
 			}
@@ -116,7 +117,7 @@ func (s *runtimeComposition) ListModelChoices(ctx context.Context, ref session.S
 			if !ok {
 				continue
 			}
-			choice := modelChoiceFromConfig(cfg)
+			choice := modelconfig.ChoiceFromConfig(cfg)
 			choice.ProfileID = profile.ID
 			choice.DisplayName = profile.DisplayName
 			choice.ReasoningLevels = modelProfileEfforts(profile)
@@ -140,7 +141,7 @@ func (s *runtimeComposition) ListModelChoices(ctx context.Context, ref session.S
 		choice.ProfileID = modelprofile.BuildProviderID(choice.ID)
 		choices = append(choices, choice)
 	}
-	return s.modelSelectionChoices(ctx, ref, profiles, dedupeModelChoices(choices), state)
+	return s.modelSelectionChoices(ctx, ref, profiles, modelconfig.DedupeChoices(choices), state)
 }
 
 func modelProfileEfforts(profile modelprofile.ModelProfile) []string {

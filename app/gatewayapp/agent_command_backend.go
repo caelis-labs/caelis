@@ -55,7 +55,7 @@ func (s *controlCommandBackend) executeAgentCommand(ctx context.Context, action 
 		if mutation.Warning != nil {
 			command.Detail = "external ACP Agent connected; " + mutation.Warning.Error()
 		}
-		return command, classifyExternalAgentMutationError(mutation, err)
+		return command, classifyExternalAgentMutationError(err)
 	case appserver.DisconnectACPRequest:
 		if action != appserver.ActionACPAgentDisconnect {
 			return appserver.CommandResult{}, configurationRejectedError(
@@ -71,7 +71,7 @@ func (s *controlCommandBackend) executeAgentCommand(ctx context.Context, action 
 		if mutation.Warning != nil {
 			result.Detail = "external ACP Agent disconnected; " + mutation.Warning.Error()
 		}
-		return result, classifyExternalAgentMutationError(mutation, err)
+		return result, classifyExternalAgentMutationError(err)
 	default:
 		return s.executeAgentBindingCommand(ctx, action, request)
 	}
@@ -112,19 +112,13 @@ func classifyACPPreparationEffectError(result acpPreparationEffectResult, err er
 	return configurationRejectedError(err)
 }
 
-func classifyExternalAgentMutationError(result externalAgentMutationResult, err error) error {
+func classifyExternalAgentMutationError(err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, configstore.ErrConfigurationRevisionConflict) {
 		coded := errorcode.Wrap(errorcode.Conflict, "gatewayapp: external Agent configuration conflict", err)
 		return appserver.NewOutcomeError(appserver.OutcomeConflicted, coded)
-	}
-	if result.EffectStarted {
-		return appserver.NewOutcomeError(
-			appserver.OutcomeUnknown,
-			errorcode.Wrap(errorcode.UnknownOutcome, "gatewayapp: external Agent mutation outcome cannot be proven", err),
-		)
 	}
 	if errorcode.CodeOf(err) == errorcode.Unknown {
 		err = errorcode.Wrap(errorcode.FailedPrecondition, err.Error(), err)

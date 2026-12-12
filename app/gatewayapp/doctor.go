@@ -16,6 +16,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/skilldiscovery"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 )
 
@@ -106,7 +107,7 @@ func (s *runtimeComposition) doctorForWorkspace(ctx context.Context, workspace s
 		StoreDir:  strings.TrimSpace(s.authorities.storeDir),
 	}
 	if s.authorities.store != nil {
-		report.ConfigPath = strings.TrimSpace(s.authorities.store.path)
+		report.ConfigPath = strings.TrimSpace(s.authorities.store.Path())
 	}
 	dirMode, dirSecure, fileMode, fileSecure := checkConfigPermissions(report.ConfigPath)
 	report.ConfigDirMode = dirMode
@@ -429,7 +430,7 @@ func (s *runtimeComposition) modelConfigForAlias(alias string) (ModelConfig, boo
 }
 
 func modelConfigMissingAPIKey(cfg ModelConfig) bool {
-	cfg = normalizeModelConfig(cfg)
+	cfg = modelconfig.NormalizeConfig(cfg)
 	if cfg.Provider == "" || cfg.Model == "" {
 		return false
 	}

@@ -66,7 +66,7 @@ func TestExperimentalHTTPIndependentCombinationsAndActivation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := os.ReadFile(stack.composition.authorities.store.path)
+		raw, err := os.ReadFile(stack.composition.authorities.store.Path())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +162,7 @@ func TestExperimentalLegacyStoredValuesAreIgnoredAndRemovedOnSave(t *testing.T) 
 		t.Fatal(err)
 	}
 	doc.Experimental = experimental.Values{experimental.AsyncCompact: true, experimental.MCPRefresh: true, experimental.ToolRetirement: false}
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := client.ExperimentalFeatures(t.Context(), "")
@@ -181,7 +181,7 @@ func TestExperimentalLegacyStoredValuesAreIgnoredAndRemovedOnSave(t *testing.T) 
 	if err != nil || result.Outcome != appserver.OutcomeCommitted {
 		t.Fatalf("save = %+v %v", result, err)
 	}
-	raw, err := os.ReadFile(store.path)
+	raw, err := os.ReadFile(store.Path())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -62,26 +62,6 @@ func TestRuntimeAgentInitializeFillsAgentInfoVersion(t *testing.T) {
 	}
 }
 
-func TestRuntimeAgentNewSessionIncludesInjectedModesAndConfig(t *testing.T) {
-	agent, _ := newRuntimeAgentWithConfig(t, runtimeacp.Config{
-		Modes:  testModeProvider{},
-		Config: testConfigProvider{},
-	})
-	resp, err := agent.NewSession(context.Background(), acpsdk.NewSessionRequest{
-		Cwd:        t.TempDir(),
-		McpServers: []acpsdk.McpServer{},
-	})
-	if err != nil {
-		t.Fatalf("NewSession() error = %v", err)
-	}
-	if resp.Modes == nil || resp.Modes.CurrentModeId != "default" {
-		t.Fatalf("resp.Modes = %#v, want injected mode state", resp.Modes)
-	}
-	if got, want := len(resp.ConfigOptions), 1; got != want {
-		t.Fatalf("len(resp.ConfigOptions) = %d, want %d", got, want)
-	}
-}
-
 func TestRuntimeAgentNewSessionNormalizesManagedSubagentMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -165,7 +145,7 @@ func TestRuntimeAgentManagedLoadAndResumeIgnoreMetaAndRequireTrustedOwnership(t 
 	}
 }
 
-func TestRuntimeAgentNewSessionIncludesAssemblyModesAndConfig(t *testing.T) {
+func TestRuntimeAgentAssemblySelectionsSurviveLoadAndResume(t *testing.T) {
 	sessions := inmemory.NewStore(inmemory.Config{})
 	providers := bridgeassembly.ProvidersFromAssembly(bridgeassembly.ProviderConfig{
 		Assembly: assemblyapi.ResolvedAssembly{
@@ -188,24 +168,44 @@ func TestRuntimeAgentNewSessionIncludesAssemblyModesAndConfig(t *testing.T) {
 		UserID:   "user-1",
 	})
 	agent, _ := newRuntimeAgentWithSessionsAndConfig(t, sessions, runtimeacp.Config{
-		Modes:  providers.Modes,
-		Config: providers.Config,
+		Modes: providers.Modes, ModeWriter: providers.Modes,
+		Config: providers.Config, ConfigWriter: providers.Config,
 	})
-	resp, err := agent.NewSession(context.Background(), acpsdk.NewSessionRequest{
-		Cwd: t.TempDir(),
-	})
+	ctx := t.Context()
+	cwd := t.TempDir()
+	created, err := agent.NewSession(ctx, acpsdk.NewSessionRequest{Cwd: cwd})
 	if err != nil {
-		t.Fatalf("NewSession() error = %v", err)
+		t.Fatal(err)
 	}
-	if resp.Modes == nil || resp.Modes.CurrentModeId != "default" {
-		t.Fatalf("resp.Modes = %#v, want assembly-backed mode state", resp.Modes)
+	check := func(modes *acpsdk.SessionModeState, options []acpsdk.SessionConfigOption, mode acpsdk.SessionModeId, value acpsdk.SessionConfigValueId) {
+		t.Helper()
+		if modes == nil || modes.CurrentModeId != mode || len(modes.AvailableModes) != 2 {
+			t.Fatalf("modes = %#v, want %q and both declared modes", modes, mode)
+		}
+		if len(options) != 1 || options[0].Select == nil || options[0].Select.CurrentValue != value {
+			t.Fatalf("options = %#v, want %q", options, value)
+		}
 	}
-	if got, want := len(resp.ConfigOptions), 1; got != want {
-		t.Fatalf("len(resp.ConfigOptions) = %d, want %d", got, want)
+	check(created.Modes, created.ConfigOptions, "default", "balanced")
+	if _, err := agent.SetSessionMode(ctx, acpsdk.SetSessionModeRequest{SessionId: created.SessionId, ModeId: "plan"}); err != nil {
+		t.Fatal(err)
 	}
-	if got := string(resp.ConfigOptions[0].Select.CurrentValue); got != "balanced" {
-		t.Fatalf("resp.ConfigOptions[0].CurrentValue = %#v, want balanced", got)
+	updated, err := agent.SetSessionConfigOption(ctx, acpsdk.SetSessionConfigOptionRequest{
+		ValueId: &acpsdk.SetSessionConfigOptionValueId{SessionId: created.SessionId, ConfigId: "reasoning", Value: "deep"},
+	})
+	if err != nil || len(updated.ConfigOptions) != 1 || updated.ConfigOptions[0].Select == nil || updated.ConfigOptions[0].Select.CurrentValue != "deep" {
+		t.Fatalf("updated options = %#v, %v", updated, err)
 	}
+	loaded, err := agent.LoadSession(ctx, acpsdk.LoadSessionRequest{SessionId: created.SessionId, Cwd: cwd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(loaded.Modes, loaded.ConfigOptions, "plan", "deep")
+	resumed, err := agent.ResumeSession(ctx, acpsdk.ResumeSessionRequest{SessionId: created.SessionId, Cwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(resumed.Modes, resumed.ConfigOptions, "plan", "deep")
 }
 
 func TestRuntimeAgentLoadSessionReplaysDurableEvents(t *testing.T) {
@@ -866,28 +866,14 @@ func newRuntimeAgentWithSessionsAndConfig(t *testing.T, sessions session.Managed
 	if err != nil {
 		t.Fatalf("sdkruntime.New() error = %v", err)
 	}
-	cfg := runtimeacp.Config{
-		Runtime:  runtime,
-		Sessions: sessions,
-		BuildAgentSpec: func(context.Context, session.Session, runtimeacp.PromptInput) (agent.AgentSpec, error) {
-			return agent.AgentSpec{Name: "chat", Model: runtimeAgentTestModel{text: "ok"}}, nil
-		},
-		AppName: "caelis",
-		UserID:  "user-1",
-		AgentInfo: &acpsdk.Implementation{
-			Name:    "caelis-sdk",
-			Version: "0.1.0",
-		},
-		Loader:               override.Loader,
-		Modes:                override.Modes,
-		ApprovalModes:        override.ApprovalModes,
-		Config:               override.Config,
-		Commands:             override.Commands,
-		PromptRouterFactory:  override.PromptRouterFactory,
-		SlashResultFormatter: override.SlashResultFormatter,
+	cfg := override
+	cfg.Runtime, cfg.Sessions = runtime, sessions
+	cfg.AppName, cfg.UserID = "caelis", "user-1"
+	cfg.BuildAgentSpec = func(context.Context, session.Session, runtimeacp.PromptInput) (agent.AgentSpec, error) {
+		return agent.AgentSpec{Name: "chat", Model: runtimeAgentTestModel{text: "ok"}}, nil
 	}
-	if override.AgentInfo != nil {
-		cfg.AgentInfo = override.AgentInfo
+	if cfg.AgentInfo == nil {
+		cfg.AgentInfo = &acpsdk.Implementation{Name: "caelis-sdk", Version: "0.1.0"}
 	}
 	agent, err := runtimeacp.New(cfg)
 	if err != nil {
@@ -923,24 +909,13 @@ func (testModeProvider) SessionModes(context.Context, session.Session) (*acpsdk.
 	}, nil
 }
 
-func (testModeProvider) SetSessionMode(context.Context, acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {
-	return acpsdk.SetSessionModeResponse{}, nil
-}
-
 type recordingModeProvider struct {
 	sessions []session.Session
 }
 
-func (p *recordingModeProvider) SessionModes(_ context.Context, activeSession session.Session) (*acpsdk.SessionModeState, error) {
+func (p *recordingModeProvider) SessionModes(ctx context.Context, activeSession session.Session) (*acpsdk.SessionModeState, error) {
 	p.sessions = append(p.sessions, session.CloneSession(activeSession))
-	return &acpsdk.SessionModeState{
-		AvailableModes: []acpsdk.SessionMode{{Id: "default", Name: "Default"}},
-		CurrentModeId:  "default",
-	}, nil
-}
-
-func (p *recordingModeProvider) SetSessionMode(context.Context, acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {
-	return acpsdk.SetSessionModeResponse{}, nil
+	return testModeProvider{}.SessionModes(ctx, activeSession)
 }
 
 type staticApprovalModeProvider struct {
@@ -961,10 +936,6 @@ func (p staticApprovalModeProvider) SessionModes(context.Context, session.Sessio
 	}, nil
 }
 
-func (p staticApprovalModeProvider) SetSessionMode(context.Context, acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {
-	return acpsdk.SetSessionModeResponse{}, nil
-}
-
 type testConfigProvider struct{}
 
 func (testConfigProvider) SessionConfigOptions(context.Context, session.Session) ([]acpsdk.SessionConfigOption, error) {
@@ -979,10 +950,6 @@ func (testConfigProvider) SessionConfigOptions(context.Context, session.Session)
 		CurrentValue: "default",
 		Options:      acpsdk.SessionConfigSelectOptions{Ungrouped: &options},
 	}}}, nil
-}
-
-func (testConfigProvider) SetSessionConfigOption(context.Context, acpsdk.SetSessionConfigOptionRequest) (acpsdk.SetSessionConfigOptionResponse, error) {
-	return acpsdk.SetSessionConfigOptionResponse{}, nil
 }
 
 type availableCommandProvider []acpsdk.AvailableCommand

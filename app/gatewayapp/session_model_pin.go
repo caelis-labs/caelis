@@ -11,6 +11,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
@@ -29,11 +30,10 @@ type sessionModelPinEntry struct {
 
 func newSessionModelPinRegistry(
 	resolveAPIKey func(context.Context, string) (string, error),
-	configs ...ModelConfig,
+	configs map[string]ModelConfig,
 ) *sessionModelPinRegistry {
 	r := &sessionModelPinRegistry{
 		resolveAPIKey: resolveAPIKey,
-		configured:    map[string]ModelConfig{},
 		entries:       map[string]sessionModelPinEntry{},
 	}
 	r.syncConfiguredModels(configs)
@@ -44,7 +44,7 @@ func newSessionModelPinRegistry(
 // revokes pins whose provider generation has been removed or changed. API-key
 // material is checked only when the corresponding pin is retained or read, so
 // an unrelated broken credential cannot block Host startup or configuration.
-func (r *sessionModelPinRegistry) syncConfiguredModels(configs []ModelConfig) {
+func (r *sessionModelPinRegistry) syncConfiguredModels(configs map[string]ModelConfig) {
 	if r == nil {
 		return
 	}
@@ -72,7 +72,7 @@ func (r *sessionModelPinRegistry) retain(ctx context.Context, sessionID string, 
 		return nil, errors.New("gatewayapp: Session model pin registry is unavailable")
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	config := cloneSessionModelConfig(normalizeModelConfig(raw))
+	config := cloneSessionModelConfig(modelconfig.NormalizeConfig(raw))
 	if sessionID == "" || strings.TrimSpace(config.ID) == "" {
 		return nil, errors.New("gatewayapp: child Session and pinned model are required")
 	}
@@ -127,7 +127,7 @@ func configuredModelGeneration(raw ModelConfig) ModelConfig {
 	// normalization so the selected effort cannot be promoted into the default.
 	config.ReasoningEffort = ""
 	config.DefaultReasoningEffort = ""
-	config = normalizeModelConfig(config)
+	config = modelconfig.NormalizeConfig(config)
 	config.HTTPClient = nil
 	config.Token = ""
 	config.PersistToken = false
@@ -159,8 +159,8 @@ func configuredSessionModelPinMatches(
 }
 
 func samePinnedSessionModel(left, right ModelConfig) bool {
-	left = cloneSessionModelConfig(normalizeModelConfig(left))
-	right = cloneSessionModelConfig(normalizeModelConfig(right))
+	left = cloneSessionModelConfig(modelconfig.NormalizeConfig(left))
+	right = cloneSessionModelConfig(modelconfig.NormalizeConfig(right))
 	if left.HTTPClient != right.HTTPClient {
 		return false
 	}
@@ -294,18 +294,7 @@ func (s *runtimeComposition) selectPinnedSpawnedSessionModel(ctx context.Context
 			ExpectedRevision: &expectedRevision,
 			MutationGuard:    session.ControlMutationGuard(session.ControlMutationPurposeConfiguration),
 			Update: func(current map[string]any) (map[string]any, error) {
-				next := session.CloneState(current)
-				if next == nil {
-					next = map[string]any{}
-				}
-				next[kernel.StateCurrentModelAlias] = pinned.ID
-				next[kernel.StateCurrentModelFastMode] = false
-				if effort == "" {
-					delete(next, kernel.StateCurrentReasoningEffort)
-				} else {
-					next[kernel.StateCurrentReasoningEffort] = effort
-				}
-				return next, nil
+				return withSessionModel(current, pinned.ID, effort, false), nil
 			},
 		})
 		if err == nil {

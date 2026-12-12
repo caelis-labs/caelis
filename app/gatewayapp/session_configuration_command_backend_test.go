@@ -3,10 +3,16 @@ package gatewayapp
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/agents"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/control/modelprofile"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
@@ -260,19 +266,104 @@ func TestSessionPresentationAndApprovalCommandsKeepIndependentStateKeys(t *testi
 	}
 }
 
+func TestACPOptionsUseLiveValuesAndConsumeOneRevision(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
+	principal := appserver.Principal{ID: stack.UserID()}
+	peer := modelOptionTestPeer("remote-options", "fixture", filepath.Join(t.TempDir(), "calls"))
+	catalog, profiles := disconnectTestCatalog(agents.Connection{ID: "peer", Launcher: peer}, "peer", "fixture")
+	doc, err := stack.composition.authorities.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.ExternalAgents = catalog
+	doc.ModelProfiles, err = modelprofile.Upsert(doc.ModelProfiles, profiles.Profiles...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatal(err)
+	}
+	active, err := startGatewayAppTestSession(ctx, stack, "acp-options")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, release := activateHeldSessionRuntime(t, stack, active.SessionID)
+	defer release()
+	base := func(op string) appserver.WriteBase {
+		current := mustCurrentSession(t, stack, active.SessionID)
+		return appserver.WriteBase{OperationID: op, SessionID: active.SessionID, ExpectedRevision: &current.Revision, ExpectedControllerEpoch: current.Controller.EpochID}
+	}
+	result, err := stack.ConfigurationCommands().UseSessionModel(ctx, principal, appserver.SessionModelRequest{
+		WriteBase: base("select"), Model: profiles.Profiles[0].ID,
+	})
+	if err != nil || result.Outcome != appserver.OutcomeCommitted {
+		t.Fatalf("handoff = %+v, %v", result, err)
+	}
+	active, err = stack.composition.updateSessionStateAtRevision(ctx, active.SessionRef, result.Revision, func(state map[string]any) (map[string]any, error) {
+		if state == nil {
+			state = make(map[string]any)
+		}
+		state["gateway.controller_config_mode"] = "stale"
+		state["gateway.controller_config_model"] = "stale"
+		state["extension"] = "keep"
+		return state, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First retire the legacy copies, then prove a clean Session still advances.
+	for _, mode := range []string{"manual", "auto-review"} {
+		req := appserver.SessionControllerModeRequest{WriteBase: base("set-" + mode), ConfigID: "mode", Value: mode}
+		got, err := stack.ConfigurationCommands().ConfigureSessionControllerMode(ctx, principal, req)
+		if err != nil || got.Outcome != appserver.OutcomeCommitted || got.Revision != *req.ExpectedRevision+1 {
+			t.Fatalf("set %s = %+v, %v", mode, got, err)
+		}
+		replay, err := stack.ConfigurationCommands().ConfigureSessionControllerMode(ctx, principal, req)
+		if err != nil || replay != got {
+			t.Fatalf("replay = %+v, %v", replay, err)
+		}
+		status, found, err := rt.instance.ACPControllerStatus(ctx, active.SessionRef)
+		if err != nil || !found || status.Mode != mode {
+			t.Fatalf("live mode = %q, found=%t, %v", status.Mode, found, err)
+		}
+		current := mustCurrentSession(t, stack, active.SessionID)
+		if current.Revision != got.Revision || current.Controller.EpochID != active.Controller.EpochID ||
+			current.Controller.Placement.Fingerprint != active.Controller.Placement.Fingerprint || current.Controller.RemoteSessionID != "remote-options" {
+			t.Fatalf("after replay: revision = %d, binding = %+v", current.Revision, current.Controller)
+		}
+	}
+	state, err := stack.composition.sessions.SnapshotState(ctx, active.SessionRef)
+	if err != nil || state["extension"] != "keep" {
+		t.Fatalf("extension = %v, %v", state["extension"], err)
+	}
+	for key := range state {
+		if strings.HasPrefix(key, "gateway.controller_config_") {
+			t.Errorf("stored redundant controller state %q", key)
+		}
+	}
+
+	if err := rt.instance.currentACPManager().Deactivate(ctx, active.SessionRef); err != nil {
+		t.Fatal(err)
+	}
+	dormant := appserver.SessionControllerModeRequest{WriteBase: base("dormant"), ConfigID: "mode", Value: "manual"}
+	rejected, err := stack.ConfigurationCommands().ConfigureSessionControllerMode(ctx, principal, dormant)
+	if errorcode.CodeOf(err) != errorcode.InvalidArgument || rejected.Outcome != appserver.OutcomeRejected ||
+		rejected.Revision != *dormant.ExpectedRevision || !strings.Contains(err.Error(), "active ACP controller Runtime is unavailable") {
+		t.Fatalf("dormant controller = %+v, %v", rejected, err)
+	}
+}
+
 func TestACPSelectionStateErrorTreatsPostCommitFailureAsCommitted(t *testing.T) {
 	fault := errors.New("post-commit reporting failure")
-	for _, selection := range []string{"mode", "model"} {
-		t.Run(selection, func(t *testing.T) {
-			if err := classifyACPSelectionStateError(selection, &session.CommittedError{Err: fault}); err != nil {
-				t.Fatalf("classifyACPSelectionStateError(committed) = %v, want nil", err)
-			}
-			uncommitted := classifyACPSelectionStateError(selection, fault)
-			var outcomeErr *appserver.OutcomeError
-			if !errors.As(uncommitted, &outcomeErr) || outcomeErr.Outcome != appserver.OutcomeUnknown {
-				t.Fatalf("classifyACPSelectionStateError(uncommitted) = %v, want unknown outcome", uncommitted)
-			}
-		})
+	if err := classifyACPSelectionStateError("mode", &session.CommittedError{Err: fault}); err != nil {
+		t.Fatalf("committed selection = %v, want nil", err)
+	}
+	err := classifyACPSelectionStateError("model", fault)
+	var outcome *appserver.OutcomeError
+	if !errors.As(err, &outcome) || outcome.Outcome != appserver.OutcomeUnknown || !errors.Is(err, fault) {
+		t.Fatalf("uncommitted selection = %v, want unknown outcome with cause", err)
 	}
 }
 
