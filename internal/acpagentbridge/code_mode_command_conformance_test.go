@@ -168,6 +168,16 @@ func promptCodeModeCommand(t *testing.T, cwd string, acpAgent *runtimeacp.Runtim
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Command subscriptions can outlive Prompt. Close the ACP Session
+	// before the spool disappears and a detached reader falls back to
+	// polling the temporary Session store during cleanup.
+	t.Cleanup(func() {
+		closeCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if _, err := acpAgent.CloseSession(closeCtx, acpsdk.CloseSessionRequest{SessionId: sess.SessionId}); err != nil {
+			t.Errorf("close command Session: %v", err)
+		}
+	})
 	response, err := acpAgent.Prompt(ctx, runtimeacp.PromptInput{
 		SessionID: string(sess.SessionId),
 		Prompt:    []json.RawMessage{json.RawMessage(`{"type":"text","text":"run the script"}`)},
