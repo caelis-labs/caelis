@@ -7,6 +7,7 @@ import (
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
@@ -16,8 +17,8 @@ type resultHookTool struct {
 	concrete tool.Tool
 }
 
-func (t resultHookTool) RuntimeViewImage(toolbinding.Token) bool {
-	return toolbinding.IsViewImage(t.concrete)
+func (t resultHookTool) RuntimeMediaRequirement(toolbinding.Token) model.Capability {
+	return toolbinding.MediaRequirement(t.concrete)
 }
 func (t resultHookTool) RuntimeNativeSchedule(_ toolbinding.Token, ctx context.Context, call tool.Call) toolbinding.NativeSchedule {
 	return toolbinding.ScheduleNativeCall(ctx, t.concrete, call)

@@ -37,6 +37,7 @@ type Config struct {
 	MaxOutputTok        int
 	ContextWindowTokens int
 	ImageInput          bool
+	AudioInput          bool
 	ReasoningLevels     []string
 	ReasoningMode       string
 

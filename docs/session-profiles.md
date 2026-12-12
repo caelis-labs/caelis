@@ -180,7 +180,7 @@ sets. Core rejects unknown sets, duplicates, and null.
 
 | Set | Model tools | Execution |
 | --- | --- | --- |
-| `fs` | `Read`, `ViewImage`, `Write`, `Patch`, `Glob`, `Grep`, and workspace file sources for `js_exec` | `workspace-write` |
+| `fs` | `Read`, `ViewImage`, `Listen`, `Write`, `Patch`, `Glob`, `Grep`, and workspace file sources for `js_exec` | `workspace-write` |
 | `shell` | `RunCommand` | `workspace-write` |
 | `web` | `WebFetch` and `WebSearch` | Both |
 | `planning` | `Plan` | Both |
@@ -194,6 +194,15 @@ them out. Core retains the filter across changes to `tool_sets`. File-backed
 `js_exec` requires `fs` and inclusion of `js_exec` in that filter. Inline
 `js_exec`, `Task`, and `Skill` form the implicit minimal tools. `Task`
 continues to control previously admitted work.
+
+`Listen` is available to audio-capable models. It reads a local WAV, MP3,
+or Ogg audio clip up to 4 MiB under the same path policy as `Read`. The clip
+is sent inline to the selected model and retained in Session history. Use
+short excerpts within the provider's duration and decoded audio limits.
+For videos, an Agent with `shell` can use an installed FFmpeg through
+`RunCommand` to extract a mono 16 kHz WAV and timestamped frames, then
+inspect them with `Listen` and `ViewImage`. Sampling can miss events
+between frames. This workflow needs no provider file storage.
 
 `WebSearch` uses native search from the model selected for the Turn. A model
 or endpoint without native search returns an unavailable result. `WebFetch`

@@ -3,6 +3,7 @@ package modelconfig
 import (
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 )
 
@@ -85,4 +86,22 @@ func selectableModelDetail(provider string, baseURL string, modelName string) st
 		parts = append(parts, "tools")
 	}
 	return strings.Join(parts, " · ")
+}
+
+func modelSupportsAudio(cfg Config) bool {
+	switch cfg.Provider {
+	case "openai-codex":
+		if cfg.API != model.APIOpenAICodex || cfg.BaseURL != "" && NormalizeBaseURL(cfg.BaseURL) != CodexOAuthBaseURL {
+			return false
+		}
+		caps, _ := modelcatalog.LookupModelCapabilities(cfg.Provider, cfg.Model)
+		return caps.SupportsAudio
+	case "magpie":
+		// Local Magpie omits audio from discovery. Remove this exact route
+		// exception when its Responses catalog reports audio modalities.
+		preset, _ := LookupProvider("magpie")
+		return cfg.API == model.APIOpenAIResponses && NormalizeBaseURL(cfg.BaseURL) == preset.DefaultBaseURL &&
+			(cfg.Model == "codex/gpt-6.3-astra" || cfg.Model == "openai/gpt-6.3-astra")
+	}
+	return false
 }

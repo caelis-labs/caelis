@@ -38,7 +38,8 @@ func TestSharedMediaRebuildsRuntimeProducedContextWithoutToolReplay(t *testing.T
 		t.Fatal(err)
 	}
 	data := base64.StdEncoding.EncodeToString(pngData.Bytes())
-	content := []tool.ContentBlock{tool.Text("screenshot"), tool.Image{Data: pngData.Bytes(), MIMEType: "image/png", Name: "screen"}}
+	audio := bytes.Repeat([]byte("sample"), 1024)
+	content := []tool.ContentBlock{tool.Text("screenshot"), tool.Audio{Data: audio, MIMEType: "audio/wav", Name: "clip.wav"}, tool.Image{Data: pngData.Bytes(), MIMEType: "image/png", Name: "screen"}}
 	calls := 0
 	screen := tool.NamedTool{Def: tool.Definition{Name: "ECHO"}, Invoke: func(_ context.Context, call tool.Call) (tool.Result, error) {
 		calls++
@@ -67,11 +68,18 @@ func TestSharedMediaRebuildsRuntimeProducedContextWithoutToolReplay(t *testing.T
 	if len(first.requests) != 2 || calls != 1 {
 		t.Fatalf("requests=%d tool calls=%d", len(first.requests), calls)
 	}
-	images := 0
+	images, audios := 0, 0
 	for _, message := range first.requests[1] {
 		for _, result := range message.ToolResults() {
 			for _, part := range result.Content {
 				if part.Media == nil {
+					continue
+				}
+				if part.Media.Modality == model.MediaModalityAudio {
+					audios++
+					if part.Media.MimeType != "audio/wav" || part.Media.Source.Data != base64.StdEncoding.EncodeToString(audio) {
+						t.Fatal("audio lost before provider")
+					}
 					continue
 				}
 				images++
@@ -86,6 +94,9 @@ func TestSharedMediaRebuildsRuntimeProducedContextWithoutToolReplay(t *testing.T
 			}
 		}
 	}
+	if audios != 1 {
+		t.Fatalf("audio clips=%d", audios)
+	}
 	if images != 7 {
 		t.Fatalf("model image count=%d, want seven readable crops", images)
 	}
@@ -99,7 +110,7 @@ func TestSharedMediaRebuildsRuntimeProducedContextWithoutToolReplay(t *testing.T
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(logPath)
-	if err != nil || bytes.Count(raw, []byte(data)) != 1 {
+	if err != nil || bytes.Count(raw, []byte(data)) != 1 || bytes.Count(raw, []byte(base64.StdEncoding.EncodeToString(audio))) != 1 {
 		t.Fatalf("runtime media was not shared on disk: %v", err)
 	}
 	reopened := newLogicalFileStore(t, sessionfile.Config{RootDir: root})
@@ -142,6 +153,7 @@ type mediaPersistenceModel struct {
 func (*mediaPersistenceModel) Capabilities() model.Capabilities {
 	caps := runtimeTestModelCapabilities()
 	caps.ImageInput = true
+	caps.AudioInput = true
 	return caps
 }
 

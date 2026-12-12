@@ -2,8 +2,10 @@ package providers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -116,7 +118,7 @@ func (l *openAICodexLLM) buildRequest(ctx context.Context, req *model.Request) (
 	if l.baseURL == defaultOpenAICodexBaseURL {
 		placement = responsesOrderedInstructions
 	}
-	instructions, input, err := openAIResponsesRequestInputs(ctx, req, openAICodexReplayProvider, placement)
+	instructions, input, err := openAIResponsesRequestInputs(ctx, req, openAICodexReplayProvider, placement, l.audioInput)
 	if err != nil {
 		return openAICodexRequest{}, err
 	}
@@ -169,7 +171,7 @@ const (
 	responsesOrderedInstructions
 )
 
-func openAIResponsesRequestInputs(ctx context.Context, req *model.Request, replayProvider string, placement responsesInstructionPlacement) (string, []any, error) {
+func openAIResponsesRequestInputs(ctx context.Context, req *model.Request, replayProvider string, placement responsesInstructionPlacement, audio bool) (string, []any, error) {
 	parts := req.Instructions
 	var prefix string
 	if count := req.BaseInstructionCount; placement != responsesTopLevelInstructions && count > 0 && count <= len(parts) {
@@ -180,7 +182,7 @@ func openAIResponsesRequestInputs(ctx context.Context, req *model.Request, repla
 		}
 		parts = parts[count:]
 	}
-	instructions, input, err := encodeResponsesInputs(parts, req.Messages, replayProvider, placement, sdkctx.RequestMessageTail(ctx))
+	instructions, input, err := encodeResponsesInputs(parts, req.Messages, replayProvider, placement, sdkctx.RequestMessageTail(ctx), audio)
 	if err != nil {
 		return "", nil, err
 	}
@@ -202,10 +204,10 @@ func responsesDeveloperMessage(text string) openAICodexMessageInput {
 }
 
 func openAIResponsesInputs(instructionParts []model.Part, messages []model.Message, replayProvider string) (string, []any, error) {
-	return encodeResponsesInputs(instructionParts, messages, replayProvider, responsesTopLevelInstructions, 0)
+	return encodeResponsesInputs(instructionParts, messages, replayProvider, responsesTopLevelInstructions, 0, false)
 }
 
-func encodeResponsesInputs(instructionParts []model.Part, messages []model.Message, replayProvider string, placement responsesInstructionPlacement, tail int) (string, []any, error) {
+func encodeResponsesInputs(instructionParts []model.Part, messages []model.Message, replayProvider string, placement responsesInstructionPlacement, tail int, audio bool) (string, []any, error) {
 	out := make([]any, 0, len(messages))
 	instructions := make([]string, 0, 1)
 	seenToolCalls := map[string]struct{}{}
@@ -238,7 +240,7 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 				instructions = append(instructions, text)
 			}
 		case model.RoleUser:
-			content, err := openAICodexUserContent(message.Parts)
+			content, err := openAICodexUserContent(message.Parts, audio)
 			if err != nil {
 				return "", nil, err
 			}
@@ -261,7 +263,7 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 				if _, ok := seenToolCalls[callID]; !ok {
 					continue
 				}
-				output, err := openAICodexToolResultOutput(result)
+				output, err := openAICodexToolResultOutput(result, audio)
 				if err != nil {
 					return "", nil, err
 				}
@@ -287,7 +289,7 @@ func openAICodexTextOnly(parts []model.Part, contextLabel string) (string, error
 	return strings.Join(texts, "\n"), nil
 }
 
-func openAICodexUserContent(parts []model.Part) ([]any, error) {
+func openAICodexUserContent(parts []model.Part, audio bool) ([]any, error) {
 	out := make([]any, 0, len(parts))
 	for _, part := range parts {
 		switch part.Kind {
@@ -296,16 +298,40 @@ func openAICodexUserContent(parts []model.Part) ([]any, error) {
 				out = append(out, openAICodexInputText{Type: "input_text", Text: part.Text.Text})
 			}
 		case model.PartKindMedia:
-			image, err := openAICodexImage(part)
+			media, err := responsesMedia(part, audio)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, image)
+			out = append(out, media)
 		default:
 			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: user message contains unsupported part %q", part.Kind))
 		}
 	}
 	return out, nil
+}
+
+func responsesMedia(part model.Part, audio bool) (any, error) {
+	m := part.Media
+	if m == nil || m.Modality != model.MediaModalityAudio {
+		return openAICodexImage(part)
+	}
+	if !audio || m.Source.Kind != model.MediaSourceInline {
+		return nil, errorcode.New(errorcode.Unsupported, "responses: inline audio requires an audio-capable model")
+	}
+	switch m.MimeType {
+	case "audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg":
+	default:
+		return nil, errorcode.New(errorcode.InvalidArgument, "responses: unsupported audio MIME type")
+	}
+	prefix := "data:" + m.MimeType + ";base64,"
+	data := m.Source.Data
+	if len(prefix)+len(data) > 50<<20 || data == "" || strings.ContainsAny(data, "\r\n") {
+		return nil, errorcode.New(errorcode.InvalidArgument, "responses: expected a nonempty audio data URL up to 50 MiB")
+	}
+	if _, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(data))); err != nil {
+		return nil, errorcode.New(errorcode.InvalidArgument, "responses: invalid base64 audio")
+	}
+	return map[string]string{"type": "input_audio", "audio_url": prefix + data}, nil
 }
 
 func openAICodexImage(part model.Part) (openAICodexInputImage, error) {
@@ -413,13 +439,13 @@ func openAICodexFunctionCall(part model.Part) (openAICodexFunctionCallInput, err
 	return openAICodexFunctionCallInput{Type: "function_call", CallID: callID, Name: name, Arguments: arguments}, nil
 }
 
-func openAICodexToolResultOutput(result model.ToolResultPart) (any, error) {
+func openAICodexToolResultOutput(result model.ToolResultPart, audio bool) (any, error) {
 	if len(result.Content) == 0 {
 		return "{}", nil
 	}
 	plain := make([]string, 0, len(result.Content))
 	content := make([]any, 0, len(result.Content))
-	hasImage := false
+	hasMedia := false
 	for _, part := range result.Content {
 		switch part.Kind {
 		case model.PartKindText:
@@ -439,17 +465,17 @@ func openAICodexToolResultOutput(result model.ToolResultPart) (any, error) {
 			plain = append(plain, raw)
 			content = append(content, openAICodexInputText{Type: "input_text", Text: raw})
 		case model.PartKindMedia:
-			image, err := openAICodexImage(part)
+			media, err := responsesMedia(part, audio)
 			if err != nil {
 				return nil, err
 			}
-			hasImage = true
-			content = append(content, image)
+			hasMedia = true
+			content = append(content, media)
 		default:
 			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: tool result contains unsupported part %q", part.Kind))
 		}
 	}
-	if !hasImage {
+	if !hasMedia {
 		return strings.Join(plain, "\n"), nil
 	}
 	return content, nil

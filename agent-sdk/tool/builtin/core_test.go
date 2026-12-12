@@ -44,7 +44,7 @@ func TestBuildCoreToolsCreatesDefaultCodingGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCoreTools() error = %v", err)
 	}
-	if got, want := len(tools), 13; got != want {
+	if got, want := len(tools), 14; got != want {
 		t.Fatalf("len(tools) = %d, want %d", got, want)
 	}
 	if got := tools[0].Definition().Name; got != filesystem.ReadToolName {
@@ -96,7 +96,7 @@ func TestCoreToolsExposeCanonicalNames(t *testing.T) {
 	}
 	want := []string{
 		"Read", "ViewImage", "Write", "Patch", "Glob", "Grep",
-		"RunCommand", "Task", "Plan", "Skill", "WebSearch", "WebFetch", "js_exec",
+		"RunCommand", "Task", "Plan", "Skill", "WebSearch", "WebFetch", "js_exec", "Listen",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("core tool names = %#v, want %#v", got, want)

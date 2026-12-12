@@ -12,7 +12,7 @@ import (
 func NativeToolNames() []string {
 	return []string{
 		names.Read, names.ViewImage, names.Write, names.Patch, names.Glob, names.Grep,
-		names.RunCommand, names.Task, codemode.ToolName,
+		names.RunCommand, names.Task, codemode.ToolName, names.Listen,
 	}
 }
 

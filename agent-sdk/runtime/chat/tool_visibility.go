@@ -7,7 +7,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
-	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/names"
+
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
 
@@ -44,11 +44,9 @@ func (v toolVisibility) modelSpecs() []model.ToolSpec {
 }
 
 func (a *Agent) applyModelToolPresentation(req *model.Request) {
-	if toolbinding.HideViewImage(a.toolsByName[names.ViewImage], a.model) {
-		req.Tools = slices.DeleteFunc(req.Tools, func(spec model.ToolSpec) bool {
-			return spec.Function != nil && spec.Function.Name == names.ViewImage
-		})
-	}
+	req.Tools = slices.DeleteFunc(req.Tools, func(spec model.ToolSpec) bool {
+		return spec.Function != nil && toolbinding.HideMediaReader(a.toolsByName[spec.Function.Name], a.model)
+	})
 }
 
 func (a *Agent) lookupModelTool(name string, visibility *toolVisibility) (tool.Tool, *tool.Binding, error) {

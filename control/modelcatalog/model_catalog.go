@@ -22,6 +22,8 @@ type ModelCapabilities struct {
 	DefaultMaxOutputTokens int `json:"default_max_output"`
 	// SupportsImages indicates whether the model accepts image inputs.
 	SupportsImages bool `json:"images"`
+	// SupportsAudio indicates whether the model accepts inline audio.
+	SupportsAudio bool `json:"audio"`
 	// SupportsToolCalls indicates whether the model supports function/tool calling.
 	SupportsToolCalls bool `json:"tool_calls"`
 	// SupportsReasoning indicates whether the model supports thinking/reasoning mode.

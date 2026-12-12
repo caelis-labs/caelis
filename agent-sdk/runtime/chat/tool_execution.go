@@ -203,7 +203,7 @@ func (a *Agent) lookupTool(name string) (tool.Tool, bool) {
 }
 
 func (a *Agent) lookupRunTool(name string, visibility *toolVisibility) (tool.Tool, bool) {
-	if toolbinding.HideViewImage(a.toolsByName[name], a.model) {
+	if toolbinding.HideMediaReader(a.toolsByName[name], a.model) {
 		return nil, false
 	}
 	if visibility == nil {

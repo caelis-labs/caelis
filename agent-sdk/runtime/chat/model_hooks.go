@@ -110,7 +110,7 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 		}
 		p = next
 	}
-	// ModelPrepare may select a different model. Apply the native image tool's
+	// ModelPrepare may select a different model. Apply the native media readers'
 	// presentation rule only after the model and tool presentation are final.
 	a.applyModelToolPresentation(p.Request)
 	if err := model.ValidateRequestCapabilities(a.model, p.Request); err != nil {

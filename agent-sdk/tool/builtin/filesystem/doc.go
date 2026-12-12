@@ -1,6 +1,6 @@
 // Package filesystem implements the shared builtin file tools.
 //
-// File access goes through the sandbox FileSystem. Read, Grep, and ViewImage
+// File access goes through the sandbox FileSystem. Read, Grep, Listen, and ViewImage
 // require regular opened files. The Unix host opener uses a nonblocking open
 // and descriptor type check to reject FIFO replacement without waiting for a
 // writer. Cancellation checks between reads do not interrupt arbitrary stalled

@@ -16,12 +16,13 @@ type ContentType string
 const (
 	ContentTypeText       ContentType = "text"
 	ContentTypeImage      ContentType = "image"
+	ContentTypeAudio      ContentType = "audio"
 	ContentTypeResource   ContentType = "resource"
 	ContentTypeStructured ContentType = "structured"
 )
 
 // ContentBlock is one ordered result block. Results accept the SDK's Text,
-// Image, Resource and StructuredContent value types.
+// Image, Audio, Resource and StructuredContent value types.
 type ContentBlock interface {
 	ContentType() ContentType
 }
@@ -40,6 +41,15 @@ type Image struct {
 }
 
 func (Image) ContentType() ContentType { return ContentTypeImage }
+
+// Audio holds a bounded recording for inline model input.
+type Audio struct {
+	Data     []byte `json:"data"`
+	MIMEType string `json:"mime_type"`
+	Name     string `json:"name,omitempty"`
+}
+
+func (Audio) ContentType() ContentType { return ContentTypeAudio }
 
 // Resource describes a resource link or embedded text. A nil Text is a link;
 // a non-nil Text can carry an empty embedded document.
@@ -80,6 +90,10 @@ func ValidateContent(blocks []ContentBlock) error {
 	for i, block := range blocks {
 		switch b := block.(type) {
 		case Text, legacyResultBlock:
+		case Audio:
+			if len(b.Data) == 0 || !strings.HasPrefix(b.MIMEType, "audio/") {
+				return fmt.Errorf("result block %d has invalid audio content", i)
+			}
 		case Image:
 			if (len(b.Data) == 0) == (b.Attachment.Instance == "") || !strings.HasPrefix(b.MIMEType, "image/") {
 				return fmt.Errorf("result block %d has invalid image content", i)
@@ -110,6 +124,9 @@ func cloneContent(blocks []ContentBlock) []ContentBlock {
 	out := make([]ContentBlock, len(blocks))
 	for i, block := range blocks {
 		switch b := block.(type) {
+		case Audio:
+			b.Data = bytes.Clone(b.Data)
+			block = b
 		case Image:
 			b.Data = bytes.Clone(b.Data)
 			block = b
@@ -143,6 +160,8 @@ func ModelParts(blocks []ContentBlock) []model.Part {
 		switch b := block.(type) {
 		case Text:
 			parts = append(parts, model.NewTextPart(string(b)))
+		case Audio:
+			parts = append(parts, model.NewMediaPart(model.MediaModalityAudio, model.MediaSource{Kind: model.MediaSourceInline, Data: base64.StdEncoding.EncodeToString(b.Data)}, b.MIMEType, b.Name))
 		case Image:
 			source := model.MediaSource{Kind: model.MediaSourceInline, Data: base64.StdEncoding.EncodeToString(b.Data)}
 			if b.Attachment.Instance != "" {

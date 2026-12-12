@@ -824,3 +824,36 @@ func TestOpenAICompatStrictToolsPreserveEmptyProperties(t *testing.T) {
 		t.Fatalf("empty properties changed on wire: %s", raw)
 	}
 }
+
+func TestResponsesAudioInUserAndToolInputs(t *testing.T) {
+	audio := model.NewMediaPart(model.MediaModalityAudio, model.MediaSource{Kind: model.MediaSourceInline, Data: "YWJj"}, "audio/wav", "clip.wav")
+	assistant := model.MessageFromToolCalls(model.RoleAssistant, []model.ToolCall{{ID: "call", Name: "Listen", Args: "{}"}}, "")
+	result := model.NewMessage(model.RoleTool, model.Part{Kind: model.PartKindToolResult, ToolResult: &model.ToolResultPart{ToolUseID: "call", Name: "Listen", Content: []model.Part{model.NewTextPart("clip"), audio}}})
+	req := &model.Request{Messages: []model.Message{model.NewMessage(model.RoleUser, audio), assistant, result}}
+	if !model.DeriveContentRequiredCapabilities(model.Capabilities{}, &model.Request{Messages: []model.Message{result}}).AudioInput {
+		t.Fatal("nested audio not required")
+	}
+	codex, err := (&openAICodexLLM{audioInput: true}).buildRequest(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway, err := (&openAIResponsesLLM{audioInput: true}).buildRequest(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range [][]any{codex.Input, gateway.Input} {
+		raw, err := json.Marshal(input)
+		if err != nil || strings.Count(string(raw), `"audio_url":"data:audio/wav;base64,YWJj"`) != 2 || strings.Count(string(raw), `"type":"input_audio"`) != 2 || strings.Contains(string(raw), "file_id") {
+			t.Fatalf("audio request %s: %v", raw, err)
+		}
+	}
+	if _, err := (&openAIResponsesLLM{}).buildRequest(t.Context(), req); err == nil {
+		t.Fatal("unconfigured endpoint accepted audio")
+	}
+	for _, src := range []model.MediaSource{{Kind: model.MediaSourceURL, URI: "https://example.invalid"}, {Kind: model.MediaSourceProviderFile, FileID: "file-x"}, {Kind: model.MediaSourceInline, Data: "invalid!"}} {
+		audio.Media.Source = src
+		if _, err := responsesMedia(audio, true); err == nil {
+			t.Fatalf("accepted %#v", src)
+		}
+	}
+}

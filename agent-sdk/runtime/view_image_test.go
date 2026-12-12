@@ -75,7 +75,12 @@ func TestRuntimeViewImageUsesModelSelectedByPrepareHook(t *testing.T) {
 			// reports the same name as that binding.
 			defaultModel := &viewImageRuntimeModel{name: name, imageInput: !imageInput}
 			selected := &viewImageRuntimeModel{name: name, imageInput: imageInput}
-			tools := []tool.Tool{viewImage, tool.NamedTool{Def: tool.Definition{Name: "ordinary"}}}
+			listen, err := filesystem.NewListen(hostRuntimeForTest(t, active.CWD))
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected.audioInput = !imageInput
+			tools := []tool.Tool{viewImage, listen, tool.NamedTool{Def: tool.Definition{Name: "ordinary"}}}
 			core, err := New(Config{Sessions: sessions, AgentFactory: chat.Factory{}, Hooks: hook.Set{
 				ModelPrepare: []hook.ModelPrepare{{Name: "select", Apply: func(_ context.Context, _ hook.PrepareContext, p hook.ModelPreparation) (hook.ModelPreparation, error) {
 					p.ModelName = name
@@ -100,6 +105,9 @@ func TestRuntimeViewImageUsesModelSelectedByPrepareHook(t *testing.T) {
 				t.Fatalf("requests to default/selected model = %d/%d; want 0/1", len(defaultModel.requests), len(selected.requests))
 			}
 			specs := selected.requests[0].Tools
+			if modelToolSpecNamesContain(specs, filesystem.ListenToolName) != selected.audioInput {
+				t.Fatal("Listen visibility must follow selected audio capability")
+			}
 			if !modelToolSpecNamesContain(specs, "ordinary") || modelToolSpecNamesContain(specs, filesystem.ViewImageToolName) != imageInput {
 				t.Fatalf("selected model (ImageInput=%v) received tools %+v", imageInput, specs)
 			}
@@ -161,8 +169,18 @@ func TestRuntimeWorkspacePolicyExecutesViewImageForCapableModel(t *testing.T) {
 
 func TestRuntimeDynamicViewImageVisibilityIncludesCodeMode(t *testing.T) {
 	t.Parallel()
+	for _, name := range []string{filesystem.ViewImageToolName, filesystem.ListenToolName} {
+		t.Run(name, func(t *testing.T) { testDynamicMediaVisibility(t, name) })
+	}
+}
+
+func testDynamicMediaVisibility(t *testing.T, name string) {
 	store, active, root := codeModeStore(t)
 	viewImage, err := filesystem.NewViewImage(hostRuntimeForTest(t, root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen, err := filesystem.NewListen(hostRuntimeForTest(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,38 +193,38 @@ func TestRuntimeDynamicViewImageVisibilityIncludesCodeMode(t *testing.T) {
 		}
 		routesByStep = append(routesByStep, routes)
 		if len(routesByStep) == 2 {
-			_, hiddenSearchErr = host.(codemode.DiscoveryHost).Search(ctx, codemode.SearchRequest{Name: filesystem.ViewImageToolName})
-			_, hiddenCallErr = host.Call(ctx, filesystem.ViewImageToolName, json.RawMessage(`{"path":"missing.png"}`))
+			_, hiddenSearchErr = host.(codemode.DiscoveryHost).Search(ctx, codemode.SearchRequest{Name: name})
+			_, hiddenCallErr = host.Call(ctx, name, json.RawMessage(`{"path":"missing.png"}`))
 		}
 		return json.RawMessage(`true`), nil
 	})
-	imageModel := &viewImageRuntimeModel{imageInput: true, firstCalls: h1Script(`return true;`)}
+	capableModel := &viewImageRuntimeModel{imageInput: name == filesystem.ViewImageToolName, audioInput: name == filesystem.ListenToolName, firstCalls: h1Script(`return true;`)}
 	textModel := &viewImageRuntimeModel{firstCalls: h1Script(`return true;`)}
 	textModel.firstCalls[0].ID = "text-code-mode"
-	tools := []tool.Tool{viewImage, &codemode.Tool{Name: codemode.ToolName, Executor: executor}}
+	tools := []tool.Tool{viewImage, listen, &codemode.Tool{Name: codemode.ToolName, Executor: executor}}
 	runCodeMode(t, store, active, agent.AgentSpec{ResolveModelRequest: func(context.Context) (agent.ModelRequestSnapshot, error) {
-		var llm model.LLM = imageModel
-		if len(imageModel.requests) > 0 {
+		var llm model.LLM = capableModel
+		if len(capableModel.requests) > 0 {
 			llm = textModel
 		}
 		return agent.ModelRequestSnapshot{Model: llm, Tools: tools, Validate: func(context.Context) (func(), error) {
 			return func() {}, nil
 		}}, nil
 	}}, nil, nil)
-	if len(imageModel.requests) != 1 || len(textModel.requests) != 2 || len(routesByStep) != 2 {
-		t.Fatalf("image/text requests = %d/%d, Code Mode invocations = %d", len(imageModel.requests), len(textModel.requests), len(routesByStep))
+	if len(capableModel.requests) != 1 || len(textModel.requests) != 2 || len(routesByStep) != 2 {
+		t.Fatalf("capable/text requests = %d/%d, Code Mode invocations = %d", len(capableModel.requests), len(textModel.requests), len(routesByStep))
 	}
-	for i, request := range []*model.Request{imageModel.requests[0], textModel.requests[0]} {
+	for i, request := range []*model.Request{capableModel.requests[0], textModel.requests[0]} {
 		want := i == 0
-		if got := modelToolSpecNamesContain(request.Tools, filesystem.ViewImageToolName); got != want {
-			t.Errorf("step %d: ViewImage advertised = %v, want %v", i, got, want)
+		if got := modelToolSpecNamesContain(request.Tools, name); got != want {
+			t.Errorf("step %d: reader advertised = %v, want %v", i, got, want)
 		}
 		found := false
 		for _, route := range routesByStep[i] {
-			found = found || route.Name == filesystem.ViewImageToolName
+			found = found || route.Name == name
 		}
 		if found != want {
-			t.Errorf("step %d: ViewImage Code Mode route = %v, want %v", i, found, want)
+			t.Errorf("step %d: reader Code Mode route = %v, want %v", i, found, want)
 		}
 	}
 	if !errorcode.Is(hiddenSearchErr, errorcode.NotFound) || !errorcode.Is(hiddenCallErr, errorcode.NotFound) {
@@ -216,6 +234,7 @@ func TestRuntimeDynamicViewImageVisibilityIncludesCodeMode(t *testing.T) {
 
 type viewImageRuntimeModel struct {
 	name          string
+	audioInput    bool
 	imageInput    bool
 	callViewImage bool
 	imagePath     string
@@ -235,6 +254,7 @@ func (m *viewImageRuntimeModel) Capabilities() model.Capabilities {
 		ToolCalls:         true,
 		ParallelToolCalls: true,
 		ImageInput:        m.imageInput,
+		AudioInput:        m.audioInput,
 	}
 }
 

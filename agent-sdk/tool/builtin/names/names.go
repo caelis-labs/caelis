@@ -24,6 +24,8 @@ const (
 	StartThread = "StartThread"
 	// Task is the name of the Task observation and control tool.
 	Task = "Task"
+	// Listen reads a local audio clip.
+	Listen = "Listen"
 	// ViewImage is the name of the image viewing tool.
 	ViewImage = "ViewImage"
 	// WebFetch is the name of the web page fetching tool.

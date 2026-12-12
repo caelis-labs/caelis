@@ -5,6 +5,7 @@
     "context_window": 258400,
     "default_max_output": 32768,
     "images": true,
+    "audio": true,
     "tool_calls": true,
     "reasoning": true,
     "reasoning_mode": "effort",
