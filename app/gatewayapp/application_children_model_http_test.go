@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/httpclient"
@@ -87,6 +88,38 @@ func applicationAttachedChild(t *testing.T, ctx context.Context, client *httpcli
 		}
 	}
 }
+
+// A child can be attached and idle before its first Turn starts. Wait for
+// the parent's exact delegation to finish before inspecting or tearing down.
+func waitApplicationChildTask(t *testing.T, ctx context.Context, client *httpclient.Client, parent, taskID string) {
+	t.Helper()
+	if taskID == "" {
+		t.Fatal("missing child delegation ID")
+	}
+	tasks, err := httpclient.NewTaskClient(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		result, err := tasks.List(ctx, taskstream.ListRequest{SessionID: parent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range result.Tasks {
+			if entry.TaskID == taskID && !entry.Running && task.IsTerminalState(entry.State) {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for child Task %s: %v; last directory: %+v", taskID, ctx.Err(), result)
+		case <-ticker.C:
+		}
+	}
+}
+
 func TestApplicationProfileChildModelSpawnKeepsBackgroundSource(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -109,30 +142,7 @@ func TestApplicationProfileChildModelSpawnKeepsBackgroundSource(t *testing.T) {
 		t.Fatalf("source lost: %+v", binding)
 	}
 	waitApplicationHTTPIdle(t, ctx, client, sid)
-	tasks, err := httpclient.NewTaskClient(client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		result, err := tasks.List(ctx, taskstream.ListRequest{SessionID: sid})
-		if err != nil {
-			t.Fatal(err)
-		}
-		terminal := false
-		for _, entry := range result.Tasks {
-			if entry.TaskID == task && !entry.Running {
-				terminal = true
-			}
-		}
-		if terminal {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("native Task did not settle: %+v", result)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitApplicationChildTask(t, ctx, client, sid, task)
 	provider.mu.Lock()
 	requests := append([][]byte(nil), provider.requests...)
 	provider.mu.Unlock()
@@ -408,30 +418,7 @@ func TestApplicationProfileForegroundParticipantHasIndependentSession(t *testing
 	}
 	waitApplicationHTTPIdle(t, ctx, client, grandchild)
 
-	taskClient, err := httpclient.NewTaskClient(client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		tasks, err := taskClient.List(ctx, taskstream.ListRequest{SessionID: child})
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := false
-		for _, task := range tasks.Tasks {
-			if task.TaskID == grandTask && !task.Running {
-				done = true
-			}
-		}
-		if done {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitApplicationChildTask(t, ctx, client, child, grandTask)
 	// A finished grandchild Task does not mean its parent Turn has finished
 	// consuming the result. Observe the child Turn's own completion before
 	// testing closure; history CAS races are covered separately.
@@ -490,8 +477,18 @@ func TestApplicationProfileNamedNativeModelKeepsProfileAuthority(t *testing.T) {
 	if err != nil || result.Outcome != appserver.OutcomeCommitted {
 		t.Fatalf("named profile child: %+v %v", result, err)
 	}
-	child, _ := applicationAttachedChild(t, ctx, client, sid, "research")
+	child, taskID := applicationAttachedChild(t, ctx, client, sid, "research")
+	if result.Resource == nil || result.Resource.Kind != appserver.CommandResourceParticipantTask || result.Resource.Ref != taskID {
+		t.Fatalf("child delegation %q does not match start receipt: %+v", taskID, result.Resource)
+	}
+	waitApplicationChildTask(t, ctx, client, sid, taskID)
 	waitApplicationHTTPIdle(t, ctx, client, child)
+	var request struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(provider.requestAt(0), &request); err != nil || request.Model != "gpt-4.2" {
+		t.Fatalf("named child provider model = %q, want gpt-4.2: %v", request.Model, err)
+	}
 	configuration, err := client.SessionConfiguration(ctx, child)
 	if err != nil || !strings.HasSuffix(configuration.Profile.Model, "/gpt-4.2") || len(configuration.Profile.Tools) != 0 {
 		t.Fatalf("native model override expanded profile: %+v %v", configuration, err)
