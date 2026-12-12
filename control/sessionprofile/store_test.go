@@ -46,6 +46,16 @@ func assertError(t *testing.T, err, want error) {
 	}
 }
 
+func TestProfileStoreConfiguresReplacementConnection(t *testing.T) {
+	store, _ := testStore(t)
+	store.db.SetMaxIdleConns(0)
+
+	var timeout int
+	if err := store.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&timeout); err != nil || timeout != 5000 {
+		t.Fatalf("replacement profile connection busy_timeout = %d, error %v", timeout, err)
+	}
+}
+
 func TestLegacyProfileInstructionsAreReadableWithoutAuthority(t *testing.T) {
 	store, path := testStore(t)
 	owner := testOwner(t, store, 1)

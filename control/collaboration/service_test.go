@@ -43,6 +43,16 @@ func openTestService(t *testing.T, b *testBackend) *Service {
 	return s
 }
 
+func TestMailboxConfiguresReplacementConnection(t *testing.T) {
+	s := openTestService(t, &testBackend{})
+	s.db.SetMaxIdleConns(0)
+
+	var timeout int
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&timeout); err != nil || timeout != 5000 {
+		t.Fatalf("replacement mailbox connection busy_timeout = %d, error %v", timeout, err)
+	}
+}
+
 func TestConcurrentReceiveRemovesEachMessageOnce(t *testing.T) {
 	s := openTestService(t, &testBackend{})
 	for range 50 {

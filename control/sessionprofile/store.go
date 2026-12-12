@@ -14,8 +14,8 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/control/internal/sessionstate"
+	"github.com/caelis-labs/caelis/control/internal/storedb"
 	"github.com/caelis-labs/caelis/control/internal/storemigration/applicationv3"
-	_ "modernc.org/sqlite"
 )
 
 // Store errors distinguish ownership, admission, idempotency, and lifecycle failures.
@@ -49,15 +49,11 @@ func Open(path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("%w: database path required", ErrInvalid)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := storedb.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	fail := func(e error) (*Store, error) { _ = db.Close(); return nil, e }
-	if _, err = db.Exec(`PRAGMA busy_timeout=5000`); err != nil {
-		return fail(err)
-	}
 	if err = applicationv3.Run(context.Background(), db, time.Now()); err != nil {
 		return fail(err)
 	}

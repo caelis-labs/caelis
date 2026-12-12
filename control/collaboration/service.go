@@ -20,8 +20,8 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/internal/storedb"
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite"
 )
 
 // MaxResponseBytes is the shared HTTP response limit. Mailbox batches reserve
@@ -101,12 +101,11 @@ func OpenWithAttachments(path string, backend Backend, reader model.AttachmentRe
 	if backend == nil {
 		return nil, errors.New("collaboration backend is required")
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := storedb.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	_, err = db.Exec(`PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS collaboration_mailbox (
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS collaboration_mailbox (
 	 seq INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL
 	); CREATE INDEX IF NOT EXISTS collaboration_recipient ON collaboration_mailbox(session, recipient, seq);`)
 	if err != nil {
