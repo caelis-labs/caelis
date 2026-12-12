@@ -64,7 +64,7 @@ type projectedToolProfile struct {
 // tools and historical aliases remain generic and retain their exact names.
 func projectedBuiltinToolProfile(name string) (projectedToolProfile, bool) {
 	switch name {
-	case names.Read, names.ViewImage:
+	case names.Read, names.ViewImage, names.Listen:
 		return projectedToolProfile{kind: projectedToolKindRead, title: projectedTitlePath, result: projectedResultRead}, true
 	case names.Write, names.Patch:
 		return projectedToolProfile{kind: projectedToolKindEdit, title: projectedTitlePath, result: projectedResultMutation}, true

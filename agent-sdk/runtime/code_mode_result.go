@@ -129,6 +129,11 @@ func (h *codeModeHost) project(id string, result tool.Result, outcome string, de
 			structured = part.Value
 			retained += len(part.Value)
 			projected += len(part.Value) + 64
+		case tool.Audio:
+			if receipt.seq == 0 {
+				retained += len(part.Data) + len(part.MIMEType) + len(part.Name)
+			}
+			projected += len(part.MIMEType) + 64
 		case tool.Image:
 			if receipt.seq == 0 && part.Attachment.Instance == "" {
 				retained += len(part.Data) + len(part.MIMEType) + len(part.Name)

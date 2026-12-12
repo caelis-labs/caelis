@@ -197,7 +197,7 @@ const (
 
 func policyClass(input policy.ToolContext) builtinPolicyClass {
 	switch toolName(input) {
-	case filesystem.ReadToolName, filesystem.ViewImageToolName:
+	case filesystem.ReadToolName, filesystem.ViewImageToolName, filesystem.ListenToolName:
 		return builtinPolicyReadPath
 	case filesystem.SearchToolName:
 		return builtinPolicySearchPath

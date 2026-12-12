@@ -38,7 +38,7 @@ func codeModeBindings(events []*session.Event) map[string]tool.Binding {
 
 func (h *codeModeHost) eligibleTarget(one tool.Tool, def tool.Definition) bool {
 	return def.Name != h.parent.Name && !mcp.IsSearchDefinition(def) &&
-		!codemode.IsDefinition(def) && !toolbinding.HideViewImage(one, h.owner.producingModel) &&
+		!codemode.IsDefinition(def) && !toolbinding.HideMediaReader(one, h.owner.producingModel) &&
 		(!mcp.IsDefinition(def) || mcp.BindingForDefinition(def).Identity != "")
 }
 

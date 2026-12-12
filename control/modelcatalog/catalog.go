@@ -48,6 +48,9 @@ func LookupModelCapabilities(provider, name string) (ModelCapabilities, bool) {
 		return DefaultModelCapabilities(), false
 	}
 	caps := best.ModelCapabilities
+	// Audio enables the local Listen reader. Require an explicit declaration
+	// for this exact ID even when older metadata uses a family prefix.
+	caps.SupportsAudio = caps.SupportsAudio && name == best.Model
 	caps.ReasoningEfforts = append([]string(nil), caps.ReasoningEfforts...)
 	caps.SpeedModes = append([]SpeedMode(nil), caps.SpeedModes...)
 	return caps, true

@@ -41,8 +41,12 @@ func Call(ctx context.Context, candidate tool.Tool, call tool.Call, dispatch Dis
 		switch native := candidate.(type) {
 		case *web.SearchTool:
 			return native.CallWithBackend(ctx, call, searchBackend(dispatch.Model))
+		case *filesystem.ListenTool:
+			if HideMediaReader(native, dispatch.Model) {
+				return tool.Result{}, tool.NewError(tool.ErrorCodeUnsupported, "Listen requires audio input")
+			}
 		case *filesystem.ViewImageTool:
-			return native.CallWithImageInput(ctx, call, !HideViewImage(native, dispatch.Model))
+			return native.CallWithImageInput(ctx, call, !HideMediaReader(native, dispatch.Model))
 		}
 	}
 	return candidate.Call(ctx, call)

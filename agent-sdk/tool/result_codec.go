@@ -29,6 +29,11 @@ func (r Result) MarshalJSON() ([]byte, error) {
 				Type ContentType `json:"type"`
 				Text Text        `json:"text"`
 			}{b.ContentType(), b}
+		case Audio:
+			wire = struct {
+				Type ContentType `json:"type"`
+				Audio
+			}{b.ContentType(), b}
 		case Image:
 			wire = struct {
 				Type ContentType `json:"type"`
@@ -130,6 +135,10 @@ func decodeContentBlock(raw json.RawMessage) (ContentBlock, error) {
 			return nil, fmt.Errorf("missing text payload")
 		}
 		return Text(*block.Text), nil
+	case ContentTypeAudio:
+		var block Audio
+		err := json.Unmarshal(raw, &block)
+		return block, err
 	case ContentTypeImage:
 		var block Image
 		err := json.Unmarshal(raw, &block)

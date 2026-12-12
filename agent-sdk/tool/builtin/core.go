@@ -38,6 +38,10 @@ func BuildCoreTools(cfg CoreToolsConfig) ([]tool.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
+	listenTool, err := filesystem.NewListen(cfg.Runtime)
+	if err != nil {
+		return nil, err
+	}
 	writeTool, err := filesystem.NewWrite(cfg.Runtime)
 	if err != nil {
 		return nil, err
@@ -72,6 +76,6 @@ func BuildCoreTools(cfg CoreToolsConfig) ([]tool.Tool, error) {
 	}
 	return []tool.Tool{
 		readTool, viewImageTool, writeTool, patchTool, globTool, searchTool, runCommandTool, taskTool, planTool,
-		skillTool, webSearchTool, webFetchTool, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}, Sandbox: cfg.Runtime},
+		skillTool, webSearchTool, webFetchTool, &codemode.Tool{Name: codemode.ToolName, Executor: &gojaexec.Executor{}, Sandbox: cfg.Runtime}, listenTool,
 	}, nil
 }

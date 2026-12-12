@@ -152,7 +152,7 @@ func mapRawMedia(raw json.RawMessage, contentPath string, kind model.MediaSource
 		}
 		for i, part := range content.Array() {
 			prefix := path + "." + strconv.Itoa(i)
-			if part.Get("type").String() == "image" {
+			if typ := part.Get("type").String(); typ == "image" || typ == "audio" {
 				field := "data"
 				if kind == eventMediaSourceKind {
 					field = "media_ref"
@@ -162,7 +162,7 @@ func mapRawMedia(raw json.RawMessage, contentPath string, kind model.MediaSource
 					continue
 				}
 				if kind == eventMediaSourceKind && (value.Type != gjson.String || part.Get("data").Exists()) {
-					return fmt.Errorf("agent-sdk/session: invalid image media reference")
+					return fmt.Errorf("agent-sdk/session: invalid media reference")
 				}
 				source := model.MediaSource{Kind: kind, Data: value.String()}
 				next, err := visit(source)

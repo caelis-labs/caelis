@@ -410,6 +410,7 @@ func TestDefaultModeDeniesSensitiveUserConfigReadsByDefault(t *testing.T) {
 	}{
 		{name: "read ssh", input: readCtx(filepath.Join(home, ".ssh", "id_rsa"))},
 		{name: "view image ssh", input: viewImageCtx(filepath.Join(home, ".ssh", "qr.png"))},
+		{name: "listen ssh", input: listenCtx(filepath.Join(home, ".ssh", "clip.wav"))},
 		{name: "search ssh", input: searchCtx(filepath.Join(home, ".ssh"), "PRIVATE")},
 		{name: "search default ssh workspace", input: defaultSearch},
 		{name: "glob ssh", input: globCtx(filepath.Join(home, ".ssh"), "*")},
@@ -1313,6 +1314,12 @@ func readCtx(path string) policy.ToolContext {
 		},
 		Sandbox: sandbox.Descriptor{Backend: sandbox.BackendHost},
 	}
+}
+
+func listenCtx(path string) policy.ToolContext {
+	input := readCtx(path)
+	input.Tool.Name, input.Call.Name = filesystem.ListenToolName, filesystem.ListenToolName
+	return input
 }
 
 func viewImageCtx(path string) policy.ToolContext {

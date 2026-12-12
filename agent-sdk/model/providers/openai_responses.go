@@ -36,6 +36,7 @@ type openAIResponsesLLM struct {
 	maxOutputTok          int
 	contextWindowTokens   int
 	imageInput            bool
+	audioInput            bool
 	reasoningMode         string
 }
 
@@ -60,6 +61,7 @@ func newOpenAIResponses(cfg Config, token string) *openAIResponsesLLM {
 		maxOutputTok:          cfg.MaxOutputTok,
 		contextWindowTokens:   cfg.ContextWindowTokens,
 		imageInput:            cfg.ImageInput,
+		audioInput:            cfg.AudioInput,
 		reasoningMode:         cfg.ReasoningMode,
 	}
 }
@@ -204,7 +206,7 @@ func (l *openAIResponsesLLM) buildRequest(ctx context.Context, req *model.Reques
 			return openAIResponsesRequest{}, errorcode.New(errorcode.Unsupported, "openai responses: only function tools are supported")
 		}
 	}
-	instructions, input, err := openAIResponsesRequestInputs(ctx, req, l.provider, l.instructionPlacement())
+	instructions, input, err := openAIResponsesRequestInputs(ctx, req, l.provider, l.instructionPlacement(), l.audioInput)
 	if err != nil {
 		return openAIResponsesRequest{}, err
 	}

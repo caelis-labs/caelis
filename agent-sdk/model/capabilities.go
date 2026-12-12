@@ -18,6 +18,7 @@ const (
 	CapabilityParallelToolCalls     Capability = "parallel_tool_calls"
 	CapabilityReasoningContinuation Capability = "reasoning_continuation"
 	CapabilityHostedTools           Capability = "hosted_tools"
+	CapabilityAudioInput            Capability = "audio_input"
 	CapabilityImageInput            Capability = "image_input"
 )
 
@@ -30,6 +31,7 @@ type Capabilities struct {
 	ParallelToolCalls     bool `json:"parallel_tool_calls,omitempty"`
 	ReasoningContinuation bool `json:"reasoning_continuation,omitempty"`
 	HostedTools           bool `json:"hosted_tools,omitempty"`
+	AudioInput            bool `json:"audio_input,omitempty"`
 	ImageInput            bool `json:"image_input,omitempty"`
 }
 
@@ -79,6 +81,7 @@ func ValidateCapabilities(modelName string, actual, required Capabilities) error
 		{CapabilityReasoningContinuation, actual.ReasoningContinuation, required.ReasoningContinuation},
 		{CapabilityHostedTools, actual.HostedTools, required.HostedTools},
 		{CapabilityImageInput, actual.ImageInput, required.ImageInput},
+		{CapabilityAudioInput, actual.AudioInput, required.AudioInput},
 	}
 	for _, check := range checks {
 		if check.required && !check.actual {
@@ -106,7 +109,7 @@ func DeriveRequiredCapabilities(declared Capabilities, stream bool, output *Outp
 }
 
 // DeriveContentRequiredCapabilities expands dynamic content requirements from
-// one complete provider request. Image media is inspected recursively,
+// one complete provider request. Media is inspected recursively,
 // including media nested inside tool-result content restored from durable
 // history. Static request features such as tools, streaming, and structured
 // output are negotiated separately when the request is assembled.
@@ -115,15 +118,9 @@ func DeriveContentRequiredCapabilities(declared Capabilities, request *Request) 
 		return declared
 	}
 	required := declared
-	if partsRequireImageInput(request.Instructions) {
-		required.ImageInput = true
-		return required
-	}
+	requireMedia(&required, request.Instructions)
 	for _, message := range request.Messages {
-		if partsRequireImageInput(message.Parts) {
-			required.ImageInput = true
-			return required
-		}
+		requireMedia(&required, message.Parts)
 	}
 	return required
 }
@@ -139,16 +136,20 @@ func ValidateRequestCapabilities(llm LLM, request *Request) error {
 	return ValidateCapabilities(name, actual, DeriveContentRequiredCapabilities(Capabilities{}, request))
 }
 
-func partsRequireImageInput(parts []Part) bool {
+func requireMedia(required *Capabilities, parts []Part) {
 	for _, part := range parts {
-		if part.Media != nil && part.Media.Modality == MediaModalityImage {
-			return true
+		if part.Media != nil {
+			switch part.Media.Modality {
+			case MediaModalityImage:
+				required.ImageInput = true
+			case MediaModalityAudio:
+				required.AudioInput = true
+			}
 		}
-		if part.ToolResult != nil && partsRequireImageInput(part.ToolResult.Content) {
-			return true
+		if part.ToolResult != nil {
+			requireMedia(required, part.ToolResult.Content)
 		}
 	}
-	return false
 }
 
 // OutputSpecError reports an invalid or unsupported output contract before a

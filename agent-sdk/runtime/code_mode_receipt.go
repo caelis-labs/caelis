@@ -84,6 +84,8 @@ func codeModePart(block tool.ContentBlock) codemode.Part {
 		return codemode.Part{Kind: "text", Text: string(part)}
 	case tool.StructuredContent:
 		return codemode.Part{Kind: "json", JSON: append(json.RawMessage(nil), part.Value...)}
+	case tool.Audio:
+		return codemode.Part{Kind: "media", MimeType: part.MIMEType}
 	case tool.Image:
 		return codemode.Part{Kind: "media", MimeType: part.MIMEType}
 	case tool.Resource:

@@ -34,6 +34,7 @@ func (l *openAICodexLLM) Capabilities() model.Capabilities {
 		Streaming:             true,
 		ParallelToolCalls:     true,
 		ReasoningContinuation: true,
+		AudioInput:            l.audioInput,
 		ImageInput:            l.imageInput,
 	}
 }
@@ -48,6 +49,7 @@ func (l *openAIResponsesLLM) Capabilities() model.Capabilities {
 		Streaming:             true,
 		ParallelToolCalls:     true,
 		ReasoningContinuation: true,
+		AudioInput:            l.audioInput,
 		ImageInput:            l.imageInput,
 	}
 }

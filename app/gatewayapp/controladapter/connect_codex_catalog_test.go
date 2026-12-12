@@ -33,7 +33,7 @@ func TestCodexConnectCompletionUsesMaintainedCatalogWithoutAuthentication(t *tes
 			t.Fatalf("Codex account model candidates retained hidden %q = %#v", hidden, models)
 		}
 	}
-	wantOrder := []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
+	wantOrder := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
 	if got := slashCandidateValues(models); !slices.Equal(got, wantOrder) {
 		t.Fatalf("Codex account model candidate order = %#v, want %#v", got, wantOrder)
 	}

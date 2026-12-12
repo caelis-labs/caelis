@@ -7,7 +7,7 @@ import (
 )
 
 func TestCompareReasoningEffortUsesCanonicalOrder(t *testing.T) {
-	ordered := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "provider-specific"}
+	ordered := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "provider-specific"}
 	for i := 1; i < len(ordered); i++ {
 		if got := CompareReasoningEffort(ordered[i-1], ordered[i]); got >= 0 {
 			t.Fatalf("CompareReasoningEffort(%q, %q) = %d, want less than zero", ordered[i-1], ordered[i], got)
@@ -87,13 +87,13 @@ func TestCoreCatalogIsOneValidatedSource(t *testing.T) {
 		}
 	}
 	recommended := ListRecommendedModels("openai-codex")
-	for name, window := range map[string]int{"gpt-6.2-sol": 475000, "gpt-6.2-astra": 258400} {
+	for name, window := range map[string]int{"gpt-6.3-astra": 258400, "gpt-6.2-sol": 475000, "gpt-6.2-astra": 258400} {
 		caps, ok := LookupModelCapabilities("openai-codex", name)
 		if !ok || !slices.Contains(recommended, name) || caps.ContextWindowTokens != window {
 			t.Fatalf("missing subscription recommendation or incorrect default window for %s", name)
 		}
 	}
-	if len(recommended) != 7 {
+	if len(recommended) != 8 {
 		t.Fatal("subscription recommendations missing")
 	}
 	for _, provider := range []string{"openai", "openrouter", "anthropic", "magpie", "custom"} {

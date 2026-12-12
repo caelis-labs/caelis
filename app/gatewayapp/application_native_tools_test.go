@@ -15,7 +15,7 @@ func TestApplicationNativeToolSelectionPreservesSDKOrder(t *testing.T) {
 		selection []string
 		want      []string
 	}{
-		{"default", nil, []string{"Read", "ViewImage", "Write", "Patch", "Glob", "Grep", "RunCommand", "Task", "js_exec"}},
+		{"default", nil, []string{"Read", "ViewImage", "Write", "Patch", "Glob", "Grep", "RunCommand", "Task", "js_exec", "Listen"}},
 		{"empty", []string{}, nil},
 		{"subset", []string{"js_exec", "Task", "RunCommand", "Read"}, []string{"Read", "RunCommand", "Task", "js_exec"}},
 	} {

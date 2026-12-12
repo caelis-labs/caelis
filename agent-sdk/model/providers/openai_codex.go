@@ -33,6 +33,7 @@ type openAICodexLLM struct {
 	idleTimeout           time.Duration
 	contextWindowTokens   int
 	imageInput            bool
+	audioInput            bool
 }
 
 func newOpenAICodex(cfg Config) *openAICodexLLM {
@@ -53,6 +54,7 @@ func newOpenAICodex(cfg Config) *openAICodexLLM {
 		idleTimeout:           normalizeStreamIdleTimeout(cfg.StreamIdleTimeout),
 		contextWindowTokens:   cfg.ContextWindowTokens,
 		imageInput:            cfg.ImageInput,
+		audioInput:            cfg.AudioInput,
 	}
 }
 

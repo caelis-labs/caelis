@@ -6,21 +6,26 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/filesystem"
 )
 
-// IsViewImage recognizes the native image reader, including through the
-// Runtime's outer tool wrapper. A display name alone does not bind it.
-func IsViewImage(candidate tool.Tool) bool {
-	if _, ok := candidate.(*filesystem.ViewImageTool); ok {
-		return true
+// MediaRequirement recognizes native readers through the runtime wrapper.
+// A tool name alone does not imply a capability requirement.
+func MediaRequirement(candidate tool.Tool) model.Capability {
+	switch t := candidate.(type) {
+	case *filesystem.ViewImageTool:
+		return model.CapabilityImageInput
+	case *filesystem.ListenTool:
+		return model.CapabilityAudioInput
+	case interface{ RuntimeMediaRequirement(Token) model.Capability }:
+		return t.RuntimeMediaRequirement(Token{})
 	}
-	binding, ok := candidate.(interface{ RuntimeViewImage(Token) bool })
-	return ok && binding.RuntimeViewImage(Token{})
+	return ""
 }
 
-// HideViewImage reports whether this native tool is unavailable to the model.
-func HideViewImage(candidate tool.Tool, llm model.LLM) bool {
-	if !IsViewImage(candidate) {
+// HideMediaReader applies the producing model's capabilities to native readers.
+func HideMediaReader(candidate tool.Tool, llm model.LLM) bool {
+	requirement := MediaRequirement(candidate)
+	if requirement == "" {
 		return false
 	}
-	capabilities, _ := model.CapabilitiesOf(llm)
-	return !capabilities.ImageInput
+	caps, _ := model.CapabilitiesOf(llm)
+	return requirement == model.CapabilityImageInput && !caps.ImageInput || requirement == model.CapabilityAudioInput && !caps.AudioInput
 }
