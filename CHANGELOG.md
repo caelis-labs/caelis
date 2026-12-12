@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.94.0](https://github.com/caelis-labs/caelis/compare/v0.93.4...v0.94.0) (2026-12-12)
+
+
+### Features
+
+* add GPT-6.3 Astra and capability-gated audio input, update ACP Go SDK ([#377](https://github.com/caelis-labs/caelis/issues/377)) ([b587497](https://github.com/caelis-labs/caelis/commit/b587497f5b875d89625e162bc9c4e480b1075671))
+
+
+### Bug Fixes
+
+* adapt media history to model switches and preserve Code Mode failures ([#378](https://github.com/caelis-labs/caelis/issues/378)) ([02897da](https://github.com/caelis-labs/caelis/commit/02897dab76b7b36efb783555c3cb7383197493b1))
+* bump built-in Desktop World to v0.7.2 ([#379](https://github.com/caelis-labs/caelis/issues/379)) ([b7b6b25](https://github.com/caelis-labs/caelis/commit/b7b6b25e4b10a78de02b5f5aa72679b4ac1c0b4b))
+* preserve session history across tool replay and reconnects ([#375](https://github.com/caelis-labs/caelis/issues/375)) ([2c97cfd](https://github.com/caelis-labs/caelis/commit/2c97cfddd8cd6b8b139d5cda4a4b8e8ac9f5a9ae))
+
 ## [0.93.4](https://github.com/caelis-labs/caelis/compare/v0.93.3...v0.93.4) (2026-12-11)
 
 
