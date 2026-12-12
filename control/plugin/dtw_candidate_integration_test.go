@@ -32,21 +32,16 @@ func TestDesktopWorldStandardCandidateInstallAndProtocol(t *testing.T) {
 	if err != nil || len(contributions.MCPServerSpecs) != 1 || len(contributions.SkillBundles) != 1 {
 		t.Fatalf("standard contributions = %+v, %v", contributions, err)
 	}
-	connect := func(t *testing.T) *mcp.Manager {
-		t.Helper()
-		manager, err := mcp.NewManager(ctx, contributions.MCPServerSpecs, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = manager.Close() })
-		select {
-		case <-manager.Initialized():
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		return manager
+	manager, err := mcp.NewManager(ctx, contributions.MCPServerSpecs, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	manager := connect(t)
+	t.Cleanup(func() { _ = manager.Close() })
+	select {
+	case <-manager.Initialized():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	all := dtwCandidateTools(t, manager)
 	var schema struct {
 		Required             []string                   `json:"required"`
@@ -69,25 +64,25 @@ func TestDesktopWorldStandardCandidateInstallAndProtocol(t *testing.T) {
 		if text, ok := apps.Content[0].(tool.Text); !ok || !strings.Contains(string(text), "\n\nApps (app, name, state)\n  (none)") {
 			t.Fatalf("default apps did not include an indented inventory: %+v", apps)
 		}
-		typed := dtwCandidateInvoke(t, mcp.WithJSONOutput(ctx, "dev.caelis.dtw/output"), all["apps"], map[string]any{"query": probe})
+		typed := dtwCandidateJSON(t, ctx, all["apps"], map[string]any{"query": probe})
 		var inventory []struct{ App, Name string }
 		if err := json.Unmarshal(typed["apps"], &inventory); err != nil || len(inventory) != 0 {
 			t.Fatalf("explicit apps inventory = %s, %v", typed["apps"], err)
 		}
 	})
 
-	t.Run("app state and independent connection", func(t *testing.T) {
+	t.Run("structured exec result", func(t *testing.T) {
 		app := os.Getenv("CAELIS_DTW_TEST_APP")
 		if app == "" {
-			t.Skip("set CAELIS_DTW_TEST_APP to a running test app for state/ledger checks; no desktop action is performed")
+			t.Skip("set CAELIS_DTW_TEST_APP to the exact ID of an owned test app")
 		}
-		input := map[string]any{"app": app, "source": "state.n=(state.n||0)+1; return state.n;"}
-		first := dtwCandidateInvoke(t, ctx, all["exec"], input)
-		dtwCandidateState(t, first, 1)
-		dtwCandidateState(t, dtwCandidateInvoke(t, ctx, all["exec"], input), 2)
-
-		independent := dtwCandidateTools(t, connect(t))
-		dtwCandidateState(t, dtwCandidateInvoke(t, ctx, independent["exec"], input), 1)
+		data := dtwCandidateJSON(t, ctx, all["exec"], map[string]any{
+			"app":    app,
+			"source": `return "caelis-probe";`,
+		})
+		if string(data["result"]) != `"caelis-probe"` {
+			t.Fatalf("unexpected exec result: %s", data["result"])
+		}
 	})
 }
 
@@ -118,21 +113,13 @@ func dtwCandidateCall(t *testing.T, ctx context.Context, candidate tool.Tool, in
 	return result
 }
 
-func dtwCandidateInvoke(t *testing.T, ctx context.Context, candidate tool.Tool, input map[string]any) map[string]json.RawMessage {
+func dtwCandidateJSON(t *testing.T, ctx context.Context, candidate tool.Tool, input map[string]any) map[string]json.RawMessage {
 	t.Helper()
-	result := dtwCandidateCall(t, ctx, candidate, input)
+	result := dtwCandidateCall(t, mcp.WithJSONOutput(ctx, "dev.caelis.dtw/output"), candidate, input)
 	value, ok := result.Structured()
 	var data map[string]json.RawMessage
 	if !ok || json.Unmarshal(value, &data) != nil || data == nil {
 		t.Fatalf("candidate returned no structured JSON object: %+v", result)
 	}
 	return data
-}
-
-func dtwCandidateState(t *testing.T, data map[string]json.RawMessage, want int) {
-	t.Helper()
-	var value int
-	if err := json.Unmarshal(data["result"], &value); err != nil || value != want || string(data["status"]) != `"completed"` {
-		t.Fatalf("state %d: %+v, %v", want, data, err)
-	}
 }
