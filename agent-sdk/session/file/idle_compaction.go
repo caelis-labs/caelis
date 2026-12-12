@@ -56,7 +56,9 @@ func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, upd
 			}
 			return err
 		}
-		next, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, []*session.Event{mutation.event}, events, nil, nil, nil, "", "", nil)
+		next, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, session.PrepareAppendTransactionRequest{
+			Events: []*session.Event{mutation.event}, ExistingEvents: events,
+		}, nil)
 		if err != nil {
 			return err
 		}
@@ -65,12 +67,12 @@ func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, upd
 		}
 		if err := s.writeRecoverableDocumentTransaction(ctx, next, tx.Prepared.Persisted, nil); err != nil {
 			if documentWriteCommitted(err) {
-				result = session.CloneEvent(tx.Prepared.Events[0])
+				result = tx.Prepared.Events[0]
 				return &session.CommittedError{Err: err}
 			}
 			return err
 		}
-		result = session.CloneEvent(tx.Prepared.Events[0])
+		result = tx.Prepared.Events[0]
 		return nil
 	})
 	return result, err
@@ -193,7 +195,7 @@ func (s priorHostFenceService) RecoverCompactionReceipts(ctx context.Context, re
 			}
 			return nil
 		}
-		next, tx, err := store.prepareAppendTransactionForDocument(ctx, doc, events, nil, nil, nil, nil, "", "", nil)
+		next, tx, err := store.prepareAppendTransactionForDocument(ctx, doc, session.PrepareAppendTransactionRequest{Events: events}, nil)
 		if err != nil {
 			return err
 		}

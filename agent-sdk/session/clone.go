@@ -143,21 +143,23 @@ func CloneEvents(events []*Event) []*Event {
 	return out
 }
 
-// FilterEvents returns one filtered event slice for one history query.
+// FilterEvents returns independent events in source order. A positive limit
+// counts matching events from the tail, including across skipped records.
 func FilterEvents(events []*Event, limit int, includeTransient bool) []*Event {
-	filtered := make([]*Event, 0, len(events))
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if !includeTransient && !IsCanonicalHistoryEvent(event) {
+	if limit <= 0 || limit > len(events) {
+		limit = len(events)
+	}
+	filtered := make([]*Event, 0, limit)
+	for _, event := range slices.Backward(events) {
+		if event == nil || !includeTransient && !IsCanonicalHistoryEvent(event) {
 			continue
 		}
 		filtered = append(filtered, CanonicalizeEvent(event))
+		if len(filtered) == limit {
+			break
+		}
 	}
-	if limit > 0 && len(filtered) > limit {
-		filtered = filtered[len(filtered)-limit:]
-	}
+	slices.Reverse(filtered)
 	return filtered
 }
 

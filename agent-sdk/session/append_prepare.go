@@ -13,8 +13,9 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
-// EventIDAllocator assigns a durable event id that is unique within existingIDs.
-// The allocator may mutate existingIDs or leave that to PrepareEventsForAppend.
+// EventIDAllocator assigns a durable ID. It must avoid the IDs reserved in
+// existingIDs and any committed IDs the store omitted from the request.
+// PrepareEventsForAppend reserves the assigned ID for later events in the batch.
 type EventIDAllocator func(event *Event, existingIDs map[string]struct{})
 
 // PrepareEventsForAppendRequest describes one backend-independent event append
@@ -30,6 +31,8 @@ type PrepareEventsForAppendRequest struct {
 }
 
 // PreparedAppendEvents is the normalized append plan shared by session stores.
+// Events contains one independent result per input, including retries.
+// Persisted contains separate copies of the new durable records for the store.
 type PreparedAppendEvents struct {
 	Events    []*Event
 	Persisted []*Event
@@ -46,8 +49,9 @@ type AppendSessionMutation func(*Session, PreparedAppendEvents) (bool, error)
 type AppendStateUpdate func([]*Event, map[string]any) (map[string]any, error)
 
 // PrepareAppendTransactionRequest describes one backend-independent append
-// transaction. Stores provide existing IDs and commit the returned session,
-// state, and persisted events with their own IO primitive.
+// transaction. ExistingEvents must cover every potential match by event ID or
+// idempotency key. Stores commit the returned session, state and persisted
+// events with their own IO primitive.
 type PrepareAppendTransactionRequest struct {
 	Session                  Session
 	State                    map[string]any
@@ -85,10 +89,21 @@ func PrepareEventsForAppend(req PrepareEventsForAppendRequest) (PreparedAppendEv
 		return PreparedAppendEvents{}, nil
 	}
 	existingIDs := cloneEventIDSet(req.ExistingIDs)
-	existingEvents := eventIndexByID(req.ExistingEvents)
-	existingKeys := eventIndexByIdempotencyKey(req.ExistingEvents)
-	for id := range existingEvents {
-		existingIDs[id] = struct{}{}
+	existingEvents := make(map[string]*Event, len(req.ExistingEvents))
+	existingKeys := make(map[string]*Event, len(req.ExistingEvents))
+	remember := func(event *Event) {
+		if id := strings.TrimSpace(event.ID); id != "" {
+			existingIDs[id] = struct{}{}
+			existingEvents[id] = event
+		}
+		if key := strings.TrimSpace(event.IdempotencyKey); key != "" {
+			existingKeys[key] = event
+		}
+	}
+	for _, event := range req.ExistingEvents {
+		if event != nil {
+			remember(migratedEventForIndex(event))
+		}
 	}
 	nextSeq := req.LastSeq
 	prepared := make([]*Event, 0, len(req.Events))
@@ -130,7 +145,7 @@ func PrepareEventsForAppend(req PrepareEventsForAppendRequest) (PreparedAppendEv
 				if !sameIdempotentEvent(prior, normalized) {
 					return PreparedAppendEvents{}, &EventConflictError{SessionID: req.SessionID, EventID: id, IdempotencyKey: key}
 				}
-				prepared = append(prepared, CloneEvent(prior))
+				prepared = append(prepared, prior)
 				continue
 			}
 			if req.AllocateEventID != nil {
@@ -138,13 +153,7 @@ func PrepareEventsForAppend(req PrepareEventsForAppendRequest) (PreparedAppendEv
 			}
 			nextSeq++
 			normalized.Seq = nextSeq
-			if id := strings.TrimSpace(normalized.ID); id != "" {
-				existingIDs[id] = struct{}{}
-				existingEvents[id] = CloneEvent(normalized)
-			}
-			if key := strings.TrimSpace(normalized.IdempotencyKey); key != "" {
-				existingKeys[key] = CloneEvent(normalized)
-			}
+			remember(normalized)
 			persisted = append(persisted, normalized)
 			updatedAt = normalized.Time
 			if title == "" {
@@ -206,7 +215,7 @@ func PrepareAppendTransaction(req PrepareAppendTransactionRequest) (PreparedAppe
 			return PreparedAppendTransaction{}, &EventConflictError{SessionID: req.Session.SessionID, IdempotencyKey: "transaction:" + transactionID}
 		}
 		return PreparedAppendTransaction{
-			Session: req.Session, State: CloneState(req.State), Prepared: prepared, TransactionID: transactionID,
+			Session: CloneSession(req.Session), State: CloneState(req.State), Prepared: prepared, TransactionID: transactionID,
 			TransactionDigest: transactionDigest,
 		}, nil
 	}
@@ -263,15 +272,10 @@ func PrepareAppendTransaction(req PrepareAppendTransactionRequest) (PreparedAppe
 func appendTransactionDigest(mutationDigest string, events []*Event) (string, error) {
 	prepared := make([]*Event, 0, len(events))
 	for _, event := range events {
-		normalized := CanonicalizeEvent(event)
+		normalized := eventForRetry(event)
 		if normalized == nil {
 			return "", ErrInvalidEvent
 		}
-		normalized.SessionID = ""
-		normalized.ID = ""
-		normalized.Seq = 0
-		normalized.Time = time.Time{}
-		normalized.Text = ""
 		prepared = append(prepared, normalized)
 	}
 	raw, err := json.Marshal(struct {
@@ -303,36 +307,7 @@ func LastEventSeq(events []*Event) uint64 {
 	return out
 }
 
-func eventIndexByID(events []*Event) map[string]*Event {
-	out := make(map[string]*Event, len(events))
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if id := strings.TrimSpace(event.ID); id != "" {
-			out[id] = migratedEventForIndex(event)
-		}
-	}
-	return out
-}
-
-func eventIndexByIdempotencyKey(events []*Event) map[string]*Event {
-	out := make(map[string]*Event, len(events))
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if key := strings.TrimSpace(event.IdempotencyKey); key != "" {
-			out[key] = migratedEventForIndex(event)
-		}
-	}
-	return out
-}
-
 func migratedEventForIndex(event *Event) *Event {
-	if event == nil {
-		return nil
-	}
 	migrated, err := MigrateEvent(*event)
 	if err != nil {
 		return CloneEvent(event)
@@ -340,17 +315,23 @@ func migratedEventForIndex(event *Event) *Event {
 	return &migrated
 }
 
+// Transaction digests and individual retries exclude the same store-assigned
+// identity and display fields. The idempotency key remains part of the payload.
+func eventForRetry(event *Event) *Event {
+	out := CanonicalizeEvent(event)
+	if out != nil {
+		out.SessionID, out.ID, out.Text = "", "", ""
+		out.Seq, out.Time = 0, time.Time{}
+	}
+	return out
+}
+
 func sameIdempotentEvent(existing *Event, retry *Event) bool {
-	left := CanonicalizeEvent(existing)
-	right := CanonicalizeEvent(retry)
+	left := eventForRetry(existing)
+	right := eventForRetry(retry)
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	left.SessionID, right.SessionID = "", ""
-	left.ID, right.ID = "", ""
-	left.Seq, right.Seq = 0, 0
-	left.Time, right.Time = time.Time{}, time.Time{}
-	left.Text, right.Text = "", ""
 	if reflect.DeepEqual(left, right) {
 		return true
 	}

@@ -266,7 +266,9 @@ func (s *Store) stagePreparedEventAttachments(ctx context.Context, id string, pr
 	if len(bySeq) != 0 {
 		for i, event := range prepared.Events {
 			if stored := bySeq[event.Seq]; stored != nil && stored.ID == event.ID {
-				prepared.Events[i] = stored
+				// Several results can reference the same newly staged event.
+				// Preserve the preparation contract for each caller-owned copy.
+				prepared.Events[i] = session.CloneEvent(stored)
 			}
 		}
 	}

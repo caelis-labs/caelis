@@ -20,49 +20,6 @@ func (s *Store) nextID(prefix string, custom func() string) string {
 	return sdkctx.NewID(prefix)
 }
 
-func (s *Store) ensureUniqueEventID(event *session.Event, existing map[string]struct{}) {
-	if event == nil {
-		return
-	}
-	id := strings.TrimSpace(event.ID)
-	if id != "" {
-		if _, used := existing[id]; !used {
-			event.ID = id
-			return
-		}
-	}
-	for attempt := 0; attempt < 8; attempt++ {
-		id = strings.TrimSpace(s.nextID("event", s.eventIDGenerator))
-		if id == "" {
-			continue
-		}
-		if _, used := existing[id]; !used {
-			event.ID = id
-			return
-		}
-	}
-	for {
-		id = sdkctx.NewID("event")
-		if _, used := existing[id]; !used {
-			event.ID = id
-			return
-		}
-	}
-}
-
-func existingEventIDSet(events []*session.Event) map[string]struct{} {
-	out := make(map[string]struct{}, len(events))
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if id := strings.TrimSpace(event.ID); id != "" {
-			out[id] = struct{}{}
-		}
-	}
-	return out
-}
-
 func (s *Store) now() time.Time {
 	return s.clock()
 }

@@ -45,7 +45,17 @@ func TestAttachmentPrunePreservesReferencesAndReappearance(t *testing.T) {
 		}
 		return out.Message.Parts[0].Media.Source.Attachment
 	}
-	old := appendOne("first")
+	results, err := store.AppendEvents(t.Context(), session.AppendEventsRequest{
+		SessionRef: active.SessionRef, Events: []*session.Event{event("first"), event("first")},
+	})
+	if err != nil || len(results) != 2 {
+		t.Fatalf("staged batch returned %d results, %v", len(results), err)
+	}
+	old := results[0].Message.Parts[0].Media.Source.Attachment
+	results[0].Message.Parts[0].Media.Source.Attachment = model.AttachmentRef{}
+	if results[1].Message.Parts[0].Media.Source.Attachment != old {
+		t.Fatal("retry result shares the first staged attachment's mutable message")
+	}
 	if again := appendOne("second"); old != again || old.Width != 32 || old.Height != 16 {
 		t.Fatalf("attachment metadata/dedup: %+v and %+v", old, again)
 	}

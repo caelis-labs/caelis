@@ -11,6 +11,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
 )
 
 // NewStore constructs one new file-backed session store.
@@ -253,94 +254,50 @@ func (s *Store) ListSessions(
 	return out, nil
 }
 
-func (s *Store) AppendEvent(
-	ctx context.Context,
-	req session.AppendEventRequest,
-) (*session.Event, error) {
-	event := req.Event
-	if event == nil {
+func (s *Store) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
+	if req.Event == nil {
 		return nil, session.ErrInvalidEvent
 	}
-	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.SessionRef)
+	events, err := s.AppendEvents(ctx, session.AppendEventsRequest{
+		SessionRef: req.SessionRef, ExpectedRevision: req.ExpectedRevision,
+		MutationGuard: req.MutationGuard, Events: []*session.Event{req.Event},
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
-
-	var out *session.Event
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
-		if err != nil {
-			return err
-		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
-			return err
-		}
-
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, []*session.Event{event}, nil, nil, nil, req.ExpectedRevision, "", "", prewarm)
-		if err != nil {
-			return err
-		}
-		if tx.Changed {
-			if err := s.writeDocumentWithEvents(ctx, nextDoc, tx.Prepared.Persisted, prewarm); err != nil {
-				return err
-			}
-		}
-		out = session.CloneEvent(tx.Prepared.Events[0])
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return events[0], nil
 }
 
 func (s *Store) prepareAppendTransactionForDocument(
 	ctx context.Context,
 	doc persistedDocument,
-	events []*session.Event,
-	knownExistingEvents []*session.Event,
-	mutate session.AppendSessionMutation,
-	updateState session.AppendStateUpdate,
-	expectedRevision *uint64,
-	transactionID string,
-	mutationDigest string,
+	req session.PrepareAppendTransactionRequest,
 	prewarm *eventAppendPrewarm,
 ) (persistedDocument, session.PreparedAppendTransaction, error) {
-	var preparation eventAppendPreparation
-	var err error
+	knownExistingEvents := req.ExistingEvents
 	if knownExistingEvents != nil {
-		preparation = eventAppendPreparation{
-			existingEvents: knownExistingEvents,
-			existingIDs:    existingEventIDSet(knownExistingEvents),
-			lastSeq:        session.LastEventSeq(knownExistingEvents),
+		// Recovery and idle compaction already hold the full locked history.
+		var index appendtx.Index[*session.Event]
+		for _, e := range knownExistingEvents {
+			index.Add(e, e)
 		}
+		req.ExistingEvents = index.Matches(req.Events)
+		req.AllocateEventID = index.Allocator(s.eventIDGenerator)
+		req.LastSeq = session.LastEventSeq(knownExistingEvents)
 	} else {
-		preparation, err = s.eventAppendPreparationContext(ctx, doc, events, prewarm)
+		preparation, err := s.eventAppendPreparationContext(ctx, doc, req.Events, prewarm)
 		if err != nil {
 			return persistedDocument{}, session.PreparedAppendTransaction{}, err
 		}
+		req.ExistingEvents = preparation.existingEvents
+		req.AllocateEventID = preparation.allocate
+		req.LastSeq = preparation.lastSeq
 	}
-	tx, err := session.PrepareAppendTransaction(session.PrepareAppendTransactionRequest{
-		Session:                  doc.Session,
-		State:                    doc.State,
-		Events:                   events,
-		ExistingEvents:           preparation.existingEvents,
-		ExistingIDs:              preparation.existingIDs,
-		ExpectedRevision:         expectedRevision,
-		TransactionID:            transactionID,
-		MutationDigest:           mutationDigest,
-		TransactionApplied:       doc.AppliedTransactions[strings.TrimSpace(transactionID)],
-		AppliedTransactionDigest: doc.AppliedTransactionDigests[strings.TrimSpace(transactionID)],
-		LastSeq:                  preparation.lastSeq,
-		Now:                      s.now(),
-		AllocateEventID:          s.ensureUniqueEventID,
-		MutateSession:            mutate,
-		UpdateState:              updateState,
-	})
+	id := strings.TrimSpace(req.TransactionID)
+	req.Session, req.State, req.Now = doc.Session, doc.State, s.now()
+	req.TransactionApplied = doc.AppliedTransactions[id]
+	req.AppliedTransactionDigest = doc.AppliedTransactionDigests[id]
+	tx, err := session.PrepareAppendTransaction(req)
 	if err != nil {
 		return persistedDocument{}, session.PreparedAppendTransaction{}, err
 	}
@@ -392,90 +349,56 @@ func (s *Store) writeDocumentWithEvents(
 	return nil
 }
 
-func (s *Store) AppendEvents(
-	ctx context.Context,
-	req session.AppendEventsRequest,
-) ([]*session.Event, error) {
-	if len(req.Events) == 0 {
-		return nil, nil
-	}
-	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.SessionRef)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
-
-	var out []*session.Event
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
-		if err != nil {
-			return err
-		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
-			return err
-		}
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, req.Events, nil, nil, nil, req.ExpectedRevision, "", "", prewarm)
-		if err != nil {
-			return err
-		}
-		if tx.Changed {
-			if err := s.writeDocumentWithEvents(ctx, nextDoc, tx.Prepared.Persisted, prewarm); err != nil {
-				return err
-			}
-		}
-		out = session.CloneEvents(tx.Prepared.Events)
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return out, nil
+func (s *Store) AppendEvents(ctx context.Context, req session.AppendEventsRequest) ([]*session.Event, error) {
+	return s.AppendEventsAndUpdateState(ctx, session.AppendEventsAndUpdateStateRequest{
+		SessionRef: req.SessionRef, ExpectedRevision: req.ExpectedRevision,
+		MutationGuard: req.MutationGuard, Events: req.Events,
+	})
 }
 
-func (s *Store) AppendEventsAndUpdateState(
-	ctx context.Context,
-	req session.AppendEventsAndUpdateStateRequest,
-) ([]*session.Event, error) {
+func (s *Store) AppendEventsAndUpdateState(ctx context.Context, req session.AppendEventsAndUpdateStateRequest) ([]*session.Event, error) {
 	if len(req.Events) == 0 && req.UpdateState == nil {
 		return nil, nil
 	}
-	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.SessionRef)
-	if err != nil {
-		return nil, err
-	}
+	return appendtx.BatchResult(s.commitAppend(ctx, appendtx.Batch(req)))
+}
 
+func (s *Store) commitAppend(ctx context.Context, req appendtx.Request) (session.PreparedAppendTransaction, error) {
+	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.Ref)
+	if err != nil {
+		return session.PreparedAppendTransaction{}, err
+	}
 	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
+		return session.PreparedAppendTransaction{}, err
 	}
 	defer s.mu.Unlock()
 
-	var out []*session.Event
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
+	var result session.PreparedAppendTransaction
+	err = s.withRootLockContext(ctx, func() error {
+		doc, err := s.readDocumentForRef(req.Ref)
 		if err != nil {
 			return err
 		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
+		if err := authorizeDocumentMutation(&doc, req.Guard); err != nil {
 			return err
 		}
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, req.Events, nil, nil, req.UpdateState, req.ExpectedRevision, req.TransactionID, req.MutationDigest, prewarm)
+		next, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, req.Changes, prewarm)
 		if err != nil {
 			return err
 		}
-		if tx.Changed {
-			if err := s.writeDocumentWithEvents(ctx, nextDoc, tx.Prepared.Persisted, prewarm); err != nil {
+		// A binding operation also commits the document's idle invalidation.
+		if tx.Changed || req.Changes.MutateSession != nil {
+			if err := s.writeDocumentWithEvents(ctx, next, tx.Prepared.Persisted, prewarm); err != nil {
+				if session.IsCommitted(err) {
+					result = tx
+				}
 				return err
 			}
 		}
-		out = session.CloneEvents(tx.Prepared.Events)
+		result = tx
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return out, nil
+	})
+	return result, err
 }
 
 func (s *Store) Events(
@@ -583,62 +506,20 @@ func (s *Store) BindController(
 	return out, nil
 }
 
-func (s *Store) BindControllerWithEvent(
-	ctx context.Context,
-	req session.BindControllerWithEventRequest,
-) (session.Session, *session.Event, error) {
-	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.SessionRef)
+func (s *Store) BindControllerWithEvent(ctx context.Context, req session.BindControllerWithEventRequest) (session.Session, *session.Event, error) {
+	tx, err := s.commitAppend(ctx, appendtx.BindController(req))
 	if err != nil {
 		return session.Session{}, nil, err
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, nil, err
-	}
-	defer s.mu.Unlock()
-	var out session.Session
-	var outEvent *session.Event
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
-		if err != nil {
-			return err
-		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
-			return err
-		}
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(
-			ctx,
-			doc,
-			[]*session.Event{req.Event},
-			nil,
-			func(active *session.Session, _ session.PreparedAppendEvents) (bool, error) {
-				active.Controller = session.CloneControllerBinding(req.Binding)
-				return true, nil
-			},
-			req.UpdateState,
-			req.ExpectedRevision,
-			req.TransactionID,
-			req.MutationDigest,
-			prewarm,
-		)
-		if err != nil {
-			return err
-		}
-		normalized := tx.Prepared.Events[0]
-		if err := s.writeDocumentWithEvents(ctx, nextDoc, tx.Prepared.Persisted, prewarm); err != nil {
-			return err
-		}
-		out = session.CloneSession(nextDoc.Session)
-		outEvent = session.CloneEvent(normalized)
-		return nil
-	}); err != nil {
-		return session.Session{}, nil, err
-	}
-	return out, outEvent, nil
+	return session.CloneSession(tx.Session), tx.Prepared.Events[0], nil
 }
 
-func (s *Store) PutParticipant(
+func (s *Store) updateParticipant(
 	ctx context.Context,
-	req session.PutParticipantRequest,
+	ref session.SessionRef,
+	guard session.MutationGuard,
+	expectedRevision *uint64,
+	mutate func(*session.Session) (bool, error),
 ) (session.Session, error) {
 	if err := s.mu.LockContext(ctx); err != nil {
 		return session.Session{}, err
@@ -647,26 +528,26 @@ func (s *Store) PutParticipant(
 
 	var out session.Session
 	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
+		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
 		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
+		if err := authorizeDocumentMutation(&doc, guard); err != nil {
 			return err
 		}
-		if err := session.CheckExpectedRevision(doc.Session, req.ExpectedRevision); err != nil {
+		if err := session.CheckExpectedRevision(doc.Session, expectedRevision); err != nil {
 			return err
 		}
-		changed, err := session.PutParticipantBindingWithDelegation(&doc.Session, req.Binding, req.ExpectedDelegationID)
+		changed, err := mutate(&doc.Session)
 		if err != nil {
 			return err
 		}
 		if changed {
 			doc.Session.Revision++
 			doc.Session.UpdatedAt = s.now()
-			out = session.CloneSession(doc.Session)
 			if err := s.writeDocument(ctx, doc); err != nil {
 				if documentWriteCommitted(err) {
+					out = session.CloneSession(doc.Session)
 					return &session.CommittedError{Err: err}
 				}
 				return err
@@ -683,163 +564,24 @@ func (s *Store) PutParticipant(
 	return out, nil
 }
 
-func (s *Store) PutParticipantWithEvent(
-	ctx context.Context,
-	req session.PutParticipantWithEventRequest,
-) (session.Session, *session.Event, error) {
-	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.SessionRef)
-	if err != nil {
-		return session.Session{}, nil, err
-	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, nil, err
-	}
-	defer s.mu.Unlock()
-
-	var out session.Session
-	var outEvent *session.Event
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
-		if err != nil {
-			return err
-		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
-			return err
-		}
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(
-			ctx,
-			doc,
-			[]*session.Event{req.Event},
-			nil,
-			func(activeSession *session.Session, _ session.PreparedAppendEvents) (bool, error) {
-				return session.PutParticipantBindingWithDelegation(activeSession, req.Binding, req.ExpectedDelegationID)
-			},
-			nil,
-			req.ExpectedRevision,
-			"",
-			"",
-			prewarm,
-		)
-		if err != nil {
-			return err
-		}
-		normalizedEvent := tx.Prepared.Events[0]
-		out = session.CloneSession(nextDoc.Session)
-		outEvent = session.CloneEvent(normalizedEvent)
-		if err := s.writeDocumentWithEvents(ctx, nextDoc, tx.Prepared.Persisted, prewarm); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		if session.IsCommitted(err) {
-			return out, outEvent, err
-		}
-		return session.Session{}, nil, err
-	}
-	return out, outEvent, nil
+func (s *Store) PutParticipant(ctx context.Context, req session.PutParticipantRequest) (session.Session, error) {
+	return s.updateParticipant(ctx, req.SessionRef, req.MutationGuard, req.ExpectedRevision, func(active *session.Session) (bool, error) {
+		return session.PutParticipantBindingWithDelegation(active, req.Binding, req.ExpectedDelegationID)
+	})
 }
 
-func (s *Store) RemoveParticipant(
-	ctx context.Context,
-	req session.RemoveParticipantRequest,
-) (session.Session, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, err
-	}
-	defer s.mu.Unlock()
-
-	var out session.Session
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
-		if err != nil {
-			return err
-		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
-			return err
-		}
-		if err := session.CheckExpectedRevision(doc.Session, req.ExpectedRevision); err != nil {
-			return err
-		}
-		changed, err := session.RemoveParticipantBindingWithDelegation(&doc.Session, req.ParticipantID, req.ExpectedDelegationID)
-		if err != nil {
-			return err
-		}
-		if changed {
-			doc.Session.Revision++
-			doc.Session.UpdatedAt = s.now()
-			out = session.CloneSession(doc.Session)
-			if err := s.writeDocument(ctx, doc); err != nil {
-				if documentWriteCommitted(err) {
-					return &session.CommittedError{Err: err}
-				}
-				return err
-			}
-		}
-		out = session.CloneSession(doc.Session)
-		return nil
-	}); err != nil {
-		if session.IsCommitted(err) {
-			return out, err
-		}
-		return session.Session{}, err
-	}
-	return out, nil
+func (s *Store) PutParticipantWithEvent(ctx context.Context, req session.PutParticipantWithEventRequest) (session.Session, *session.Event, error) {
+	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.PutParticipant(req)))
 }
 
-func (s *Store) RemoveParticipantWithEvent(
-	ctx context.Context,
-	req session.RemoveParticipantWithEventRequest,
-) (session.Session, *session.Event, error) {
-	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.SessionRef)
-	if err != nil {
-		return session.Session{}, nil, err
-	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, nil, err
-	}
-	defer s.mu.Unlock()
+func (s *Store) RemoveParticipant(ctx context.Context, req session.RemoveParticipantRequest) (session.Session, error) {
+	return s.updateParticipant(ctx, req.SessionRef, req.MutationGuard, req.ExpectedRevision, func(active *session.Session) (bool, error) {
+		return session.RemoveParticipantBindingWithDelegation(active, req.ParticipantID, req.ExpectedDelegationID)
+	})
+}
 
-	var out session.Session
-	var outEvent *session.Event
-	if err := s.withRootLockContext(ctx, func() error {
-		doc, err := s.readDocumentForRef(req.SessionRef)
-		if err != nil {
-			return err
-		}
-		if err := authorizeDocumentMutation(&doc, req.MutationGuard); err != nil {
-			return err
-		}
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(
-			ctx,
-			doc,
-			[]*session.Event{req.Event},
-			nil,
-			func(activeSession *session.Session, _ session.PreparedAppendEvents) (bool, error) {
-				return session.RemoveParticipantBindingWithDelegation(activeSession, req.ParticipantID, req.ExpectedDelegationID)
-			},
-			nil,
-			req.ExpectedRevision,
-			"",
-			"",
-			prewarm,
-		)
-		if err != nil {
-			return err
-		}
-		normalizedEvent := tx.Prepared.Events[0]
-		out = session.CloneSession(nextDoc.Session)
-		outEvent = session.CloneEvent(normalizedEvent)
-		if err := s.writeDocumentWithEvents(ctx, nextDoc, tx.Prepared.Persisted, prewarm); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		if session.IsCommitted(err) {
-			return out, outEvent, err
-		}
-		return session.Session{}, nil, err
-	}
-	return out, outEvent, nil
+func (s *Store) RemoveParticipantWithEvent(ctx context.Context, req session.RemoveParticipantWithEventRequest) (session.Session, *session.Event, error) {
+	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.RemoveParticipant(req)))
 }
 
 func (s *Store) SnapshotState(

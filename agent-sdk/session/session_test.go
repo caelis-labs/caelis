@@ -417,6 +417,16 @@ func TestFilterEvents(t *testing.T) {
 	if got := withTransient[0].ID; got != "2" {
 		t.Fatalf("first limited event id = %q, want %q", got, "2")
 	}
+
+	events = append(events, nil, MarkNotice(&Event{ID: "4"}, "info", "done"))
+	tail := FilterEvents(events, 1, false)
+	if len(tail) != 1 || tail[0].ID != "3" {
+		t.Fatalf("last canonical event = %#v", tail)
+	}
+	tail[0].Message.Parts[0].Text.Text = "changed"
+	if events[2].Message.Parts[0].Text.Text != "b" {
+		t.Fatal("limited history aliases the source")
+	}
 }
 
 func TestCloneContractsIsolateNestedJSONValues(t *testing.T) {
