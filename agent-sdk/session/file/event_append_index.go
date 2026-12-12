@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
 )
 
 const (
@@ -42,7 +43,7 @@ func (s *Store) EventReceipt(ctx context.Context, ref session.SessionRef, id str
 		if err != nil {
 			return err
 		}
-		position, ok := index.byID[id]
+		position, ok := index.records.ByID(id)
 		if !ok {
 			return nil
 		}
@@ -67,9 +68,7 @@ type eventAppendIndex struct {
 	offset   int64
 	lineNo   int
 	tail     eventPageCheckpoint
-	byID     map[string]eventAppendRecord
-	byKey    map[string]eventAppendRecord
-	lastSeq  uint64
+	records  appendtx.Index[eventAppendRecord]
 	bytes    int64
 	lastUsed uint64
 }
@@ -81,35 +80,22 @@ type eventAppendRecord struct {
 
 type eventAppendPreparation struct {
 	existingEvents []*session.Event
-	existingIDs    map[string]struct{}
+	allocate       session.EventIDAllocator
 	lastSeq        uint64
 }
 
-// eventAppendPrewarm carries immutable append-index snapshots from the
-// lock-free preparation phase into the authoritative write.
+// A single append can target only one document. A speculative path must
+// match the path resolved under the Store lock before its index is reused.
 type eventAppendPrewarm struct {
-	indexes map[string]*eventAppendIndex
-}
-
-func newEventAppendPrewarm() *eventAppendPrewarm {
-	return &eventAppendPrewarm{indexes: map[string]*eventAppendIndex{}}
-}
-
-func (p *eventAppendPrewarm) add(documentPath string, index *eventAppendIndex) {
-	if p == nil || index == nil {
-		return
-	}
-	if p.indexes == nil {
-		p.indexes = map[string]*eventAppendIndex{}
-	}
-	p.indexes[filepath.Clean(documentPath)] = index
+	path  string
+	index *eventAppendIndex
 }
 
 func (p *eventAppendPrewarm) indexFor(documentPath string) *eventAppendIndex {
-	if p == nil {
+	if p == nil || p.path != filepath.Clean(documentPath) {
 		return nil
 	}
-	return p.indexes[filepath.Clean(documentPath)]
+	return p.index
 }
 
 func (s *Store) prewarmEventAppendIndexContext(
@@ -126,7 +112,6 @@ func (s *Store) prewarmEventAppendIndexContext(
 	if ref.SessionID == "" {
 		return nil, nil
 	}
-	prewarm := newEventAppendPrewarm()
 	// Path discovery runs before the Store mutex and root write lock so a cold
 	// index scan cannot monopolize unrelated Session interactions. The cache avoids a
 	// namespace walk on every append; the locked transaction verifies the path.
@@ -156,17 +141,14 @@ func (s *Store) prewarmEventAppendIndexContext(
 			if err != nil {
 				return nil, err
 			}
-			prewarm.add(documentPath, index)
+			return &eventAppendPrewarm{path: documentPath, index: index}, nil
 		case os.IsNotExist(err):
 			s.eventAppendPaths.Delete(pathKey)
 		case err != nil:
 			return nil, err
 		}
 	}
-	if len(prewarm.indexes) == 0 {
-		return nil, nil
-	}
-	return prewarm, nil
+	return nil, nil
 }
 
 func (s *Store) eventAppendPreparationContext(
@@ -182,15 +164,14 @@ func (s *Store) eventAppendPreparationContext(
 	s.eventAppendPaths.Store(doc.Session.SessionID, filepath.Clean(documentPath))
 	logInfo, statErr := os.Stat(eventLogPath(documentPath))
 	if statErr == nil && logInfo.Size() <= s.eventLogCacheLimitBytes() {
-		existingEvents, err := s.readCachedEventLogContext(ctx, documentPath)
-		if err != nil {
+		if _, err := s.readCachedEventLogContext(ctx, documentPath); err != nil {
 			return eventAppendPreparation{}, err
 		}
-		if relevant, existingIDs, lastSeq, ok := s.cachedAppendPreparationInputs(doc, existingEvents, incoming); ok {
+		if cache := s.eventLogCaches[filepath.Clean(eventLogPath(documentPath))]; cache != nil {
 			return eventAppendPreparation{
-				existingEvents: relevant,
-				existingIDs:    existingIDs,
-				lastSeq:        lastSeq,
+				existingEvents: cache.index.Matches(incoming),
+				allocate:       cache.index.Allocator(s.eventIDGenerator),
+				lastSeq:        cache.index.LastSeq,
 			}, nil
 		}
 	}
@@ -202,30 +183,10 @@ func (s *Store) eventAppendPreparationContext(
 	if err != nil {
 		return eventAppendPreparation{}, err
 	}
-	prewarm.add(documentPath, index)
-	existingIDs := make(map[string]struct{}, len(index.byID))
-	for id := range index.byID {
-		existingIDs[id] = struct{}{}
+	if prewarm != nil {
+		prewarm.path, prewarm.index = filepath.Clean(documentPath), index
 	}
-
-	records := make(map[eventAppendRecord]struct{}, len(incoming))
-	for _, event := range incoming {
-		if event == nil {
-			continue
-		}
-		if id := strings.TrimSpace(event.ID); id != "" {
-			if record, ok := index.byID[id]; ok {
-				records[record] = struct{}{}
-				continue
-			}
-		}
-		if key := strings.TrimSpace(event.IdempotencyKey); key != "" {
-			if record, ok := index.byKey[key]; ok {
-				records[record] = struct{}{}
-			}
-		}
-	}
-
+	records := index.records.Matches(incoming)
 	existingEvents := make([]*session.Event, 0, len(records))
 	if len(records) > 0 {
 		file, err := os.Open(eventLogPath(documentPath))
@@ -233,7 +194,7 @@ func (s *Store) eventAppendPreparationContext(
 			return eventAppendPreparation{}, err
 		}
 		defer file.Close()
-		for record := range records {
+		for _, record := range records {
 			event, err := readIndexedEvent(file, record)
 			if err != nil {
 				return eventAppendPreparation{}, err
@@ -243,8 +204,8 @@ func (s *Store) eventAppendPreparationContext(
 	}
 	return eventAppendPreparation{
 		existingEvents: existingEvents,
-		existingIDs:    existingIDs,
-		lastSeq:        index.lastSeq,
+		allocate:       index.records.Allocator(s.eventIDGenerator),
+		lastSeq:        index.records.LastSeq,
 	}, nil
 }
 
@@ -276,7 +237,7 @@ func (s *Store) readEventAppendIndexLocked(
 	if err != nil {
 		if os.IsNotExist(err) {
 			s.removeEventAppendIndex(path)
-			return newEventAppendIndex(), nil
+			return &eventAppendIndex{}, nil
 		}
 		return nil, err
 	}
@@ -299,7 +260,7 @@ func (s *Store) readEventAppendIndexLocked(
 		return index, nil
 	}
 	if !usable {
-		index = newEventAppendIndex()
+		index = &eventAppendIndex{}
 	} else {
 		// Cached and prewarmed snapshots remain immutable for callers that carry
 		// them between the lock-free preparation and locked commit phases.
@@ -346,7 +307,7 @@ func (s *Store) readEventAppendIndexLocked(
 				return nil, err
 			}
 			record := eventAppendRecord{offset: lineStart, length: len(line)}
-			index.add(event, record)
+			index.records.Add(event, record)
 			if event.Seq > 0 {
 				index.tail = newEventPageCheckpoint(event.Seq, lineStart, nextOffset, nextLineNo, line)
 			}
@@ -381,6 +342,7 @@ func (s *Store) readEventAppendIndexLocked(
 		s.removeEventAppendIndex(path)
 		return index, nil
 	}
+	index.bytes = index.records.Bytes(eventAppendRecordBytes)
 	index.info = info
 	index.size = index.offset
 	index.modTime = info.ModTime()
@@ -388,48 +350,10 @@ func (s *Store) readEventAppendIndexLocked(
 	return index, nil
 }
 
-func newEventAppendIndex() *eventAppendIndex {
-	return &eventAppendIndex{
-		byID:  map[string]eventAppendRecord{},
-		byKey: map[string]eventAppendRecord{},
-	}
-}
-
 func cloneEventAppendIndex(index *eventAppendIndex) *eventAppendIndex {
-	if index == nil {
-		return newEventAppendIndex()
-	}
 	clone := *index
-	clone.byID = make(map[string]eventAppendRecord, len(index.byID))
-	for id, record := range index.byID {
-		clone.byID[id] = record
-	}
-	clone.byKey = make(map[string]eventAppendRecord, len(index.byKey))
-	for key, record := range index.byKey {
-		clone.byKey[key] = record
-	}
+	clone.records = index.records.Clone()
 	return &clone
-}
-
-func (i *eventAppendIndex) add(event *session.Event, record eventAppendRecord) {
-	if i == nil || event == nil {
-		return
-	}
-	if id := strings.TrimSpace(event.ID); id != "" {
-		if _, exists := i.byID[id]; !exists {
-			i.bytes += int64(len(id) + eventAppendRecordBytes)
-		}
-		i.byID[id] = record
-	}
-	if key := strings.TrimSpace(event.IdempotencyKey); key != "" {
-		if _, exists := i.byKey[key]; !exists {
-			i.bytes += int64(len(key) + eventAppendRecordBytes)
-		}
-		i.byKey[key] = record
-	}
-	if event.Seq > i.lastSeq {
-		i.lastSeq = event.Seq
-	}
 }
 
 func (s *Store) usableEventAppendIndex(

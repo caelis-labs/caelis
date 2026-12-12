@@ -341,13 +341,17 @@ func TestToolFactsLegacyHalfBatchAndAmbiguousID(t *testing.T) {
 	first := pairCall(1, "legacy", "", "A")
 	first.Tool.Execution = tool.InvocationContext{}
 	first.Tool.BatchID = ""
-	message := model.MessageFromToolCalls(model.RoleAssistant, []model.ToolCall{{ID: "A", Name: "Tool", Args: "{}"}, {ID: "B", Name: "Tool", Args: `{"large":9007199254740993123456789}`}}, "")
+	message := model.MessageFromToolCalls(model.RoleAssistant, []model.ToolCall{
+		{ID: "A", Name: "Tool", Args: "{}"},
+		{ID: "B", Name: " Tool ", Args: `{"large":9007199254740993123456789}`},
+	}, "")
 	first.Message = &message
 	pairs, err := PairToolFacts([]*Event{first})
 	if err != nil || len(pairs) != 2 {
 		t.Fatalf("pairs=%v err=%v", pairs, err)
 	}
-	if pairs[0].Call.Tool.Execution.ItemID == pairs[1].Call.Tool.Execution.ItemID || pairs[1].Call.Tool.Input["large"].(interface{ String() string }).String() != "9007199254740993123456789" {
+	if pairs[0].Call.Tool.Execution.ItemID == pairs[1].Call.Tool.Execution.ItemID ||
+		pairs[1].Call.Tool.Name != " Tool " || pairs[1].Call.Tool.Input["large"].(interface{ String() string }).String() != "9007199254740993123456789" {
 		t.Fatal("half batch identity/input lost")
 	}
 	second := pairCall(2, "legacy-b", "", "A")

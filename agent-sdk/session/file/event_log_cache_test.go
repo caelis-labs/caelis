@@ -349,6 +349,13 @@ func TestCompactIndexColdBuildAcceptsConcurrentAppendOnlyGrowth(t *testing.T) {
 	t.Parallel()
 	store, active := newEventPageIndexFixture(t, 8)
 	store.eventLogCacheMaxBytes = 512
+	// The first candidate is claimed by the other store while this one
+	// prewarms its index. Allocation must see the locked tail.
+	generated := 0
+	store.eventIDGenerator = func() string {
+		generated++
+		return fmt.Sprintf("event-%04d", 8+generated)
+	}
 	indexStarted := make(chan struct{})
 	releaseIndex := make(chan struct{})
 	var blockOnce sync.Once
@@ -365,7 +372,7 @@ func TestCompactIndexColdBuildAcceptsConcurrentAppendOnlyGrowth(t *testing.T) {
 		_, appendErr := store.AppendEvent(context.Background(), session.AppendEventRequest{
 			SessionRef: active.SessionRef,
 			Event: &session.Event{
-				ID: "event-0010", Type: session.EventTypeLifecycle, Visibility: session.VisibilityCanonical,
+				Type: session.EventTypeLifecycle, Visibility: session.VisibilityCanonical,
 				Lifecycle: &session.EventLifecycle{Status: "completed", Reason: "event-0010"},
 			},
 		})
@@ -392,8 +399,8 @@ func TestCompactIndexColdBuildAcceptsConcurrentAppendOnlyGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checkpoint.ThroughSeq != 10 {
-		t.Fatalf("checkpoint through seq = %d, want 10", checkpoint.ThroughSeq)
+	if generated != 2 || checkpoint.ThroughSeq != 10 || checkpoint.LastClientReplayEvent == nil || checkpoint.LastClientReplayEvent.ID != "event-0010" {
+		t.Fatalf("after %d ID candidates: through %d, last event %#v", generated, checkpoint.ThroughSeq, checkpoint.LastClientReplayEvent)
 	}
 }
 
@@ -499,8 +506,8 @@ func TestPrewarmedEventAppendIndexSurvivesCacheEvictionAndAdmissionLimit(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if index.lastSeq != 8 || reads != 0 {
-		t.Fatalf("evicted prewarm = seq %d/%d reads, want seq 8 without rescan", index.lastSeq, reads)
+	if index.records.LastSeq != 8 || reads != 0 {
+		t.Fatalf("evicted prewarm = seq %d/%d reads, want seq 8 without rescan", index.records.LastSeq, reads)
 	}
 
 	oversized := cloneEventAppendIndex(index)
@@ -511,8 +518,8 @@ func TestPrewarmedEventAppendIndexSurvivesCacheEvictionAndAdmissionLimit(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if index.lastSeq != 8 || reads != 0 {
-		t.Fatalf("over-limit prewarm = seq %d/%d reads, want seq 8 without rescan", index.lastSeq, reads)
+	if index.records.LastSeq != 8 || reads != 0 {
+		t.Fatalf("over-limit prewarm = seq %d/%d reads, want seq 8 without rescan", index.records.LastSeq, reads)
 	}
 	if _, ok := store.eventAppendIndexes[logPath]; ok {
 		t.Fatal("over-limit prewarmed index was admitted to bounded cache")

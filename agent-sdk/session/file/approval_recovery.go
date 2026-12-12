@@ -155,18 +155,9 @@ func (s *Store) SettlePendingApproval(
 		if err := session.CheckExpectedRevision(doc.Session, req.ExpectedRevision); err != nil {
 			return err
 		}
-		nextDoc, tx, err := s.prepareAppendTransactionForDocument(
-			ctx,
-			doc,
-			[]*session.Event{req.Settlement},
-			existingEvents,
-			nil,
-			nil,
-			req.ExpectedRevision,
-			"",
-			"",
-			prewarm,
-		)
+		nextDoc, tx, err := s.prepareAppendTransactionForDocument(ctx, doc, session.PrepareAppendTransactionRequest{
+			Events: []*session.Event{req.Settlement}, ExistingEvents: existingEvents, ExpectedRevision: req.ExpectedRevision,
+		}, prewarm)
 		if err != nil {
 			return err
 		}

@@ -1,9 +1,6 @@
 package appserver
 
-import (
-	"github.com/caelis-labs/caelis/control/appserver/eventstream"
-	"github.com/caelis-labs/caelis/control/streamspool"
-)
+import "github.com/caelis-labs/caelis/control/streamspool"
 
 // replaceRetainedPrefix repairs one lagging observer and resumes its exact
 // stream at the same atomic durable/spool cut used by a fresh attachment.
@@ -35,9 +32,6 @@ func (s *feedSubscription) replaceRetainedPrefix() error {
 	}
 	s.history = feedHistoryWindow{}
 	s.start, s.initialHigh = bounds.High, bounds.High
-	s.replayThrough = &eventstream.DurableFeedPosition{Seq: through.Seq, ProjectionIndex: through.ProjectionIndex}
-	s.canonicalAfter, s.lastDurable = through.Seq, through
 	s.syncCursor = cursor
-	s.refreshReplacementID()
-	return s.deliverCanonicalReplacement()
+	return s.deliverCanonicalReplacement(through)
 }

@@ -134,12 +134,13 @@ func PageEvents(events []*Event, req EventPageRequest) EventPage {
 		if req.ThroughSeq > 0 && event.Seq > req.ThroughSeq {
 			break
 		}
-		if EventMatchesPageVisibility(event, req.Visibility) && len(out.Events) >= req.Limit {
+		visible := EventMatchesPageVisibility(event, req.Visibility)
+		if visible && len(out.Events) >= req.Limit {
 			out.HasMore = true
 			break
 		}
 		out.NextSeq = event.Seq
-		if EventMatchesPageVisibility(event, req.Visibility) {
+		if visible {
 			out.Events = append(out.Events, CanonicalizeEvent(event))
 		}
 	}

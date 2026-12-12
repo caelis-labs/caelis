@@ -260,10 +260,12 @@ func (r *Runtime) runAttempt(
 		}
 		group := []*session.Event{normalized}
 		batchCommitted := false
-		if pendingCount > 0 || normalized.Type == session.EventTypeToolCall && normalized.Message != nil && len(normalized.Message.ToolCalls()) > 1 {
-			if pendingCount == 0 {
-				pendingCount = len(normalized.Message.ToolCalls())
+		if pendingCount == 0 && normalized.Type == session.EventTypeToolCall && normalized.Message != nil {
+			if count := normalized.Message.ToolCallCount(); count > 1 {
+				pendingCount = count
 			}
+		}
+		if pendingCount > 0 {
 			if normalized.Type != session.EventTypeToolCall || normalized.Tool == nil {
 				return inputPersisted, errors.New("incomplete frozen tool batch")
 			}

@@ -26,35 +26,8 @@ func (b *FeedBroker) historyWindow(ctx context.Context, source string, key strea
 	e.Lock()
 	defer e.Unlock()
 	if source == "canonical" {
-		if metadata, ok := b.reader.(session.EventMetadataReader); ok {
-			if err := b.indexHistoryMetadata(ctx, metadata, &e.Index, high); err != nil {
-				return feedHistoryWindow{}, err
-			}
-		} else {
-			for e.Index.High < high {
-				page, err := b.reader.EventsPage(ctx, session.EventPageRequest{SessionRef: b.ref, AfterSeq: e.Index.High, ThroughSeq: high, Visibility: session.EventPageClientReplay})
-				if err != nil {
-					return feedHistoryWindow{}, err
-				}
-				for _, event := range page.Events {
-					if event == nil || event.ChildOrigin != nil || event.Seq == 0 {
-						continue
-					}
-					if event.Scope != nil {
-						e.Index.Observe(event.Seq-1, event.Scope.TurnID)
-					} else if session.ResolvedApprovalReview(event) != nil {
-						base := acpprojector.EnvelopeBaseFromSessionEvent(b.ref, event, acpprojector.SessionEventTransport{})
-						if base.Scope == eventstream.ScopeMain {
-							e.Index.Observe(event.Seq-1, base.TurnID)
-						}
-					}
-				}
-				if page.NextSeq <= e.Index.High {
-					e.Index.High = high
-					break
-				}
-				e.Index.High = page.NextSeq
-			}
+		if err := b.indexCanonicalHistory(ctx, &e.Index, high); err != nil {
+			return feedHistoryWindow{}, err
 		}
 	} else if e.Index.High < high {
 		reader, err := b.spool.Reader(ctx, key, streamspool.Offset(e.Index.High))
@@ -111,7 +84,9 @@ func (b *FeedBroker) subscribeEarlier(ctx context.Context, req SubscribeRequest)
 		if err != nil {
 			return SubscribeResult{}, err
 		}
-		sub := b.startSubscription(ctx, streamspool.Offset(window.after), streamspool.Offset(p.Before), nil, 0, eventstream.DurableFeedPosition{}, "", "", window)
+		sub := b.startSubscription(ctx, feedStart{
+			offset: streamspool.Offset(window.after), high: streamspool.Offset(p.Before), history: window,
+		})
 		return SubscribeResult{Subscription: sub, BoundaryCursor: cursor, BoundaryPosition: &pos}, nil
 	}
 	if b.reader == nil {
@@ -128,8 +103,39 @@ func (b *FeedBroker) subscribeEarlier(ctx context.Context, req SubscribeRequest)
 	if err != nil {
 		return SubscribeResult{}, err
 	}
-	sub := b.startSubscription(ctx, 0, 0, &through, p.Before, through, "", "", window)
+	sub := b.startSubscription(ctx, feedStart{durable: through, replace: true, history: window})
 	return SubscribeResult{Subscription: sub, BoundaryCursor: cursor, BoundaryPosition: &pos}, nil
+}
+
+func (b *FeedBroker) indexCanonicalHistory(ctx context.Context, index *history.Index, high uint64) error {
+	if metadata, ok := b.reader.(session.EventMetadataReader); ok {
+		return b.indexHistoryMetadata(ctx, metadata, index, high)
+	}
+	for index.High < high {
+		page, err := b.replayPage(ctx, index.High, high)
+		if err != nil {
+			return err
+		}
+		for _, event := range page.Events {
+			b.observeHistoryEvent(index, event)
+		}
+		index.High = page.NextSeq
+	}
+	return nil
+}
+
+func (b *FeedBroker) observeHistoryEvent(index *history.Index, event *session.Event) {
+	if event == nil || event.ChildOrigin != nil || event.Seq == 0 {
+		return
+	}
+	if event.Scope != nil {
+		index.Observe(event.Seq-1, event.Scope.TurnID)
+	} else if session.ResolvedApprovalReview(event) != nil {
+		base := acpprojector.EnvelopeBaseFromSessionEvent(b.ref, event, acpprojector.SessionEventTransport{})
+		if base.Scope == eventstream.ScopeMain {
+			index.Observe(event.Seq-1, base.TurnID)
+		}
+	}
 }
 
 func (b *FeedBroker) indexHistoryMetadata(ctx context.Context, reader session.EventMetadataReader, index *history.Index, high uint64) error {
@@ -138,6 +144,9 @@ func (b *FeedBroker) indexHistoryMetadata(ctx context.Context, reader session.Ev
 		if err != nil {
 			return err
 		}
+		if page.NextSeq <= index.High {
+			return fmt.Errorf("controlclient: Session history metadata stalled after %d through %d", index.High, high)
+		}
 		for _, event := range page.Events {
 			if event.Child || event.Seq == 0 {
 				continue
@@ -145,23 +154,19 @@ func (b *FeedBroker) indexHistoryMetadata(ctx context.Context, reader session.Ev
 			if event.HasScope {
 				index.Observe(event.Seq-1, event.TurnID)
 			} else if event.ReviewedApproval {
-				// Legacy reviewed decisions keep provenance in their pause token. Only
-				// those records need payload reads; the projector still owns routing.
-				events, err := b.reader.EventsPage(ctx, session.EventPageRequest{SessionRef: b.ref, AfterSeq: event.Seq - 1, ThroughSeq: event.Seq, Limit: 1, Visibility: session.EventPageClientReplay})
+				// Legacy decisions keep provenance in their pause token. The
+				// projector owns routing, so read only that record's payload.
+				events, err := b.replayPage(ctx, event.Seq-1, event.Seq)
 				if err != nil {
 					return err
 				}
 				for _, record := range events.Events {
-					base := acpprojector.EnvelopeBaseFromSessionEvent(b.ref, record, acpprojector.SessionEventTransport{})
-					if base.Scope == eventstream.ScopeMain {
-						index.Observe(record.Seq-1, base.TurnID)
-					}
+					b.observeHistoryEvent(index, record)
 				}
 			}
-		}
-		if page.NextSeq <= index.High {
-			index.High = high
-			break
+			// A later approval lookup can fail. Retry from the last indexed
+			// position instead of observing this prefix out of order.
+			index.High = event.Seq
 		}
 		index.High = page.NextSeq
 	}
@@ -172,7 +177,11 @@ func (b *FeedBroker) indexHistoryMetadata(ctx context.Context, reader session.Ev
 // while accepting it; a reader only scans if an index was evicted or has a gap.
 func (b *FeedBroker) indexAcceptedHistory(envelope eventstream.Envelope, offset uint64) {
 	entry := b.histories.Get(sessionSpoolGeneration(b.key))
-	entry.Lock()
+	// Never hold the publication lock waiting for history I/O. A missed
+	// observation leaves High behind, so the next read fills the gap from disk.
+	if !entry.TryLock() {
+		return
+	}
 	defer entry.Unlock()
 	if entry.Index.High != offset {
 		return

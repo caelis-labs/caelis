@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/control/internal/operationreceipt"
-	_ "modernc.org/sqlite"
+	"github.com/caelis-labs/caelis/control/internal/storedb"
 )
 
 const (
@@ -78,21 +78,18 @@ func NewSQLiteOperationStoreWithConfig(path string, config OperationRetentionCon
 	if err := rejectUnsafeSQLiteOperationFile(path); err != nil {
 		return nil, err
 	}
-	// A canceled SQLite operation can cause database/sql to discard its connection.
-	// Initialize each replacement with the same lock wait and durability settings.
 	uriPath := filepath.ToSlash(path)
 	if !strings.HasPrefix(uriPath, "/") {
 		uriPath = "/" + uriPath
 	}
 	dsn := url.URL{
 		Scheme: "file", Path: uriPath,
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)",
+		RawQuery: "_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)",
 	}
-	db, err := sql.Open("sqlite", dsn.String())
+	db, err := storedb.Open(dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("controlclient: open operation store database: %w", err)
 	}
-	db.SetMaxOpenConns(1)
 	closeWith := func(err error) (*SQLiteOperationStore, error) {
 		return nil, errors.Join(err, db.Close())
 	}

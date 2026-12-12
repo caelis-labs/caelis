@@ -11,16 +11,19 @@ const DefaultTurns = 16
 const MaxTurns = 64
 
 // Index is guarded by its caller's source lock. High is the first unread source
-// position. Positions can be spool offsets or sequence boundaries.
+// position. Positions can be spool offsets or sequence boundaries. First
+// appearances and returns to an earlier Turn are each kept in source order.
 type Index struct {
-	High  uint64
-	turns []turn
-	byID  map[string]int
-	last  string
+	High    uint64
+	starts  []uint64
+	byID    map[string]uint64
+	returns []turnReturn
+	last    string
 }
-type turn struct {
-	first       uint64
-	occurrences []uint64
+
+type turnReturn struct {
+	position uint64
+	first    uint64
 }
 
 // Observe indexes a record at position. Empty identities are attached to the
@@ -30,15 +33,14 @@ func (i *Index) Observe(position uint64, id string) {
 		return
 	}
 	if i.byID == nil {
-		i.byID = map[string]int{}
+		i.byID = make(map[string]uint64)
 	}
-	n, ok := i.byID[id]
-	if !ok {
-		n = len(i.turns)
-		i.byID[id] = n
-		i.turns = append(i.turns, turn{first: position})
+	if first, seen := i.byID[id]; seen {
+		i.returns = append(i.returns, turnReturn{position: position, first: first})
+	} else {
+		i.byID[id] = position
+		i.starts = append(i.starts, position)
 	}
-	i.turns[n].occurrences = append(i.turns[n].occurrences, position)
 	i.last = id
 }
 
@@ -50,17 +52,16 @@ func (i *Index) Start(before uint64, count int) uint64 {
 		return 0
 	}
 	count = min(count, MaxTurns)
-	end := sort.Search(len(i.turns), func(n int) bool { return i.turns[n].first >= before })
+	end := sort.Search(len(i.starts), func(n int) bool { return i.starts[n] >= before })
 	if end <= count {
 		return 0
 	}
-	start := i.turns[end-count].first
-	for n := end - count - 1; n >= 0; n-- {
-		positions := i.turns[n].occurrences
-		p := sort.Search(len(positions), func(p int) bool { return positions[p] >= before })
-		if p > 0 && positions[p-1] >= start {
-			start = i.turns[n].first
-		}
+	start := i.starts[end-count]
+	// Only a return inside the window can pull its left edge back. Walk
+	// backwards so an expansion includes any earlier interleavings it reveals.
+	limit := sort.Search(len(i.returns), func(n int) bool { return i.returns[n].position >= before })
+	for n := limit - 1; n >= 0 && i.returns[n].position >= start; n-- {
+		start = min(start, i.returns[n].first)
 	}
 	return start
 }

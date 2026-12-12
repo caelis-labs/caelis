@@ -107,7 +107,7 @@ func TestFeedBrokerGapFillKeepsLiveContentOwnership(t *testing.T) {
 }
 
 func TestFeedBrokerCatchupSeparatesNarrativeIdentityAndContent(t *testing.T) {
-	for _, variant := range []string{"other message", "other Turn", "other participant", "thought only"} {
+	for _, variant := range []string{"other message", "opaque message", "other Turn", "other participant", "thought only"} {
 		t.Run(variant, func(t *testing.T) {
 			t.Parallel()
 			reader := &checkpointPageReader{}
@@ -124,6 +124,8 @@ func TestFeedBrokerCatchupSeparatesNarrativeIdentityAndContent(t *testing.T) {
 			switch variant {
 			case "other message":
 				live.MessageID, live.Protocol.Update.MessageID = "answer-2", "answer-2"
+			case "opaque message":
+				live.MessageID, live.Protocol.Update.MessageID = " answer-1 ", " answer-1 "
 			case "other Turn":
 				live.Scope.TurnID = "turn-2"
 			case "other participant":

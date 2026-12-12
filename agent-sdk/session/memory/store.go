@@ -10,6 +10,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
 )
 
 // Config defines one in-memory session store and service instance.
@@ -199,33 +200,18 @@ func (s *Store) ListSessions(
 	return session.SessionList{Sessions: session.CloneSessionSummaries(rows), NextCursor: nextCursor}, nil
 }
 
-func (s *Store) AppendEvent(
-	_ context.Context,
-	req session.AppendEventRequest,
-) (*session.Event, error) {
-	event := req.Event
-	if event == nil {
+func (s *Store) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
+	if req.Event == nil {
 		return nil, session.ErrInvalidEvent
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	record, ok := s.lookupLocked(req.SessionRef)
-	if !ok {
-		return nil, session.ErrSessionNotFound
-	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return nil, err
-	}
-
-	tx, err := s.prepareAppendTransactionForRecord(record, []*session.Event{event}, nil, nil, req.ExpectedRevision, "", "")
+	events, err := s.AppendEvents(ctx, session.AppendEventsRequest{
+		SessionRef: req.SessionRef, ExpectedRevision: req.ExpectedRevision,
+		MutationGuard: req.MutationGuard, Events: []*session.Event{req.Event},
+	})
 	if err != nil {
 		return nil, err
 	}
-	normalized := tx.Prepared.Events[0]
-	s.applyAppendTransactionToRecord(record, tx)
-	return session.CloneEvent(normalized), nil
+	return events[0], nil
 }
 
 // SettlePendingApproval appends one approval settlement only while the exact
@@ -255,15 +241,9 @@ func (s *Store) SettlePendingApproval(
 	if err := session.CheckExpectedRevision(record.session, req.ExpectedRevision); err != nil {
 		return err
 	}
-	tx, err := s.prepareAppendTransactionForRecord(
-		record,
-		[]*session.Event{req.Settlement},
-		nil,
-		nil,
-		req.ExpectedRevision,
-		"",
-		"",
-	)
+	tx, err := s.prepareAppendTransactionForRecord(record, session.PrepareAppendTransactionRequest{
+		Events: []*session.Event{req.Settlement}, ExpectedRevision: req.ExpectedRevision,
+	})
 	if err != nil {
 		return err
 	}
@@ -271,35 +251,15 @@ func (s *Store) SettlePendingApproval(
 	return nil
 }
 
-func (s *Store) prepareAppendTransactionForRecord(
-	record *record,
-	events []*session.Event,
-	mutate session.AppendSessionMutation,
-	updateState session.AppendStateUpdate,
-	expectedRevision *uint64,
-	transactionID string,
-	mutationDigest string,
-) (session.PreparedAppendTransaction, error) {
-	if record == nil {
-		return session.PreparedAppendTransaction{}, session.ErrSessionNotFound
-	}
-	return session.PrepareAppendTransaction(session.PrepareAppendTransactionRequest{
-		Session:                  record.session,
-		State:                    record.state,
-		Events:                   events,
-		ExistingEvents:           record.events,
-		ExistingIDs:              existingEventIDSet(record.events),
-		ExpectedRevision:         expectedRevision,
-		TransactionID:            transactionID,
-		MutationDigest:           mutationDigest,
-		TransactionApplied:       record.appliedTransactions[strings.TrimSpace(transactionID)],
-		AppliedTransactionDigest: record.appliedTransactionDigests[strings.TrimSpace(transactionID)],
-		LastSeq:                  session.LastEventSeq(record.events),
-		Now:                      s.now(),
-		AllocateEventID:          s.ensureUniqueEventID,
-		MutateSession:            mutate,
-		UpdateState:              updateState,
-	})
+func (s *Store) prepareAppendTransactionForRecord(record *record, req session.PrepareAppendTransactionRequest) (session.PreparedAppendTransaction, error) {
+	id := strings.TrimSpace(req.TransactionID)
+	req.Session, req.State, req.Now = record.session, record.state, s.now()
+	req.TransactionApplied = record.appliedTransactions[id]
+	req.AppliedTransactionDigest = record.appliedTransactionDigests[id]
+	req.ExistingEvents = record.index.Matches(req.Events)
+	req.AllocateEventID = record.index.Allocator(s.eventIDGenerator)
+	req.LastSeq = record.index.LastSeq
+	return session.PrepareAppendTransaction(req)
 }
 
 func (s *Store) applyAppendTransactionToRecord(record *record, tx session.PreparedAppendTransaction) {
@@ -308,8 +268,9 @@ func (s *Store) applyAppendTransactionToRecord(record *record, tx session.Prepar
 	}
 	record.session = session.CloneSession(tx.Session)
 	record.state = cloneState(tx.State)
-	if len(tx.Prepared.Persisted) > 0 {
-		record.events = append(record.events, session.CloneEvents(tx.Prepared.Persisted)...)
+	record.events = append(record.events, tx.Prepared.Persisted...)
+	for _, event := range tx.Prepared.Persisted {
+		record.index.Add(event, event)
 	}
 	if tx.RecordTransaction {
 		if record.appliedTransactions == nil {
@@ -323,56 +284,36 @@ func (s *Store) applyAppendTransactionToRecord(record *record, tx session.Prepar
 	}
 }
 
-func (s *Store) AppendEvents(
-	_ context.Context,
-	req session.AppendEventsRequest,
-) ([]*session.Event, error) {
-	if len(req.Events) == 0 {
-		return nil, nil
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	record, ok := s.lookupLocked(req.SessionRef)
-	if !ok {
-		return nil, session.ErrSessionNotFound
-	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return nil, err
-	}
-	tx, err := s.prepareAppendTransactionForRecord(record, req.Events, nil, nil, req.ExpectedRevision, "", "")
-	if err != nil {
-		return nil, err
-	}
-	s.applyAppendTransactionToRecord(record, tx)
-	return session.CloneEvents(tx.Prepared.Events), nil
+func (s *Store) AppendEvents(ctx context.Context, req session.AppendEventsRequest) ([]*session.Event, error) {
+	return s.AppendEventsAndUpdateState(ctx, session.AppendEventsAndUpdateStateRequest{
+		SessionRef: req.SessionRef, ExpectedRevision: req.ExpectedRevision,
+		MutationGuard: req.MutationGuard, Events: req.Events,
+	})
 }
 
-func (s *Store) AppendEventsAndUpdateState(
-	_ context.Context,
-	req session.AppendEventsAndUpdateStateRequest,
-) ([]*session.Event, error) {
+func (s *Store) AppendEventsAndUpdateState(ctx context.Context, req session.AppendEventsAndUpdateStateRequest) ([]*session.Event, error) {
 	if len(req.Events) == 0 && req.UpdateState == nil {
 		return nil, nil
 	}
+	return appendtx.BatchResult(s.commitAppend(ctx, appendtx.Batch(req)))
+}
 
+func (s *Store) commitAppend(_ context.Context, req appendtx.Request) (session.PreparedAppendTransaction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	record, ok := s.lookupLocked(req.SessionRef)
+	record, ok := s.lookupLocked(req.Ref)
 	if !ok {
-		return nil, session.ErrSessionNotFound
+		return session.PreparedAppendTransaction{}, session.ErrSessionNotFound
 	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return nil, err
+	if err := record.authorizeMutation(req.Guard); err != nil {
+		return session.PreparedAppendTransaction{}, err
 	}
-	tx, err := s.prepareAppendTransactionForRecord(record, req.Events, nil, req.UpdateState, req.ExpectedRevision, req.TransactionID, req.MutationDigest)
+	tx, err := s.prepareAppendTransactionForRecord(record, req.Changes)
 	if err != nil {
-		return nil, err
+		return session.PreparedAppendTransaction{}, err
 	}
 	s.applyAppendTransactionToRecord(record, tx)
-	return session.CloneEvents(tx.Prepared.Events), nil
+	return tx, nil
 }
 
 func (s *Store) Events(
@@ -399,7 +340,10 @@ func (s *Store) EventsPage(
 	if !ok {
 		return session.EventPage{}, session.ErrSessionNotFound
 	}
-	return session.PageEvents(record.events, req), nil
+	// The in-memory log contains every durable event, with consecutive
+	// sequences starting at one. Visibility filtering happens after the seek.
+	start := min(req.AfterSeq, uint64(len(record.events)))
+	return session.PageEvents(record.events[start:], req), nil
 }
 
 // EventCheckpoint returns one Session/event high-water cut under the Store
@@ -451,57 +395,35 @@ func (s *Store) BindController(
 	return record.cloneSession(), nil
 }
 
-func (s *Store) BindControllerWithEvent(
-	_ context.Context,
-	req session.BindControllerWithEventRequest,
-) (session.Session, *session.Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record, ok := s.lookupLocked(req.SessionRef)
-	if !ok {
-		return session.Session{}, nil, session.ErrSessionNotFound
-	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return session.Session{}, nil, err
-	}
-	tx, err := s.prepareAppendTransactionForRecord(
-		record,
-		[]*session.Event{req.Event},
-		func(active *session.Session, _ session.PreparedAppendEvents) (bool, error) {
-			active.Controller = session.CloneControllerBinding(req.Binding)
-			return true, nil
-		},
-		req.UpdateState,
-		req.ExpectedRevision,
-		req.TransactionID,
-		req.MutationDigest,
-	)
+func (s *Store) BindControllerWithEvent(ctx context.Context, req session.BindControllerWithEventRequest) (session.Session, *session.Event, error) {
+	tx, err := s.commitAppend(ctx, appendtx.BindController(req))
 	if err != nil {
 		return session.Session{}, nil, err
 	}
-	normalized := tx.Prepared.Events[0]
-	s.applyAppendTransactionToRecord(record, tx)
-	return record.cloneSession(), session.CloneEvent(normalized), nil
+	return session.CloneSession(tx.Session), tx.Prepared.Events[0], nil
 }
 
-func (s *Store) PutParticipant(
+func (s *Store) updateParticipant(
 	_ context.Context,
-	req session.PutParticipantRequest,
+	ref session.SessionRef,
+	guard session.MutationGuard,
+	expectedRevision *uint64,
+	mutate func(*session.Session) (bool, error),
 ) (session.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	record, ok := s.lookupLocked(req.SessionRef)
+	record, ok := s.lookupLocked(ref)
 	if !ok {
 		return session.Session{}, session.ErrSessionNotFound
 	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
+	if err := record.authorizeMutation(guard); err != nil {
 		return session.Session{}, err
 	}
-	if err := session.CheckExpectedRevision(record.session, req.ExpectedRevision); err != nil {
+	if err := session.CheckExpectedRevision(record.session, expectedRevision); err != nil {
 		return session.Session{}, err
 	}
-	changed, err := session.PutParticipantBindingWithDelegation(&record.session, req.Binding, req.ExpectedDelegationID)
+	changed, err := mutate(&record.session)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -512,98 +434,24 @@ func (s *Store) PutParticipant(
 	return record.cloneSession(), nil
 }
 
-func (s *Store) PutParticipantWithEvent(
-	_ context.Context,
-	req session.PutParticipantWithEventRequest,
-) (session.Session, *session.Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	record, ok := s.lookupLocked(req.SessionRef)
-	if !ok {
-		return session.Session{}, nil, session.ErrSessionNotFound
-	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return session.Session{}, nil, err
-	}
-	tx, err := s.prepareAppendTransactionForRecord(
-		record,
-		[]*session.Event{req.Event},
-		func(activeSession *session.Session, _ session.PreparedAppendEvents) (bool, error) {
-			return session.PutParticipantBindingWithDelegation(activeSession, req.Binding, req.ExpectedDelegationID)
-		},
-		nil,
-		req.ExpectedRevision,
-		"",
-		"",
-	)
-	if err != nil {
-		return session.Session{}, nil, err
-	}
-	normalizedEvent := tx.Prepared.Events[0]
-	s.applyAppendTransactionToRecord(record, tx)
-	return record.cloneSession(), session.CloneEvent(normalizedEvent), nil
+func (s *Store) PutParticipant(ctx context.Context, req session.PutParticipantRequest) (session.Session, error) {
+	return s.updateParticipant(ctx, req.SessionRef, req.MutationGuard, req.ExpectedRevision, func(active *session.Session) (bool, error) {
+		return session.PutParticipantBindingWithDelegation(active, req.Binding, req.ExpectedDelegationID)
+	})
 }
 
-func (s *Store) RemoveParticipant(
-	_ context.Context,
-	req session.RemoveParticipantRequest,
-) (session.Session, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	record, ok := s.lookupLocked(req.SessionRef)
-	if !ok {
-		return session.Session{}, session.ErrSessionNotFound
-	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return session.Session{}, err
-	}
-	if err := session.CheckExpectedRevision(record.session, req.ExpectedRevision); err != nil {
-		return session.Session{}, err
-	}
-	changed, err := session.RemoveParticipantBindingWithDelegation(&record.session, req.ParticipantID, req.ExpectedDelegationID)
-	if err != nil {
-		return session.Session{}, err
-	}
-	if changed {
-		record.session.Revision++
-		record.session.UpdatedAt = s.now()
-	}
-	return record.cloneSession(), nil
+func (s *Store) PutParticipantWithEvent(ctx context.Context, req session.PutParticipantWithEventRequest) (session.Session, *session.Event, error) {
+	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.PutParticipant(req)))
 }
 
-func (s *Store) RemoveParticipantWithEvent(
-	_ context.Context,
-	req session.RemoveParticipantWithEventRequest,
-) (session.Session, *session.Event, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) RemoveParticipant(ctx context.Context, req session.RemoveParticipantRequest) (session.Session, error) {
+	return s.updateParticipant(ctx, req.SessionRef, req.MutationGuard, req.ExpectedRevision, func(active *session.Session) (bool, error) {
+		return session.RemoveParticipantBindingWithDelegation(active, req.ParticipantID, req.ExpectedDelegationID)
+	})
+}
 
-	record, ok := s.lookupLocked(req.SessionRef)
-	if !ok {
-		return session.Session{}, nil, session.ErrSessionNotFound
-	}
-	if err := record.authorizeMutation(req.MutationGuard); err != nil {
-		return session.Session{}, nil, err
-	}
-	tx, err := s.prepareAppendTransactionForRecord(
-		record,
-		[]*session.Event{req.Event},
-		func(activeSession *session.Session, _ session.PreparedAppendEvents) (bool, error) {
-			return session.RemoveParticipantBindingWithDelegation(activeSession, req.ParticipantID, req.ExpectedDelegationID)
-		},
-		nil,
-		req.ExpectedRevision,
-		"",
-		"",
-	)
-	if err != nil {
-		return session.Session{}, nil, err
-	}
-	normalizedEvent := tx.Prepared.Events[0]
-	s.applyAppendTransactionToRecord(record, tx)
-	return record.cloneSession(), session.CloneEvent(normalizedEvent), nil
+func (s *Store) RemoveParticipantWithEvent(ctx context.Context, req session.RemoveParticipantWithEventRequest) (session.Session, *session.Event, error) {
+	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.RemoveParticipant(req)))
 }
 
 func (s *Store) SnapshotState(
@@ -718,6 +566,7 @@ type record struct {
 	idle                      session.IdleCompactionState
 	session                   session.Session
 	events                    []*session.Event
+	index                     appendtx.Index[*session.Event]
 	state                     map[string]any
 	appliedTransactions       map[string]bool
 	appliedTransactionDigests map[string]string
@@ -754,49 +603,6 @@ func (s *Store) nextID(prefix string, custom func() string) string {
 		}
 	}
 	return sdkctx.NewID(prefix)
-}
-
-func (s *Store) ensureUniqueEventID(event *session.Event, existing map[string]struct{}) {
-	if event == nil {
-		return
-	}
-	id := strings.TrimSpace(event.ID)
-	if id != "" {
-		if _, used := existing[id]; !used {
-			event.ID = id
-			return
-		}
-	}
-	for attempt := 0; attempt < 8; attempt++ {
-		id = strings.TrimSpace(s.nextID("event", s.eventIDGenerator))
-		if id == "" {
-			continue
-		}
-		if _, used := existing[id]; !used {
-			event.ID = id
-			return
-		}
-	}
-	for {
-		id = sdkctx.NewID("event")
-		if _, used := existing[id]; !used {
-			event.ID = id
-			return
-		}
-	}
-}
-
-func existingEventIDSet(events []*session.Event) map[string]struct{} {
-	out := make(map[string]struct{}, len(events))
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if id := strings.TrimSpace(event.ID); id != "" {
-			out[id] = struct{}{}
-		}
-	}
-	return out
 }
 
 func cloneState(state map[string]any) map[string]any {

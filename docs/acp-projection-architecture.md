@@ -276,19 +276,31 @@ the live cursor or command target. Pages build privately and prepend only after
 completion, preserving the visible block and selection. Failed requests preserve
 both the document and the previous history token for retry.
 
-Control indexes source positions and Turn boundaries, never another copy of
-content. A window expands when interleaved Turns require earlier records; history
-without Turn identities falls back to the complete range. Exact Session spool
-positions are indexed as the publisher accepts them. Canonical Session indexing
-uses Store provenance metadata when available, resolving unscoped reviewed
-decisions through the ordinary projector. Other sources rebuild from their
-records after index eviction. Signed backward tokens bind the
-Session, optional Task, source incarnation, and upper boundary. Session tokens
-arrive at `sync`, child tokens at `replace_end`; absence marks the earliest available boundary. They
-cannot be used as live cursors. A lost source rejects the older request rather
-than splicing another incarnation into an existing document. Consumers omitting
+The [Control history index](../control/history/index.go) records each Turn's
+first position and each return to a prior Turn. It stores no payloads. A
+window expands backwards to include interleaved Turns within the captured
+upper boundary. History without Turn identities uses the complete range.
+
+Session publishers can skip index updates while a reader rebuilds the index.
+The next reader fills any gap from the exact Session spool. Canonical Session
+indexing uses Store provenance metadata when available and resolves unscoped
+reviewed decisions through the ordinary projector. Other sources rebuild from
+their records after index eviction.
+
+Signed backward tokens bind the Session, optional Task, source incarnation,
+and upper boundary. Session tokens arrive at `sync` and child tokens at
+`replace_end`. Absence marks the earliest available boundary. These tokens
+cannot be used as live cursors. A lost source rejects the older request to
+avoid mixing source incarnations in one document. Consumers omitting
 `history_turns` receive the complete available range, which can be a retained
 display window for a child.
+
+For an incomplete [canonical replacement](../control/appserver/feed_canonical.go),
+compare the reader's `NextSeq` with the requested `AfterSeq` and `ThroughSeq`.
+Filtered records advance `NextSeq` even on an empty page. If the reader stops
+advancing before the captured boundary, Control fails the subscription without
+committing a partial snapshot or issuing a new cursor. Live follow rereads
+the boundary event because it can have more than one projected Envelope.
 
 Live durable delivery and replay use the same projector. Reload must not create
 Session Events, promote transient output, or change rebuilt model context.
@@ -351,8 +363,8 @@ accounting and other content still flow. This identity-only bookkeeping is
 discarded with the trace and never filters canonical replacement replay.
 For main content, the projected source scope retains the canonical Runtime Turn;
 the live Control handle's delivery Turn may differ. Catch-up matches source
-scope, message identity, and content kind. Terminal cleanup uses the delivery
-Turn that admitted the live content.
+scope, exact message ID (including whitespace), and content kind. Terminal
+cleanup uses the delivery Turn that admitted the live content.
 
 Fresh replay may materialize a durable complete value once. If retained deltas
 and a complete value coexist, Control selects the source by typed message or tool

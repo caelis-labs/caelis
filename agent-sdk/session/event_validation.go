@@ -108,7 +108,7 @@ func ValidateDurableCoreEvent(event *Event) error {
 		if event.Tool == nil {
 			return coreEventValidationError("tool call is missing durable Event.Tool")
 		}
-		if event.Message != nil && len(event.Message.ToolCalls()) == 0 {
+		if event.Message != nil && event.Message.ToolCallCount() == 0 {
 			return coreEventValidationError("tool call Event.Message is missing model tool-call payload")
 		}
 		return validateDurableCoreMeta(event.Meta)
@@ -129,7 +129,7 @@ func validateDurableCoreToolResult(event *Event) error {
 		}
 		return validateDurableCoreMeta(event.Meta)
 	}
-	if event.Message != nil && len(event.Message.ToolResults()) > 0 {
+	if event.Message != nil && event.Message.ToolResultCount() > 0 {
 		return validateDurableCoreMeta(event.Meta)
 	}
 	return coreEventValidationError("tool result is missing durable Event.Tool or model tool-result payload")
@@ -139,33 +139,27 @@ func validateDurableCoreToolMessageOutput(event *Event) error {
 	if event == nil || event.Tool == nil || len(event.Tool.Output) == 0 || event.Message == nil {
 		return nil
 	}
-	results := event.Message.ToolResults()
-	if len(results) == 0 {
+	toolID := strings.TrimSpace(event.Tool.ID)
+	var matched *model.ToolResultPart
+	count := 0
+	for _, part := range event.Message.Parts {
+		if result := part.ToolResult; result != nil {
+			count++
+			if matched == nil && strings.TrimSpace(result.ToolUseID) == toolID {
+				matched = result
+			}
+		}
+	}
+	if count == 0 {
 		return nil
 	}
-	toolID := strings.TrimSpace(event.Tool.ID)
-	if toolID == "" {
-		if len(results) != 1 {
-			return coreEventValidationError("durable Event.Tool id is required when tool message carries multiple results")
-		}
-		if strings.TrimSpace(results[0].ToolUseID) != "" {
-			return coreEventValidationError("durable Event.Tool id is required to match tool message result")
-		}
-	}
-	var matched *model.ToolResultPart
-	for idx := range results {
-		result := results[idx]
-		resultID := strings.TrimSpace(result.ToolUseID)
-		if toolID == "" && resultID == "" {
-			matched = &result
-			break
-		}
-		if toolID != "" && resultID == toolID {
-			matched = &result
-			break
-		}
+	if toolID == "" && count > 1 {
+		return coreEventValidationError("durable Event.Tool id is required when tool message carries multiple results")
 	}
 	if matched == nil {
+		if toolID == "" {
+			return coreEventValidationError("durable Event.Tool id is required to match tool message result")
+		}
 		return coreEventValidationError("tool message result does not match durable Event.Tool id")
 	}
 	expectedName := event.Tool.Name

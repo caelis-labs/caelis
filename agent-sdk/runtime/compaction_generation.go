@@ -141,7 +141,7 @@ func compactionResponseRequestsClientTool(event *model.StreamEvent) bool {
 	}
 	response := event.Response
 	return response != nil &&
-		(response.FinishReason == model.FinishReasonToolCalls || len(response.Message.ToolCalls()) > 0)
+		(response.FinishReason == model.FinishReasonToolCalls || response.Message.ToolCallCount() > 0)
 }
 
 func compactMarkdownLooksEmpty(text string) bool {

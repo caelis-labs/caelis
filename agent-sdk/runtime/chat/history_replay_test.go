@@ -22,6 +22,28 @@ func messagesFromContext(ctx agent.Context) []model.Message {
 	return messages
 }
 
+func TestProjectMessagesReusedCallIDAfterUnsettledBatch(t *testing.T) {
+	newCall := func(batch string) *session.Event {
+		message := model.MessageFromToolCalls(model.RoleAssistant, []model.ToolCall{
+			{ID: "reused", Name: "Read", Args: `{"path":"` + batch + `"}`},
+		}, "")
+		call := modelToolCallEvents(message, nil, batch, nil)[0]
+		call.Tool.Execution = tool.InvocationContext{SessionID: "s", TurnID: "turn", ItemID: batch}
+		return call
+	}
+	first, second := newCall("unsettled"), newCall("settled")
+	result := persistedToolResultEvent("reused", "Read", second.Tool.Input, map[string]any{"text": "ok"})
+	result.Tool.Execution = second.Tool.Execution
+	history, err := ProjectMessages(t.Context(), session.Session{}, []*session.Event{first, second, result})
+	if err != nil || len(history) != 2 || !reflect.DeepEqual(history[0], *second.Message) || history[1].ToolResultCount() != 1 {
+		t.Fatalf("projected history = %+v, %v", history, err)
+	}
+	history[0].Parts[0].ToolUse.Input[0] = '!'
+	if second.Message.Parts[0].ToolUse.Input[0] != '{' {
+		t.Fatal("projected arguments alias the recorded batch")
+	}
+}
+
 func TestMessagesFromContextProjectsCompactSystemOverlayAsProviderUser(t *testing.T) {
 	t.Parallel()
 

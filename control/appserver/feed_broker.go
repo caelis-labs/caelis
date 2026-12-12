@@ -2,7 +2,6 @@ package appserver
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,7 +21,6 @@ import (
 
 const (
 	sessionEnvelopeRecordType uint16 = 1
-	canonicalFollowInterval          = 25 * time.Millisecond
 	feedLifecycleSealTimeout         = 5 * time.Second
 )
 
@@ -185,6 +183,7 @@ func (b *FeedBroker) Publish(envelope eventstream.Envelope) error {
 	if err := ValidateEnvelopeDelivery(envelope); err != nil {
 		return fmt.Errorf("controlclient: feed envelope delivery: %w", err)
 	}
+	ctx := context.Background()
 	// A normalized durable producer Envelope carries the active Handle/Run/Turn
 	// target that canonical Session replay intentionally does not retain. Keep
 	// that exact delivery identity in the lossy spool, but first fill any missing
@@ -195,7 +194,7 @@ func (b *FeedBroker) Publish(envelope eventstream.Envelope) error {
 		b.primeMu.Lock()
 		defer b.primeMu.Unlock()
 		if seq := envelope.Position.Durable.Seq; seq > 1 {
-			if err := b.primeCanonicalLocked(brokerContext(b), seq-1); err != nil {
+			if err := b.primeCanonicalLocked(ctx, seq-1); err != nil {
 				return err
 			}
 			b.acceptMu.Lock()
@@ -205,7 +204,7 @@ func (b *FeedBroker) Publish(envelope eventstream.Envelope) error {
 				return fmt.Errorf("controlclient: durable feed gap before sequence %d", seq)
 			}
 		}
-		return b.publishAccepted(brokerContext(b), envelope)
+		return b.publishAccepted(ctx, envelope)
 	}
 	// Prime remains the ordering barrier before a terminal lifecycle so any
 	// canonical facts not observed through a producer are appended first.
@@ -213,12 +212,10 @@ func (b *FeedBroker) Publish(envelope eventstream.Envelope) error {
 		// Prime is an ordering optimization for canonical facts, not authority
 		// over the producer terminal. A read-side failure must not suppress the
 		// basic terminal fallback.
-		_ = b.Prime(brokerContext(b))
+		_ = b.Prime(ctx)
 	}
-	return b.publishAccepted(brokerContext(b), envelope)
+	return b.publishAccepted(ctx, envelope)
 }
-
-func brokerContext(_ *FeedBroker) context.Context { return context.Background() }
 
 func (b *FeedBroker) publishAccepted(ctx context.Context, envelope eventstream.Envelope) error {
 	b.acceptMu.Lock()
@@ -404,7 +401,10 @@ func (b *FeedBroker) subscribeCheckpoint(ctx context.Context, req SubscribeReque
 				if encodeErr != nil {
 					return SubscribeResult{}, session.EventCheckpoint{}, encodeErr
 				}
-				sub := b.startSubscription(ctx, point.Offset, bounds.High, nil, 0, durableAnchor(resumePosition), req.Cursor, cursor)
+				sub := b.startSubscription(ctx, feedStart{
+					offset: point.Offset, high: bounds.High, durable: durableAnchor(resumePosition),
+					cursor: req.Cursor, syncCursor: cursor,
+				})
 				return SubscribeResult{
 					Subscription: sub, BoundaryCursor: cursor, BoundaryPosition: &boundaryPosition,
 				}, checkpoint, nil
@@ -449,7 +449,9 @@ func (b *FeedBroker) subscribeCheckpoint(ctx context.Context, req SubscribeReque
 				return SubscribeResult{}, checkpoint, err
 			}
 			if err == nil {
-				sub := b.startSubscription(ctx, streamspool.Offset(window.after), bounds.High, nil, 0, eventstream.DurableFeedPosition{}, "", cursor, window)
+				sub := b.startSubscription(ctx, feedStart{
+					offset: streamspool.Offset(window.after), high: bounds.High, syncCursor: cursor, history: window,
+				})
 				return SubscribeResult{Subscription: sub, BoundaryCursor: cursor, BoundaryPosition: &position}, checkpoint, nil
 			}
 		}
@@ -476,7 +478,9 @@ func (b *FeedBroker) subscribeCheckpoint(ctx context.Context, req SubscribeReque
 	if err != nil {
 		return SubscribeResult{}, checkpoint, err
 	}
-	sub := b.startSubscription(ctx, h0, h0, &d0, d0.Seq, d0, "", boundaryCursor, window)
+	sub := b.startSubscription(ctx, feedStart{
+		offset: h0, high: h0, durable: d0, replace: true, syncCursor: boundaryCursor, history: window,
+	})
 	return SubscribeResult{
 		Subscription: sub, BoundaryCursor: boundaryCursor, BoundaryPosition: &position,
 	}, checkpoint, nil
@@ -521,10 +525,24 @@ func sessionBoundaryPosition(anchor eventstream.DurableFeedPosition, key streams
 	}}
 }
 
-func (b *FeedBroker) startSubscription(ctx context.Context, start, initialHigh streamspool.Offset, replayThrough *eventstream.DurableFeedPosition, canonicalAfter uint64, lastDurable eventstream.DurableFeedPosition, initialCursor, syncCursor string, windows ...feedHistoryWindow) *feedSubscription {
-	sub := newFeedSubscription(ctx, b, start, initialHigh, replayThrough, canonicalAfter, lastDurable, initialCursor, syncCursor)
-	if len(windows) > 0 {
-		sub.history = windows[0]
+// feedStart captures one consistent cut. On an exact resume, durable is the
+// cursor's anchor. On replacement, it becomes the delivered watermark only
+// after canonical replay commits and exposes syncCursor to the client.
+type feedStart struct {
+	offset, high       streamspool.Offset
+	durable            eventstream.DurableFeedPosition
+	replace            bool
+	cursor, syncCursor string
+	history            feedHistoryWindow
+}
+
+func (b *FeedBroker) startSubscription(parent context.Context, from feedStart) *feedSubscription {
+	ctx, cancel := context.WithCancel(parent)
+	sub := &feedSubscription{
+		ctx: ctx, cancel: cancel, broker: b,
+		start: from.offset, initialHigh: from.high, history: from.history,
+		lastCursor: strings.TrimSpace(from.cursor), syncCursor: strings.TrimSpace(from.syncCursor),
+		deliveries: make(chan FeedDelivery), terminals: make(chan eventstream.Envelope, 1), done: make(chan struct{}),
 	}
 	b.acceptMu.Lock()
 	closed := b.closed
@@ -539,7 +557,7 @@ func (b *FeedBroker) startSubscription(ctx context.Context, start, initialHigh s
 		sub.offerTerminal(*b.lastTerminal)
 	}
 	b.acceptMu.Unlock()
-	go sub.run()
+	go sub.run(from.durable, from.replace)
 	return sub
 }
 
@@ -651,18 +669,15 @@ func checkpointBoundaryPosition(ref session.SessionRef, event *session.Event) *e
 }
 
 type feedSubscription struct {
-	history        feedHistoryWindow
-	ctx            context.Context
-	cancel         context.CancelFunc
-	broker         *FeedBroker
-	start          streamspool.Offset
-	initialHigh    streamspool.Offset
-	replayThrough  *eventstream.DurableFeedPosition
-	canonicalAfter uint64
-	lastDurable    eventstream.DurableFeedPosition
-	replacementID  string
-	synced         bool
-	syncCursor     string
+	history     feedHistoryWindow
+	ctx         context.Context
+	cancel      context.CancelFunc
+	broker      *FeedBroker
+	start       streamspool.Offset
+	initialHigh streamspool.Offset
+	lastDurable eventstream.DurableFeedPosition
+	synced      bool
+	syncCursor  string
 
 	deliveries         chan FeedDelivery
 	terminals          chan eventstream.Envelope
@@ -676,28 +691,12 @@ type feedSubscription struct {
 	lastTerminalTurn   string
 }
 
-func newFeedSubscription(parent context.Context, broker *FeedBroker, start, initialHigh streamspool.Offset, replayThrough *eventstream.DurableFeedPosition, canonicalAfter uint64, lastDurable eventstream.DurableFeedPosition, initialCursor, syncCursor string) *feedSubscription {
-	ctx, cancel := context.WithCancel(parent)
-	var replay *eventstream.DurableFeedPosition
-	if replayThrough != nil {
-		copy := *replayThrough
-		replay = &copy
-	}
-	sub := &feedSubscription{
-		ctx: ctx, cancel: cancel, broker: broker, start: start, initialHigh: initialHigh, replayThrough: replay,
-		deliveries: make(chan FeedDelivery), terminals: make(chan eventstream.Envelope, 1), done: make(chan struct{}), lastCursor: strings.TrimSpace(initialCursor),
-		canonicalAfter: canonicalAfter, lastDurable: lastDurable, syncCursor: strings.TrimSpace(syncCursor),
-	}
-	sub.refreshReplacementID()
-	return sub
-}
-
-func (s *feedSubscription) run() {
+func (s *feedSubscription) run(durable eventstream.DurableFeedPosition, replace bool) {
 	defer close(s.done)
 	defer close(s.deliveries)
 	defer s.unregister()
-	if s.replayThrough != nil {
-		if err := s.deliverCanonicalReplacement(); err != nil {
+	if replace {
+		if err := s.deliverCanonicalReplacement(durable); err != nil {
 			s.setErr(err)
 			return
 		}
@@ -705,11 +704,13 @@ func (s *feedSubscription) run() {
 			return
 		}
 		if !s.spoolAvailable() {
-			if err := s.followCanonical(s.lastDurable); err != nil {
+			if err := s.followCanonical(); err != nil {
 				s.setErr(err)
 			}
 			return
 		}
+	} else {
+		s.lastDurable = durable
 	}
 	for {
 		err := s.followSpool(s.start)
@@ -770,34 +771,6 @@ func (s *feedSubscription) run() {
 	}
 }
 
-func (s *feedSubscription) deliverCanonicalReplacement() error {
-	if !s.deliver(FeedDelivery{Kind: FeedDeliveryReplaceBegin, Source: FeedSourceReplacement, SnapshotID: s.replacementID}) {
-		return s.ctx.Err()
-	}
-	page, err := s.replayCanonical()
-	if err != nil {
-		return err
-	}
-	if !s.deliver(FeedDelivery{Kind: FeedDeliveryReplaceEnd, Source: FeedSourceReplacement, SnapshotID: s.replacementID, Page: page}) {
-		return s.ctx.Err()
-	}
-	if !s.deliver(FeedDelivery{Kind: FeedDeliverySync, Source: FeedSourceExact, NextCursor: s.syncCursor, HistoryBefore: s.history.before}) {
-		return s.ctx.Err()
-	}
-	s.synced = true
-	return nil
-}
-
-func (s *feedSubscription) refreshReplacementID() {
-	if s == nil || s.broker == nil || s.replayThrough == nil {
-		return
-	}
-	raw := fmt.Sprintf("%s:%d:%d:%d:%d:%s", s.broker.ref.SessionID, s.start, s.replayThrough.Seq,
-		s.replayThrough.ProjectionIndex, s.canonicalAfter, s.lastCursor)
-	digest := sha256.Sum256([]byte(raw))
-	s.replacementID = hex.EncodeToString(digest[:])
-}
-
 func (s *feedSubscription) spoolAvailable() bool {
 	if s == nil || s.broker == nil {
 		return false
@@ -816,229 +789,6 @@ func (s *feedSubscription) disableSpool(err error) {
 	s.broker.disableSpoolLocked(err)
 	s.broker.offerTerminalFallbackLocked()
 	s.broker.acceptMu.Unlock()
-}
-
-func (s *feedSubscription) replaceAndFollowCanonical() error {
-	if s == nil || s.broker == nil || s.broker.reader == nil {
-		return streamspool.ErrUnavailable
-	}
-	if err := s.broker.Prime(s.ctx); err != nil {
-		return err
-	}
-	checkpoint, err := s.broker.eventCheckpoint(s.ctx)
-	if err != nil {
-		return err
-	}
-	through := eventstream.DurableFeedPosition{}
-	if position := checkpointBoundaryPosition(s.broker.ref, checkpoint.LastClientReplayEvent); position != nil && position.Durable != nil {
-		through = *position.Durable
-	} else {
-		s.broker.acceptMu.Lock()
-		through = s.broker.latestDurable
-		s.broker.acceptMu.Unlock()
-	}
-	s.history = feedHistoryWindow{}
-	s.replayThrough = &through
-	// Replacement covers only the last client-replay projection. Journal-only
-	// or concurrently committed records after it must still be scanned.
-	s.canonicalAfter = through.Seq
-	s.lastDurable = through
-	s.syncCursor, _ = s.broker.codec.Encode(s.broker.ref.SessionID, eventstream.FeedPosition{Durable: &through})
-	s.refreshReplacementID()
-	if err := s.deliverCanonicalReplacement(); err != nil {
-		return err
-	}
-	return s.followCanonical(s.lastDurable)
-}
-
-func (s *feedSubscription) replayCanonical() (uint32, error) {
-	if s.broker == nil || s.broker.reader == nil || s.replayThrough == nil || s.replayThrough.Seq == 0 {
-		return 0, nil
-	}
-	pages := newFeedReplacementPageBuilder(s.replacementID)
-	deliverPage := func(page FeedDelivery) error {
-		if !s.deliver(page) {
-			return s.ctx.Err()
-		}
-		return nil
-	}
-	after := s.history.after
-	for after < s.replayThrough.Seq {
-		page, err := s.broker.reader.EventsPage(s.ctx, session.EventPageRequest{
-			SessionRef: s.broker.ref, AfterSeq: after, ThroughSeq: s.replayThrough.Seq,
-			Visibility: session.EventPageClientReplay,
-		})
-		if err != nil {
-			return pages.nextPage(), err
-		}
-		for _, event := range page.Events {
-			if event == nil || suppressHistoricalChildStreamMirror(event) {
-				continue
-			}
-			base := acpprojector.EnvelopeBaseFromSessionEvent(s.broker.ref, event, acpprojector.SessionEventTransport{})
-			for _, envelope := range acpprojector.ProjectSessionEventEnvelope(base, event) {
-				if envelope.Position == nil || envelope.Position.Durable == nil || compareDurablePosition(*envelope.Position.Durable, *s.replayThrough) > 0 {
-					continue
-				}
-				// Replacement pages are atomic snapshots, not resumable records.
-				// Keep the durable position as canonical provenance, but only the
-				// matching Sync carries the boundary cursor after commit.
-				envelope.Cursor = ""
-				envelope, _, err := s.materializeAttachment(envelope)
-				if err != nil {
-					return 0, err
-				}
-				flushed, ok, err := pages.add(envelope)
-				if err != nil {
-					return pages.nextPage(), err
-				}
-				if ok {
-					if err := deliverPage(flushed); err != nil {
-						return flushed.Page, err
-					}
-				}
-			}
-		}
-		if page.NextSeq <= after || len(page.Events) == 0 {
-			break
-		}
-		after = page.NextSeq
-	}
-	if flushed, ok := pages.flush(); ok {
-		if err := deliverPage(flushed); err != nil {
-			return flushed.Page, err
-		}
-	}
-	return pages.nextPage(), nil
-}
-
-// followCanonical is the availability fallback for a disabled or lost spool.
-// It polls only the authoritative paged Session store, retains no payload
-// queue, and advances by durable sequence. Transient trace events are allowed
-// to disappear in this mode by design.
-func (s *feedSubscription) followCanonical(after eventstream.DurableFeedPosition) error {
-	if s == nil || s.broker == nil || s.broker.reader == nil {
-		return streamspool.ErrUnavailable
-	}
-	ticker := time.NewTicker(canonicalFollowInterval)
-	defer ticker.Stop()
-	pageAfter := after.Seq
-	if after.Seq > 0 {
-		pageAfter--
-	}
-	var pendingTerminal *eventstream.Envelope
-	var pendingThrough eventstream.DurableFeedPosition
-	for {
-		page, err := s.broker.reader.EventsPage(s.ctx, session.EventPageRequest{
-			SessionRef: s.broker.ref, AfterSeq: pageAfter, Visibility: session.EventPageClientReplay,
-		})
-		if err != nil {
-			return err
-		}
-		for _, event := range page.Events {
-			if event == nil || suppressHistoricalChildStreamMirror(event) {
-				continue
-			}
-			base := acpprojector.EnvelopeBaseFromSessionEvent(s.broker.ref, event, acpprojector.SessionEventTransport{})
-			for _, envelope := range acpprojector.ProjectSessionEventEnvelope(base, event) {
-				if envelope.Position == nil || envelope.Position.Durable == nil {
-					continue
-				}
-				if compareDurablePosition(*envelope.Position.Durable, after) <= 0 {
-					continue
-				}
-				cursor, encodeErr := s.broker.codec.Encode(s.broker.ref.SessionID, *envelope.Position)
-				if encodeErr != nil {
-					return encodeErr
-				}
-				envelope.Cursor = cursor
-				envelope, _, err = s.materializeAttachment(envelope)
-				if err != nil {
-					return err
-				}
-				if !s.deliver(FeedDelivery{
-					Kind: FeedDeliveryAppendPage, Source: FeedSourceExact,
-					Events: []eventstream.Envelope{eventstream.CloneEnvelope(envelope)}, NextCursor: cursor,
-				}) {
-					return s.ctx.Err()
-				}
-				after = *envelope.Position.Durable
-				s.lastDurable = after
-			}
-		}
-		if page.NextSeq > pageAfter {
-			pageAfter = page.NextSeq
-			s.canonicalAfter = pageAfter
-			continue
-		}
-		if pendingTerminal != nil {
-			if compareDurablePosition(after, pendingThrough) < 0 {
-				return errors.New("controlclient: canonical Session feed did not reach the accepted durable watermark before terminal")
-			}
-			if !s.deliverFallbackTerminal(*pendingTerminal) {
-				return s.ctx.Err()
-			}
-			pendingTerminal = nil
-		}
-		sealed, complete := s.broker.canonicalSealState(after)
-		if complete {
-			select {
-			case terminal := <-s.terminals:
-				if !s.deliverFallbackTerminal(terminal) {
-					return s.ctx.Err()
-				}
-			default:
-			}
-			return nil
-		}
-		if sealed {
-			select {
-			case <-s.ctx.Done():
-				return s.ctx.Err()
-			case terminal := <-s.terminals:
-				clone := eventstream.CloneEnvelope(terminal)
-				pendingTerminal = &clone
-				pendingThrough = s.canonicalWatermark()
-				continue
-			case <-ticker.C:
-			}
-			continue
-		}
-		select {
-		case <-s.ctx.Done():
-			return s.ctx.Err()
-		case terminal := <-s.terminals:
-			clone := eventstream.CloneEnvelope(terminal)
-			pendingTerminal = &clone
-			pendingThrough = s.canonicalWatermark()
-			continue
-		case <-s.broker.sealedCh:
-		case <-ticker.C:
-		}
-	}
-}
-
-// canonicalWatermark captures the accepted durable cut that a pending terminal
-// must follow. Later unrelated publications do not move this terminal's cut.
-func (s *feedSubscription) canonicalWatermark() eventstream.DurableFeedPosition {
-	if s == nil || s.broker == nil {
-		return eventstream.DurableFeedPosition{}
-	}
-	s.broker.acceptMu.Lock()
-	through := s.broker.latestDurable
-	s.broker.acceptMu.Unlock()
-	return through
-}
-
-func (b *FeedBroker) canonicalSealState(after eventstream.DurableFeedPosition) (sealed, complete bool) {
-	if b == nil {
-		return true, true
-	}
-	b.acceptMu.Lock()
-	sealed = b.sealed || b.closed
-	through := b.latestDurable
-	b.acceptMu.Unlock()
-	return sealed, sealed && compareDurablePosition(after, through) >= 0
 }
 
 func (s *feedSubscription) followSpool(offset streamspool.Offset) error {

@@ -100,7 +100,7 @@ func EventTypeOf(event *Event) EventType {
 	case model.RoleUser:
 		return EventTypeUser
 	case model.RoleAssistant:
-		if len(event.Message.ToolCalls()) > 0 {
+		if event.Message.ToolCallCount() > 0 {
 			return EventTypeToolCall
 		}
 		return EventTypeAssistant

@@ -599,10 +599,26 @@ func (m Message) ToolUses() []ToolUsePart {
 	return out
 }
 
+// ToolCallCount counts calls without copying or decoding their inputs.
+func (m Message) ToolCallCount() int {
+	count := 0
+	for i := range m.Parts {
+		if m.Parts[i].ToolUse != nil {
+			count++
+		}
+	}
+	return count
+}
+
+// ToolCalls projects protocol calls in part order. The returned strings are
+// independent of the message's mutable input and provider buffers.
 func (m Message) ToolCalls() []ToolCall {
-	uses := m.ToolUses()
-	out := make([]ToolCall, 0, len(uses))
-	for _, use := range uses {
+	out := make([]ToolCall, 0, m.ToolCallCount())
+	for i := range m.Parts {
+		use := m.Parts[i].ToolUse
+		if use == nil {
+			continue
+		}
 		out = append(out, ToolCall{
 			ID:               use.ID,
 			Name:             use.Name,
@@ -615,8 +631,10 @@ func (m Message) ToolCalls() []ToolCall {
 
 func toolUseInputArgs(input json.RawMessage) string {
 	raw := strings.TrimSpace(string(input))
-	if raw == "" {
-		return ""
+	// Ordinary inputs are already JSON. Only a reserved wrapper (possibly
+	// with Unicode-escaped keys) needs to be decoded here.
+	if !strings.Contains(raw, rawToolUseInputWrappedKey) && !strings.Contains(raw, `\u`) {
+		return raw
 	}
 	var wrapped map[string]any
 	if err := json.Unmarshal(input, &wrapped); err == nil && len(wrapped) == 2 {
@@ -629,8 +647,19 @@ func toolUseInputArgs(input json.RawMessage) string {
 	return raw
 }
 
+// ToolResultCount counts result parts without copying their content.
+func (m Message) ToolResultCount() int {
+	count := 0
+	for i := range m.Parts {
+		if m.Parts[i].ToolResult != nil {
+			count++
+		}
+	}
+	return count
+}
+
 func (m Message) ToolResults() []ToolResultPart {
-	out := make([]ToolResultPart, 0, len(m.Parts))
+	out := make([]ToolResultPart, 0, m.ToolResultCount())
 	for _, part := range m.Parts {
 		if part.ToolResult != nil {
 			out = append(out, *cloneToolResultPart(part.ToolResult))
@@ -640,20 +669,18 @@ func (m Message) ToolResults() []ToolResultPart {
 }
 
 func (m Message) ToolResponse() *ToolResponse {
-	results := m.ToolResults()
-	if len(results) == 0 {
-		return nil
+	for i := range m.Parts {
+		first := m.Parts[i].ToolResult
+		if first == nil {
+			continue
+		}
+		result := toolResponseResultFromParts(first.Content)
+		if result == nil {
+			result = map[string]any{}
+		}
+		return &ToolResponse{ID: first.ToolUseID, Name: first.Name, Result: result}
 	}
-	first := results[0]
-	out := &ToolResponse{
-		ID:   first.ToolUseID,
-		Name: first.Name,
-	}
-	out.Result = toolResponseResultFromParts(first.Content)
-	if out.Result == nil {
-		out.Result = map[string]any{}
-	}
-	return out
+	return nil
 }
 
 func toolResponseResultFromParts(parts []Part) map[string]any {

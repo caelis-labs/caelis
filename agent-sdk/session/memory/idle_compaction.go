@@ -42,7 +42,7 @@ func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, upd
 	}
 	var result *session.Event
 	if mutation.event != nil {
-		tx, err := s.prepareAppendTransactionForRecord(record, []*session.Event{mutation.event}, nil, nil, nil, "", "")
+		tx, err := s.prepareAppendTransactionForRecord(record, session.PrepareAppendTransactionRequest{Events: []*session.Event{mutation.event}})
 		if err != nil {
 			return nil, err
 		}
@@ -52,7 +52,7 @@ func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, upd
 			}
 		}
 		s.applyAppendTransactionToRecord(record, tx)
-		result = session.CloneEvent(tx.Prepared.Events[0])
+		result = tx.Prepared.Events[0]
 	}
 	if mutation.releaseFence {
 		record.fence = session.SessionFence{}
@@ -173,7 +173,7 @@ func (s priorHostFenceService) RecoverCompactionReceipts(ctx context.Context, re
 		record.idle = state
 		return nil
 	}
-	tx, err := store.prepareAppendTransactionForRecord(record, events, nil, nil, nil, "", "")
+	tx, err := store.prepareAppendTransactionForRecord(record, session.PrepareAppendTransactionRequest{Events: events})
 	if err != nil {
 		return err
 	}

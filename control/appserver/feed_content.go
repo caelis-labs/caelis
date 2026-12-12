@@ -25,7 +25,7 @@ type feedNarrativeKey struct {
 
 func narrativeFeedKey(envelope eventstream.Envelope) (feedNarrativeKey, bool) {
 	chunk, ok := envelope.Update.(eventstream.ContentChunk)
-	if !ok || strings.TrimSpace(chunk.MessageID) == "" {
+	if !ok || chunk.MessageID == "" {
 		return feedNarrativeKey{}, false
 	}
 	var content agent.PublishedContent
@@ -38,7 +38,8 @@ func narrativeFeedKey(envelope eventstream.Envelope) (feedNarrativeKey, bool) {
 		return feedNarrativeKey{}, false
 	}
 	key := narrativeFeedOwner(envelope)
-	key.messageID, key.content = strings.TrimSpace(chunk.MessageID), content
+	// Protocol message IDs are opaque, including leading and trailing spaces.
+	key.messageID, key.content = chunk.MessageID, content
 	return key, true
 }
 

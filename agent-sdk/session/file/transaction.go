@@ -274,47 +274,8 @@ func (s *Store) appendMissingTransactionEvents(
 	if appendIndex == nil {
 		return s.appendMissingTransactionEventsFromTail(documentPath, events)
 	}
-	if info, err := os.Stat(eventLogPath(documentPath)); err == nil && info.Size() > s.eventLogCacheLimitBytes() {
-		return s.appendMissingTransactionEventsIndexed(documentPath, events, appendIndex)
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	// Normal writes already populated the bounded immutable cache while
-	// preparing idempotency. Reuse it here so WAL application does not perform a
-	// second full migration/validation pass; crash recovery naturally rebuilds
-	// once in a fresh Store.
-	existing, err := s.readCachedEventLogContext(context.Background(), documentPath)
-	if err != nil {
-		return err
-	}
-	byID := make(map[string]*session.Event, len(existing))
-	for _, event := range existing {
-		if event != nil && strings.TrimSpace(event.ID) != "" {
-			byID[strings.TrimSpace(event.ID)] = event
-		}
-	}
-	missing := make([]*session.Event, 0, len(events))
-	for _, event := range persistedEvents(events) {
-		id := strings.TrimSpace(event.ID)
-		if prior := byID[id]; prior != nil {
-			if !sameDurableEvent(prior, event) {
-				return &session.EventConflictError{SessionID: event.SessionID, EventID: id}
-			}
-			continue
-		}
-		missing = append(missing, event)
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	return s.appendEventLogTransaction(documentPath, missing)
-}
-
-func (s *Store) appendMissingTransactionEventsIndexed(
-	documentPath string,
-	events []*session.Event,
-	appendIndex *eventAppendIndex,
-) error {
+	// Revalidate the prewarmed snapshot against the locked document, even
+	// if another writer replaced or shortened the log before this commit.
 	index, err := s.readEventAppendIndexContext(context.Background(), documentPath, appendIndex)
 	if err != nil {
 		return err
@@ -329,7 +290,7 @@ func (s *Store) appendMissingTransactionEventsIndexed(
 	missing := make([]*session.Event, 0, len(events))
 	for _, event := range persistedEvents(events) {
 		id := strings.TrimSpace(event.ID)
-		record, exists := index.byID[id]
+		record, exists := index.records.ByID(id)
 		if !exists {
 			missing = append(missing, event)
 			continue

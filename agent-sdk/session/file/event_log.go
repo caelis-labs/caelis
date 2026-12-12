@@ -413,6 +413,7 @@ func readEventLogCheckpoint(ctx context.Context, path string) (uint64, *session.
 
 // walkEventLogTail passes complete, nonblank records in reverse order. It holds
 // only one read chunk and the largest record, and stops at the visitor's cut.
+// The visitor borrows each record's bytes until it returns.
 func walkEventLogTail(ctx context.Context, path string, visit func([]byte) (bool, error)) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -433,63 +434,50 @@ func walkEventLogTail(ctx context.Context, path string, visit func([]byte) (bool
 		return nil
 	}
 
-	const chunkSize = 64 << 10
-	buf := make([]byte, chunkSize)
-	var suffix []byte
-	position := info.Size()
-	var lastByte [1]byte
-	if _, err := file.ReadAt(lastByte[:], info.Size()-1); err != nil {
-		return err
-	}
-	skipTail := lastByte[0] != '\n'
-
-	consume := func(raw []byte) (bool, error) {
-		if skipTail {
-			skipTail = false
-			return false, nil
-		}
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 {
-			return false, nil
-		}
-		return visit(trimmed)
-	}
-
-	for position > 0 {
+	// Find both delimiters before materializing a line. Bytes after the
+	// last newline are an incomplete append. A cross-block record needs
+	// one additional read, irrespective of how many blocks it spans.
+	block := make([]byte, min(info.Size(), int64(eventLogReadBufferSize)))
+	var scratch []byte
+	lineEnd := int64(-1)
+	for pos := info.Size(); pos > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		readSize := int64(len(buf))
-		if position < readSize {
-			readSize = position
-		}
-		position -= readSize
-		chunk := buf[:readSize]
-		if _, err := file.ReadAt(chunk, position); err != nil && !errors.Is(err, io.EOF) {
+		chunk := block[:min(pos, int64(len(block)))]
+		pos -= int64(len(chunk))
+		if _, err := file.ReadAt(chunk, pos); err != nil {
 			return err
 		}
-		data := make([]byte, 0, len(chunk)+len(suffix))
-		data = append(data, chunk...)
-		data = append(data, suffix...)
-		end := len(data)
-		for index := len(data) - 1; index >= 0; index-- {
-			if data[index] != '\n' {
+		for before := len(chunk); before >= 0; {
+			newline := bytes.LastIndexByte(chunk[:before], '\n')
+			if newline < 0 && pos != 0 {
+				break
+			}
+			// At offset zero, the file start also delimits a record.
+			start := pos + int64(newline+1)
+			end := lineEnd
+			lineEnd, before = start-1, newline
+			if end <= start {
 				continue
 			}
-			stop, err := consume(data[index+1 : end])
-			if err != nil {
-				return err
+			var raw []byte
+			if end <= pos+int64(len(chunk)) {
+				raw = chunk[newline+1 : end-pos]
+			} else {
+				if int64(cap(scratch)) < end-start {
+					scratch = make([]byte, end-start)
+				}
+				raw = scratch[:end-start]
+				if _, err := file.ReadAt(raw, start); err != nil {
+					return err
+				}
 			}
-			if stop {
-				return nil
+			if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+				if stop, err := visit(trimmed); stop || err != nil {
+					return err
+				}
 			}
-			end = index
-		}
-		suffix = append(suffix[:0], data[:end]...)
-	}
-	if len(bytes.TrimSpace(suffix)) > 0 {
-		if _, err := consume(suffix); err != nil {
-			return err
 		}
 	}
 	return nil

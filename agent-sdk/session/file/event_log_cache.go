@@ -9,10 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
 )
 
 const (
@@ -22,7 +22,7 @@ const (
 
 // eventLogCache retains immutable decoded history for a small active-session
 // working set. Size accounts retained source bytes and keeps the cache strictly
-// bounded; callers still build request-local idempotency maps from Events.
+// bounded. Only the Store extends its append index under the write lock.
 type eventLogCache struct {
 	info     os.FileInfo
 	size     int64
@@ -31,10 +31,7 @@ type eventLogCache struct {
 	lineNo   int
 	tail     eventPageCheckpoint
 	events   []*session.Event
-	ids      map[string]struct{}
-	byID     map[string]*session.Event
-	byKey    map[string]*session.Event
-	lastSeq  uint64
+	index    appendtx.Index[*session.Event]
 	lastUsed uint64
 }
 
@@ -100,12 +97,15 @@ func (s *Store) readCachedEventLog(ctx context.Context, file *os.File, path stri
 		return nil, fmt.Errorf("agent-sdk/session/file: event log %s changed during cached read", path)
 	}
 
-	events := make([]*session.Event, 0, len(prefix)+len(tail))
-	events = append(events, prefix...)
-	events = append(events, tail...)
 	complete, err := completeEventLogFile(file, endInfo.Size())
 	if err != nil {
 		return nil, err
+	}
+	// Readers can still hold the old prefix after releasing the Store lock.
+	// Extend past its length without modifying any existing element.
+	events := tail
+	if usable {
+		events = append(prefix, tail...)
 	}
 	if complete {
 		nextCache := &eventLogCache{
@@ -113,46 +113,16 @@ func (s *Store) readCachedEventLog(ctx context.Context, file *os.File, path stri
 			offset: endOffset, lineNo: endLineNo, tail: lastCheckpoint, events: events,
 		}
 		if usable {
-			nextCache.ids = cache.ids
-			nextCache.byID = cache.byID
-			nextCache.byKey = cache.byKey
-			nextCache.lastSeq = cache.lastSeq
-			indexEventLogCacheTail(nextCache, tail)
-		} else {
-			indexEventLogCacheTail(nextCache, events)
+			nextCache.index = cache.index
+		}
+		for _, event := range tail {
+			nextCache.index.Add(event, event)
 		}
 		s.storeEventLogCache(path, nextCache)
 	} else {
 		s.removeEventLogCache(path)
 	}
 	return events, nil
-}
-
-func indexEventLogCacheTail(cache *eventLogCache, events []*session.Event) {
-	if cache.ids == nil {
-		cache.ids = map[string]struct{}{}
-	}
-	if cache.byID == nil {
-		cache.byID = map[string]*session.Event{}
-	}
-	if cache.byKey == nil {
-		cache.byKey = map[string]*session.Event{}
-	}
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if id := strings.TrimSpace(event.ID); id != "" {
-			cache.ids[id] = struct{}{}
-			cache.byID[id] = event
-		}
-		if key := strings.TrimSpace(event.IdempotencyKey); key != "" {
-			cache.byKey[key] = event
-		}
-		if event.Seq > cache.lastSeq {
-			cache.lastSeq = event.Seq
-		}
-	}
 }
 
 func (s *Store) usableEventLogCache(
@@ -301,53 +271,4 @@ func (s *Store) evictOldestEventLogCache() bool {
 	}
 	s.removeEventLogCache(oldestPath)
 	return true
-}
-
-func (s *Store) cachedAppendPreparationInputs(
-	doc persistedDocument,
-	existing []*session.Event,
-	incoming []*session.Event,
-) ([]*session.Event, map[string]struct{}, uint64, bool) {
-	documentPath, err := s.resolveWritePath(doc.Session)
-	if err != nil {
-		return nil, nil, 0, false
-	}
-	cache := s.eventLogCaches[filepath.Clean(eventLogPath(documentPath))]
-	if cache == nil || !sameCachedEventSlice(cache.events, existing) {
-		return nil, nil, 0, false
-	}
-	relevant := make([]*session.Event, 0, len(incoming)*2)
-	seen := map[*session.Event]struct{}{}
-	add := func(event *session.Event) {
-		if event == nil {
-			return
-		}
-		if _, ok := seen[event]; ok {
-			return
-		}
-		seen[event] = struct{}{}
-		relevant = append(relevant, event)
-	}
-	for _, event := range incoming {
-		if event == nil {
-			continue
-		}
-		if id := strings.TrimSpace(event.ID); id != "" {
-			add(cache.byID[id])
-		}
-		if key := strings.TrimSpace(event.IdempotencyKey); key != "" {
-			add(cache.byKey[key])
-		}
-	}
-	return relevant, cache.ids, cache.lastSeq, true
-}
-
-func sameCachedEventSlice(cached []*session.Event, existing []*session.Event) bool {
-	if len(cached) != len(existing) {
-		return false
-	}
-	if len(cached) == 0 {
-		return true
-	}
-	return cached[0] == existing[0] && cached[len(cached)-1] == existing[len(existing)-1]
 }

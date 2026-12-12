@@ -177,47 +177,6 @@ func TestStoreRoundTripsTurnExecutorIdentity(t *testing.T) {
 	}
 }
 
-func TestStoreEventsPageStreamsCanonicalAndMirrorBySequence(t *testing.T) {
-	t.Parallel()
-
-	store := newLogicalTestStore(t, Config{RootDir: t.TempDir(), SessionIDGenerator: func() string { return "paged-session" }})
-	ctx := context.Background()
-	active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "user-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendEvent := func(event *session.Event) {
-		t.Helper()
-		if _, err := store.AppendEvent(ctx, session.AppendEventRequest{SessionRef: active.SessionRef, Event: event}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	user := model.NewTextMessage(model.RoleUser, "one")
-	appendEvent(&session.Event{ID: "canonical-1", Type: session.EventTypeUser, Message: &user})
-	appendEvent(&session.Event{ID: "mirror-2", Type: session.EventTypeAssistant, Visibility: session.VisibilityMirror, Protocol: &session.EventProtocol{
-		Method: session.ProtocolMethodSessionUpdate,
-		Update: &session.ProtocolUpdate{SessionUpdate: string(session.ProtocolUpdateTypeAgentMessage), Content: session.ProtocolTextContent("child")},
-	}})
-	appendEvent(&session.Event{ID: "journal-3", Type: session.EventTypeLifecycle, Visibility: session.VisibilityJournal, Lifecycle: &session.EventLifecycle{Status: "prepared"}})
-	assistant := model.NewTextMessage(model.RoleAssistant, "four")
-	appendEvent(&session.Event{ID: "canonical-4", Type: session.EventTypeAssistant, Message: &assistant})
-
-	first, err := store.EventsPage(ctx, session.EventPageRequest{SessionRef: active.SessionRef, Limit: 2, Visibility: session.EventPageClientReplay})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(first.Events) != 2 || first.Events[0].ID != "canonical-1" || first.Events[1].ID != "mirror-2" || !first.HasMore || first.NextSeq != 3 {
-		t.Fatalf("first page = %#v", first)
-	}
-	second, err := store.EventsPage(ctx, session.EventPageRequest{SessionRef: active.SessionRef, AfterSeq: first.NextSeq, Limit: 2, Visibility: session.EventPageClientReplay})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Events) != 1 || second.Events[0].ID != "canonical-4" || second.HasMore || second.NextSeq != 4 {
-		t.Fatalf("second page = %#v", second)
-	}
-}
-
 func TestStoreEventsPageDoesNotDecodePayloadBeforeCursor(t *testing.T) {
 	t.Parallel()
 

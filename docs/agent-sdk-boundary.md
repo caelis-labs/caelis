@@ -381,6 +381,14 @@ identical retry returns the original facts. `session.AcquireFencedWriter` and
 `session.MarshalEventJSON` and `session.UnmarshalEventJSON` preserve the
 durable encoding, including supported schema upgrades and inline media.
 
+The reference stores use [appendtx](../agent-sdk/session/internal/appendtx)
+to find previously committed events by ID or idempotency key. The file store
+rechecks a preloaded log index under the write lock, including records appended
+by a different writer. The memory store updates its index only when the batch
+commits. When investigating a retry, check the original event and key first,
+then [Session append preparation](../agent-sdk/session/append_prepare.go) for
+payload equality, revision checks and IDs reserved within the current batch.
+
 The `agent-sdk/session` conformance suite (`conformance_runtime_test.go`) verifies
 full model conversation across reopen as well as conflicting prompts and
 concurrent reads through two runtimes.
@@ -408,9 +416,18 @@ prior producer has drained or Host ownership has been transferred. Repair append
 an `execution_interrupted` result expressing an unknown outcome, never dispatches
 a tool, and preserves every existing result. Uncertain appends are reconciled by
 the original event identity and complete payload. A failed reconciliation stops
-the caller; it never creates a new operation identity. Read projection places late
-results beside their original occurrence and batch. Ambiguous legacy IDs fail
-explicitly. Checkpoint coverage never expands to adopt an orphan result.
+the caller. It never creates a new operation identity.
+
+For a missing or misplaced tool result, start with
+[`session.PairToolFacts`](../agent-sdk/session/tool_pairs.go). Each occurrence
+uses the exact Session, Turn and item IDs. A schema-3 batch must contain every
+declared call. For older results without an occurrence, the
+[legacy matcher](../agent-sdk/session/tool_results.go) requires one eligible
+unsettled call with the same Turn, parent and provider call ID. Ambiguity
+stops recovery. `session.OrderToolFacts` places late results beside their
+original batch without changing stored sequences or checkpoint coverage.
+[Chat](../agent-sdk/runtime/chat/history.go) includes only complete batches
+in the next model request. An orphan result cannot restore a covered call.
 
 Run queries describe only live handles. Cancellation and a wait deadline do not
 prove producer completion. Plan cleanup follows actual producer drain under the

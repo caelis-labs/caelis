@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
@@ -47,7 +48,6 @@ func ProjectMessages(ctx context.Context, activeSession session.Session, events 
 			i++
 			continue
 		}
-		event = eventWithParticipantContextMeta(event, activeSession)
 		if session.EventTypeOf(event) == session.EventTypeToolCall {
 			if message, next, ok := toolCallMessageFromEventRun(events, i); ok {
 				out = append(out, message)
@@ -55,6 +55,7 @@ func ProjectMessages(ctx context.Context, activeSession session.Session, events 
 				continue
 			}
 		}
+		event = eventWithParticipantContextMeta(event, activeSession)
 		message, ok := messageFromInvocationEvent(ctx, event)
 		if !ok {
 			i++
@@ -88,7 +89,10 @@ func eventWithParticipantContextMeta(event *session.Event, activeSession session
 		stringFromFlatMap(event.Meta, "handle") != "" {
 		return event
 	}
-	cloned := session.CloneEvent(event)
+	// Only the flat presentation fields below change. The model message is
+	// copied by ModelMessageOf when it enters the outgoing request.
+	cloned := *event
+	cloned.Meta = maps.Clone(event.Meta)
 	if cloned.Meta == nil {
 		cloned.Meta = map[string]any{}
 	}
@@ -103,7 +107,7 @@ func eventWithParticipantContextMeta(event *session.Event, activeSession session
 			cloned.Meta["handle"] = strings.TrimPrefix(label, "@")
 		}
 	}
-	return cloned
+	return &cloned
 }
 
 func chatParticipantBinding(activeSession session.Session, participantID string) (session.ParticipantBinding, bool) {
@@ -113,66 +117,39 @@ func chatParticipantBinding(activeSession session.Session, participantID string)
 	}
 	for _, item := range activeSession.Participants {
 		if strings.TrimSpace(item.ID) == participantID {
-			return session.CloneParticipantBinding(item), true
+			return item, true
 		}
 	}
 	return session.ParticipantBinding{}, false
 }
 
+// OrderToolFacts has already placed the typed siblings together. A complete
+// assistant envelope is the model view. Only old, typed-only runs need to be
+// converted back to a message from the individual tool inputs.
 func toolCallMessageFromEventRun(events []*session.Event, start int) (model.Message, int, bool) {
-	if start < 0 || start >= len(events) {
-		return model.Message{}, start + 1, false
-	}
-	firstMessage, _ := session.ModelMessageOf(events[start])
-	if firstCalls := firstMessage.ToolCalls(); len(firstCalls) > 0 {
-		known := map[string]struct{}{}
-		for _, call := range firstCalls {
-			if id := strings.TrimSpace(call.ID); id != "" {
-				known[id] = struct{}{}
-			}
-		}
-		next := start + 1
-		for next < len(events) {
-			event := events[next]
-			if event == nil || !session.IsMainInvocationVisibleEvent(event) || session.EventTypeOf(event) != session.EventTypeToolCall {
-				break
-			}
-			call, ok := toolCallFromEventTool(event)
-			if !ok {
-				break
-			}
-			if _, exists := known[strings.TrimSpace(call.ID)]; !exists {
-				break
-			}
-			next++
-		}
-		return firstMessage, next, true
-	}
-	calls := make([]model.ToolCall, 0, 1)
-	text := ""
-	next := start
+	first := events[start]
+	next := start + 1
 	for next < len(events) {
 		event := events[next]
-		if event == nil || !session.IsMainInvocationVisibleEvent(event) || session.EventTypeOf(event) != session.EventTypeToolCall {
+		if event == nil || event.Message != nil || event.Tool == nil || first.Tool == nil ||
+			event.Tool.BatchID != first.Tool.BatchID || session.EventTypeOf(event) != session.EventTypeToolCall ||
+			!session.IsMainInvocationVisibleEvent(event) {
 			break
 		}
+		next++
+	}
+	if first.Message != nil && first.Message.ToolCallCount() > 0 {
+		return model.CloneMessage(*first.Message), next, true
+	}
+	calls := make([]model.ToolCall, 0, next-start)
+	text := ""
+	for _, event := range events[start:next] {
 		if text == "" {
 			text = strings.TrimSpace(session.EventText(event))
 		}
-		call, ok := toolCallFromEventTool(event)
-		if !ok {
-			if message, ok := session.ModelMessageOf(event); ok {
-				for _, item := range message.ToolCalls() {
-					if strings.TrimSpace(item.ID) != "" && strings.TrimSpace(item.Name) != "" {
-						calls = append(calls, item)
-					}
-				}
-			}
-			next++
-			continue
+		if call, ok := toolCallFromEventTool(event); ok {
+			calls = append(calls, call)
 		}
-		calls = append(calls, call)
-		next++
 	}
 	if len(calls) == 0 {
 		return model.Message{}, start + 1, false
@@ -206,7 +183,7 @@ func normalizeToolCallHistory(messages []model.Message) []model.Message {
 		i++
 		calls := message.ToolCalls()
 		if len(calls) == 0 {
-			if len(message.ToolResults()) == 0 {
+			if message.ToolResultCount() == 0 {
 				out = append(out, message)
 			}
 			continue
@@ -220,11 +197,14 @@ func normalizeToolCallHistory(messages []model.Message) []model.Message {
 		}
 		valid := len(required) == len(calls)
 		for i < len(messages) && len(required) > 0 {
-			results := messages[i].ToolResults()
-			if len(results) == 0 {
+			if messages[i].ToolResultCount() == 0 {
 				break
 			}
-			for _, result := range results {
+			for _, part := range messages[i].Parts {
+				result := part.ToolResult
+				if result == nil {
+					continue
+				}
 				id := strings.TrimSpace(result.ToolUseID)
 				name, ok := required[id]
 				if !ok || result.Name != "" && result.Name != name {

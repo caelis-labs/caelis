@@ -165,7 +165,7 @@ func (r *Runtime) PrepareIdleCompaction(ctx context.Context, ref session.Session
 	}
 	turns := map[string]bool{}
 	for _, event := range delta {
-		if event.Type == session.EventTypeAssistant && !event.IntermediateReply && event.Message != nil && len(event.Message.ToolCalls()) == 0 && event.Scope != nil && event.Scope.TurnID != "" {
+		if event.Type == session.EventTypeAssistant && !event.IntermediateReply && event.Message != nil && event.Message.ToolCallCount() == 0 && event.Scope != nil && event.Scope.TurnID != "" {
 			turns[event.Scope.TurnID] = true
 		}
 	}
