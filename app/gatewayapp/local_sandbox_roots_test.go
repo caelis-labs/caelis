@@ -39,7 +39,7 @@ func TestSandboxConfigToPortAddsSafeWorkspaceWithoutMutatingStoredRoots(t *testi
 	configured := t.TempDir()
 	stored := SandboxConfig{WritableRoots: []string{configured}}
 
-	got := sandboxConfigToPort(stored, workspace, t.TempDir())
+	got := sandboxConfigToPort(stored, workspace, t.TempDir(), "")
 
 	if want := []string{configured}; !slices.Equal(stored.WritableRoots, want) {
 		t.Fatalf("stored WritableRoots mutated: %#v", stored.WritableRoots)
@@ -51,7 +51,7 @@ func TestSandboxConfigToPortAddsSafeWorkspaceWithoutMutatingStoredRoots(t *testi
 
 func TestSandboxConfigToPortInjectsProcessHostAuthority(t *testing.T) {
 	authority := t.TempDir()
-	got := sandboxConfigToPortWithAuthority(SandboxConfig{}, t.TempDir(), t.TempDir(), authority)
+	got := sandboxConfigToPort(SandboxConfig{}, t.TempDir(), t.TempDir(), authority)
 	if got.HostAuthorityDir != authority {
 		t.Fatalf("HostAuthorityDir = %q, want %q", got.HostAuthorityDir, authority)
 	}

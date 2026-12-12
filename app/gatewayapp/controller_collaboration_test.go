@@ -52,7 +52,7 @@ func TestProfiledControllerKeepsSessionMCPAuthorityOffHostedAdapters(t *testing.
 }
 
 func TestControllerCollaborationPublishesConfiguredDelegationCatalog(t *testing.T) {
-	host := newStackForToolTestWithoutProfiles(t, controlassembly.ResolvedAssembly{})
+	host := newStackForToolTest(t, controlassembly.ResolvedAssembly{})
 	native, err := host.connectTestModel(ModelConfig{Provider: "ollama", API: "ollama", Model: "native"})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestControllerCollaborationPublishesConfiguredDelegationCatalog(t *testing.
 			{Handle: agentbinding.HandleGuardian, ProfileID: native.ID, Effort: "none"},
 		},
 	}
-	if err := host.composition.authorities.store.Save(doc); err != nil {
+	if _, err := host.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	host.composition.invalidateOwnPlacementSnapshot()

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
 )
 
@@ -33,8 +34,8 @@ func TestLocalHostStartsWithBrokenOptionalExtensions(t *testing.T) {
 	buildMinimalPluginDir(t, badPlugin, `{"name":`)
 	writeExtensionTestFile(t, filepath.Join(goodPlugin, "skills", "usable", "SKILL.md"), "---\nname: usable\ndescription: Usable plugin skill\n---\n# Usable\n")
 	writeExtensionTestFile(t, filepath.Join(goodPlugin, "skills", "broken", "SKILL.md"), "---\nname: [invalid\n---\n# Broken\n")
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{Plugins: []PluginConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{Plugins: []PluginConfig{
 		{ID: "good-plugin", Root: goodPlugin, Enabled: true},
 		{ID: "bad-plugin", Root: badPlugin, Enabled: true},
 	}}); err != nil {
@@ -47,14 +48,14 @@ func TestLocalHostStartsWithBrokenOptionalExtensions(t *testing.T) {
 	// Simulate an already-persisted damaged optional MCP entry. The explicit
 	// Save path correctly rejects this candidate.
 	doc.MCPServers = mcpconfig.Servers{"broken": {}, "unreachable": {Command: filepath.Join(root, "absent-mcp")}}
-	if err := configStore.Save(doc); err == nil {
+	if _, err := configStore.CompareAndSave(t.Context(), doc); err == nil {
 		t.Fatal("explicit Save accepted invalid MCP configuration")
 	}
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configStore.path, raw, 0o600); err != nil {
+	if err := os.WriteFile(configStore.Path(), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stack, err := newGatewayAppTestStack(t, Config{

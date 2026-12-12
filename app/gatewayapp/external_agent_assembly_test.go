@@ -22,15 +22,15 @@ import (
 func TestExternalAgentAssemblyDoesNotOwnModelDefaults(t *testing.T) {
 	t.Parallel()
 
-	store := newAppConfigStore(t.TempDir())
-	if err := store.Save(AppConfig{ExternalAgents: controlagents.Configuration{
+	store := configstore.New(t.TempDir())
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{ExternalAgents: controlagents.Configuration{
 		Connections: []controlagents.Connection{{
 			ID:       "claude",
 			Launcher: controlagents.Launcher{Kind: controlagents.LaunchKindPackageExec, Command: "npx", Args: []string{"-y", "claude-agent-acp"}},
 		}},
 		Agents: []controlagents.Agent{{ID: "claude", Name: "Claude", ConnectionID: "claude"}},
 	}}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: store}}}
 	resolved, err := stack.composition.withExternalACPAgents(assembly.ResolvedAssembly{}, stackRuntimeConfig{})
@@ -51,7 +51,7 @@ func TestSavedAntigravityPreservesNativePresetAndOmitsObsoleteLaunchers(t *testi
 		t.Run(command, func(t *testing.T) {
 			t.Parallel()
 
-			store := newAppConfigStore(t.TempDir())
+			store := configstore.New(t.TempDir())
 			launcher := controlagents.Launcher{Kind: controlagents.LaunchKindExecutable, Command: command}
 			native := command == "agy"
 			if native {
@@ -83,7 +83,7 @@ func TestSavedAntigravityPreservesNativePresetAndOmitsObsoleteLaunchers(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(store.path, raw, 0o600); err != nil {
+			if err := os.WriteFile(store.Path(), raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
 
@@ -118,7 +118,7 @@ func TestSavedAntigravityPreservesNativePresetAndOmitsObsoleteLaunchers(t *testi
 					t.Fatalf("materialized launcher = %s %v, want %s %v", agent.Command, agent.Args, launcher.Command, launcher.Args)
 				}
 			}
-			persisted, err := os.ReadFile(store.path)
+			persisted, err := os.ReadFile(store.Path())
 			if err != nil || string(persisted) != string(raw) {
 				t.Fatalf("reading the old configuration changed its file: %v", err)
 			}
@@ -129,12 +129,12 @@ func TestSavedAntigravityPreservesNativePresetAndOmitsObsoleteLaunchers(t *testi
 func TestExternalAgentAssemblyRejectsParallelLegacyTargetName(t *testing.T) {
 	t.Parallel()
 
-	store := newAppConfigStore(t.TempDir())
-	if err := store.Save(AppConfig{ExternalAgents: controlagents.Configuration{
+	store := configstore.New(t.TempDir())
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{ExternalAgents: controlagents.Configuration{
 		Connections: []controlagents.Connection{{ID: "claude", Launcher: controlagents.Launcher{Command: "claude-acp"}}},
 		Agents:      []controlagents.Agent{{ID: "claude", ConnectionID: "claude"}},
 	}}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: store}}}
 	_, err := stack.composition.withExternalACPAgents(assembly.ResolvedAssembly{Agents: []assembly.AgentConfig{{Name: "claude", Command: "legacy-claude"}}}, stackRuntimeConfig{})
@@ -176,7 +176,7 @@ func TestRuntimeSkipsMalformedPluginAgentButKeepsHealthySibling(t *testing.T) {
 }
 
 func TestCustomDirectRoleCollisionFailsClosedAndRollsBack(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{Agents: []assembly.AgentConfig{{
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{Agents: []assembly.AgentConfig{{
 		Name: "research", Command: "existing-research",
 	}}})
 	profile, err := stack.connectTestModel(ModelConfig{
@@ -215,8 +215,8 @@ func TestExternalAgentAssemblyRejectsProductAndSystemNames(t *testing.T) {
 
 	for _, name := range []string{"status", "reviewer", "guardian", "self", "breeze", "orbit", "zenith", "local", "main", "kernel", "sandbox", "worker(lina)", "bad name"} {
 		t.Run(name, func(t *testing.T) {
-			store := newAppConfigStore(t.TempDir())
-			err := store.Save(AppConfig{ExternalAgents: controlagents.Configuration{
+			store := configstore.New(t.TempDir())
+			_, err := store.CompareAndSave(t.Context(), AppConfig{ExternalAgents: controlagents.Configuration{
 				Connections: []controlagents.Connection{{ID: "claude", Launcher: controlagents.Launcher{Command: "claude-acp"}}},
 				Agents:      []controlagents.Agent{{ID: name, ConnectionID: "claude"}},
 			}})
@@ -228,7 +228,7 @@ func TestExternalAgentAssemblyRejectsProductAndSystemNames(t *testing.T) {
 }
 
 func TestProviderProfileBindingMaterializesFixedDirectHandle(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	runtimeCfg := stack.composition.runtimeProcessSnapshot().runtime
 	runtimeCfg.SystemPrompt = "shared base prompt"
 	stack.composition.process.config.setRuntime(runtimeCfg)
@@ -284,7 +284,7 @@ func TestProviderProfileBindingMaterializesFixedDirectHandle(t *testing.T) {
 }
 
 func TestReviewerACPBindingMaterializesHiddenReviewScene(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	doc, err := stack.composition.authorities.store.Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -307,8 +307,8 @@ func TestReviewerACPBindingMaterializesHiddenReviewScene(t *testing.T) {
 			Choices: []modelprofile.EffortChoice{{Canonical: "high", WireValue: "high"}, {Canonical: "xhigh", WireValue: "very-high"}},
 		},
 	})
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	stack.composition.invalidateOwnPlacementSnapshot()
 	if _, err := stack.testAgentBindings().BindAgentBinding(context.Background(), agentbinding.Binding{
@@ -352,7 +352,7 @@ func TestReviewerACPBindingMaterializesHiddenReviewScene(t *testing.T) {
 }
 
 func TestSystemAgentBindingsApplySelectedModelAndEffort(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	profile, err := stack.connectTestModel(ModelConfig{
 		Provider: "ollama", API: model.APIOllama, Model: "reviewer-specialist",
 		ReasoningMode: "effort", ReasoningEffort: "high", ReasoningLevels: []string{"high", "xhigh"},

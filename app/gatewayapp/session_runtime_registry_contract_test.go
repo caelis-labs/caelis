@@ -148,8 +148,8 @@ func TestSessionRuntimeAssemblyUsesIndependentConfigurationSource(t *testing.T) 
 	t.Parallel()
 
 	storeDir := t.TempDir()
-	rootStore := newAppConfigStore(storeDir)
-	rootStore.savedHook = func() {}
+	rootStore := configstore.New(storeDir)
+	rootStore.AfterSave = func() {}
 	host := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{
 		store:           rootStore,
 		storeDir:        storeDir,
@@ -166,10 +166,10 @@ func TestSessionRuntimeAssemblyUsesIndependentConfigurationSource(t *testing.T) 
 	if deps.authorities.store == nil || deps.authorities.store == rootStore {
 		t.Fatal("Session Runtime assembly retained the Host configuration store")
 	}
-	if deps.authorities.store.path != rootStore.path {
-		t.Fatalf("Session Runtime configuration path = %q, want %q", deps.authorities.store.path, rootStore.path)
+	if deps.authorities.store.Path() != rootStore.Path() {
+		t.Fatalf("Session Runtime configuration path = %q, want %q", deps.authorities.store.Path(), rootStore.Path())
 	}
-	if deps.authorities.store.saveHook != nil || deps.authorities.store.savedHook != nil {
+	if deps.authorities.store.AfterSave != nil {
 		t.Fatal("Session Runtime configuration source retained Host write hooks")
 	}
 	if deps.authorities.configMigration.FromSchema != 1 || !deps.authorities.configMigration.Migrated {

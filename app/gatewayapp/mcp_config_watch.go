@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
@@ -26,7 +27,7 @@ var errMCPConfigChanged = errors.New("MCP configuration changed during reload")
 type hostMCP struct {
 	mu          sync.Mutex
 	pool        *mcp.ConnectionPool
-	store       *appConfigStore
+	store       *configstore.Store
 	diagnostics *slog.Logger
 	views       map[*mcp.Manager]hostMCPView
 	workspaces  map[string]mcpWorkspaceConfig
@@ -48,7 +49,7 @@ type mcpWorkspaceConfig struct {
 	specs  []mcp.ServerSpec
 }
 
-func newHostMCP(store *appConfigStore, initial AppConfig, diagnostics *slog.Logger) *hostMCP {
+func newHostMCP(store *configstore.Store, initial AppConfig, diagnostics *slog.Logger) *hostMCP {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &hostMCP{
 		pool: mcp.NewConnectionPool(context.Background()), store: store, diagnostics: diagnostics, native: initial.MCPServers, trust: initial.WorkspaceTrust,
@@ -148,7 +149,7 @@ func (h *hostMCP) close() {
 
 func (h *hostMCP) reloadLocked(ctx context.Context, extraWorkspace string) error {
 	user, _, _ := mcpConfigFiles("")
-	globalPaths := [2]string{h.store.inner.Path(), user}
+	globalPaths := [2]string{h.store.Path(), user}
 	global := mcpConfigFileStamps(globalPaths)
 	globalChanged := global != h.global || h.retry
 	var loadErr error

@@ -24,6 +24,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/app/controlserver"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/httpclient"
@@ -897,7 +898,7 @@ func TestSessionRuntimeModelPinIsInvisibleAndRollsBackWhenRevisionCASConflicts(t
 	t.Cleanup(func() { _ = stack.Close() })
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	runtime := activateSessionRuntime(t, stack, active.SessionID)
-	beforeLookup := runtime.instance.lookup.Snapshot()
+	beforeLookup := runtime.instance.lookup.snapshot()
 	beforeContextWindow := runtime.instance.lookup.contextWindow
 
 	profile, err := stack.connectTestModel(ModelConfig{
@@ -983,7 +984,7 @@ func TestSessionRuntimeModelPinIsInvisibleAndRollsBackWhenRevisionCASConflicts(t
 	if after, err := runtime.instance.placementSnapshot(ctx); err != nil || after != teamBefore {
 		t.Fatalf("Session rollback changed canonical Team placement: %p, %v", after, err)
 	}
-	if after := runtime.instance.lookup.Snapshot(); !reflect.DeepEqual(after, beforeLookup) {
+	if after := runtime.instance.lookup.snapshot(); !reflect.DeepEqual(after, beforeLookup) {
 		t.Fatalf("Runtime lookup after conflict = %#v, want %#v", after, beforeLookup)
 	}
 	if runtime.instance.lookup.contextWindow != beforeContextWindow {
@@ -1474,13 +1475,13 @@ func TestSessionRuntimeSandboxConfigIsDetachedFromHostMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	storeDir := t.TempDir()
-	store := newAppConfigStore(storeDir)
+	store := configstore.New(storeDir)
 	doc, err := store.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc.Sandbox = SandboxConfig{RequestedType: "host", WritableRoots: []string{initialWritableRoot}}
-	if _, err := store.CompareAndSave(ctx, doc.ConfigurationRevision, doc); err != nil {
+	if _, err := store.CompareAndSave(ctx, doc); err != nil {
 		t.Fatal(err)
 	}
 	stack, err := newTestLocalStack(Config{
@@ -1542,7 +1543,7 @@ func TestSessionRuntimeSandboxConfigIsDetachedFromHostMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Sandbox.WritableRoots = []string{updatedWritableRoot}
-	if _, err := stack.composition.authorities.store.CompareAndSave(ctx, doc.ConfigurationRevision, doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(ctx, doc); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(first.instance.sandbox.WritableRoots, []string{initialWritableRoot}) {
@@ -1590,7 +1591,7 @@ func TestSetSandboxBackendRollsBackWhenRequiredBackendIsUnavailable(t *testing.T
 	t.Cleanup(func() { _ = stack.Close() })
 	before := cloneSandboxConfig(stack.composition.sandbox)
 
-	_, _, err = stack.commandBackend.setSandboxBackendAtRevision(ctx, "auto", nil)
+	_, err = stack.commandBackend.setSandboxBackendAtRevision(ctx, "auto", nil)
 	if err == nil {
 		t.Skip("platform-required sandbox backend is available; unavailable rollback path is not applicable")
 	}
@@ -3489,8 +3490,8 @@ func assertSessionRuntimeIsolationContract(t *testing.T, host *Stack, instance *
 		t.Fatal("Session Runtime did not receive the required borrowed Host authorities")
 	}
 	if instance.authorities.store == nil || instance.authorities.store == host.composition.authorities.store ||
-		instance.authorities.store.path != host.composition.authorities.store.path ||
-		instance.authorities.store.saveHook != nil || instance.authorities.store.savedHook != nil {
+		instance.authorities.store.Path() != host.composition.authorities.store.Path() ||
+		instance.authorities.store.AfterSave != nil {
 		t.Fatal("Session Runtime did not receive an independent configuration source")
 	}
 	if instance.currentGateway() == host.composition.currentGateway() ||

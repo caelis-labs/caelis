@@ -210,7 +210,7 @@ func (s *runtimeComposition) configureSessionProviderProfile(
 		return sessionCommandResult(active), sessionConfigurationRejected("model catalog is unavailable")
 	}
 	reasoning := modelcatalog.NormalizeReasoningEffort(selected.Effort)
-	if reasoning != "" && !modelConfigSupportsReasoningEffort(configured, reasoning) {
+	if reasoning != "" && !modelconfig.SupportsReasoningEffort(configured, reasoning) {
 		return sessionCommandResult(active), sessionConfigurationRejected(fmt.Sprintf("model %q does not support reasoning effort %q", configured.ID, reasoning))
 	}
 	if fastMode && !modelconfig.SupportsSpeedMode(configured, "fast") {

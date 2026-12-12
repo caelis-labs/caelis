@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 )
@@ -21,8 +22,8 @@ type processSecurityPosture struct {
 
 func resolveProcessSecurityPosture(config stackRuntimeConfig) processSecurityPosture {
 	posture := processSecurityPosture{
-		DisplayMode: approvalMode(config.ApprovalMode),
-		PolicyMode:  policyProfile(config.PolicyProfile),
+		DisplayMode: string(approval.NormalizeMode(config.ApprovalMode)),
+		PolicyMode:  policy.NormalizeModeName(config.PolicyProfile),
 	}
 	if !config.DangerouslySkipPermissions {
 		return posture

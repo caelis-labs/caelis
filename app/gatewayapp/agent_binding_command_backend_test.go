@@ -3,8 +3,6 @@ package gatewayapp
 import (
 	"context"
 	"errors"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
@@ -105,8 +103,8 @@ func TestAgentBindingCommandsUseHostCASAndSharedLedger(t *testing.T) {
 func TestAgentBindingCASAllowsOnlyOneConcurrentHostWriter(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	seed := newAppConfigStore(root)
-	if err := seed.Save(AppConfig{}); err != nil {
+	seed := configstore.New(root)
+	if _, err := seed.CompareAndSave(t.Context(), AppConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := seed.LoadContext(ctx)
@@ -115,67 +113,13 @@ func TestAgentBindingCASAllowsOnlyOneConcurrentHostWriter(t *testing.T) {
 	}
 	expected := doc.ConfigurationRevision
 
-	ready := make(chan struct{}, 1)
-	release := make(chan struct{})
-	var saveCalls atomic.Int32
-	makeStore := func() *appConfigStore {
-		store := newAppConfigStore(root)
-		store.saveHook = func(AppConfig) error {
-			saveCalls.Add(1)
-			ready <- struct{}{}
-			<-release
-			return nil
-		}
-		return store
-	}
-	first := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: makeStore()}}}
-	second := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: makeStore()}}}
-	testControlCommandBackend(first)
-	testControlCommandBackend(second)
-	type outcome struct {
-		result agentBindingMutationResult
-		err    error
-	}
-	results := make(chan outcome, 2)
-	var start sync.WaitGroup
-	start.Add(2)
-	mutate := func(stack *Stack, setName string) {
-		defer start.Done()
-		result, mutationErr := stack.commandBackend.mutateAgentBindingsAtRevision(ctx, appserver.ActionAgentBindingSetSave, appserver.AgentBindingSetRequest{
+	checkConcurrentConfigWriters(t, root, expected, func(stack *Stack, name string) (uint64, error) {
+		result, err := stack.commandBackend.mutateAgentBindingsAtRevision(ctx, appserver.ActionAgentBindingSetSave, appserver.AgentBindingSetRequest{
 			WriteBase: appserver.WriteBase{ExpectedRevision: &expected},
-			SetName:   setName,
+			SetName:   name,
 		})
-		results <- outcome{result: result, err: mutationErr}
-	}
-	go mutate(first, "first")
-	go mutate(second, "second")
-	<-ready
-	close(release)
-	start.Wait()
-	close(results)
-
-	committed := 0
-	conflicts := 0
-	for item := range results {
-		switch {
-		case item.err == nil:
-			committed++
-			if item.result.Revision != expected+1 {
-				t.Fatalf("committed revision = %d, want %d", item.result.Revision, expected+1)
-			}
-		case errors.Is(item.err, configstore.ErrConfigurationRevisionConflict):
-			conflicts++
-			if item.result.Revision != expected+1 {
-				t.Fatalf("conflict actual revision = %d, want %d", item.result.Revision, expected+1)
-			}
-		default:
-			t.Fatalf("mutation error = %v", item.err)
-		}
-	}
-	attempts := saveCalls.Load()
-	if committed != 1 || conflicts != 1 || attempts < 1 || attempts > 2 {
-		t.Fatalf("committed=%d conflicts=%d CAS attempts=%d, want 1/1/(1 or 2)", committed, conflicts, attempts)
-	}
+		return result.Revision, err
+	})
 	loaded, err := seed.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)

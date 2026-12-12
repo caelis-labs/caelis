@@ -1,14 +1,12 @@
 package configstore
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/caelis-labs/caelis/control/agentbinding"
@@ -19,88 +17,43 @@ import (
 
 func TestAtomicWriteFileCommitBoundary(t *testing.T) {
 	t.Parallel()
-
-	t.Run("temporary file fsync", func(t *testing.T) {
-		t.Parallel()
-
-		path := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		fault := errors.New("temporary file fsync failed")
-		err := AtomicWriteFile(path, []byte("new"), 0o600, AtomicWriteOps{
-			SyncFile: func(*os.File) error { return fault },
-		})
-		if !errors.Is(err, fault) || WriteCommitted(err) {
-			t.Fatalf("AtomicWriteFile() error = %v, want uncommitted %v", err, fault)
-		}
-		got, readErr := os.ReadFile(path)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if string(got) != "old" {
-			t.Fatalf("destination = %q, want original content", got)
-		}
-	})
-
-	for name, writeOps := range map[string]func(string, error) AtomicWriteOps{
-		"destination chmod": func(path string, fault error) AtomicWriteOps {
-			return AtomicWriteOps{Chmod: func(candidate string, mode os.FileMode) error {
-				if candidate == path {
-					return fault
-				}
-				return os.Chmod(candidate, mode)
-			}}
-		},
-		"directory fsync": func(_ string, fault error) AtomicWriteOps {
-			return AtomicWriteOps{FsyncDir: func(string) error { return fault }}
-		},
+	fault := errors.New("injected write failure")
+	for _, tc := range []struct {
+		name      string
+		ops       AtomicWriteOps
+		committed bool
+	}{
+		{"temporary file fsync", AtomicWriteOps{SyncFile: func(*os.File) error { return fault }}, false},
+		{"rename", AtomicWriteOps{Rename: func(string, string) error { return fault }}, false},
+		{"destination chmod", AtomicWriteOps{Chmod: func(path string, mode os.FileMode) error {
+			if filepath.Base(path) == "config.json" {
+				return fault
+			}
+			return os.Chmod(path, mode)
+		}}, true},
+		{"directory fsync", AtomicWriteOps{FsyncDir: func(string) error { return fault }}, true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
+		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.json")
-			original := []byte("old")
-			if err := os.WriteFile(path, original, 0o600); err != nil {
+			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			fault := errors.New(name + " failed")
-			err := AtomicWriteFile(path, []byte("new"), 0o600, writeOps(path, fault))
-			if !errors.Is(err, fault) || !WriteCommitted(err) {
-				t.Fatalf("AtomicWriteFile() error = %v, want committed %v", err, fault)
+			err := atomicWriteFile(path, []byte("new"), 0o600, tc.ops)
+			if !errors.Is(err, fault) || WriteCommitted(err) != tc.committed {
+				t.Fatalf("write = %v, committed = %t, want %v/%t", err, WriteCommitted(err), fault, tc.committed)
 			}
-			got, readErr := os.ReadFile(path)
-			if readErr != nil {
-				t.Fatal(readErr)
+			want := "old"
+			if tc.committed {
+				want = "new"
 			}
-			if string(got) != "new" {
-				t.Fatalf("destination = %q, want committed content", got)
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Fatalf("destination = %q, %v, want %q", got, err, want)
+			}
+			if matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".config.json.*.tmp")); err != nil || len(matches) != 0 {
+				t.Fatalf("temporary files = %v, %v", matches, err)
 			}
 		})
 	}
-
-	t.Run("rename", func(t *testing.T) {
-		t.Parallel()
-
-		path := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		fault := errors.New("rename failed")
-		err := AtomicWriteFile(path, []byte("new"), 0o600, AtomicWriteOps{
-			Rename: func(string, string) error { return fault },
-		})
-		if !errors.Is(err, fault) || WriteCommitted(err) {
-			t.Fatalf("AtomicWriteFile() error = %v, want uncommitted %v", err, fault)
-		}
-		got, readErr := os.ReadFile(path)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if string(got) != "old" {
-			t.Fatalf("destination = %q, want original content", got)
-		}
-	})
 }
 
 func TestStorePersistsManagedCredentialReferenceWithoutCredentialMaterial(t *testing.T) {
@@ -116,11 +69,11 @@ func TestStorePersistsManagedCredentialReferenceWithoutCredentialMaterial(t *tes
 		CredentialRef: modelconfig.CodexOAuthCredentialRef,
 	})
 	profile := testProviderProfile(model, "none")
-	if err := store.Save(AppConfig{
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{
 		Models:        PersistedModelConfig{DefaultID: model.ID, Configs: []modelconfig.Config{model}},
 		ModelProfiles: modelprofile.Configuration{DefaultProfileID: profile.ID, Profiles: []modelprofile.ModelProfile{profile}},
 	}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "config.json"))
 	if err != nil {
@@ -144,120 +97,55 @@ func TestStorePersistsManagedCredentialReferenceWithoutCredentialMaterial(t *tes
 	}
 }
 
-func TestStorePromotesLegacyV2ModelDefaultToProfileSelection(t *testing.T) {
+func TestStoreModelDefaultAuthority(t *testing.T) {
 	t.Parallel()
-
-	root := t.TempDir()
-	store := New(root)
-	model := modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider: "ollama",
-		API:      modelconfig.DefaultAPIForProvider("ollama"),
-		Model:    "legacy-default",
-	})
-	profile := testProviderProfile(model, "none")
-	if err := store.Save(AppConfig{
-		Models: PersistedModelConfig{
-			DefaultAlias:      model.Alias,
-			DefaultID:         model.ID,
-			ProviderEndpoints: []modelconfig.ProviderEndpointConfig{modelconfig.ProviderEndpointFromConfig(model)},
-			Configs:           []modelconfig.Config{model},
-		},
-		ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ModelProfiles.DefaultProfileID != profile.ID || loaded.ModelProfiles.DefaultEffort != "none" {
-		t.Fatalf("promoted default = %#v, want %q/none", loaded.ModelProfiles, profile.ID)
-	}
-	if loaded.Models.DefaultID != "" || loaded.Models.DefaultAlias != "" {
-		t.Fatalf("legacy defaults survived promotion: %#v", loaded.Models)
-	}
-}
-
-func TestStorePromotesLegacyV2SelectedEffort(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	store := New(root)
-	model := modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider:               "ollama",
-		API:                    modelconfig.DefaultAPIForProvider("ollama"),
-		Model:                  "legacy-effort",
-		ReasoningEffort:        "high",
-		DefaultReasoningEffort: "none",
-		ReasoningLevels:        []string{"none", "high"},
-	})
-	profile := testProviderProfile(model, "none")
-	profile.Effort.Choices = append(profile.Effort.Choices, modelprofile.EffortChoice{
-		Canonical: "high",
-		WireValue: "high",
-	})
-	if err := store.Save(AppConfig{
-		Models: PersistedModelConfig{
-			DefaultAlias:      model.Alias,
-			DefaultID:         model.ID,
-			ProviderEndpoints: []modelconfig.ProviderEndpointConfig{modelconfig.ProviderEndpointFromConfig(model)},
-			Configs:           []modelconfig.Config{model},
-		},
-		ModelProfiles: modelprofile.Configuration{
-			DefaultProfileID: profile.ID,
-			Profiles:         []modelprofile.ModelProfile{profile},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ModelProfiles.DefaultProfileID != profile.ID || loaded.ModelProfiles.DefaultEffort != "high" {
-		t.Fatalf("promoted default = %#v, want %q/high", loaded.ModelProfiles, profile.ID)
-	}
-	if loaded.Models.DefaultID != "" || loaded.Models.DefaultAlias != "" {
-		t.Fatalf("legacy defaults survived promotion: %#v", loaded.Models)
-	}
-}
-
-func TestStoreCurrentProfileDefaultDoesNotReadModelConfigEffort(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	store := New(root)
-	model := modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider:               "ollama",
-		API:                    modelconfig.DefaultAPIForProvider("ollama"),
-		Model:                  "current-effort",
-		ReasoningEffort:        "high",
-		DefaultReasoningEffort: "none",
-		ReasoningLevels:        []string{"none", "high"},
-	})
-	profile := testProviderProfile(model, "none")
-	profile.Effort.Choices = append(profile.Effort.Choices, modelprofile.EffortChoice{
-		Canonical: "high",
-		WireValue: "high",
-	})
-	if err := store.Save(AppConfig{
-		Models: PersistedModelConfig{
-			ProviderEndpoints: []modelconfig.ProviderEndpointConfig{modelconfig.ProviderEndpointFromConfig(model)},
-			Configs:           []modelconfig.Config{model},
-		},
-		ModelProfiles: modelprofile.Configuration{
-			DefaultProfileID: profile.ID,
-			Profiles:         []modelprofile.ModelProfile{profile},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ModelProfiles.DefaultProfileID != profile.ID || loaded.ModelProfiles.DefaultEffort != "none" {
-		t.Fatalf("current default = %#v, want %q/none", loaded.ModelProfiles, profile.ID)
+	for _, tc := range []struct {
+		name            string
+		legacyDefault   bool
+		profileSelected bool
+		modelEffort     string
+		wantEffort      string
+	}{
+		{"legacy model identity", true, false, "", "none"},
+		{"legacy selected effort", true, true, "high", "high"},
+		{"current profile ignores model effort", false, true, "high", "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := New(t.TempDir())
+			model := modelconfig.NormalizeConfig(modelconfig.Config{
+				Provider: "ollama", Model: "fixture", ReasoningEffort: tc.modelEffort,
+				DefaultReasoningEffort: "none", ReasoningLevels: []string{"none", "high"},
+			})
+			profile := testProviderProfile(model, "none")
+			profile.Effort.Choices = append(profile.Effort.Choices, modelprofile.EffortChoice{Canonical: "high", WireValue: "high"})
+			doc := AppConfig{
+				Models: PersistedModelConfig{
+					ProviderEndpoints: []modelconfig.ProviderEndpointConfig{modelconfig.ProviderEndpointFromConfig(model)},
+					Configs:           []modelconfig.Config{model},
+				},
+				ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}},
+			}
+			if tc.legacyDefault {
+				doc.Models.DefaultAlias = model.Alias
+				doc.Models.DefaultID = model.ID
+			}
+			if tc.profileSelected {
+				doc.ModelProfiles.DefaultProfileID = profile.ID
+			}
+			if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := store.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.ModelProfiles.DefaultProfileID != profile.ID || loaded.ModelProfiles.DefaultEffort != tc.wantEffort {
+				t.Fatalf("selection = %+v, want %q/%s", loaded.ModelProfiles, profile.ID, tc.wantEffort)
+			}
+			if loaded.Models.DefaultID != "" || loaded.Models.DefaultAlias != "" {
+				t.Fatalf("legacy defaults survived promotion: %#v", loaded.Models)
+			}
+		})
 	}
 }
 
@@ -268,18 +156,36 @@ func TestStoreRoundTripsDefaultFastModeThroughModelProfiles(t *testing.T) {
 	store := New(root)
 	doc := Normalize(currentValidationFixture())
 	doc.ModelProfiles.DefaultFastMode = true
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.ModelProfiles.DefaultFastMode {
-		t.Fatalf("loaded model profiles = %#v, want fast default", loaded.ModelProfiles)
+	profile, ok := modelprofile.Lookup(loaded.ModelProfiles, loaded.ModelProfiles.DefaultProfileID)
+	if !ok || !loaded.ModelProfiles.DefaultFastMode || !profile.SupportsFast() {
+		t.Fatalf("lost fast default or capability: %#v", loaded.ModelProfiles)
 	}
-	if loaded.Models.DefaultFastMode {
-		t.Fatalf("loaded provider model config retained duplicate fast authority: %#v", loaded.Models)
+	raw, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Models        map[string]json.RawMessage
+		ModelProfiles modelprofile.Configuration `json:"model_profiles"`
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Models["default_fast_mode"] != nil || !saved.ModelProfiles.DefaultFastMode {
+		t.Fatal("fast selection must be stored only in model_profiles")
+	}
+	if len(saved.ModelProfiles.Profiles) != 1 || saved.ModelProfiles.Profiles[0].SupportsFast() {
+		t.Fatal("saved provider profile duplicates derived speed choices")
+	}
+	if !doc.ModelProfiles.Profiles[0].SupportsFast() {
+		t.Fatal("saving a detached configuration cleared the caller's capabilities")
 	}
 }
 
@@ -295,9 +201,9 @@ func TestStoreRejectsCredentialMaterialEvenAlongsideOpaqueReference(t *testing.T
 				Provider: "deepseek", Model: "reasoner", CredentialRef: "apikey:deepseek:test",
 			}
 			mutate(&configured)
-			err := New(t.TempDir()).Save(AppConfig{Models: PersistedModelConfig{Configs: []modelconfig.Config{configured}}})
+			_, err := New(t.TempDir()).CompareAndSave(t.Context(), AppConfig{Models: PersistedModelConfig{Configs: []modelconfig.Config{configured}}})
 			if err == nil || !strings.Contains(err.Error(), "credential store") {
-				t.Fatalf("Save() error = %v, want credential-store boundary", err)
+				t.Fatalf("CompareAndSave() error = %v, want credential-store boundary", err)
 			}
 		})
 	}
@@ -313,6 +219,10 @@ func TestStorePersistsExternalAgentAndACPModelProfile(t *testing.T) {
 			AgentID: "claude", RemoteModelID: "claude-opus-4-8", SessionDefaults: map[string]string{"mode": "code"},
 		}},
 		Effort: modelprofile.EffortCapability{DefaultEffort: "xhigh", ACPConfigID: "effort", Choices: []modelprofile.EffortChoice{{Canonical: "xhigh", WireValue: "max"}}},
+		Speed: modelprofile.SpeedCapability{DefaultSpeed: "standard", ACPConfigID: "service_tier", Choices: []modelprofile.SpeedChoice{
+			{Canonical: "standard", WireValue: "Balanced"},
+			{Canonical: "fast", WireValue: "Express"},
+		}},
 	}
 	doc := AppConfig{ExternalAgents: controlagents.Configuration{
 		Connections: []controlagents.Connection{{
@@ -328,8 +238,8 @@ func TestStorePersistsExternalAgentAndACPModelProfile(t *testing.T) {
 			ConnectionID: "claude",
 		}},
 	}, ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}}}
-	if err := store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	loaded, err := store.Load()
 	if err != nil {
@@ -340,6 +250,9 @@ func TestStorePersistsExternalAgentAndACPModelProfile(t *testing.T) {
 		t.Fatalf("ResolveAgent() error = %v", err)
 	}
 	loadedProfile, ok := modelprofile.Lookup(loaded.ModelProfiles, profile.ID)
+	if speed, ok := loadedProfile.WireSpeed("fast"); !ok || speed != "Express" || loadedProfile.Speed.ACPConfigID != "service_tier" {
+		t.Fatalf("lost ACP-negotiated speed options: %+v", loadedProfile.Speed)
+	}
 	if connection.Launcher.Command != "npx" || agent.ConnectionID != connection.ID || !ok || loadedProfile.Backend.ACP.SessionDefaults["mode"] != "code" {
 		t.Fatalf("loaded external Agent/profile = %#v %#v %#v", agent, connection, loadedProfile)
 	}
@@ -377,8 +290,8 @@ func TestStorePersistsAdditiveAgentRolesAndSetsWithoutSchemaMigration(t *testing
 		ModelProfiles: modelprofile.Configuration{DefaultProfileID: profile.ID, Profiles: []modelprofile.ModelProfile{profile}},
 		AgentBindings: bindings,
 	}
-	if err := store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	loaded, err := store.Load()
 	if err != nil {
@@ -398,73 +311,10 @@ func TestStorePersistsAdditiveAgentRolesAndSetsWithoutSchemaMigration(t *testing
 		t.Fatalf("loaded binding set = %#v, %v", set, ok)
 	}
 
-	doc.ModelProfiles = modelprofile.Configuration{}
-	if err := store.Save(doc); err == nil || !strings.Contains(err.Error(), "unknown profile") {
-		t.Fatalf("Save(stale binding) error = %v, want unknown profile", err)
+	loaded.ModelProfiles = modelprofile.Configuration{}
+	if _, err := store.CompareAndSave(t.Context(), loaded); err == nil || !strings.Contains(err.Error(), "unknown profile") {
+		t.Fatalf("CompareAndSave(stale binding) error = %v, want unknown profile", err)
 	}
-}
-
-func TestStoreSetPathConcurrentWithLoadSave(t *testing.T) {
-	t.Parallel()
-
-	root := t.TempDir()
-	store := New(root)
-	if store == nil {
-		t.Fatal("New() = nil")
-		return
-	}
-	// This test exercises Store locking and atomic path replacement, not the
-	// durability barriers covered by TestAtomicWriteFileCommitBoundary. Avoid
-	// making its 400 deliberately contended writes depend on host fsync speed.
-	store.writeOps = AtomicWriteOps{
-		SyncFile: func(*os.File) error { return nil },
-		FsyncDir: func(string) error { return nil },
-	}
-	paths := []string{
-		filepath.Join(root, "one", "config.json"),
-		filepath.Join(root, "two", "config.json"),
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var setters sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		setters.Add(1)
-		go func(offset int) {
-			defer setters.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					store.SetPath(paths[offset%len(paths)])
-					_ = store.Path()
-				}
-			}
-		}(i)
-	}
-	var workers sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for j := 0; j < 100; j++ {
-				if _, err := store.Load(); err != nil {
-					t.Errorf("Load() error = %v", err)
-					cancel()
-					return
-				}
-				if err := store.Save(AppConfig{}); err != nil {
-					t.Errorf("Save() error = %v", err)
-					cancel()
-					return
-				}
-			}
-		}()
-	}
-	workers.Wait()
-	cancel()
-	setters.Wait()
 }
 
 func testProviderProfile(model modelconfig.Config, effort string) modelprofile.ModelProfile {
@@ -525,7 +375,7 @@ func TestStoreRepairsUnsupportedSandboxOnUpgrade(t *testing.T) {
 					}
 				}
 				check(doc.Sandbox)
-				if err := store.Save(doc); err != nil {
+				if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 					t.Fatal(err)
 				}
 				disk, err := os.ReadFile(store.Path())

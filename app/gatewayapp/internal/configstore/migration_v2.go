@@ -318,8 +318,6 @@ func migrateLegacyProviders(models legacyPersistedModelConfig, report *Migration
 	sort.Slice(out.Configs, func(i, j int) bool { return out.Configs[i].ID < out.Configs[j].ID })
 	sort.Slice(profiles, func(i, j int) bool { return profiles[i].ID < profiles[j].ID })
 	out = normalizePersistedModelsForSave(out)
-	out.Configs = dedupeModelConfigsForSave(out.Configs)
-	out.ProviderEndpoints = dedupeProviderEndpointsForSave(out.ProviderEndpoints)
 
 	var writes []legacyCredentialWrite
 	for _, endpoint := range out.ProviderEndpoints {

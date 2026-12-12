@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
@@ -12,23 +11,17 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 )
 
-type agentBindingMutationResult struct {
-	Revision      uint64
-	EffectStarted bool
-	Warning       error
-}
-
 func (s *controlCommandBackend) executeAgentBindingCommand(ctx context.Context, action appserver.Action, request any) (appserver.CommandResult, error) {
 	result, err := s.mutateAgentBindingsAtRevision(ctx, action, request)
 	commandResult := configurationCommandResult(result.Revision)
 	if result.Warning != nil {
 		commandResult.Detail = "Agent binding configuration committed; " + result.Warning.Error()
 	}
-	return commandResult, classifyAgentBindingMutationError(result, err)
+	return commandResult, classifyAgentBindingMutationError(err)
 }
 
-func (s *controlCommandBackend) mutateAgentBindingsAtRevision(ctx context.Context, action appserver.Action, request any) (agentBindingMutationResult, error) {
-	result := agentBindingMutationResult{}
+func (s *controlCommandBackend) mutateAgentBindingsAtRevision(ctx context.Context, action appserver.Action, request any) (configurationMutation, error) {
+	result := configurationMutation{}
 	expected, update, err := agentBindingMutation(action, request)
 	if err != nil {
 		return result, err
@@ -36,17 +29,10 @@ func (s *controlCommandBackend) mutateAgentBindingsAtRevision(ctx context.Contex
 	if s == nil || s.composition.authorities.store == nil {
 		return result, errors.New("gatewayapp: Agent binding configuration is unavailable")
 	}
-	ctx = contextOrBackground(ctx)
-	if err := ctx.Err(); err != nil {
-		return result, err
-	}
-	doc, err := s.composition.authorities.store.LoadContext(ctx)
+	doc, err := s.composition.authorities.store.LoadForUpdate(ctx, &expected)
+	result.Revision = doc.ConfigurationRevision
 	if err != nil {
 		return result, err
-	}
-	result.Revision = doc.ConfigurationRevision
-	if doc.ConfigurationRevision != expected {
-		return result, &configstore.ConfigurationRevisionConflict{Expected: expected, Actual: doc.ConfigurationRevision}
 	}
 	next, err := update(doc)
 	if errors.Is(err, agentbinding.ErrRetiredHandle) {
@@ -61,23 +47,7 @@ func (s *controlCommandBackend) mutateAgentBindingsAtRevision(ctx context.Contex
 	}
 	doc.AgentBindings = agentbinding.NormalizeConfiguration(next)
 
-	saved, persistErr := s.composition.authorities.store.CompareAndSave(ctx, expected, doc)
-	if persistErr != nil && !configstore.WriteCommitted(persistErr) {
-		result.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-		return result, persistErr
-	}
-	result.EffectStarted = true
-	result.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-	if saved.ConfigurationRevision == 0 {
-		reconcileErr := s.reconcileCommittedAgentBindings(ctx)
-		return result, errors.Join(
-			persistErr,
-			errors.New("gatewayapp: committed Agent binding configuration revision is unknown"),
-			wrapOptionalError("gatewayapp: reconcile unobserved Agent binding configuration", reconcileErr),
-		)
-	}
-	result.Warning = wrapOptionalError("gatewayapp: Agent binding configuration durability warning", persistErr)
-	return result, nil
+	return s.commitConfiguration(ctx, doc, "Agent binding")
 }
 
 func agentBindingMutation(
@@ -135,26 +105,13 @@ func agentBindingMutation(
 	return 0, nil, errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("gatewayapp: Agent binding request/action mismatch for %q", action))
 }
 
-func (s *controlCommandBackend) reconcileCommittedAgentBindings(ctx context.Context) error {
-	if s == nil || s.composition.authorities.store == nil {
-		return errors.New("gatewayapp: Agent binding configuration is unavailable")
-	}
-	reconcileCtx, cancel := context.WithTimeout(context.WithoutCancel(contextOrBackground(ctx)), 5*time.Second)
-	defer cancel()
-	_, err := s.composition.authorities.store.LoadContext(reconcileCtx)
-	return err
-}
-
-func classifyAgentBindingMutationError(result agentBindingMutationResult, err error) error {
+func classifyAgentBindingMutationError(err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, configstore.ErrConfigurationRevisionConflict) {
 		coded := errorcode.Wrap(errorcode.Conflict, "gatewayapp: Agent binding configuration conflict", err)
 		return appserver.NewOutcomeError(appserver.OutcomeConflicted, coded)
-	}
-	if result.EffectStarted {
-		return appserver.NewOutcomeError(appserver.OutcomeUnknown, err)
 	}
 	if errorcode.CodeOf(err) == errorcode.Unknown {
 		err = errorcode.Wrap(errorcode.Unavailable, "gatewayapp: mutate Agent binding configuration", err)

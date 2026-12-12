@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 )
 
 func TestSessionModelPinRegistryRejectsStaleCredentialGeneration(t *testing.T) {
@@ -14,7 +15,7 @@ func TestSessionModelPinRegistryRejectsStaleCredentialGeneration(t *testing.T) {
 	resolveAPIKey := func(context.Context, string) (string, error) {
 		return currentSecret, nil
 	}
-	oldConfig := normalizeModelConfig(ModelConfig{
+	oldConfig := modelconfig.NormalizeConfig(ModelConfig{
 		Provider:      "openai",
 		API:           model.APIOpenAI,
 		Model:         "credential-generation-model",
@@ -24,7 +25,8 @@ func TestSessionModelPinRegistryRejectsStaleCredentialGeneration(t *testing.T) {
 	})
 	canonical := oldConfig
 	canonical.Token = ""
-	registry := newSessionModelPinRegistry(resolveAPIKey, canonical)
+	models := map[string]ModelConfig{canonical.ID: canonical}
+	registry := newSessionModelPinRegistry(resolveAPIKey, models)
 	release, err := registry.retain(ctx, "existing-child", oldConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +36,7 @@ func TestSessionModelPinRegistryRejectsStaleCredentialGeneration(t *testing.T) {
 	newConfig := oldConfig
 	newConfig.Token = "new-secret"
 	currentSecret = newConfig.Token
-	registry.syncConfiguredModels([]ModelConfig{canonical})
+	registry.syncConfiguredModels(models)
 	if _, ok := registry.config(ctx, "existing-child"); ok {
 		t.Fatal("credential replacement retained the old child Session pin")
 	}

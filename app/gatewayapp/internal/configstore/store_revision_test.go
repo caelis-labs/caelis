@@ -4,46 +4,22 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
-)
 
-func TestStoreSaveAdvancesPersistedConfigurationRevision(t *testing.T) {
-	root := t.TempDir()
-	first := New(root)
-	if err := first.Save(AppConfig{}); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := New(root).Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ConfigurationRevision != 1 {
-		t.Fatalf("first revision = %d, want 1", loaded.ConfigurationRevision)
-	}
-	if err := New(root).Save(loaded); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err = first.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.ConfigurationRevision != 2 {
-		t.Fatalf("second revision = %d, want 2", loaded.ConfigurationRevision)
-	}
-}
+	"github.com/caelis-labs/caelis/platform/filelock"
+)
 
 func TestStoreCompareAndSaveAllowsOneCrossInstanceWriter(t *testing.T) {
 	root := t.TempDir()
 	seed := New(root)
-	if err := seed.Save(AppConfig{}); err != nil {
+	if _, err := seed.CompareAndSave(t.Context(), AppConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	base, err := seed.Load()
-	if err != nil {
-		t.Fatal(err)
+	base, err := New(root).Load()
+	if err != nil || base.ConfigurationRevision != 1 {
+		t.Fatalf("first persisted revision = %d, %v, want 1", base.ConfigurationRevision, err)
 	}
 
 	type result struct {
@@ -60,7 +36,7 @@ func TestStoreCompareAndSaveAllowsOneCrossInstanceWriter(t *testing.T) {
 			candidate.Runtime.ApprovalMode = mode
 			ready.Done()
 			<-start
-			saved, saveErr := New(root).CompareAndSave(context.Background(), base.ConfigurationRevision, candidate)
+			saved, saveErr := New(root).CompareAndSave(context.Background(), candidate)
 			results <- result{doc: saved, err: saveErr}
 		}(mode)
 	}
@@ -98,15 +74,15 @@ func TestStoreCompareAndSaveAllowsOneCrossInstanceWriter(t *testing.T) {
 func TestStoreCompareAndSaveReturnsCommittedRevisionAfterDurabilityFault(t *testing.T) {
 	fault := errors.New("directory fsync failed")
 	store := New(t.TempDir())
-	store.writeOps.FsyncDir = func(string) error { return fault }
-	saved, err := store.CompareAndSave(context.Background(), 0, AppConfig{})
+	store.WriteOps.FsyncDir = func(string) error { return fault }
+	saved, err := store.CompareAndSave(context.Background(), AppConfig{})
 	if !errors.Is(err, fault) || !WriteCommitted(err) {
 		t.Fatalf("CompareAndSave() error = %v, want committed %v", err, fault)
 	}
 	if saved.ConfigurationRevision != 1 {
 		t.Fatalf("returned revision = %d, want 1", saved.ConfigurationRevision)
 	}
-	store.writeOps = AtomicWriteOps{}
+	store.WriteOps = AtomicWriteOps{}
 	loaded, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +90,7 @@ func TestStoreCompareAndSaveReturnsCommittedRevisionAfterDurabilityFault(t *test
 	if loaded.ConfigurationRevision != 1 {
 		t.Fatalf("persisted revision = %d, want 1", loaded.ConfigurationRevision)
 	}
-	if _, err := store.CompareAndSave(context.Background(), 0, loaded); !errors.Is(err, ErrConfigurationRevisionConflict) {
+	if _, err := store.CompareAndSave(context.Background(), AppConfig{}); !errors.Is(err, ErrConfigurationRevisionConflict) {
 		t.Fatalf("retry error = %v, want revision conflict", err)
 	}
 }
@@ -125,7 +101,7 @@ func TestStoreCompareAndSaveRejectsPreCanceledRequestWithoutWriting(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := store.CompareAndSave(ctx, 0, AppConfig{}); !errors.Is(err, context.Canceled) {
+	if _, err := store.CompareAndSave(ctx, AppConfig{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("CompareAndSave() error = %v, want context canceled", err)
 	}
 	loaded, err := New(root).Load()
@@ -137,36 +113,13 @@ func TestStoreCompareAndSaveRejectsPreCanceledRequestWithoutWriting(t *testing.T
 	}
 }
 
-func TestStoreLoadCurrentSchemaDoesNotWaitForConfigurationFileLock(t *testing.T) {
-	root := t.TempDir()
-	seed := New(root)
-	if err := seed.Save(AppConfig{Runtime: RuntimeConfig{ApprovalMode: "manual"}}); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := acquireFileLock(context.Background(), seed.Path()+".lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = lock.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	got, err := New(root).LoadContext(ctx)
-	if err != nil {
-		t.Fatalf("LoadContext() error = %v, want current snapshot", err)
-	}
-	if got.ConfigurationRevision != 1 || got.Runtime.ApprovalMode != "manual" {
-		t.Fatalf("LoadContext() = %#v, want complete revision 1 document", got)
-	}
-}
-
 func TestStoreLegacyLoadContextHonorsMigrationFileLockDeadline(t *testing.T) {
 	root := t.TempDir()
 	store := New(root)
 	if err := os.WriteFile(store.Path(), []byte(`{"models":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := acquireFileLock(context.Background(), store.Path()+".lock")
+	lock, err := filelock.Acquire(context.Background(), store.Path()+".lock")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,67 +132,49 @@ func TestStoreLegacyLoadContextHonorsMigrationFileLockDeadline(t *testing.T) {
 	}
 }
 
-func TestStoreLoadCurrentSchemaDoesNotWaitForSlowWriterInSameStore(t *testing.T) {
+func TestStoreReadersSeeLastCommitWhileWritersSerialize(t *testing.T) {
 	root := t.TempDir()
 	store := New(root)
-	if err := store.Save(AppConfig{}); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{Runtime: RuntimeConfig{ApprovalMode: "manual"}}); err != nil {
 		t.Fatal(err)
 	}
-	externalLock, err := acquireFileLock(context.Background(), store.Path()+".lock")
-	if err != nil {
-		t.Fatal(err)
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	store.WriteOps.SyncFile = func(file *os.File) error {
+		close(entered)
+		<-release
+		return file.Sync()
 	}
-	lockHeld := true
-	defer func() {
-		if lockHeld {
-			_ = externalLock.Close()
-		}
-	}()
-
-	firstResult := make(chan error, 1)
+	done := make(chan error, 1)
 	go func() {
-		loaded, loadErr := store.Load()
-		if loadErr == nil {
-			_, loadErr = store.CompareAndSave(context.Background(), loaded.ConfigurationRevision, loaded)
-		}
-		firstResult <- loadErr
+		_, err := store.CompareAndSave(t.Context(), AppConfig{ConfigurationRevision: 1})
+		done <- err
 	}()
-	gateDeadline := time.Now().Add(time.Second)
-	for len(store.gate.token) != 0 && time.Now().Before(gateDeadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if len(store.gate.token) != 0 {
-		t.Fatal("writer did not acquire the process gate")
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("writer finished before sync: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	for _, reader := range []*Store{store, New(root)} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		got, err := reader.LoadContext(ctx)
+		cancel()
+		if err != nil || got.ConfigurationRevision != 1 || got.Runtime.ApprovalMode != "manual" {
+			t.Fatalf("LoadContext() = %#v, %v, want complete revision 1", got, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	loaded, err := store.LoadContext(ctx)
-	if err != nil {
-		t.Fatalf("LoadContext() error = %v, want current snapshot", err)
+	if _, err := store.CompareAndSave(ctx, AppConfig{ConfigurationRevision: 1}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("concurrent writer = %v, want deadline exceeded", err)
 	}
-	if loaded.ConfigurationRevision != 1 {
-		t.Fatalf("LoadContext() revision = %d, want 1", loaded.ConfigurationRevision)
-	}
-	if err := externalLock.Close(); err != nil {
+	resume()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	lockHeld = false
-	if err := <-firstResult; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestConfigurationFileLockHonorsContextCancellation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json.lock")
-	first, err := acquireFileLock(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = first.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := acquireFileLock(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("second lock error = %v, want deadline exceeded", err)
+	if got, err := store.Load(); err != nil || got.ConfigurationRevision != 2 {
+		t.Fatalf("Load() after sync = %#v, %v, want revision 2", got, err)
 	}
 }

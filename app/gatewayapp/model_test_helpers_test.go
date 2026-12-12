@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 )
 
@@ -33,7 +34,7 @@ func (s *Stack) connectTestModels(configs []ModelConfig) ([]modelprofile.ModelPr
 	}
 	profiles := make([]modelprofile.ModelProfile, 0, len(configs))
 	for _, raw := range configs {
-		configured := normalizeModelConfig(raw)
+		configured := modelconfig.NormalizeConfig(raw)
 		current, ok := s.composition.lookup.Config(configured.ID)
 		if !ok {
 			current, ok = s.composition.lookup.Config(configured.Alias)

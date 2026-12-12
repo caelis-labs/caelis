@@ -32,12 +32,11 @@ type gatewayPresentationSource struct {
 	userID             string
 	fullAccessModeFn   func() bool
 	runtimeStateFn     func(context.Context, session.SessionRef) (SessionRuntimeState, error)
-	modelSnapshotFn    func() persistedModelConfig
+	modelSnapshotFn    func() ([]ModelConfig, string)
 	bindingStatusFn    func(context.Context) (agentbinding.Status, error)
 	controllerStatusFn func(context.Context, session.SessionRef) (controller.ControllerStatus, bool, error)
 	listAgentsFn       func() []ACPAgentInfo
 	fallbackModes      presentationModeReader
-	useFallbackModes   bool
 	fallbackConfig     presentationConfigReader
 }
 
@@ -47,37 +46,6 @@ type presentationModeReader interface {
 
 type presentationConfigReader interface {
 	SessionConfigOptions(context.Context, session.Session) ([]acpsdk.SessionConfigOption, error)
-}
-
-type gatewayPresentationSourceDeps struct {
-	sessions           session.Reader
-	profiles           *sessionprofile.Store
-	appName            string
-	userID             string
-	fullAccessModeFn   func() bool
-	runtimeStateFn     func(context.Context, session.SessionRef) (SessionRuntimeState, error)
-	modelSnapshotFn    func() persistedModelConfig
-	bindingStatusFn    func(context.Context) (agentbinding.Status, error)
-	controllerStatusFn func(context.Context, session.SessionRef) (controller.ControllerStatus, bool, error)
-	listAgentsFn       func() []ACPAgentInfo
-}
-
-func newGatewayPresentationSource(deps gatewayPresentationSourceDeps, fallbackModes presentationModeReader, useFallbackModes bool, fallbackConfig presentationConfigReader) gatewayPresentationSource {
-	return gatewayPresentationSource{
-		sessions:           deps.sessions,
-		profiles:           deps.profiles,
-		appName:            deps.appName,
-		userID:             deps.userID,
-		fullAccessModeFn:   deps.fullAccessModeFn,
-		runtimeStateFn:     deps.runtimeStateFn,
-		modelSnapshotFn:    deps.modelSnapshotFn,
-		bindingStatusFn:    deps.bindingStatusFn,
-		controllerStatusFn: deps.controllerStatusFn,
-		listAgentsFn:       deps.listAgentsFn,
-		fallbackModes:      fallbackModes,
-		useFallbackModes:   useFallbackModes && fallbackModes != nil,
-		fallbackConfig:     fallbackConfig,
-	}
 }
 
 func (p gatewayPresentationSource) SessionModes(ctx context.Context, active session.Session) (*appserver.PresentationModeState, error) {
@@ -116,7 +84,7 @@ func (p gatewayPresentationSource) SessionModes(ctx context.Context, active sess
 	}
 	if modes != nil {
 		modes.Target = appserver.PresentationModeTargetApproval
-		if p.useFallbackModes {
+		if p.fallbackModes != nil {
 			modes.Target = appserver.PresentationModeTargetApp
 		}
 	}
@@ -127,7 +95,7 @@ func (p gatewayPresentationSource) sessionApprovalModes(ctx context.Context, ses
 	if p.fullAccessMode() {
 		return &appserver.PresentationModeState{CurrentModeID: dangerouslySkipPermissionsModeLabel}, nil
 	}
-	if p.useFallbackModes {
+	if p.fallbackModes != nil {
 		modes, err := p.fallbackModes.SessionModes(ctx, session)
 		return presentationModesFromACP(modes), err
 	}
@@ -194,22 +162,12 @@ func (p gatewayPresentationSource) SessionModels(ctx context.Context, session se
 	if !errors.Is(err, sessionprofile.ErrNotFound) {
 		return nil, err
 	}
-	snapshot := p.modelSnapshot()
-	if len(snapshot.Configs) == 0 {
-		return nil, nil
-	}
-	if err := modelconfig.ValidatePublicSelectors(snapshot.Configs); err != nil {
+	selection, err := p.modelSelection(ctx, session)
+	if err != nil || len(selection.configs) == 0 {
 		return nil, err
 	}
-	current, _, ok, err := p.currentModelConfig(ctx, session)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, nil
-	}
-	models := make([]appserver.PresentationModel, 0, len(snapshot.Configs))
-	for _, cfg := range snapshot.Configs {
+	models := make([]appserver.PresentationModel, 0, len(selection.configs))
+	for _, cfg := range selection.configs {
 		models = append(models, appserver.PresentationModel{
 			ID:          modelconfig.PublicSelector(cfg),
 			Name:        cfg.Alias,
@@ -217,14 +175,15 @@ func (p gatewayPresentationSource) SessionModels(ctx context.Context, session se
 		})
 	}
 	return &appserver.PresentationModelState{
-		CurrentModelID:  current,
+		CurrentModelID:  modelconfig.PublicSelector(selection.current),
 		AvailableModels: models,
 	}, nil
 }
 
 func (p gatewayPresentationSource) PromptCapabilities(context.Context) (appserver.PresentationCapabilities, error) {
 	image := false
-	for _, cfg := range p.modelSnapshot().Configs {
+	configs, _ := p.modelSnapshot()
+	for _, cfg := range configs {
 		if modelConfigSupportsImages(cfg) {
 			image = true
 			break
@@ -386,28 +345,19 @@ func (p gatewayPresentationSource) modeConfigOption(ctx context.Context, session
 }
 
 func (p gatewayPresentationSource) modelConfigOptions(ctx context.Context, session session.Session) ([]appserver.PresentationConfigOption, error) {
-	snapshot := p.modelSnapshot()
-	if len(snapshot.Configs) == 0 {
-		return nil, nil
-	}
-	if err := modelconfig.ValidatePublicSelectors(snapshot.Configs); err != nil {
+	selection, err := p.modelSelection(ctx, session)
+	if err != nil || len(selection.configs) == 0 {
 		return nil, err
 	}
-	current, cfg, ok, err := p.currentModelConfig(ctx, session)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, nil
-	}
+	cfg := selection.current
 	options := []appserver.PresentationConfigOption{{
 		Type:         "select",
 		ID:           acpConfigModelID,
 		Name:         "Model",
 		Description:  "Choose which configured model Caelis should use",
 		Category:     "model",
-		CurrentValue: current,
-		Options:      modelSelectOptions(snapshot.Configs),
+		CurrentValue: modelconfig.PublicSelector(cfg),
+		Options:      modelSelectOptions(selection.configs),
 	}}
 	reasoningLevels := reasoningLevelsForACPModel(cfg)
 	if len(reasoningLevels) > 0 {
@@ -417,17 +367,13 @@ func (p gatewayPresentationSource) modelConfigOptions(ctx context.Context, sessi
 			Name:         "Reasoning Effort",
 			Description:  "Choose how much reasoning effort the model should use",
 			Category:     "thought_level",
-			CurrentValue: p.currentReasoningEffort(ctx, session, cfg, reasoningLevels),
+			CurrentValue: currentReasoningEffort(selection.state, cfg, reasoningLevels),
 			Options:      reasoningSelectOptions(reasoningLevels),
 		})
 	}
 	if modelconfig.SupportsSpeedMode(cfg, "fast") {
-		state, stateErr := p.runtimeStateFn(ctx, session.SessionRef)
-		if stateErr != nil {
-			return nil, stateErr
-		}
 		value := "default"
-		if state.FastMode {
+		if selection.state.FastMode {
 			value = "fast"
 		}
 		options = append(options, appserver.PresentationConfigOption{Type: "select", ID: "service_tier", Name: "Service tier", CurrentValue: value,
@@ -437,37 +383,42 @@ func (p gatewayPresentationSource) modelConfigOptions(ctx context.Context, sessi
 	return options, nil
 }
 
-func (p gatewayPresentationSource) currentModelConfig(ctx context.Context, session session.Session) (string, ModelConfig, bool, error) {
-	snapshot := p.modelSnapshot()
-	if len(snapshot.Configs) == 0 {
-		return "", ModelConfig{}, false, nil
-	}
-	if p.runtimeStateFn == nil {
-		return "", ModelConfig{}, false, fmt.Errorf("gatewayapp: Session Runtime state is unavailable")
-	}
-	state, err := p.runtimeStateFn(ctx, session.SessionRef)
-	if err != nil {
-		return "", ModelConfig{}, false, err
-	}
-	ref := firstNonEmpty(state.ModelID, state.ModelAlias, snapshot.DefaultID, snapshot.DefaultAlias)
-	cfg, ok, err := modelconfig.ResolveSelector(snapshot.Configs, ref)
-	if err != nil {
-		return "", ModelConfig{}, false, err
-	}
-	if !ok {
-		cfg = snapshot.Configs[0]
-	}
-	return modelconfig.PublicSelector(cfg), cfg, true, nil
+// A picker uses one ordered catalog and one Session selection for its
+// current model, reasoning and speed options.
+type presentationModelSelection struct {
+	configs []ModelConfig
+	current ModelConfig
+	state   SessionRuntimeState
 }
 
-func (p gatewayPresentationSource) currentReasoningEffort(ctx context.Context, session session.Session, cfg ModelConfig, levels []string) string {
-	if p.runtimeStateFn != nil {
-		state, err := p.runtimeStateFn(ctx, session.SessionRef)
-		if err == nil {
-			if value := modelcatalog.NormalizeReasoningEffort(state.ReasoningEffort); value != "" {
-				return value
-			}
-		}
+func (p gatewayPresentationSource) modelSelection(ctx context.Context, active session.Session) (presentationModelSelection, error) {
+	configs, defaultID := p.modelSnapshot()
+	if len(configs) == 0 {
+		return presentationModelSelection{}, nil
+	}
+	if err := modelconfig.ValidatePublicSelectors(configs); err != nil {
+		return presentationModelSelection{}, err
+	}
+	if p.runtimeStateFn == nil {
+		return presentationModelSelection{}, fmt.Errorf("gatewayapp: Session Runtime state is unavailable")
+	}
+	state, err := p.runtimeStateFn(ctx, active.SessionRef)
+	if err != nil {
+		return presentationModelSelection{}, err
+	}
+	cfg, ok, err := modelconfig.ResolveSelector(configs, firstNonEmpty(state.ModelID, state.ModelAlias, defaultID))
+	if err != nil {
+		return presentationModelSelection{}, err
+	}
+	if !ok {
+		cfg = configs[0]
+	}
+	return presentationModelSelection{configs: configs, current: cfg, state: state}, nil
+}
+
+func currentReasoningEffort(state SessionRuntimeState, cfg ModelConfig, levels []string) string {
+	if value := modelcatalog.NormalizeReasoningEffort(state.ReasoningEffort); value != "" {
+		return value
 	}
 	for _, value := range []string{
 		cfg.ReasoningEffort,
@@ -508,9 +459,9 @@ func (p gatewayPresentationSource) sessionRef(sessionID string) session.SessionR
 	}
 }
 
-func (p gatewayPresentationSource) modelSnapshot() persistedModelConfig {
+func (p gatewayPresentationSource) modelSnapshot() ([]ModelConfig, string) {
 	if p.modelSnapshotFn == nil {
-		return persistedModelConfig{}
+		return nil, ""
 	}
 	return p.modelSnapshotFn()
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/caelis-labs/caelis/internal/acpbridge"
 	"github.com/caelis-labs/caelis/internal/testenv"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 )
 
@@ -467,7 +468,7 @@ func copyRealMimoConfiguration(
 		},
 		Runtime: RuntimeConfig{ApprovalMode: "auto-review"},
 	}
-	if err := newAppConfigStore(targetStore).Save(targetDoc); err != nil {
+	if _, err := configstore.New(targetStore).CompareAndSave(t.Context(), targetDoc); err != nil {
 		t.Fatal(err)
 	}
 	sourceCredentials, err := credentialstore.New(sourceStore)

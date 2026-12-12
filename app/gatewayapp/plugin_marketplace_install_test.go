@@ -3,6 +3,7 @@ package gatewayapp
 import (
 	"context"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,8 +164,8 @@ func TestPluginServiceMarketplaceInstallRenamesExistingSameRoot(t *testing.T) {
 		SkillName:       "drawio",
 	})
 
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{{
 			ID:      "claude-code",
 			Name:    "drawio",
@@ -215,8 +216,8 @@ func TestPluginServiceMarketplaceInstallUpdatesSameIDAtNewRoot(t *testing.T) {
 	oldDir := filepath.Join(tmp, "old-drawio")
 	buildMinimalPluginDir(t, oldDir, `{"name":"old-drawio","version":"1.0.0"}`)
 
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{{
 			ID:      "drawio",
 			Name:    "old-drawio",
@@ -264,8 +265,8 @@ func TestPluginServiceMarketplaceInstallRejectsIDCollisionOnRootRename(t *testin
 	otherDir := filepath.Join(tmp, "other-drawio")
 	buildMinimalPluginDir(t, otherDir, `{"name":"other-drawio","version":"1.0.0"}`)
 
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{ID: "drawio", Name: "other-drawio", Root: otherDir, Enabled: true},
 			{ID: "claude-code", Name: "drawio", Root: pluginDir, Enabled: true},

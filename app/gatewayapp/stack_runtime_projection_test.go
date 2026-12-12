@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -31,7 +32,7 @@ func TestNilStackRuntimeProjectionPreservesUnavailableResults(t *testing.T) {
 }
 
 func TestModelChoicesUnifyProviderAndACPProfiles(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	stack.composition.invalidateOwnPlacementSnapshot()
 
@@ -55,7 +56,7 @@ func TestModelChoicesUnifyProviderAndACPProfiles(t *testing.T) {
 }
 
 func TestInitialSessionControllerFreezesACPDefaultProfile(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	doc, err := stack.composition.authorities.store.LoadContext(context.Background())
 	if err != nil {
@@ -65,7 +66,7 @@ func TestInitialSessionControllerFreezesACPDefaultProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	stack.composition.invalidateOwnPlacementSnapshot()
@@ -102,7 +103,7 @@ func TestInitialSessionControllerFreezesACPDefaultProfile(t *testing.T) {
 }
 
 func TestInitialSessionControllerSealsStandardOnlySpeed(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	ctx := t.Context()
 	doc, err := stack.composition.authorities.store.LoadContext(ctx)
@@ -125,7 +126,7 @@ func TestInitialSessionControllerSealsStandardOnlySpeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	stack.composition.invalidateOwnPlacementSnapshot()
@@ -141,7 +142,7 @@ func TestInitialSessionControllerSealsStandardOnlySpeed(t *testing.T) {
 }
 
 func TestACPIngressCreatesKernelControllerAtomicallyUnderACPDefault(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	persistDisconnectTestAgent(t, stack, "codex")
 	ctx := context.Background()
 	doc, err := stack.composition.authorities.store.LoadContext(ctx)
@@ -152,7 +153,7 @@ func TestACPIngressCreatesKernelControllerAtomicallyUnderACPDefault(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	stack.composition.invalidateOwnPlacementSnapshot()
@@ -202,7 +203,7 @@ func TestACPIngressCreatesKernelControllerAtomicallyUnderACPDefault(t *testing.T
 
 func TestStackStartsWithACPDefaultAndNoProviderProfile(t *testing.T) {
 	storeDir := t.TempDir()
-	store := newAppConfigStore(storeDir)
+	store := configstore.New(storeDir)
 	doc, err := store.LoadContext(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +217,7 @@ func TestStackStartsWithACPDefaultAndNoProviderProfile(t *testing.T) {
 	}
 	doc.ExternalAgents = agents
 	doc.ModelProfiles = profiles
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()

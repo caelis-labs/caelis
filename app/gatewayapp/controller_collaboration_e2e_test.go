@@ -93,7 +93,7 @@ func RunLiveControllerCollaborationTest(t *testing.T, assemble func(*Stack) (app
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = host.composition.authorities.store.Save(doc); err != nil {
+	if _, err = host.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	parent, err := startGatewayAppTestSession(ctx, host, "live-codex-controller")

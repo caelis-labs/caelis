@@ -8,7 +8,6 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
@@ -41,14 +40,14 @@ func (r removedModelProfiles) providerIDForSelector(selector string) string {
 	return ""
 }
 
-func (s *controlCommandBackend) deleteHostModelAtRevision(ctx context.Context, alias string, expected *uint64) (hostModelMutationResult, error) {
+func (s *controlCommandBackend) deleteHostModelAtRevision(ctx context.Context, alias string, expected *uint64) (configurationMutation, error) {
 	doc, candidate, err := s.loadModelConfigurationCandidate(ctx, expected)
 	if err != nil {
-		return hostModelMutationResult{Revision: configurationErrorRevision(err, doc.ConfigurationRevision)}, err
+		return configurationMutation{Revision: configurationErrorRevision(err, doc.ConfigurationRevision)}, err
 	}
 	cfg, err := candidate.ResolveConfig(alias)
 	if err != nil {
-		return hostModelMutationResult{Revision: doc.ConfigurationRevision}, err
+		return configurationMutation{Revision: doc.ConfigurationRevision}, err
 	}
 	// The single-model API also accepts legacy provider selectors and configs
 	// that predate the unified ModelProfile catalog.
@@ -57,16 +56,16 @@ func (s *controlCommandBackend) deleteHostModelAtRevision(ctx context.Context, a
 	})
 }
 
-func (s *controlCommandBackend) deleteHostModelProfilesAtRevision(ctx context.Context, profileIDs []string, expected *uint64) (hostModelMutationResult, error) {
+func (s *controlCommandBackend) deleteHostModelProfilesAtRevision(ctx context.Context, profileIDs []string, expected *uint64) (configurationMutation, error) {
 	doc, candidate, err := s.loadModelConfigurationCandidate(ctx, expected)
 	if err != nil {
-		return hostModelMutationResult{Revision: configurationErrorRevision(err, doc.ConfigurationRevision)}, err
+		return configurationMutation{Revision: configurationErrorRevision(err, doc.ConfigurationRevision)}, err
 	}
 	removed := removedModelProfiles{providers: map[string]string{}, acp: map[string]struct{}{}}
 	// The catalog still advertises synthetic provider IDs for legacy configs.
 	// Index their exact config IDs so an alias cannot delete a different model.
 	legacyProviders := make(map[string]string)
-	for _, configured := range candidate.Snapshot().Configs {
+	for _, configured := range candidate.configs {
 		legacyProviders[modelprofile.BuildProviderID(configured.ID)] = configured.ID
 	}
 	profiles := make(map[string]modelprofile.ModelProfile, len(doc.ModelProfiles.Profiles))
@@ -81,7 +80,7 @@ func (s *controlCommandBackend) deleteHostModelProfilesAtRevision(ctx context.Co
 				removed.providers[id] = configID
 				continue
 			}
-			return hostModelMutationResult{Revision: doc.ConfigurationRevision}, errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("gatewayapp: unknown model profile %q", id))
+			return configurationMutation{Revision: doc.ConfigurationRevision}, errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("gatewayapp: unknown model profile %q", id))
 		}
 		switch profile.Kind() {
 		case modelprofile.BackendProvider:
@@ -93,7 +92,7 @@ func (s *controlCommandBackend) deleteHostModelProfilesAtRevision(ctx context.Co
 	return s.deleteModelSelection(ctx, doc, candidate, removed)
 }
 
-func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc AppConfig, candidate *modelLookup, removed removedModelProfiles) (result hostModelMutationResult, returnErr error) {
+func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc AppConfig, candidate *modelLookup, removed removedModelProfiles) (result configurationMutation, returnErr error) {
 	beforeDoc := doc
 	removed.beforeProviders = doc.Models.Configs
 	result.Revision = doc.ConfigurationRevision
@@ -142,16 +141,7 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 			break
 		}
 	}
-	if profile, ok := modelprofile.Lookup(doc.ModelProfiles, doc.ModelProfiles.DefaultProfileID); ok && profile.Backend.Provider != nil {
-		candidate.SetDefaultWithFastMode(profile.Backend.Provider.ModelConfigID, doc.ModelProfiles.DefaultEffort, doc.ModelProfiles.DefaultFastMode)
-	}
-	doc.Models = candidate.Snapshot()
-	if profile, ok := modelprofile.Lookup(doc.ModelProfiles, doc.ModelProfiles.DefaultProfileID); !ok || profile.Backend.Provider == nil {
-		doc.Models.DefaultAlias = ""
-		doc.Models.DefaultID = ""
-		doc.Models.DefaultEffort = ""
-		doc.Models.DefaultFastMode = false
-	}
+	doc.Models = candidate.providerConfig()
 
 	credentialTxn, err := s.prepareProviderCredentialRetirement(
 		ctx,
@@ -170,28 +160,15 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 		}
 	}()
 
-	saved, persistWarning, persistErr := s.persistModelConfiguration(ctx, doc)
-	if persistErr != nil {
-		result.EffectStarted = configstore.WriteCommitted(persistErr)
-		result.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-		if result.EffectStarted {
-			persistErr = errors.Join(
-				persistErr,
-				wrapOptionalError("gatewayapp: commit retired provider credentials", credentialTxn.commit()),
-				s.observeCommittedModelConfiguration(ctx, saved),
-				wrapOptionalError("gatewayapp: reconcile active Session model removal", s.reconcileDeletedModelProfiles(ctx, saved.ConfigurationRevision, removed)),
-			)
-		}
-		return result, persistErr
+	result, err = s.commitConfiguration(ctx, doc, "model")
+	if err != nil {
+		return result, err
 	}
-	credentialCommitWarning := wrapOptionalError("gatewayapp: commit retired provider credentials", credentialTxn.commit())
-	result.EffectStarted = true
-	result.Revision = saved.ConfigurationRevision
 	result.Warning = errors.Join(
-		persistWarning,
-		credentialCommitWarning,
-		s.observeCommittedModelConfiguration(ctx, saved),
-		s.reconcileDeletedModelProfiles(ctx, saved.ConfigurationRevision, removed),
+		result.Warning,
+		wrapOptionalError("gatewayapp: commit retired provider credentials", credentialTxn.commit()),
+		s.observeCommittedModelConfiguration(ctx, result.Revision),
+		s.reconcileDeletedModelProfiles(ctx, result.Revision, removed),
 	)
 	return result, nil
 }
@@ -368,27 +345,20 @@ func (s *runtimeComposition) applyDeletedModelProfiles(ctx context.Context, plac
 		finishLookup(true)
 		finishCredential(true)
 	}
-	s.lookup.mu.RLock()
-	contextWindow := s.lookup.contextWindow
-	s.lookup.mu.RUnlock()
-	snapshot := s.lookup.Snapshot()
-	remaining := snapshot.Configs[:0]
-	for _, configured := range snapshot.Configs {
+	catalog := s.lookup.snapshot()
+	for id, configured := range catalog.configs {
 		if removed.hasProvider(configured.ID) {
 			if _, present := canonical.Config(configured.ID); !present {
-				continue
+				delete(catalog.configs, id)
 			}
 		}
-		remaining = append(remaining, configured)
 	}
-	snapshot.Configs = remaining
 	if replaceDefault {
-		snapshot.DefaultID = canonicalDefault
-		snapshot.DefaultAlias = canonical.DefaultAlias()
-		snapshot.DefaultEffort = canonical.DefaultEffort()
-		snapshot.DefaultFastMode = canonical.DefaultFastMode()
+		catalog.defaultID = canonicalDefault
+		catalog.defaultEffort = canonical.DefaultEffort()
+		catalog.defaultFastMode = canonical.DefaultFastMode()
 	}
-	s.lookup.Restore(snapshot, contextWindow)
+	s.lookup.replaceCatalog(catalog)
 
 	s.mu.Lock()
 	if modelID := s.activeRuntime.Model.ID; removed.hasProvider(modelID) {
@@ -402,7 +372,7 @@ func (s *runtimeComposition) applyDeletedModelProfiles(ctx context.Context, plac
 			s.activeRuntime.ModelProfileEffort = canonical.DefaultEffort()
 			s.activeRuntime.ModelFastMode = canonical.DefaultFastMode()
 		} else {
-			if effort := modelcatalog.NormalizeReasoningEffort(s.activeRuntime.ModelProfileEffort); effort != "" && !modelConfigSupportsReasoningEffort(configured, effort) {
+			if effort := modelcatalog.NormalizeReasoningEffort(s.activeRuntime.ModelProfileEffort); effort != "" && !modelconfig.SupportsReasoningEffort(configured, effort) {
 				s.activeRuntime.ModelProfileEffort = ""
 			}
 			if !modelconfig.SupportsSpeedMode(configured, "fast") {

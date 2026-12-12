@@ -12,11 +12,7 @@ import (
 )
 
 func (s *runtimeComposition) policyRules(ctx context.Context) ([]toolpolicy.Rule, func(), error) {
-	store := s.authorities.store
-	if err := store.inner.SetPathContext(ctx, store.path); err != nil {
-		return nil, nil, err
-	}
-	doc, release, err := store.inner.ReadForAdmission(ctx)
+	doc, release, err := s.authorities.store.ReadForAdmission(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

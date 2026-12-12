@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/caelis-labs/caelis/control/modelconfig"
 )
 
 type pinnedAPIKeyCredential struct {
@@ -134,7 +136,7 @@ func (l *modelLookup) beginPinAPIKeyCredential(ctx context.Context, configured M
 	if l == nil {
 		return nil, fmt.Errorf("gatewayapp: Session Runtime model lookup is unavailable")
 	}
-	configured = normalizeModelConfig(configured)
+	configured = modelconfig.NormalizeConfig(configured)
 	ref := strings.ToLower(strings.TrimSpace(configured.CredentialRef))
 	if !strings.HasPrefix(ref, "apikey:") {
 		return func(bool) {}, nil
@@ -174,7 +176,7 @@ func (l *modelLookup) beginPinAPIKeyCredential(ctx context.Context, configured M
 // materializeAPIKeyCredential copies one Runtime-owned API key into a
 // process-local child Session pin. It remains absent from durable configuration.
 func (l *modelLookup) materializeAPIKeyCredential(ctx context.Context, configured ModelConfig) (ModelConfig, error) {
-	configured = cloneSessionModelConfig(normalizeModelConfig(configured))
+	configured = cloneSessionModelConfig(modelconfig.NormalizeConfig(configured))
 	ref := strings.ToLower(strings.TrimSpace(configured.CredentialRef))
 	if l == nil || !strings.HasPrefix(ref, "apikey:") || strings.TrimSpace(configured.Token) != "" {
 		return configured, nil

@@ -10,7 +10,7 @@ import (
 )
 
 func TestSelfApprovalInheritsEffectiveParentSessionAndHostPosture(t *testing.T) {
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	profile, err := stack.connectTestModel(ModelConfig{Provider: "ollama", API: model.APIOllama, Model: "self-mode"})
 	if err != nil {
 		t.Fatal(err)

@@ -18,7 +18,7 @@ import (
 
 func TestDeleteModelsMixedProfilesPreservesConnectionAndSiblingSession(t *testing.T) {
 	ctx := t.Context()
-	stack := newStackForToolTestWithoutProfiles(t, assembly.ResolvedAssembly{})
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
 	principal := appserver.Principal{ID: stack.composition.authorities.userID}
 	commands := stack.ConfigurationCommands()
 	profiles, err := stack.connectTestModels([]ModelConfig{
@@ -50,7 +50,7 @@ func TestDeleteModelsMixedProfilesPreservesConnectionAndSiblingSession(t *testin
 		{Handle: agentbinding.HandleOrbit, ProfileID: selected, Effort: "none"},
 		{Handle: agentbinding.HandleZenith, ProfileID: sibling, Effort: "none"},
 	}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	doc, err = stack.composition.authorities.store.LoadContext(ctx)

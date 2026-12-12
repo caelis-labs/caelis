@@ -47,7 +47,7 @@ type runtimeHostAuthorities struct {
 	userID                  string
 	// store is used only as a configuration reader in detached Runtime values;
 	// only the Host root uses the write-hooked store instance.
-	store                   *appConfigStore
+	store                   *configstore.Store
 	storeDir                string
 	sandboxHostAuthorityDir string
 	diagnostics             *slog.Logger

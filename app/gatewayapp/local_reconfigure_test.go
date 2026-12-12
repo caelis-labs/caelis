@@ -101,7 +101,7 @@ func TestSandboxConfigurationCommandUsesHostCASAndSharedLedger(t *testing.T) {
 func TestSandboxConfigurationCommandPreservesCanonicalPolicyFields(t *testing.T) {
 	ctx := context.Background()
 	stack, _ := newLocalStateTestStack(t)
-	external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
+	external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
 	doc, err := external.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func TestSandboxConfigurationCommandPreservesCanonicalPolicyFields(t *testing.T)
 		NetworkEnabled:   &networkEnabled,
 	}
 	doc.Runtime.ApprovalMode = "manual"
-	saved, err := external.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := external.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +138,9 @@ func TestSandboxConfigurationCommandPreservesCanonicalPolicyFields(t *testing.T)
 	}
 	stack.composition.mu.RLock()
 	livePersisted := cloneSandboxConfig(stack.composition.process.sandboxPersisted)
-	liveRevision := stack.composition.process.sandboxRevision
 	stack.composition.mu.RUnlock()
-	if !reflect.DeepEqual(livePersisted, wantSandbox) || liveRevision != result.Revision {
-		t.Fatalf("live binding = %#v @ %d, want %#v @ %d", livePersisted, liveRevision, wantSandbox, result.Revision)
+	if !reflect.DeepEqual(livePersisted, wantSandbox) || persisted.ConfigurationRevision != result.Revision {
+		t.Fatalf("live binding = %#v @ %d, want %#v @ %d", livePersisted, persisted.ConfigurationRevision, wantSandbox, result.Revision)
 	}
 }
 
@@ -150,10 +149,11 @@ func TestSandboxConfigurationCommandRollsForwardAfterCommittedWriteFault(t *test
 	ctx, cancel := context.WithCancel(context.Background())
 	fault := errors.New("directory fsync after sandbox CAS failed")
 	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
-	committedFault := stack.composition.authorities.store.saveHook
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
+	ops := &stack.composition.authorities.store.WriteOps
+	syncDir := ops.FsyncDir
+	ops.FsyncDir = func(dir string) error {
 		cancel()
-		return committedFault(doc)
+		return syncDir(dir)
 	}
 	expected, err := stack.ControlStatus().ConfigurationRevision(ctx)
 	if err != nil {
@@ -174,11 +174,10 @@ func TestSandboxConfigurationCommandRollsForwardAfterCommittedWriteFault(t *test
 	stack.composition.mu.RLock()
 	live := cloneSandboxConfig(stack.composition.sandbox)
 	livePersisted := cloneSandboxConfig(stack.composition.process.sandboxPersisted)
-	liveRevision := stack.composition.process.sandboxRevision
 	stack.composition.mu.RUnlock()
 	if persisted.ConfigurationRevision != result.Revision || persisted.Sandbox.RequestedType != "host" ||
-		live.RequestedType != "host" || !reflect.DeepEqual(livePersisted, persisted.Sandbox) || liveRevision != result.Revision {
-		t.Fatalf("committed fault diverged durable/live: persisted=%#v live=%#v bound=%#v@%d result=%#v", persisted, live, livePersisted, liveRevision, result)
+		live.RequestedType != "host" || !reflect.DeepEqual(livePersisted, persisted.Sandbox) {
+		t.Fatalf("committed fault diverged durable/live: persisted=%#v live=%#v bound=%#v result=%#v", persisted, live, livePersisted, result)
 	}
 	replayed, replayErr := stack.ConfigurationCommands().SetSandboxBackend(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, request)
 	if replayErr != nil || replayed != result || writeCount() != 1 {
@@ -186,35 +185,11 @@ func TestSandboxConfigurationCommandRollsForwardAfterCommittedWriteFault(t *test
 	}
 }
 
-func TestSandboxConfigurationCommandDoesNotGuessRevisionWhenCommittedWriteCannotBeReadBack(t *testing.T) {
+func TestSandboxConfigurationCommandKeepsCommittedRevisionWhenReadbackFails(t *testing.T) {
 	stack, _ := newLocalStateTestStack(t)
 	fault := errors.New("directory fsync after sandbox CAS failed")
-	installCommittedConfigSaveFault(t, stack, "fsync", fault)
-	committedFault := stack.composition.authorities.store.saveHook
-	committedPath := stack.composition.authorities.store.path + ".committed"
-	pathBlocked := false
-	t.Cleanup(func() {
-		if !pathBlocked {
-			return
-		}
-		_ = os.Remove(stack.composition.authorities.store.path)
-		_ = os.Rename(committedPath, stack.composition.authorities.store.path)
-	})
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
-		committedErr := committedFault(doc)
-		if !configstore.WriteCommitted(committedErr) {
-			return committedErr
-		}
-		if err := os.Rename(stack.composition.authorities.store.path, committedPath); err != nil {
-			return errors.Join(committedErr, err)
-		}
-		if err := os.Mkdir(stack.composition.authorities.store.path, 0o700); err != nil {
-			_ = os.Rename(committedPath, stack.composition.authorities.store.path)
-			return errors.Join(committedErr, err)
-		}
-		pathBlocked = true
-		return committedErr
-	}
+	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
+	restore := blockReadAfterCommit(t, stack.composition.authorities.store)
 	expected, err := stack.ControlStatus().ConfigurationRevision(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -223,24 +198,17 @@ func TestSandboxConfigurationCommandDoesNotGuessRevisionWhenCommittedWriteCannot
 		WriteBase: appserver.WriteBase{OperationID: "sandbox-committed-write-readback-failed", ExpectedRevision: &expected},
 		Backend:   "host",
 	})
-	if !errors.Is(err, fault) || result.Outcome != appserver.OutcomeUnknown || result.Revision != 0 {
+	if !errors.Is(err, fault) || result.Outcome != appserver.OutcomeUnknown || result.Revision != expected+1 || writeCount() != 1 {
 		t.Fatalf("SetSandboxBackend(committed readback failure) = %#v, %v", result, err)
 	}
 	stack.composition.mu.RLock()
 	live := cloneSandboxConfig(stack.composition.sandbox)
 	livePersisted := cloneSandboxConfig(stack.composition.process.sandboxPersisted)
-	liveRevision := stack.composition.process.sandboxRevision
 	stack.composition.mu.RUnlock()
-	if liveRevision != 0 {
-		t.Fatalf("live binding = %#v / %#v @ %d, want unknown revision", live, livePersisted, liveRevision)
+	if stack.ControlStatus().Sandbox().RequestedBackend != "host" || live.RequestedType != "host" || livePersisted.RequestedType != "host" {
+		t.Fatalf("live binding = %#v / %#v, want host", live, livePersisted)
 	}
-	if err := os.Remove(stack.composition.authorities.store.path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(committedPath, stack.composition.authorities.store.path); err != nil {
-		t.Fatal(err)
-	}
-	pathBlocked = false
+	restore()
 	persisted, err := stack.composition.authorities.store.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -250,35 +218,38 @@ func TestSandboxConfigurationCommandDoesNotGuessRevisionWhenCommittedWriteCannot
 	}
 }
 
+func configureMalformedPlugin(t *testing.T, stack *Stack) AppConfig {
+	t.Helper()
+	store := stack.composition.authorities.store
+	doc, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "malformed-plugin")
+	dir := filepath.Join(root, ".caelis-plugin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plugin.json"), []byte("invalid-json{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc.Plugins = []PluginConfig{{ID: "malformed-plugin", Root: root, Enabled: true}}
+	saved, err := store.CompareAndSave(t.Context(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return saved
+}
+
 func TestSandboxConfigurationCommandDoesNotCompensateCommittedWrite(t *testing.T) {
 	stack, _ := newLocalStateTestStack(t)
-	doc, err := stack.composition.authorities.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pluginRoot := filepath.Join(t.TempDir(), "malformed-plugin")
-	manifestDir := filepath.Join(pluginRoot, ".caelis-plugin")
-	if err := os.MkdirAll(manifestDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), []byte("invalid-json{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	doc.Plugins = []PluginConfig{{ID: "malformed-plugin", Root: pluginRoot, Enabled: true}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
-		t.Fatal(err)
-	}
-	before, err := stack.composition.authorities.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := configureMalformedPlugin(t, stack)
 	fault := errors.New("directory fsync after sandbox CAS failed")
 	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
-	committedFault := stack.composition.authorities.store.saveHook
 	attempts := 0
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
+	stack.composition.authorities.store.WriteOps.SyncFile = func(file *os.File) error {
 		attempts++
-		return committedFault(doc)
+		return file.Sync()
 	}
 	expected := before.ConfigurationRevision
 	result, err := stack.ConfigurationCommands().SetSandboxBackend(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, appserver.SandboxRequest{
@@ -305,7 +276,7 @@ func TestSandboxLifecycleCommandClassifiesPreEffectAndEffectFailures(t *testing.
 		t.Fatal(err)
 	}
 	doc.Sandbox.RequestedType = "windows"
-	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +284,6 @@ func TestSandboxLifecycleCommandClassifiesPreEffectAndEffectFailures(t *testing.
 	previousExec := stack.composition.exec
 	stack.composition.sandbox = configstore.DefaultSandboxConfig(saved.Sandbox)
 	stack.composition.process.sandboxPersisted = cloneSandboxConfig(saved.Sandbox)
-	stack.composition.process.sandboxRevision = saved.ConfigurationRevision
 	stack.composition.exec = nil
 	stack.composition.mu.Unlock()
 	previousOverride := stack.composition.runtimeProcessSnapshot().sandboxOverride
@@ -369,7 +339,7 @@ func TestSandboxLifecycleCommandUsesCanonicalExternalPolicy(t *testing.T) {
 	}
 	doc.Sandbox.RequestedType = "windows"
 	doc.Sandbox.WritableRoots = []string{"/external/policy"}
-	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +375,7 @@ func TestSandboxLifecycleCommandDoesNotHoldConfigurationWriteBoundary(t *testing
 		t.Fatal(err)
 	}
 	doc.Sandbox.RequestedType = "windows"
-	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
+	saved, err := stack.composition.authorities.store.CompareAndSave(ctx, doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +389,6 @@ func TestSandboxLifecycleCommandDoesNotHoldConfigurationWriteBoundary(t *testing
 	stack.composition.mu.Lock()
 	stack.composition.sandbox = configstore.DefaultSandboxConfig(saved.Sandbox)
 	stack.composition.process.sandboxPersisted = cloneSandboxConfig(saved.Sandbox)
-	stack.composition.process.sandboxRevision = saved.ConfigurationRevision
 	stack.composition.exec = runtime
 	stack.composition.mu.Unlock()
 	t.Cleanup(func() {
@@ -514,8 +483,8 @@ func TestHostConfigurationMutationsDoNotReplaceActiveSessionRuntime(t *testing.T
 		Agents:      []controlagents.Agent{{ID: "disconnect-agent", ConnectionID: disconnectConnection.ID}},
 		Discoveries: []controlagents.DiscoverySnapshot{{ConnectionID: disconnectConnection.ID, SelectedModelID: "opus"}},
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	tests := []struct {
@@ -614,7 +583,7 @@ func TestHostConfigurationMutationsDoNotReplaceActiveSessionRuntime(t *testing.T
 		{
 			name: "set sandbox backend",
 			run: func() error {
-				_, _, err := stack.commandBackend.setSandboxBackendAtRevision(ctx, "auto", nil)
+				_, err := stack.commandBackend.setSandboxBackendAtRevision(ctx, "auto", nil)
 				return err
 			},
 			want: func(t *testing.T) {
@@ -673,19 +642,7 @@ func TestHostConfigurationMutationsDoNotReplaceActiveSessionRuntime(t *testing.T
 func TestBuildInitialGatewayRuntimeRejectsInitializedRuntimeBeforePlanLoad(t *testing.T) {
 	ctx := context.Background()
 	stack, activeSession := newLocalStateTestStack(t)
-	pluginRoot := filepath.Join(t.TempDir(), "malformed-plugin")
-	manifestDir := filepath.Join(pluginRoot, ".caelis-plugin")
-	if err := os.MkdirAll(manifestDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll(manifestDir) error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), []byte("invalid-json{"), 0o600); err != nil {
-		t.Fatalf("WriteFile(manifest) error = %v", err)
-	}
-	if err := stack.composition.authorities.store.Save(AppConfig{
-		Plugins: []PluginConfig{{ID: "malformed-plugin", Root: pluginRoot, Enabled: true}},
-	}); err != nil {
-		t.Fatalf("store.Save() error = %v", err)
-	}
+	configureMalformedPlugin(t, stack)
 
 	blocking := &blockingRuntime{session: activeSession, release: make(chan struct{})}
 	gw, err := kernelimpl.New(kernelimpl.Config{
@@ -736,19 +693,7 @@ func TestLoadGatewayBuildPlanSkipsInvalidPluginWithoutMutatingStack(t *testing.T
 	beforePlugins := clonePluginConfigs(stack.composition.activeRuntime.Plugins)
 	beforePrompt := stack.composition.activeRuntime.ResolvedPrompt
 
-	pluginRoot := filepath.Join(t.TempDir(), "malformed-plugin")
-	manifestDir := filepath.Join(pluginRoot, ".caelis-plugin")
-	if err := os.MkdirAll(manifestDir, 0o700); err != nil {
-		t.Fatalf("MkdirAll(manifestDir) error = %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), []byte("invalid-json{"), 0o600); err != nil {
-		t.Fatalf("WriteFile(manifest) error = %v", err)
-	}
-	if err := stack.composition.authorities.store.Save(AppConfig{
-		Plugins: []PluginConfig{{ID: "malformed-plugin", Root: pluginRoot, Enabled: true}},
-	}); err != nil {
-		t.Fatalf("store.Save() error = %v", err)
-	}
+	candidate := configureMalformedPlugin(t, stack)
 
 	sandboxCfg := stack.composition.sandbox
 	plan, err := stack.composition.loadGatewayBuildPlan(sandboxCfg, stack.composition.activeRuntime)
@@ -765,9 +710,7 @@ func TestLoadGatewayBuildPlanSkipsInvalidPluginWithoutMutatingStack(t *testing.T
 	if source.ID != "malformed-plugin" || source.Status != "failed" || !strings.Contains(source.Error, "parse enabled plugin") {
 		t.Fatalf("malformed plugin diagnostic = %+v", source)
 	}
-	if err := stack.composition.validateAgentAssemblyCandidate(AppConfig{
-		Plugins: []PluginConfig{{ID: "malformed-plugin", Root: pluginRoot, Enabled: true}},
-	}); err == nil || !strings.Contains(err.Error(), "parse enabled plugin") {
+	if err := stack.composition.validateAgentAssemblyCandidate(candidate); err == nil || !strings.Contains(err.Error(), "parse enabled plugin") {
 		t.Fatalf("explicit candidate validation = %v, want actionable plugin parse failure", err)
 	}
 	if stack.composition.gateway != beforeGateway {
@@ -883,7 +826,7 @@ func TestStackConnectRollsBackOnConfigSaveFailure(t *testing.T) {
 	stack.composition.mu.RLock()
 	beforeRuntime := stack.composition.activeRuntime
 	stack.composition.mu.RUnlock()
-	poisonConfigStorePath(t, stack)
+	blockConfigRead(t, stack.composition.authorities.store)
 
 	_, err := stack.connectTestModel(ModelConfig{
 		Provider: "ollama",
@@ -912,9 +855,9 @@ func TestStackSetSandboxBackendRollsBackOnConfigSaveFailure(t *testing.T) {
 	stack, _ := newLocalStateTestStack(t)
 	before := stack.ControlStatus().Sandbox()
 	beforeGateway := stack.composition.currentGateway()
-	poisonConfigStorePath(t, stack)
+	blockConfigRead(t, stack.composition.authorities.store)
 
-	_, _, err := stack.commandBackend.setSandboxBackendAtRevision(ctx, "auto", nil)
+	_, err := stack.commandBackend.setSandboxBackendAtRevision(ctx, "auto", nil)
 	if err == nil {
 		t.Fatal("SetSandboxBackend() error = nil, want config save failure")
 	}
@@ -929,27 +872,12 @@ func TestStackSetSandboxBackendRollsBackOnConfigSaveFailure(t *testing.T) {
 
 func TestStackSetSandboxBackendObservesNewerConcurrentSandboxWriter(t *testing.T) {
 	stack, _ := newLocalStateTestStack(t)
-	pluginRoot := filepath.Join(t.TempDir(), "malformed-plugin")
-	manifestDir := filepath.Join(pluginRoot, ".caelis-plugin")
-	if err := os.MkdirAll(manifestDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), []byte("invalid-json{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	doc, err := stack.composition.authorities.store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc.Plugins = []PluginConfig{{ID: "malformed-plugin", Root: pluginRoot, Enabled: true}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
-		t.Fatal(err)
-	}
+	configureMalformedPlugin(t, stack)
 
-	external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
-	previousSavedHook := stack.composition.authorities.store.savedHook
+	external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
+	previousSavedHook := stack.composition.authorities.store.AfterSave
 	injected := false
-	stack.composition.authorities.store.savedHook = func() {
+	stack.composition.authorities.store.AfterSave = func() {
 		if previousSavedHook != nil {
 			previousSavedHook()
 		}
@@ -962,12 +890,12 @@ func TestStackSetSandboxBackendObservesNewerConcurrentSandboxWriter(t *testing.T
 			t.Fatal(loadErr)
 		}
 		concurrent.Sandbox.RequestedType = "windows"
-		if saveErr := external.Save(concurrent); saveErr != nil {
+		if _, saveErr := external.CompareAndSave(t.Context(), concurrent); saveErr != nil {
 			t.Fatal(saveErr)
 		}
 	}
 
-	status, actualRevision, err := stack.commandBackend.setSandboxBackendAtRevision(context.Background(), "host", nil)
+	actualRevision, err := stack.commandBackend.setSandboxBackendAtRevision(context.Background(), "host", nil)
 	if err != nil {
 		t.Fatalf("SetSandboxBackend() error = %v", err)
 	}
@@ -981,9 +909,6 @@ func TestStackSetSandboxBackendObservesNewerConcurrentSandboxWriter(t *testing.T
 	if actualRevision != persisted.ConfigurationRevision {
 		t.Fatalf("SetSandboxBackend() revision = %d, want concurrent revision %d", actualRevision, persisted.ConfigurationRevision)
 	}
-	if status.RequestedBackend != "host" {
-		t.Fatalf("SetSandboxBackend() effective status = %#v, want fixed process override", status)
-	}
 	if observed := stack.ControlStatus().Sandbox(); observed.RequestedBackend != "host" || observed.Route != "host" {
 		t.Fatalf("SandboxStatus() after command = %#v, want fixed process override", observed)
 	}
@@ -993,15 +918,6 @@ func TestStackSetSandboxBackendObservesNewerConcurrentSandboxWriter(t *testing.T
 	if observedPolicy.RequestedType != "windows" {
 		t.Fatalf("observed canonical sandbox = %#v, want concurrent writer policy", observedPolicy)
 	}
-}
-
-func poisonConfigStorePath(t *testing.T, stack *Stack) {
-	t.Helper()
-	blocker := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blocker, []byte("block"), 0o600); err != nil {
-		t.Fatalf("WriteFile(blocker) error = %v", err)
-	}
-	stack.composition.authorities.store.path = filepath.Join(blocker, "config.json")
 }
 
 type blockingResolver struct{}

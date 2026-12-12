@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/toolpolicy"
 )
@@ -18,24 +17,20 @@ func (s *controlCommandBackend) executePolicyRuleCommand(ctx context.Context, ac
 	if s == nil || s.composition == nil || s.composition.authorities.store == nil {
 		return appserver.CommandResult{}, errors.New("policy configuration is unavailable")
 	}
-	doc, err := s.composition.authorities.store.LoadContext(ctx)
+	doc, result, err := s.loadConfigurationCommand(ctx, req.ExpectedRevision)
 	if err != nil {
-		return appserver.CommandResult{}, classifyConfigurationPreEffectError(err)
-	}
-	expected := expectedConfigurationRevision(req.ExpectedRevision)
-	if doc.ConfigurationRevision != expected {
-		return configurationCommandResult(doc.ConfigurationRevision), classifyConfigurationPreEffectError(&configstore.ConfigurationRevisionConflict{Expected: expected, Actual: doc.ConfigurationRevision})
+		return result, classifyConfigurationPreEffectError(err)
 	}
 	rules, err := toolpolicy.SetRule(doc.PolicyRules, req.Rule, req.Remove)
 	if err != nil {
-		return configurationCommandResult(doc.ConfigurationRevision), configurationRejectedError(errorcode.Wrap(errorcode.InvalidArgument, "invalid policy rule", err))
+		return result, configurationRejectedError(errorcode.Wrap(errorcode.InvalidArgument, "invalid policy rule", err))
 	}
 	if slices.Equal(rules, doc.PolicyRules) {
-		return configurationCommandResult(doc.ConfigurationRevision), nil
+		return result, nil
 	}
 	doc.PolicyRules = rules
-	saved, err := s.composition.authorities.store.CompareAndSave(ctx, expected, doc)
-	result := configurationCommandResult(configurationErrorRevision(err, saved.ConfigurationRevision))
+	saved, err := s.composition.authorities.store.CompareAndSave(ctx, doc)
+	result.Revision = configurationErrorRevision(err, saved.ConfigurationRevision)
 	if err != nil {
 		// Preserve the committed revision for exact RuleID/operation readback.
 		// An uncertain write cannot authorize the pending tool invocation.

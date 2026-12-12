@@ -15,6 +15,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	pluginapi "github.com/caelis-labs/caelis/control/plugin"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
@@ -161,8 +162,8 @@ func TestPluginServiceEnableDisableHappyPath(t *testing.T) {
 	buildMinimalPluginDir(t, pluginDir, `{"name":"my-plugin","version":"1.0.0","description":"A test plugin"}`)
 
 	// Pre-seed config with plugin disabled
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{{ID: "myplugin", Root: pluginDir, Enabled: false}},
 	}); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -280,8 +281,8 @@ func TestPluginServiceRemoveHappyPath(t *testing.T) {
 	pluginDir := filepath.Join(tmp, "myplugin")
 	buildMinimalPluginDir(t, pluginDir, `{"name":"my-plugin","version":"1.0.0","description":""}`)
 
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{{ID: "myplugin", Root: pluginDir, Enabled: false}},
 	}); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -327,8 +328,8 @@ func TestPluginServiceEnableValidatesBeforeCAS(t *testing.T) {
 	buildMinimalPluginDir(t, pluginDir, `{"name":"broken-plug","version":"0.1.0"}`)
 
 	// Seed config with plugin disabled
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{{ID: "brokenplug", Root: pluginDir, Enabled: false}},
 	}); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -381,8 +382,8 @@ func TestPluginServiceRemoveRejectsInvalidCandidateBeforeCAS(t *testing.T) {
 	buildMinimalPluginDir(t, badDir, `{"name":"bad","version":"1.0.0"}`)
 
 	// Both enabled initially
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{ID: "goodplugin", Root: goodDir, Enabled: true},
 			{ID: "badplugin", Root: badDir, Enabled: true},
@@ -445,8 +446,8 @@ func TestPluginServiceListSkipsParseForDisabled(t *testing.T) {
 	}
 
 	// Disabled plugin with a missing root directory.
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{ID: "ghost", Root: filepath.Join(tmp, "nonexistent"), Enabled: false, Name: "Ghost Plugin"},
 		},
@@ -560,8 +561,8 @@ func TestPluginServiceDisableRejectsInvalidCandidateBeforeCAS(t *testing.T) {
 	buildMinimalPluginDir(t, badDir, `{"name":"bad","version":"1.0.0"}`)
 
 	// Both enabled initially
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{ID: "goodplugin", Root: goodDir, Enabled: true},
 			{ID: "badplugin", Root: badDir, Enabled: true},
@@ -674,8 +675,8 @@ func TestPluginServiceValidationFailureDoesNotEnterConfigWriter(t *testing.T) {
 	goodDir := filepath.Join(tmp, "goodplugin")
 	buildMinimalPluginDir(t, goodDir, `{"name":"good","version":"1.0.0"}`)
 
-	configStore := newAppConfigStore(storeDir)
-	if err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	if _, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{ID: "goodplugin", Root: goodDir, Enabled: false},
 		},
@@ -692,9 +693,9 @@ func TestPluginServiceValidationFailureDoesNotEnterConfigWriter(t *testing.T) {
 	}
 
 	var saveCount int
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
+	stack.composition.authorities.store.WriteOps.CreateTemp = func(dir, pattern string) (*os.File, error) {
 		saveCount++
-		return nil
+		return os.CreateTemp(dir, pattern)
 	}
 
 	_, err := stack.plugins().Enable(ctx, "goodplugin")

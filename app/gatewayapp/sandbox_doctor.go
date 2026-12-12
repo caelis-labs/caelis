@@ -13,7 +13,7 @@ import (
 )
 
 func (s *controlCommandBackend) executeSandboxDoctor(ctx context.Context, principal appserver.Principal, req appserver.SandboxRequest) (appserver.CommandResult, error) {
-	doc, err := s.loadSandboxConfigDocument(ctx, req.ExpectedRevision)
+	doc, err := s.composition.authorities.store.LoadForUpdate(ctx, req.ExpectedRevision)
 	result := configurationCommandResult(doc.ConfigurationRevision)
 	if err != nil {
 		return result, classifyConfigurationPreEffectError(err)

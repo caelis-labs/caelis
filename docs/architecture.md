@@ -370,7 +370,16 @@ cursors and is atomically moved to `control/cursor.key`.
 
 AppConfig is the canonical product configuration document. Credential bytes stay
 in the credential store and AppConfig retains opaque references. Configuration
-writes use revision-aware atomic replacement; readers observe a complete document.
+writes go through [the configuration store](../app/gatewayapp/internal/configstore).
+A command checks its expected revision before preparing external effects. The
+store checks the loaded document's revision again under the writer lock before
+atomic replacement. A directory sync error after replacement carries the
+committed revision. Check the original operation before retrying.
+
+Provider speed choices come from the configured model and endpoint. The v2
+file omits the derived provider profile `speed` object on save and rebuilds it
+on load, including for older files that contain it. Explicit speed selections,
+Host defaults and ACP speed choices with their wire values remain persisted.
 
 Native MCP configuration is assembled from AppConfig plus supported user
 overlays. Project `.agents/mcp.json` or `.mcp.json` files are sampled only after

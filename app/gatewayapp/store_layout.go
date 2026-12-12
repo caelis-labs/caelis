@@ -45,7 +45,7 @@ func controlStreamSpoolRoot(storeDir string) string {
 // active Runtime can retain a launcher into the retired tree.
 func migrateRetiredStoreLayout(
 	ctx context.Context,
-	store *appConfigStore,
+	store *configstore.Store,
 	storeDir string,
 	doc AppConfig,
 	hostedCodexAvailable bool,
@@ -67,7 +67,7 @@ func migrateRetiredStoreLayout(
 				doc = next
 				break
 			}
-			saved, saveErr := store.CompareAndSave(ctx, doc.ConfigurationRevision, next)
+			saved, saveErr := store.CompareAndSave(ctx, next)
 			if saveErr == nil {
 				doc = saved
 				break

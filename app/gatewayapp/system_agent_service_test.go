@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -18,16 +19,16 @@ func TestAgentBindingServicePersistsSystemBindingForFutureReviewerAssembly(t *te
 		Alias: "openai-codex/gpt-5.6-sol", Provider: "openai-codex", Model: "gpt-5.6-sol",
 		ReasoningLevels: []string{"high", "xhigh"},
 	})
-	store := newAppConfigStore(t.TempDir())
+	store := configstore.New(t.TempDir())
 	profile, err := modelprofilebuilder.FromProvider(configuredModel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(AppConfig{
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{
 		Models:        persistedModelConfig{Configs: []ModelConfig{configuredModel}},
 		ModelProfiles: modelprofile.Configuration{DefaultProfileID: profile.ID, Profiles: []modelprofile.ModelProfile{profile}},
 	}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: store}}}
 	service := stack.testAgentBindings()

@@ -125,7 +125,6 @@ func Normalize(in ModelProfile) ModelProfile {
 
 // Kind reports the selected backend kind, or empty for an invalid union.
 func (p ModelProfile) Kind() BackendKind {
-	p = Normalize(p)
 	switch {
 	case p.Backend.Provider != nil && p.Backend.ACP == nil:
 		return BackendProvider
@@ -146,9 +145,9 @@ func (p ModelProfile) SupportsEffort(effort string) bool {
 // empty value is valid for ACP's explicit no-selector "none" capability.
 func (p ModelProfile) WireEffort(effort string) (string, bool) {
 	effort = modelcatalog.NormalizeReasoningEffort(effort)
-	for _, choice := range Normalize(p).Effort.Choices {
-		if choice.Canonical == effort {
-			return choice.WireValue, true
+	for _, choice := range p.Effort.Choices {
+		if modelcatalog.NormalizeReasoningEffort(choice.Canonical) == effort {
+			return strings.TrimSpace(choice.WireValue), true
 		}
 	}
 	return "", false
@@ -265,9 +264,9 @@ func ValidateConfiguration(in Configuration) error {
 // Lookup returns one detached profile by ID.
 func Lookup(in Configuration, id string) (ModelProfile, bool) {
 	id = NormalizeID(id)
-	for _, profile := range NormalizeConfiguration(in).Profiles {
-		if profile.ID == id {
-			return profile, true
+	for _, profile := range in.Profiles {
+		if id != "" && NormalizeID(profile.ID) == id {
+			return Normalize(profile), true
 		}
 	}
 	return ModelProfile{}, false

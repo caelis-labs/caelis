@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -51,7 +52,7 @@ func TestApplicationModelCapabilitiesReadCanonicalCatalog(t *testing.T) {
 		resolutions.Add(1)
 		return nil, errors.New("capability read built provider client")
 	}
-	external := newAppConfigStore(filepath.Dir(stack.composition.authorities.store.path))
+	external := configstore.New(filepath.Dir(stack.composition.authorities.store.Path()))
 	for _, capability := range []*bool{&yes, nil, &no, &yes} {
 		doc, err := external.LoadContext(ctx)
 		if err != nil {
@@ -67,7 +68,7 @@ func TestApplicationModelCapabilitiesReadCanonicalCatalog(t *testing.T) {
 		if !found {
 			t.Fatal("fixture model missing")
 		}
-		if _, err = external.CompareAndSave(ctx, doc.ConfigurationRevision, doc); err != nil {
+		if _, err = external.CompareAndSave(ctx, doc); err != nil {
 			t.Fatal(err)
 		}
 		got, err := stack.SessionProfiles().SessionModelCapabilities(ctx, principal, created.SessionID)
@@ -83,10 +84,9 @@ func TestApplicationModelCapabilitiesReadCanonicalCatalog(t *testing.T) {
 		}
 	}
 	// Failure must propagate rather than silently falling back to stale support.
-	path := stack.composition.authorities.store.path
-	stack.composition.authorities.store.path = t.TempDir() // A directory is not a configuration document.
+	restore := blockConfigRead(t, stack.composition.authorities.store)
 	got, err := stack.SessionProfiles().SessionModelCapabilities(ctx, principal, created.SessionID)
-	stack.composition.authorities.store.path = path
+	restore()
 	if err == nil || got.ImageInput != nil {
 		t.Fatal("unreadable catalog used stale lookup", got, err)
 	}

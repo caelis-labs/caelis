@@ -92,7 +92,6 @@ type runtimeProcessState struct {
 	config           *runtimeProcessConfigSource
 	sessionScopedMCP bool
 	sandboxPersisted SandboxConfig
-	sandboxRevision  uint64
 }
 
 // sessionRuntimeActivation is the selection snapshot for one detached Session

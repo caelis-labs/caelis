@@ -7,6 +7,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -73,7 +74,7 @@ func TestModelChoicesProjectConfirmedSessionSelection(t *testing.T) {
 func TestModelChoiceFastCapabilityRespectsEndpoint(t *testing.T) {
 	for _, baseURL := range []string{"", "https://api.openai.com/v1", "https://custom.invalid/v1"} {
 		cfg := ModelConfig{Provider: "openai", API: model.APIOpenAI, Model: "gpt-5.6-sol", BaseURL: baseURL, ReasoningEffort: "medium"}
-		choice := modelChoiceFromConfig(cfg)
+		choice := modelconfig.ChoiceFromConfig(cfg)
 		if choice.FastSupported != modelconfig.SupportsSpeedMode(cfg, "fast") || choice.FastSupported != (baseURL != "https://custom.invalid/v1") {
 			t.Fatalf("endpoint %q fast = %v", baseURL, choice.FastSupported)
 		}
@@ -120,7 +121,7 @@ func TestModelChoicesProjectLegacyProviderWithoutProfile(t *testing.T) {
 	if legacy.ReasoningEffort != "" || len(legacy.ReasoningLevels) != 0 {
 		t.Fatalf("legacy fixture carries reasoning metadata: %+v", legacy)
 	}
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load(config) error = %v", err)
@@ -132,7 +133,7 @@ func TestModelChoicesProjectLegacyProviderWithoutProfile(t *testing.T) {
 		doc.Models.ProviderEndpoints = append(doc.Models.ProviderEndpoints, endpoint)
 	}
 	doc.Models.Configs = append(doc.Models.Configs, legacy)
-	if err := store.Save(doc); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatalf("Save(profile-less provider config) error = %v", err)
 	}
 	if slices.ContainsFunc(doc.ModelProfiles.Profiles, func(profile modelprofile.ModelProfile) bool {

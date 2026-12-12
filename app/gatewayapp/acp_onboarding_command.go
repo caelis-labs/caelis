@@ -89,7 +89,7 @@ func (s *controlCommandBackend) prepareACPAtRevision(
 	if !ok || intent.Action != appserver.ActionACPAgentPrepare {
 		return result, errors.New("gatewayapp: ACP prepare operation intent is unavailable")
 	}
-	if err := s.preflightACPPreparation(ctx, result.Revision); err != nil {
+	if _, err := s.composition.authorities.store.LoadForUpdate(ctx, &result.Revision); err != nil {
 		return result, err
 	}
 
@@ -226,7 +226,7 @@ func (s *controlCommandBackend) prepareACPAuthenticationAtRevision(
 	if method.Type == controlagents.AuthenticationTerminal && !controlagents.TerminalAuthenticationAvailable(ctx) {
 		return result, errorcode.New(errorcode.FailedPrecondition, "gatewayapp: terminal ACP authentication capability is unavailable")
 	}
-	if err := s.preflightACPPreparation(ctx, result.Revision); err != nil {
+	if _, err := s.composition.authorities.store.LoadForUpdate(ctx, &result.Revision); err != nil {
 		return result, err
 	}
 
@@ -287,17 +287,6 @@ func (s *controlCommandBackend) prepareACPAuthenticationAtRevision(
 		result.Warning = errors.Join(result.Warning, fmt.Errorf("gatewayapp: persist authenticated ACP preparation: %w", err))
 	}
 	return result, nil
-}
-
-func (s *controlCommandBackend) preflightACPPreparation(ctx context.Context, expected uint64) error {
-	doc, err := s.composition.authorities.store.LoadContext(ctx)
-	if err != nil {
-		return err
-	}
-	if doc.ConfigurationRevision != expected {
-		return &configstore.ConfigurationRevisionConflict{Expected: expected, Actual: doc.ConfigurationRevision}
-	}
-	return nil
 }
 
 // ACPPreparationReadService is the focused Host-private preparation read

@@ -3,7 +3,6 @@ package gatewayapp
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -15,13 +14,13 @@ import (
 )
 
 func TestAgentBindingServicePersistsUnifiedProfileBindingForFutureActivation(t *testing.T) {
-	store := newAppConfigStore(t.TempDir())
+	store := configstore.New(t.TempDir())
 	profile := modelprofile.ModelProfile{
 		ID: "acp:claude:opus", DisplayName: "Claude Opus",
 		Backend: modelprofile.Backend{ACP: &modelprofile.ACPBackend{AgentID: "claude", RemoteModelID: "opus"}},
 		Effort:  modelprofile.EffortCapability{DefaultEffort: "none", Choices: []modelprofile.EffortChoice{{Canonical: "none"}}},
 	}
-	if err := store.Save(AppConfig{
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{
 		ExternalAgents: controlagents.Configuration{
 			Connections: []controlagents.Connection{{ID: "claude", Launcher: controlagents.Launcher{Command: "claude-acp"}}},
 			Agents:      []controlagents.Agent{{ID: "claude", Name: "Claude", ConnectionID: "claude"}},
@@ -56,44 +55,7 @@ func TestAgentBindingServicePersistsUnifiedProfileBindingForFutureActivation(t *
 	assertAgentBindingTarget(t, status, agentbinding.HandleOrbit, "")
 }
 
-func TestAgentBindingServiceRollsForwardAfterCommittedConfigWriteFault(t *testing.T) {
-	stack := newLocalStateTestHost(t)
-	profile, err := stack.connectTestModel(ModelConfig{Provider: "ollama", Model: "binding-committed"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fault := errors.New("directory fsync after rename failed")
-	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
-
-	revision, err := stack.ControlStatus().ConfigurationRevision(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := stack.AgentCommands().BindAgentBinding(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, appserver.BindAgentBindingRequest{
-		WriteBase: appserver.WriteBase{OperationID: "binding-committed-fault", ExpectedRevision: &revision},
-		Binding:   agentbinding.Binding{Handle: agentbinding.HandleOrbit, ProfileID: profile.ID, Effort: profile.Effort.DefaultEffort},
-	})
-	if err != nil || result.Outcome != appserver.OutcomeCommitted || !strings.Contains(result.Detail, fault.Error()) {
-		t.Fatalf("BindAgentBinding() = %#v, %v", result, err)
-	}
-	if writeCount() != 1 {
-		t.Fatalf("config writes = %d, want one committed write", writeCount())
-	}
-	status, err := stack.AgentBindings().AgentBindingStatus(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertAgentBindingTarget(t, status, agentbinding.HandleOrbit, profile.ID)
-	loaded, loadErr := stack.composition.authorities.store.Load()
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if binding, ok := agentbinding.Lookup(loaded.AgentBindings, agentbinding.HandleOrbit); !ok || binding.ProfileID != profile.ID {
-		t.Fatalf("committed binding = %#v, ok=%v", binding, ok)
-	}
-}
-
-func TestAgentBindingCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(t *testing.T) {
+func TestAgentBindingCommandKeepsCommittedRevisionWhenReadbackFails(t *testing.T) {
 	stack := newLocalStateTestHost(t)
 	profile, err := stack.connectTestModel(ModelConfig{Provider: "ollama", Model: "binding-readback"})
 	if err != nil {
@@ -101,37 +63,7 @@ func TestAgentBindingCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(t
 	}
 	fault := errors.New("directory fsync after rename failed")
 	writeCount := installCommittedConfigSaveFault(t, stack, "fsync", fault)
-	committedFault := stack.composition.authorities.store.saveHook
-	committedPath := stack.composition.authorities.store.path + ".committed"
-	pathBlocked := false
-	restore := func() {
-		if !pathBlocked {
-			return
-		}
-		if err := os.Remove(stack.composition.authorities.store.path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(committedPath, stack.composition.authorities.store.path); err != nil {
-			t.Fatal(err)
-		}
-		pathBlocked = false
-	}
-	t.Cleanup(restore)
-	stack.composition.authorities.store.saveHook = func(doc AppConfig) error {
-		committedErr := committedFault(doc)
-		if !configstore.WriteCommitted(committedErr) {
-			return committedErr
-		}
-		if err := os.Rename(stack.composition.authorities.store.path, committedPath); err != nil {
-			return errors.Join(committedErr, err)
-		}
-		if err := os.Mkdir(stack.composition.authorities.store.path, 0o700); err != nil {
-			_ = os.Rename(committedPath, stack.composition.authorities.store.path)
-			return errors.Join(committedErr, err)
-		}
-		pathBlocked = true
-		return committedErr
-	}
+	restore := blockReadAfterCommit(t, stack.composition.authorities.store)
 	expected, err := stack.ControlStatus().ConfigurationRevision(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +73,8 @@ func TestAgentBindingCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(t
 		Binding:   agentbinding.Binding{Handle: agentbinding.HandleOrbit, ProfileID: profile.ID, Effort: profile.Effort.DefaultEffort},
 	}
 	result, err := stack.AgentCommands().BindAgentBinding(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, request)
-	if !errors.Is(err, fault) || result.Outcome != appserver.OutcomeUnknown || result.Revision != 0 {
+	if err != nil || result.Outcome != appserver.OutcomeCommitted || result.Revision != expected+1 ||
+		!strings.Contains(result.Detail, fault.Error()) {
 		t.Fatalf("BindAgentBinding(committed readback failure) = %#v, %v", result, err)
 	}
 	restore()
@@ -152,6 +85,11 @@ func TestAgentBindingCommandCachesUnknownWhenCommittedRevisionCannotBeObserved(t
 	if binding, ok := agentbinding.Lookup(doc.AgentBindings, agentbinding.HandleOrbit); !ok || binding.ProfileID != profile.ID {
 		t.Fatalf("persisted binding = %#v, %v", binding, ok)
 	}
+	status, err := stack.AgentBindings().AgentBindingStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAgentBindingTarget(t, status, agentbinding.HandleOrbit, profile.ID)
 	replayed, replayErr := stack.AgentCommands().BindAgentBinding(context.Background(), appserver.Principal{ID: stack.composition.authorities.userID}, request)
 	if replayErr != nil || replayed != result || writeCount() != 1 {
 		t.Fatalf("BindAgentBinding(replay) = %#v, %v writes=%d; want %#v and one write", replayed, replayErr, writeCount(), result)

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 )
 
 func TestNewLocalStackLoadsPluginSkills(t *testing.T) {
@@ -45,8 +47,8 @@ func TestNewLocalStackLoadsPluginSkills(t *testing.T) {
 	}
 
 	// Prepare config store and write AppConfig with the plugin enabled
-	configStore := newAppConfigStore(storeDir)
-	err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	_, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{
 				ID:      "my-plugin",
@@ -123,8 +125,8 @@ func TestNewLocalStackIsolatesMalformedPlugin(t *testing.T) {
 	}
 
 	// Prepare config store and write AppConfig with the plugin enabled
-	configStore := newAppConfigStore(storeDir)
-	err := configStore.Save(AppConfig{
+	configStore := configstore.New(storeDir)
+	_, err := configStore.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{
 				ID:      "malformed-plugin",

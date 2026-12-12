@@ -41,46 +41,6 @@ import (
 	"github.com/caelis-labs/caelis/internal/sandboxrouter"
 )
 
-func (s *controlCommandBackend) loadSandboxConfigDocument(ctx context.Context, expected *uint64) (AppConfig, error) {
-	if s == nil || s.composition == nil {
-		return AppConfig{}, fmt.Errorf("gatewayapp: control command backend is unavailable")
-	}
-	if s.composition.authorities.store == nil {
-		if s.composition.process == nil {
-			return AppConfig{}, fmt.Errorf("gatewayapp: Host process state is unavailable")
-		}
-		s.composition.mu.RLock()
-		doc := AppConfig{
-			SchemaVersion:         configstore.SchemaVersionV2,
-			ConfigurationRevision: s.composition.process.sandboxRevision,
-			Sandbox:               cloneSandboxConfig(s.composition.process.sandboxPersisted),
-		}
-		s.composition.mu.RUnlock()
-		if expected != nil && doc.ConfigurationRevision != *expected {
-			return doc, &configstore.ConfigurationRevisionConflict{Expected: *expected, Actual: doc.ConfigurationRevision}
-		}
-		return doc, nil
-	}
-	doc, err := s.composition.authorities.store.LoadContext(ctx)
-	if err != nil {
-		return AppConfig{}, err
-	}
-	if expected != nil && doc.ConfigurationRevision != *expected {
-		return doc, &configstore.ConfigurationRevisionConflict{
-			Expected: *expected,
-			Actual:   doc.ConfigurationRevision,
-		}
-	}
-	return doc, nil
-}
-
-func (s *controlCommandBackend) persistSandboxConfigDocument(ctx context.Context, doc AppConfig) (AppConfig, error) {
-	if s == nil || s.composition == nil || s.composition.authorities.store == nil {
-		return doc, nil
-	}
-	return s.composition.authorities.store.CompareAndSave(ctx, doc.ConfigurationRevision, doc)
-}
-
 // buildInitialGatewayRuntime constructs the root or detached Session Runtime
 // exactly once from its fixed configuration snapshot. Host configuration
 // mutations never call this method.

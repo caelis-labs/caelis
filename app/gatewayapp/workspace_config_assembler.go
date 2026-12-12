@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
 	"github.com/caelis-labs/caelis/control/experimental"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -91,7 +93,7 @@ func (a *workspaceConfigAssembler) assembleHostSnapshot(
 	process := deps.processConfig.snapshot()
 	runtimeConfig := process.runtime
 	runtimeConfig.Experimental = experimental.Complete(doc.Experimental)
-	sandboxConfig := mergeSandboxConfig(doc.Sandbox, process.sandboxOverride)
+	sandboxConfig := sandboxpolicy.MergeConfig(doc.Sandbox, process.sandboxOverride)
 	securityPosture := resolveProcessSecurityPosture(runtimeConfig)
 	if securityPosture.RequiredSandboxBackend != "" {
 		sandboxConfig.RequestedType = string(securityPosture.RequiredSandboxBackend)
@@ -162,7 +164,7 @@ func (a *workspaceConfigAssembler) loadRuntimeModelSnapshot(ctx context.Context,
 		}
 		credentialRefs := providerProfileAPIKeyCredentialRefs(doc)
 		if pinned, ok := deps.authorities.sessionModelPins.config(ctx, active.SessionID); ok {
-			if _, err := lookup.upsert(pinned, false); err != nil {
+			if _, err := lookup.upsert(pinned); err != nil {
 				return AppConfig{}, nil, fmt.Errorf("gatewayapp: inject pinned model for Session %q: %w", active.SessionID, err)
 			}
 			credentialRefs = append(credentialRefs, pinned.CredentialRef)
@@ -240,7 +242,8 @@ func ptrToRuntimeConfigSnapshot(doc AppConfig) *AppConfig {
 }
 
 func cloneSessionModelConfig(config ModelConfig) ModelConfig {
-	config.ReasoningLevels = append([]string(nil), config.ReasoningLevels...)
+	config.ReasoningLevels = slices.Clone(config.ReasoningLevels)
+	config.SpeedModes = slices.Clone(config.SpeedModes)
 	if config.ImageInput != nil {
 		imageInput := *config.ImageInput
 		config.ImageInput = &imageInput

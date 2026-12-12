@@ -30,7 +30,7 @@ func TestMCPWatcherRetriesUnchangedFilesAndSeesSameTimestampReplacement(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.authorities.store.Save(doc); err != nil {
+	if _, err := s.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.workspace.CWD, ".mcp.json")

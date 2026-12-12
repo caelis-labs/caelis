@@ -130,11 +130,11 @@ func TestDangerouslySkipPermissionsForcesProcessHostMode(t *testing.T) {
 		t.Fatalf("YOLO child session options = %#v, must not request unavailable manual mode", self.SessionOptions)
 	}
 
-	if _, _, err := stack.commandBackend.setSandboxBackendAtRevision(context.Background(), "auto", nil); err == nil || !strings.Contains(err.Error(), "fixes the sandbox backend to Host") {
+	if _, err := stack.commandBackend.setSandboxBackendAtRevision(context.Background(), "auto", nil); err == nil || !strings.Contains(err.Error(), "fixes the sandbox backend to Host") {
 		t.Fatalf("SetSandboxBackend(auto) error = %v, want process Host lock", err)
 	}
-	if status, _, err := stack.commandBackend.setSandboxBackendAtRevision(context.Background(), "host", nil); err != nil || !status.FullAccessMode {
-		t.Fatalf("SetSandboxBackend(host) = %#v, %v; want safe no-op", status, err)
+	if _, err := stack.commandBackend.setSandboxBackendAtRevision(context.Background(), "host", nil); err != nil || !stack.ControlStatus().Sandbox().FullAccessMode {
+		t.Fatalf("SetSandboxBackend(host) = %#v, %v; want safe no-op", stack.ControlStatus().Sandbox(), err)
 	}
 }
 

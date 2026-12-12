@@ -17,6 +17,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/memorybinding"
 	"github.com/caelis-labs/caelis/internal/hostownership"
@@ -360,7 +361,7 @@ func TestSessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool(t *
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("Memory initialized files: %v, %v", entries, err)
 	}
-	doc, err := newAppConfigStore(root).Load()
+	doc, err := configstore.New(root).Load()
 	if err != nil {
 		t.Fatal(err)
 	}

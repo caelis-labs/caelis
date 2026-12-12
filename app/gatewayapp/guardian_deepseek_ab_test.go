@@ -18,6 +18,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
@@ -393,7 +394,7 @@ func copyGuardianABConfiguration(
 		},
 		Runtime: RuntimeConfig{ApprovalMode: "auto-review"},
 	}
-	if err := newAppConfigStore(targetStore).Save(targetDoc); err != nil {
+	if _, err := configstore.New(targetStore).CompareAndSave(t.Context(), targetDoc); err != nil {
 		t.Fatal(err)
 	}
 	sourceCredentials, err := credentialstore.New(sourceStore)

@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
@@ -20,6 +22,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 	hostacpendpoint "github.com/caelis-labs/caelis/app/gatewayapp/internal/acpendpoint"
 	adapterhostimpl "github.com/caelis-labs/caelis/app/gatewayapp/internal/adapterhost"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	acptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
@@ -360,7 +363,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	if cfg.HostOwnership != nil && !cfg.HostOwnership.Authorizes(storeDir) {
 		return nil, fmt.Errorf("gatewayapp: Host ownership does not authorize StoreDir")
 	}
-	configStore := newAppConfigStore(storeDir)
+	configStore := configstore.New(storeDir)
 	runtimeDiagnostics := newRuntimeDiagnosticsLogger(storeDir)
 	probeNativeSandboxHost(runtimeDiagnostics)
 	doc, err := configStore.Load()
@@ -382,8 +385,8 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	if err := recoverProviderCredentialRetirements(context.Background(), configStore, apiKeyCredentials); err != nil {
 		return nil, err
 	}
-	effectiveApprovalMode := approvalMode(firstNonEmpty(cfg.ApprovalMode, doc.Runtime.ApprovalMode))
-	effectivePolicyProfile := policyProfile(firstNonEmpty(cfg.PolicyProfile, doc.Runtime.PolicyProfile))
+	effectiveApprovalMode := string(approval.NormalizeMode(firstNonEmpty(cfg.ApprovalMode, doc.Runtime.ApprovalMode)))
+	effectivePolicyProfile := policy.NormalizeModeName(firstNonEmpty(cfg.PolicyProfile, doc.Runtime.PolicyProfile))
 	baseAssembly := assembly.CloneResolvedAssembly(cfg.Assembly)
 	fenceOwnerID, err := newStackFenceOwnerID()
 	if err != nil {
@@ -473,7 +476,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		"openai-codex": codexAuth,
 		"xai":          grokAuth,
 	})
-	lookup, err := newModelLookup(configStore, cfg.ContextWindow)
+	lookup, err := newModelLookupFromDocument(doc, cfg.ContextWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -538,14 +541,14 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		childControlURL:       cfg.ChildControlURL,
 		childControlTokenFile: cfg.ChildControlTokenFile,
 	})
-	sessionModelPins := newSessionModelPinRegistry(apiKeyCredentials.Get, lookup.Snapshot().Configs...)
+	sessionModelPins := newSessionModelPinRegistry(apiKeyCredentials.Get, lookup.configs)
 	stack := &Stack{
 		composition: runtimeComposition{
 			passiveServeRoot: cfg.LocalShell,
 			authorities: runtimeHostAuthorities{
 				imageCache:              model.NewImagePreparationCache(),
 				productDefaults:         cfg.BuiltinPackage,
-				mcp:                     newHostMCP(newAppConfigStore(storeDir), doc, runtimeDiagnostics),
+				mcp:                     newHostMCP(configstore.New(storeDir), doc, runtimeDiagnostics),
 				applicationChildClients: &applicationChildClientFactory{},
 				appName:                 appName,
 				userID:                  userID,
@@ -574,7 +577,6 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 				config:           processConfig,
 				sessionScopedMCP: cfg.SessionScopedMCP,
 				sandboxPersisted: cloneSandboxConfig(doc.Sandbox),
-				sandboxRevision:  doc.ConfigurationRevision,
 			},
 			sandbox: sandboxCfg,
 		},
@@ -607,7 +609,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		return nil, err
 	}
 	stack.composition.placementCache = newPlacementSnapshot(doc)
-	configStore.savedHook = stack.composition.invalidateOwnPlacementSnapshot
+	configStore.AfterSave = stack.composition.invalidateOwnPlacementSnapshot
 	controlAssembly, err := assembleHostControlServices(stack, cfg, storeDir, cursorSecret, sessionStore)
 	if err != nil {
 		_ = stack.Close()

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -80,7 +81,7 @@ func providerProfileAPIKeyCredentialRefs(doc AppConfig) []string {
 // a process that stopped between credential deletion and the AppConfig CAS. The
 // canonical snapshot is loaded while each receipt's reference locks are held so
 // a replacement cannot be mistaken for the source being recovered.
-func recoverProviderCredentialRetirements(ctx context.Context, store *appConfigStore, credentials *credentialstore.Store) error {
+func recoverProviderCredentialRetirements(ctx context.Context, store *configstore.Store, credentials *credentialstore.Store) error {
 	if store == nil || credentials == nil {
 		return nil
 	}

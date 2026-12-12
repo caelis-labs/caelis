@@ -158,8 +158,8 @@ func TestUntrustedWorkspaceDoesNotParseProjectMCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Set() error = %v", err)
 	}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)

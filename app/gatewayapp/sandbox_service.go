@@ -24,58 +24,47 @@ func logWindowsSandboxFallback(log *slog.Logger, rt sandbox.Runtime) {
 	}
 }
 
-func (s *controlCommandBackend) setSandboxBackendAtRevision(ctx context.Context, backend string, expected *uint64) (SandboxStatus, uint64, error) {
-	if s == nil {
-		return SandboxStatus{}, 0, configurationRejectedError(errorcode.New(errorcode.Unavailable, "gatewayapp: stack is unavailable"))
-	}
+func (s *controlCommandBackend) setSandboxBackendAtRevision(ctx context.Context, backend string, expected *uint64) (uint64, error) {
 	ctx = contextOrBackground(ctx)
 	if err := ctx.Err(); err != nil {
-		return SandboxStatus{}, 0, configurationRejectedError(err)
+		return 0, configurationRejectedError(err)
 	}
-	doc, err := s.loadSandboxConfigDocument(ctx, expected)
+	store := s.composition.authorities.store
+	doc, err := store.LoadForUpdate(ctx, expected)
 	if err != nil {
-		return SandboxStatus{}, doc.ConfigurationRevision, classifyConfigurationPreEffectError(err)
+		return doc.ConfigurationRevision, classifyConfigurationPreEffectError(err)
 	}
 	currentRevision := doc.ConfigurationRevision
 	normalized, err := configstore.NormalizeBackend(backend)
 	if err != nil {
-		return SandboxStatus{}, currentRevision, configurationRejectedError(errorcode.Wrap(errorcode.InvalidArgument, err.Error(), err))
+		return currentRevision, configurationRejectedError(errorcode.Wrap(errorcode.InvalidArgument, err.Error(), err))
 	}
 	process := s.composition.runtimeProcessSnapshot()
 	securityPosture := resolveProcessSecurityPosture(process.runtime)
-	runtimeOverride := process.sandboxOverride
 	if err := securityPosture.validateSandboxBackend(sandbox.Backend(normalized)); err != nil {
-		return SandboxStatus{}, currentRevision, configurationRejectedError(errorcode.Wrap(errorcode.FailedPrecondition, err.Error(), err))
+		return currentRevision, configurationRejectedError(errorcode.Wrap(errorcode.FailedPrecondition, err.Error(), err))
 	}
 	if securityPosture.RequiredSandboxBackend != "" {
-		return s.composition.SandboxStatus(), currentRevision, nil
+		return currentRevision, nil
 	}
-	nextCanonical := cloneSandboxConfig(doc.Sandbox)
-	nextCanonical.RequestedType = normalized
-	doc.Sandbox = nextCanonical
-	saved, persistErr := s.persistSandboxConfigDocument(ctx, doc)
+	doc.Sandbox.RequestedType = normalized
+	saved, persistErr := store.CompareAndSave(ctx, doc)
 	if persistErr != nil && !configstore.WriteCommitted(persistErr) {
-		return SandboxStatus{}, currentRevision, classifyConfigurationPreEffectError(persistErr)
+		return currentRevision, classifyConfigurationPreEffectError(persistErr)
 	}
 
-	observed := saved
-	observedErr := error(nil)
 	observeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if current, loadErr := s.loadSandboxConfigDocument(observeCtx, nil); loadErr != nil {
-		observedErr = loadErr
-	} else if current.ConfigurationRevision >= saved.ConfigurationRevision {
-		observed = current
+	observed, observedErr := store.LoadContext(observeCtx)
+	if observedErr != nil || observed.ConfigurationRevision < saved.ConfigurationRevision {
+		observed = saved
 	}
 	s.composition.mu.Lock()
 	if s.composition.process != nil {
 		s.composition.process.sandboxPersisted = cloneSandboxConfig(observed.Sandbox)
-		s.composition.process.sandboxRevision = observed.ConfigurationRevision
 	}
 	s.composition.mu.Unlock()
-	nextLive := mergeSandboxConfig(observed.Sandbox, runtimeOverride)
-	status := sandboxStatusFromRuntime(nextLive, nil)
-	return securityPosture.applySandboxStatus(status), observed.ConfigurationRevision, errors.Join(persistErr, observedErr)
+	return observed.ConfigurationRevision, errors.Join(persistErr, observedErr)
 }
 
 func (s *runtimeComposition) SandboxStatus() SandboxStatus {
@@ -110,9 +99,9 @@ func (s *runtimeComposition) doctorSandboxStatus(workspace session.WorkspaceRef)
 		persisted = cloneSandboxConfig(s.process.sandboxPersisted)
 	}
 	s.mu.RUnlock()
-	cfg := mergeSandboxConfig(persisted, s.runtimeProcessSnapshot().sandboxOverride)
+	cfg := sandboxpolicy.MergeConfig(persisted, s.runtimeProcessSnapshot().sandboxOverride)
 	cfg.RequestedType = string(sandbox.BackendWindows)
-	port := sandboxConfigToPortWithAuthority(cfg, workspace.CWD, s.authorities.storeDir, s.authorities.sandboxHostAuthorityDir)
+	port := sandboxConfigToPort(cfg, workspace.CWD, s.authorities.storeDir, s.authorities.sandboxHostAuthorityDir)
 	port.SkipAvailabilityProbe = true
 	target, err := sandbox.LifecycleTargetFor(port, nil)
 	if err != nil {
@@ -167,7 +156,7 @@ func (s *runtimeComposition) sandboxStatus(includeRuntime bool) SandboxStatus {
 	if activationPinned {
 		return securityPosture.applySandboxStatus(sandboxStatusFromRuntime(liveCfg, exec))
 	}
-	cfg := mergeSandboxConfig(persistedCfg, override)
+	cfg := sandboxpolicy.MergeConfig(persistedCfg, override)
 	if reflect.DeepEqual(configstore.NormalizeSandboxConfig(liveCfg), configstore.NormalizeSandboxConfig(cfg)) {
 		cfg = liveCfg
 	} else {
@@ -264,8 +253,4 @@ func applySandboxSetupProjection(status *SandboxStatus, setup sandbox.SetupStatu
 			status.SetupError = strings.TrimSpace(workspace.Error)
 		}
 	}
-}
-
-func mergeSandboxConfig(stored SandboxConfig, override SandboxConfig) SandboxConfig {
-	return sandboxpolicy.MergeConfig(stored, override)
 }

@@ -10,17 +10,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 
+	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
+	"github.com/caelis-labs/caelis/control/modelprofile"
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 // Load reads the current AppConfig. A pre-v2 document is converted once when
 // it contains settings that can be adopted safely. When none can be adopted,
 // Load preserves the file and returns current defaults with any conservative
 // execution settings required by malformed legacy fields.
-func (s *Store) Load() (document AppConfig, returnErr error) {
+func (s *Store) Load() (AppConfig, error) {
 	return s.LoadContext(context.Background())
 }
 
@@ -32,108 +34,83 @@ func (s *Store) LoadContext(ctx context.Context) (AppConfig, error) {
 	if s == nil {
 		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
 	}
+	data, version, err := s.readSource(ctx)
+	if err != nil {
+		return AppConfig{}, err
+	}
+	if version == SchemaVersionV2 {
+		return decodeCurrentAppConfig(data)
+	}
+	// Re-read after locking. A competing process may already have migrated.
+	doc, release, err := s.loadExclusive(ctx)
+	if err != nil {
+		return doc, err
+	}
+	return doc, release()
+}
+
+// readSource accepts missing files as empty current configurations. Only
+// callers that hold the writer lock may act on pre-v2 bytes.
+func (s *Store) readSource(ctx context.Context) ([]byte, int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return AppConfig{}, err
-	}
-	path, err := s.snapshotPath(ctx)
-	if err != nil {
-		return AppConfig{}, err
-	}
-	if strings.TrimSpace(path) == "" {
-		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
-	}
-	if _, err := os.Stat(filepath.Dir(path)); os.IsNotExist(err) {
-		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
-	} else if err != nil {
-		return AppConfig{}, err
-	}
-	data, err := readAppConfigSnapshot(ctx, path)
+	data, err := readAppConfigSnapshot(ctx, s.path)
 	if os.IsNotExist(err) {
-		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
+		return nil, SchemaVersionV2, nil
 	}
 	if err != nil {
-		return AppConfig{}, err
+		return nil, 0, err
 	}
 	version, err := appConfigSchemaVersion(data)
 	if err != nil {
-		return AppConfig{}, err
+		return nil, 0, err
 	}
 	switch version {
-	case 0, 1:
-		return s.loadLegacyContext(ctx, path)
-	case SchemaVersionV2:
-		return decodeCurrentAppConfig(data)
+	case 0, 1, SchemaVersionV2:
+		return data, version, nil
 	default:
-		return AppConfig{}, fmt.Errorf("gatewayapp: unsupported AppConfig schema version %d", version)
+		return nil, 0, fmt.Errorf("gatewayapp: unsupported AppConfig schema version %d", version)
 	}
 }
 
-func (s *Store) snapshotPath(ctx context.Context) (string, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return "", err
+// loadExclusive protects both legacy migration and permission consumption.
+// On success the caller owns release. No permission can outlive this lock.
+func (s *Store) loadExclusive(ctx context.Context) (AppConfig, func() error, error) {
+	if s == nil {
+		return AppConfig{}, nil, errors.New("gatewayapp: app config store unavailable")
+	}
+	lock, err := filelock.Acquire(ctx, s.path+".lock")
+	if err != nil {
+		return AppConfig{}, nil, fmt.Errorf("gatewayapp: lock app config: %w", err)
+	}
+	var doc AppConfig
+	var committed bool
+	data, version, err := s.readSource(ctx)
+	if err == nil {
+		if version == SchemaVersionV2 {
+			doc, err = decodeCurrentAppConfig(data)
+		} else {
+			doc, committed, err = s.migrateLocked(data, version)
 		}
 	}
-	s.pathMu.RLock()
-	defer s.pathMu.RUnlock()
-	return s.path, nil
+	release := func() error {
+		err := lock.Close()
+		if committed {
+			return MarkWriteCommitted(err)
+		}
+		return err
+	}
+	if err != nil {
+		return doc, nil, errors.Join(err, release())
+	}
+	return doc, release, nil
 }
 
-func (s *Store) loadLegacyContext(ctx context.Context, path string) (document AppConfig, returnErr error) {
-	if err := s.gate.LockContext(ctx); err != nil {
-		return AppConfig{}, err
-	}
-	currentPath, err := s.snapshotPath(ctx)
-	if err != nil {
-		s.gate.Unlock()
-		return AppConfig{}, err
-	}
-	if currentPath != path {
-		s.gate.Unlock()
-		return s.LoadContext(ctx)
-	}
-	defer s.gate.Unlock()
+func (s *Store) migrateLocked(data []byte, version int) (AppConfig, bool, error) {
+	path := s.path
 	s.migrationMu.Lock()
 	defer s.migrationMu.Unlock()
-
-	lock, err := acquireFileLock(ctx, path+".lock")
-	if err != nil {
-		return AppConfig{}, fmt.Errorf("gatewayapp: lock legacy app config migration: %w", err)
-	}
-	committed := false
-	defer func() {
-		closeErr := lock.Close()
-		if committed {
-			closeErr = writeCommittedError(closeErr)
-		}
-		returnErr = errors.Join(returnErr, closeErr)
-	}()
-	if err := ctx.Err(); err != nil {
-		return AppConfig{}, err
-	}
-	document, committed, returnErr = s.loadLegacyLocked(path)
-	return document, returnErr
-}
-
-func (s *Store) loadLegacyLocked(path string) (document AppConfig, committed bool, returnErr error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return AppConfig{}, false, err
-	}
-	version, err := appConfigSchemaVersion(data)
-	if err != nil {
-		return AppConfig{}, false, err
-	}
-	if version == SchemaVersionV2 {
-		doc, decodeErr := decodeCurrentAppConfig(data)
-		return doc, false, decodeErr
-	}
-	if version != 0 && version != 1 {
-		return AppConfig{}, false, fmt.Errorf("gatewayapp: unsupported AppConfig schema version %d", version)
-	}
 	migrated, err := decodeLegacyAppConfig(data)
 	if err != nil {
 		return AppConfig{}, false, err
@@ -144,32 +121,28 @@ func (s *Store) loadLegacyLocked(path string) (document AppConfig, committed boo
 		s.migration.SourcePreserved = true
 		return migrated.Document, false, nil
 	}
-	backupPath, fromSchema, backedUp, backupErr := s.backupLegacyDestinationUnlocked(path)
-	s.migration.FromSchema = fromSchema
-	if backedUp {
-		s.migration.BackupPath = backupPath
+	if err := s.backupLegacy(data, version); err != nil {
+		return AppConfig{}, false, err
 	}
-	if backupErr != nil {
-		s.migration.SourcePreserved = true
-		return AppConfig{}, false, backupErr
-	}
-	credentialTxn, err := applyLegacyCredentialWrites(filepath.Dir(path), migrated.CredentialWrites)
+	rollback, err := applyLegacyCredentialWrites(filepath.Dir(path), migrated.CredentialWrites)
 	if err != nil {
-		s.migration.SourcePreserved = true
 		return AppConfig{}, false, err
 	}
 	migrated.Document.ConfigurationRevision = 1
-	if err := s.saveUnlocked(path, migrated.Document, true); err != nil {
+	if err := s.saveUnlocked(migrated.Document, nil, true); err != nil {
 		persistErr := fmt.Errorf("gatewayapp: persist migrated app config: %w", err)
 		if WriteCommitted(err) {
 			return migrated.Document, true, persistErr
 		}
-		return AppConfig{}, false, errors.Join(persistErr, credentialTxn.rollback())
+		return AppConfig{}, false, errors.Join(persistErr, rollback())
 	}
 	return migrated.Document, true, nil
 }
 
 func decodeCurrentAppConfig(data []byte) (AppConfig, error) {
+	if data == nil {
+		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
+	}
 	var doc AppConfig
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return AppConfig{}, fmt.Errorf("gatewayapp: decode app config: %w", err)
@@ -184,75 +157,48 @@ func decodeCurrentAppConfig(data []byte) (AppConfig, error) {
 	return doc, nil
 }
 
-type legacyCredentialPrevious struct {
-	Ref     string
-	Source  credentialstore.Source
-	Existed bool
-}
-
-type legacyCredentialTransaction struct {
-	Store    *credentialstore.Store
-	Previous []legacyCredentialPrevious
-}
-
-func applyLegacyCredentialWrites(root string, writes []legacyCredentialWrite) (*legacyCredentialTransaction, error) {
+// Migration never replaces an existing credential. An identical source is
+// already adopted, and a conflicting source aborts the whole conversion.
+func applyLegacyCredentialWrites(root string, writes []legacyCredentialWrite) (func() error, error) {
 	store, err := credentialstore.New(root)
 	if err != nil {
 		return nil, err
 	}
-	txn := &legacyCredentialTransaction{Store: store}
+	ctx := context.Background()
+	var created []string
+	rollback := func() error {
+		var errs []error
+		for i := len(created) - 1; i >= 0; i-- {
+			errs = append(errs, store.Delete(ctx, created[i]))
+		}
+		return errors.Join(errs...)
+	}
 	for _, write := range writes {
-		previous, lookupErr := store.LookupSource(context.Background(), write.Ref)
-		switch {
-		case lookupErr == nil:
-			if previous != write.Source {
-				return nil, errors.Join(
-					fmt.Errorf("gatewayapp: migrate provider credential %q: existing source conflicts with legacy config", write.Ref),
-					txn.rollback(),
-				)
+		previous, err := store.LookupSource(ctx, write.Ref)
+		if err == nil {
+			if previous == write.Source {
+				continue
 			}
-			continue
-		case errors.Is(lookupErr, os.ErrNotExist):
-			txn.Previous = append(txn.Previous, legacyCredentialPrevious{Ref: write.Ref})
-		default:
-			return nil, errors.Join(lookupErr, txn.rollback())
+			err = fmt.Errorf("gatewayapp: migrate provider credential %q: existing source conflicts with legacy config", write.Ref)
 		}
-		if err := putLegacyCredentialSource(store, write.Ref, write.Source); err != nil {
-			return nil, errors.Join(err, txn.rollback())
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.Join(err, rollback())
 		}
-	}
-	return txn, nil
-}
-
-func (t *legacyCredentialTransaction) rollback() error {
-	if t == nil || t.Store == nil {
-		return nil
-	}
-	var errs []error
-	for index := len(t.Previous) - 1; index >= 0; index-- {
-		previous := t.Previous[index]
-		if previous.Existed {
-			errs = append(errs, putLegacyCredentialSource(t.Store, previous.Ref, previous.Source))
-		} else {
-			errs = append(errs, t.Store.Delete(context.Background(), previous.Ref))
+		// Put can report a durability failure after replacement.
+		created = append(created, write.Ref)
+		if err := store.Put(ctx, write.Ref, write.Source.APIKey); err != nil {
+			return nil, errors.Join(err, rollback())
 		}
 	}
-	return errors.Join(errs...)
+	return rollback, nil
 }
 
-func putLegacyCredentialSource(store *credentialstore.Store, ref string, source credentialstore.Source) error {
-	return store.Put(context.Background(), ref, source.APIKey)
-}
-
-// Save validates and atomically persists one current AppConfig document.
-func (s *Store) Save(doc AppConfig) error {
-	_, err := s.save(context.Background(), nil, doc)
-	return err
-}
-
-func (s *Store) save(ctx context.Context, expected *uint64, doc AppConfig) (saved AppConfig, returnErr error) {
+// CompareAndSave checks the loaded document revision under the writer lock.
+// A fresh document can only create revision one. The returned document carries
+// the committed revision even when subsequent durability checks fail.
+func (s *Store) CompareAndSave(ctx context.Context, doc AppConfig) (saved AppConfig, returnErr error) {
 	if s == nil {
-		return doc, nil
+		return AppConfig{}, errors.New("gatewayapp: app config store unavailable")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -260,17 +206,7 @@ func (s *Store) save(ctx context.Context, expected *uint64, doc AppConfig) (save
 	if err := ctx.Err(); err != nil {
 		return AppConfig{}, err
 	}
-	if err := s.gate.LockContext(ctx); err != nil {
-		return AppConfig{}, err
-	}
-	defer s.gate.Unlock()
-	path, err := s.snapshotPath(ctx)
-	if err != nil {
-		return AppConfig{}, err
-	}
-	if strings.TrimSpace(path) == "" {
-		return doc, nil
-	}
+	path := s.path
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return AppConfig{}, err
@@ -278,7 +214,7 @@ func (s *Store) save(ctx context.Context, expected *uint64, doc AppConfig) (save
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return AppConfig{}, err
 	}
-	lock, err := acquireFileLock(ctx, path+".lock")
+	lock, err := filelock.Acquire(ctx, path+".lock")
 	if err != nil {
 		return AppConfig{}, fmt.Errorf("gatewayapp: lock app config: %w", err)
 	}
@@ -286,26 +222,41 @@ func (s *Store) save(ctx context.Context, expected *uint64, doc AppConfig) (save
 	defer func() {
 		closeErr := lock.Close()
 		if committed {
-			closeErr = writeCommittedError(closeErr)
+			closeErr = MarkWriteCommitted(closeErr)
 		}
 		returnErr = errors.Join(returnErr, closeErr)
+		if committed && s.AfterSave != nil {
+			s.AfterSave()
+		}
 	}()
-	if err := ctx.Err(); err != nil {
-		return AppConfig{}, err
-	}
-	current, err := s.currentRevisionUnlocked(path)
+	previous, version, err := s.readSource(ctx)
 	if err != nil {
 		return AppConfig{}, err
 	}
-	if expected != nil && current != *expected {
-		return AppConfig{}, &ConfigurationRevisionConflict{Expected: *expected, Actual: current}
+	var current uint64
+	if version == SchemaVersionV2 && previous != nil {
+		var header struct {
+			ConfigurationRevision uint64 `json:"configuration_revision"`
+		}
+		if err := json.Unmarshal(previous, &header); err != nil {
+			return AppConfig{}, fmt.Errorf("gatewayapp: decode app config revision: %w", err)
+		}
+		current = header.ConfigurationRevision
+	}
+	if current != doc.ConfigurationRevision {
+		return AppConfig{}, &ConfigurationRevisionConflict{Expected: doc.ConfigurationRevision, Actual: current}
 	}
 	if current == math.MaxUint64 {
 		return AppConfig{}, errors.New("gatewayapp: configuration revision exhausted")
 	}
+	// Normalization discards empty roster entries. Explicit writes must
+	// reject them instead of silently changing the requested catalog.
+	if err := controlagents.ValidateConfiguration(doc.ExternalAgents); err != nil {
+		return AppConfig{}, fmt.Errorf("gatewayapp: invalid external Agent configuration: %w", err)
+	}
 	doc.ConfigurationRevision = current + 1
 	s.migrationMu.Lock()
-	err = s.saveUnlocked(path, doc, false)
+	err = s.saveUnlocked(doc, previous, false)
 	s.migrationMu.Unlock()
 	if err != nil && !WriteCommitted(err) {
 		return AppConfig{}, err
@@ -314,35 +265,8 @@ func (s *Store) save(ctx context.Context, expected *uint64, doc AppConfig) (save
 	return doc, err
 }
 
-func (s *Store) currentRevisionUnlocked(path string) (uint64, error) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("gatewayapp: read app config revision: %w", err)
-	}
-	version, err := appConfigSchemaVersion(data)
-	if err != nil {
-		return 0, err
-	}
-	switch version {
-	case 0, 1:
-		return 0, nil
-	case SchemaVersionV2:
-		var header struct {
-			ConfigurationRevision uint64 `json:"configuration_revision"`
-		}
-		if err := json.Unmarshal(data, &header); err != nil {
-			return 0, fmt.Errorf("gatewayapp: decode app config revision: %w", err)
-		}
-		return header.ConfigurationRevision, nil
-	default:
-		return 0, fmt.Errorf("gatewayapp: unsupported AppConfig schema version %d", version)
-	}
-}
-
-func (s *Store) saveUnlocked(path string, doc AppConfig, migratingLegacy bool) error {
+func (s *Store) saveUnlocked(doc AppConfig, previous []byte, migratingLegacy bool) error {
+	path := s.path
 	// In-memory callers may construct a fresh document without spelling the
 	// current version. Any explicit version remains subject to validation.
 	if doc.SchemaVersion == 0 {
@@ -355,7 +279,7 @@ func (s *Store) saveUnlocked(path string, doc AppConfig, migratingLegacy bool) e
 		return err
 	}
 	doc = Normalize(doc)
-	if err := validateForSave(path, doc, migratingLegacy); err != nil {
+	if err := validateForSave(previous, doc); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
@@ -365,42 +289,45 @@ func (s *Store) saveUnlocked(path string, doc AppConfig, migratingLegacy bool) e
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
+	// Normalize has detached the profiles. Validate bindings against the full
+	// catalog first, then omit only provider speed choices rebuilt on load.
+	// ACP wire values are negotiated and cannot be inferred from a model ID.
+	for i, profile := range doc.ModelProfiles.Profiles {
+		if profile.Kind() == modelprofile.BackendProvider {
+			doc.ModelProfiles.Profiles[i].Speed = modelprofile.SpeedCapability{}
+		}
+	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("gatewayapp: encode app config: %w", err)
 	}
-	backupPath, fromSchema, backedUp, err := s.backupLegacyDestinationUnlocked(path)
-	if backupPath != "" {
-		s.migration.FromSchema = fromSchema
-	}
-	if backedUp {
-		s.migration.BackupPath = backupPath
-	}
+	// Inspect the destination immediately before replacement. Migration has
+	// already copied the original before credential writes. Recheck that
+	// the backup still agrees, including after an interrupted migration.
+	source, version, err := s.readSource(context.Background())
 	if err != nil {
-		s.migration.SourcePreserved = backupPath != ""
 		return err
 	}
-	err = AtomicWriteFile(path, data, 0o600, s.writeOps)
-	if backedUp {
-		if err == nil || WriteCommitted(err) {
-			s.migration.Migrated = migratingLegacy
-			s.migration.ExplicitReplacement = !migratingLegacy
-			s.migration.SourcePreserved = false
-		} else {
-			s.migration.SourcePreserved = true
-		}
+	if version == SchemaVersionV2 {
+		return atomicWriteFile(path, data, 0o600, s.WriteOps)
 	}
+	if err := s.backupLegacy(source, version); err != nil {
+		return err
+	}
+	err = atomicWriteFile(path, data, 0o600, s.WriteOps)
+	if err == nil || WriteCommitted(err) {
+		s.migration.Migrated = migratingLegacy
+		s.migration.ExplicitReplacement = !migratingLegacy
+		s.migration.SourcePreserved = false
+	}
+
 	return err
 }
 
 // Unrelated Host writes may preserve an already-persisted malformed optional
 // MCP entry. A new or changed MCP catalog must still pass strict validation.
-func validateForSave(path string, doc AppConfig, migratingLegacy bool) error {
-	if err := mcpconfig.Validate(doc.MCPServers); err == nil || migratingLegacy {
-		return Validate(doc)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+func validateForSave(data []byte, doc AppConfig) error {
+	if data == nil || mcpconfig.Validate(doc.MCPServers) == nil {
 		return Validate(doc)
 	}
 	previous, err := decodeCurrentAppConfig(data)
@@ -427,51 +354,38 @@ func (e *legacyBackupWriteError) Is(target error) bool {
 	return e != nil && errors.Is(e.err, target)
 }
 
-func (s *Store) backupLegacyDestinationUnlocked(path string) (string, int, bool, error) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return "", 0, false, nil
-	}
-	if err != nil {
-		return "", 0, false, fmt.Errorf("gatewayapp: read app config before save: %w", err)
-	}
-	version, err := appConfigSchemaVersion(data)
-	if err != nil {
-		return "", 0, false, fmt.Errorf("gatewayapp: inspect app config before save: %w", err)
-	}
-	if version == SchemaVersionV2 {
-		return "", 0, false, nil
-	}
-	if version != 0 && version != 1 {
-		return "", version, false, fmt.Errorf("gatewayapp: unsupported AppConfig schema version %d", version)
-	}
-	backupPath := path + ".v1.bak"
-	info, statErr := os.Lstat(backupPath)
+// backupLegacy runs with the writer and migration locks held. Only an
+// exact byte-for-byte copy can be reused after an interrupted conversion.
+func (s *Store) backupLegacy(data []byte, version int) error {
+	s.migration.FromSchema = version
+	s.migration.SourcePreserved = true
+	backupPath := s.path + ".v1.bak"
+	info, err := os.Lstat(backupPath)
 	switch {
-	case statErr == nil:
-		if !info.Mode().IsRegular() {
-			return backupPath, version, false, &legacyBackupWriteError{err: fmt.Errorf("existing backup is not a regular file")}
+	case os.IsNotExist(err):
+		err = atomicWriteFile(backupPath, data, 0o600, s.backupWriteOps)
+		if err == nil || WriteCommitted(err) {
+			s.migration.BackupPath = backupPath
 		}
+	case err != nil:
+		return &legacyBackupWriteError{err: err}
+	case !info.Mode().IsRegular():
+		return &legacyBackupWriteError{err: errors.New("existing backup is not a regular file")}
+	default:
 		existing, readErr := os.ReadFile(backupPath)
 		if readErr != nil {
-			return backupPath, version, false, &legacyBackupWriteError{err: readErr}
+			return &legacyBackupWriteError{err: readErr}
 		}
 		if !bytes.Equal(existing, data) {
-			return backupPath, version, false, &legacyBackupWriteError{err: fmt.Errorf("existing backup conflicts with the legacy source")}
+			return &legacyBackupWriteError{err: errors.New("existing backup conflicts with the legacy source")}
 		}
-		if chmodErr := os.Chmod(backupPath, 0o600); chmodErr != nil {
-			return backupPath, version, true, &legacyBackupWriteError{err: chmodErr}
-		}
-		return backupPath, version, true, nil
-	case !os.IsNotExist(statErr):
-		return backupPath, version, false, &legacyBackupWriteError{err: statErr}
+		s.migration.BackupPath = backupPath
+		err = os.Chmod(backupPath, 0o600)
 	}
-	err = AtomicWriteFile(backupPath, data, 0o600, s.backupWriteOps)
-	backedUp := err == nil || WriteCommitted(err)
 	if err != nil {
-		return backupPath, version, backedUp, &legacyBackupWriteError{err: err}
+		return &legacyBackupWriteError{err: err}
 	}
-	return backupPath, version, true, nil
+	return nil
 }
 
 func appConfigSchemaVersion(data []byte) (int, error) {

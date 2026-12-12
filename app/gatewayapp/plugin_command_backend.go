@@ -52,7 +52,7 @@ func (s *controlCommandBackend) executePluginCommand(ctx context.Context, action
 
 func (s *controlCommandBackend) mutatePluginAtRevision(ctx context.Context, action appserver.Action, request any) (pluginMutationResult, error) {
 	result := pluginMutationResult{}
-	if s == nil {
+	if s == nil || s.composition.authorities.store == nil {
 		return result, errors.New("gatewayapp: plugin configuration is unavailable")
 	}
 	expected, invoke, err := pluginMutationInvoker(action, request)
@@ -63,7 +63,7 @@ func (s *controlCommandBackend) mutatePluginAtRevision(ctx context.Context, acti
 	ctx = contextOrBackground(ctx)
 	// Preflight CAS revision before any external install/update effect so a
 	// stale request never mutates managed cache.
-	if err := s.preflightPluginConfigurationRevision(ctx, expected); err != nil {
+	if _, err := s.composition.authorities.store.LoadForUpdate(ctx, &expected); err != nil {
 		result.Revision = configurationErrorRevision(err, expected)
 		return result, err
 	}
@@ -89,23 +89,6 @@ func (s *controlCommandBackend) mutatePluginAtRevision(ctx context.Context, acti
 	}
 	result.Warning = warning
 	return result, nil
-}
-
-func (s *controlCommandBackend) preflightPluginConfigurationRevision(ctx context.Context, expected uint64) error {
-	if s == nil || s.composition.authorities.store == nil {
-		return errors.New("gatewayapp: plugin configuration is unavailable")
-	}
-	doc, err := s.composition.authorities.store.LoadContext(contextOrBackground(ctx))
-	if err != nil {
-		return err
-	}
-	if doc.ConfigurationRevision != expected {
-		return &configstore.ConfigurationRevisionConflict{
-			Expected: expected,
-			Actual:   doc.ConfigurationRevision,
-		}
-	}
-	return nil
 }
 
 func pluginMutationInvoker(

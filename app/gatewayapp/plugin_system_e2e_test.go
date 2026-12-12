@@ -15,6 +15,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
+	"github.com/caelis-labs/caelis/internal/testenv"
 	"github.com/caelis-labs/caelis/surfaces/headless"
 )
 
@@ -26,7 +28,7 @@ const (
 
 func TestPluginSkillAndSessionStartHookReachModel(t *testing.T) {
 	tmp := t.TempDir()
-	setHomeForGatewayAppTest(t, filepath.Join(tmp, "home"))
+	testenv.SetHome(t, filepath.Join(tmp, "home"))
 	storeDir := filepath.Join(tmp, "store")
 	workspaceDir := filepath.Join(tmp, "workspace")
 	if err := os.MkdirAll(workspaceDir, 0o700); err != nil {
@@ -42,7 +44,7 @@ func TestPluginSkillAndSessionStartHookReachModel(t *testing.T) {
 		Root:        pluginRoot,
 		Enabled:     true,
 	}}}
-	if err := newAppConfigStore(storeDir).Save(base); err != nil {
+	if _, err := configstore.New(storeDir).CompareAndSave(t.Context(), base); err != nil {
 		t.Fatalf("save temp config: %v", err)
 	}
 

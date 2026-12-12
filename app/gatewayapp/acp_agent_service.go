@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	sdkplacement "github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/agentregistry"
@@ -94,7 +95,7 @@ func spawnedCaelisSessionOptions(in controlagents.SessionOptions, mode string) c
 	}
 	// Built-in children share the Host's sandbox/policy configuration. Each
 	// Session owns its approval queue and Guardian, including automatic review.
-	out.ConfigValues[acpConfigModeID] = approvalMode(mode)
+	out.ConfigValues[acpConfigModeID] = string(approval.NormalizeMode(mode))
 	return out
 }
 

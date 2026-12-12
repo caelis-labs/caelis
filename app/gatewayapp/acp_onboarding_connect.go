@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/agentregistry"
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -17,8 +16,8 @@ func (s *controlCommandBackend) connectPreparedACPAtRevision(
 	ctx context.Context,
 	principal appserver.Principal,
 	req appserver.ConnectACPRequest,
-) (externalAgentMutationResult, []controlagents.ConnectedProfile, error) {
-	mutation := externalAgentMutationResult{Revision: expectedConfigurationRevision(req.ExpectedRevision)}
+) (configurationMutation, []controlagents.ConnectedProfile, error) {
+	mutation := configurationMutation{Revision: expectedConfigurationRevision(req.ExpectedRevision)}
 	preparation, err := s.ownedACPPreparation(ctx, principal.ID, req.PreparationRef, req.PreparationDigest)
 	if err != nil {
 		return mutation, nil, err
@@ -45,14 +44,10 @@ func (s *controlCommandBackend) connectPreparedACPAtRevision(
 		}
 	}
 
-	doc, err := s.composition.authorities.store.LoadContext(ctx)
+	doc, err := s.composition.authorities.store.LoadForUpdate(ctx, &mutation.Revision)
 	if err != nil {
+		mutation.Revision = configurationErrorRevision(err, mutation.Revision)
 		return mutation, nil, err
-	}
-	mutation.Revision = doc.ConfigurationRevision
-	expected := expectedConfigurationRevision(req.ExpectedRevision)
-	if doc.ConfigurationRevision != expected {
-		return mutation, nil, &configstore.ConfigurationRevisionConflict{Expected: expected, Actual: doc.ConfigurationRevision}
 	}
 	profiles := make([]modelprofile.ModelProfile, 0, len(selections))
 	connected := make([]controlagents.ConnectedProfile, 0, len(selections))
@@ -77,22 +72,10 @@ func (s *controlCommandBackend) connectPreparedACPAtRevision(
 	if err != nil {
 		return mutation, nil, fmt.Errorf("gatewayapp: update model profile catalog: %w", err)
 	}
-	saved, persistErr := s.composition.authorities.store.CompareAndSave(ctx, expected, doc)
-	if persistErr != nil && !configstore.WriteCommitted(persistErr) {
-		mutation.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-		return mutation, nil, persistErr
+	mutation, err = s.commitConfiguration(ctx, doc, "external Agent")
+	if err != nil {
+		return mutation, nil, err
 	}
-	mutation.EffectStarted = true
-	mutation.Revision = configurationErrorRevision(persistErr, saved.ConfigurationRevision)
-	if saved.ConfigurationRevision == 0 {
-		reconcileErr := s.reconcileCommittedExternalAgents(ctx)
-		return mutation, connected, errors.Join(
-			persistErr,
-			errors.New("gatewayapp: committed external Agent configuration revision is unknown"),
-			wrapOptionalError("gatewayapp: reconcile unobserved external Agent configuration", reconcileErr),
-		)
-	}
-	mutation.Warning = wrapOptionalError("gatewayapp: external Agent configuration durability warning", persistErr)
 	return mutation, connected, nil
 }
 

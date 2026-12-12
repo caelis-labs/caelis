@@ -26,6 +26,7 @@ import (
 	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
 	"github.com/caelis-labs/caelis/internal/testenv"
 
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	acptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
 )
@@ -160,7 +161,7 @@ func TestClassifyControlSteerErrorPreservesEffectCertainty(t *testing.T) {
 }
 
 func TestControlParticipantPlacementRejectsOnlyInvalidSelections(t *testing.T) {
-	store := newAppConfigStore(t.TempDir())
+	store := configstore.New(t.TempDir())
 	profile := modelprofile.ModelProfile{
 		ID:          "acp:claude:opus",
 		DisplayName: "Claude Opus",
@@ -173,7 +174,7 @@ func TestControlParticipantPlacementRejectsOnlyInvalidSelections(t *testing.T) {
 			ACPConfigID:   "effort",
 		},
 	}
-	if err := store.Save(AppConfig{
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{
 		ExternalAgents: controlagents.Configuration{
 			Connections: []controlagents.Connection{{
 				ID: "claude", Launcher: controlagents.Launcher{Command: "claude-acp"},
@@ -201,8 +202,8 @@ func TestControlParticipantPlacementRejectsOnlyInvalidSelections(t *testing.T) {
 }
 
 func TestControlParticipantPlacementStoreFailureRemainsUnknown(t *testing.T) {
-	store := newAppConfigStore(t.TempDir())
-	store.path = t.TempDir()
+	store := configstore.New(t.TempDir())
+	blockConfigRead(t, store)
 	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: store}}}
 	_, err := stack.composition.resolveControlParticipantPlacement(context.Background(), "acp:claude:opus", "xhigh")
 	if err == nil || errorcode.CodeOf(err) == errorcode.InvalidArgument {
@@ -216,7 +217,7 @@ func TestControlParticipantPlacementStoreFailureRemainsUnknown(t *testing.T) {
 }
 
 func TestControlHandlePlacementRejectsDeterministicSelectionFailure(t *testing.T) {
-	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: newAppConfigStore(t.TempDir())}}}
+	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: configstore.New(t.TempDir())}}}
 	_, err := stack.composition.resolveControlHandlePlacement(context.Background(), agentbinding.Handle("missing"))
 	var outcomeErr *appserver.OutcomeError
 	if !errors.As(err, &outcomeErr) ||
@@ -227,8 +228,8 @@ func TestControlHandlePlacementRejectsDeterministicSelectionFailure(t *testing.T
 }
 
 func TestControlHandlePlacementStoreFailureRemainsUnknown(t *testing.T) {
-	store := newAppConfigStore(t.TempDir())
-	store.path = t.TempDir()
+	store := configstore.New(t.TempDir())
+	blockConfigRead(t, store)
 	stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: store}}}
 	_, err := stack.composition.resolveControlHandlePlacement(context.Background(), agentbinding.HandleReviewer)
 	if err == nil || errorcode.CodeOf(err) == errorcode.FailedPrecondition {

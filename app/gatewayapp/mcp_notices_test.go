@@ -53,7 +53,7 @@ func TestMCPBlockedHTTPHandshakeDoesNotBlockRuntimeActivation(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.MCPServers = mcpconfig.Servers{"blocked": {Transport: mcp.TransportStreamableHTTP, URL: server.URL}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
@@ -88,7 +88,7 @@ func TestMCPFailurePublishesOneNoticeWithoutChangingCanonicalSession(t *testing.
 		t.Fatal(err)
 	}
 	doc.MCPServers = mcpconfig.Servers{"unreachable": {Command: filepath.Join(t.TempDir(), "missing-mcp")}}
-	if err := stack.composition.authorities.store.Save(doc); err != nil {
+	if _, err := stack.composition.authorities.store.CompareAndSave(t.Context(), doc); err != nil {
 		t.Fatal(err)
 	}
 	feed, err := stack.composition.authorities.controlFeeds.Session(active.SessionRef)

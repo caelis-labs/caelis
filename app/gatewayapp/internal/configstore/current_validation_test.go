@@ -127,8 +127,8 @@ func TestStoreRejectsDuplicateCurrentRecordsBeforeNormalization(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			doc := test.mutate(currentValidationFixture())
 			store := New(t.TempDir())
-			if err := store.Save(doc); err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("Save() error = %v, want containing %q", err, test.wantErr)
+			if _, err := store.CompareAndSave(t.Context(), doc); err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("CompareAndSave() error = %v, want containing %q", err, test.wantErr)
 			}
 
 			root := t.TempDir()
@@ -153,7 +153,7 @@ func TestStoreRejectsDuplicateCurrentRecordsBeforeNormalization(t *testing.T) {
 
 func TestZeroMemoryBindingIsOmittedFromCurrentDocument(t *testing.T) {
 	store := New(t.TempDir())
-	if err := store.Save(currentValidationFixture()); err != nil {
+	if _, err := store.CompareAndSave(t.Context(), currentValidationFixture()); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(store.Path())
@@ -207,11 +207,11 @@ func TestLoadIsolatesMalformedPersistedMCPServerButKeepsIdentityChecks(t *testin
 	if err != nil || len(loaded.MCPServers) != 2 {
 		t.Fatalf("Load() = %+v, %v", loaded.MCPServers, err)
 	}
-	if err := New(root).Save(loaded); err != nil {
+	if loaded, err = New(root).CompareAndSave(t.Context(), loaded); err != nil {
 		t.Fatalf("unrelated write did not preserve existing MCP entry: %v", err)
 	}
 	loaded.MCPServers["another-bad"] = mcpconfig.ServerConfig{}
-	if err := New(root).Save(loaded); err == nil || !strings.Contains(err.Error(), "invalid MCP servers") {
+	if _, err := New(root).CompareAndSave(t.Context(), loaded); err == nil || !strings.Contains(err.Error(), "invalid MCP servers") {
 		t.Fatalf("changed invalid MCP catalog was accepted: %v", err)
 	}
 	doc.MCPServers[" good "] = mcpconfig.ServerConfig{Command: "collision"}

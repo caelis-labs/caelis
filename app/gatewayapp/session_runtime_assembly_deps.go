@@ -2,6 +2,8 @@ package gatewayapp
 
 import (
 	"errors"
+
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 )
 
 // sessionRuntimeAssemblyDeps are the process-scoped authorities shared with
@@ -36,7 +38,7 @@ func newSessionRuntimeAssemblyDeps(host *Stack) (sessionRuntimeAssemblyDeps, err
 	if input == nil {
 		return sessionRuntimeAssemblyDeps{}, errors.New("gatewayapp: hosted child input route is required")
 	}
-	runtimeStore := newAppConfigStore(runtimeRoot.authorities.storeDir)
+	runtimeStore := configstore.New(runtimeRoot.authorities.storeDir)
 	if runtimeStore == nil {
 		return sessionRuntimeAssemblyDeps{}, errors.New("gatewayapp: Session Runtime configuration source is required")
 	}

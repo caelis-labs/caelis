@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	sessionmemory "github.com/caelis-labs/caelis/agent-sdk/session/memory"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
@@ -26,9 +29,9 @@ func TestAppConfigStoreRejectsCredentialMaterial(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			err := newAppConfigStore(root).Save(AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{configured}}})
+			_, err := configstore.New(root).CompareAndSave(t.Context(), AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{configured}}})
 			if err == nil || !strings.Contains(err.Error(), "credential store") {
-				t.Fatalf("Save() error = %v, want credential-store diagnostic", err)
+				t.Fatalf("CompareAndSave() error = %v, want credential-store diagnostic", err)
 			}
 			if _, statErr := os.Stat(filepath.Join(root, "config.json")); !os.IsNotExist(statErr) {
 				t.Fatalf("config file after rejected write: %v", statErr)
@@ -214,7 +217,7 @@ func TestLegacyMigrationDoesNotCreateEnvironmentCredential(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte(raw), 0o600); err != nil {
 		t.Fatalf("WriteFile(config.json) error = %v", err)
 	}
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -235,9 +238,9 @@ func TestAppConfigStoreDoesNotPersistImplicitSandboxNetworkDefault(t *testing.T)
 	t.Parallel()
 
 	root := t.TempDir()
-	store := newAppConfigStore(root)
-	if err := store.Save(AppConfig{}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	store := configstore.New(root)
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{}); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	doc, err := store.Load()
@@ -266,7 +269,7 @@ func TestAppConfigStoreLoadsManualSandboxNetworkDisabled(t *testing.T) {
 		t.Fatalf("WriteFile(config.json) error = %v", err)
 	}
 
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -274,8 +277,8 @@ func TestAppConfigStoreLoadsManualSandboxNetworkDisabled(t *testing.T) {
 	if doc.Sandbox.NetworkEnabled == nil || *doc.Sandbox.NetworkEnabled {
 		t.Fatalf("Sandbox.NetworkEnabled = %#v, want manual false", doc.Sandbox.NetworkEnabled)
 	}
-	if err := store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	persisted := readConfigFileForTest(t, root)
 	if !strings.Contains(persisted, `"network_enabled": false`) {
@@ -295,7 +298,7 @@ func TestAppConfigStoreNormalizesRuntimeConfig(t *testing.T) {
 		t.Fatalf("WriteFile(config.json) error = %v", err)
 	}
 
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -308,8 +311,8 @@ func TestAppConfigStoreNormalizesRuntimeConfig(t *testing.T) {
 	}
 
 	doc.Runtime = RuntimeConfig{ApprovalMode: "manual", PolicyProfile: "auto-review"}
-	if err := store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	persisted := readConfigFileForTest(t, root)
 	if !strings.Contains(persisted, `"approval_mode": "manual"`) {
@@ -324,9 +327,9 @@ func TestAppConfigStoreDefaultsRuntimeApprovalModeToAutoReview(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	store := newAppConfigStore(root)
-	if err := store.Save(AppConfig{}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	store := configstore.New(root)
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{}); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	doc, err := store.Load()
@@ -366,7 +369,7 @@ func TestAppConfigStoreIgnoresIntermediateConnectionsConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "config.json"), []byte(raw), 0o600); err != nil {
 		t.Fatalf("WriteFile(config.json) error = %v", err)
 	}
-	store := newAppConfigStore(root)
+	store := configstore.New(root)
 	doc, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -374,8 +377,8 @@ func TestAppConfigStoreIgnoresIntermediateConnectionsConfig(t *testing.T) {
 	if len(doc.Models.ProviderEndpoints) != 0 {
 		t.Fatalf("provider endpoints loaded from intermediate connections = %#v, want none", doc.Models.ProviderEndpoints)
 	}
-	if err := store.Save(doc); err != nil {
-		t.Fatalf("Save() error = %v", err)
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	persisted := readConfigFileForTest(t, root)
 	if strings.Contains(persisted, `"connections"`) || strings.Contains(persisted, "MIMO_TOKEN_PLAN_API_KEY") {
@@ -468,8 +471,8 @@ func TestAppConfigStoreIgnoresUnrecognizedLegacyUppercaseModelsKey(t *testing.T)
 	if got := readConfigFileForTest(t, root); got != raw {
 		t.Fatalf("legacy file was rewritten:\n%s", got)
 	}
-	replacement := newAppConfigStore(root)
-	if err := replacement.Save(AppConfig{}); err != nil {
+	replacement := configstore.New(root)
+	if _, err := replacement.CompareAndSave(t.Context(), AppConfig{}); err != nil {
 		t.Fatalf("Save(current replacement) error = %v", err)
 	}
 	backup, err := os.ReadFile(filepath.Join(root, "config.json.v1.bak"))
@@ -542,36 +545,6 @@ func TestHostConfiguresModelAfterUnusableLegacyAppConfig(t *testing.T) {
 	}
 }
 
-func TestAtomicWriteFileKeepsOriginalOnRenameFailure(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "config.json")
-	original := []byte(`{"models":{"default_model_id":"old"}}`)
-	if err := os.WriteFile(path, original, 0o600); err != nil {
-		t.Fatalf("WriteFile(original) error = %v", err)
-	}
-	renameErr := errors.New("rename failed")
-	err := atomicWriteFile(path, []byte(`{"models":{"default_model_id":"new"}}`), 0o600, atomicWriteOps{
-		rename: func(string, string) error { return renameErr },
-	})
-	if !errors.Is(err, renameErr) {
-		t.Fatalf("atomicWriteFile() error = %v, want rename failure", err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile(config.json) error = %v", err)
-	}
-	if string(got) != string(original) {
-		t.Fatalf("config after failed rename = %s, want original %s", got, original)
-	}
-	matches, err := filepath.Glob(filepath.Join(root, ".config.json.*.tmp"))
-	if err != nil {
-		t.Fatalf("Glob(temp) error = %v", err)
-	}
-	if len(matches) != 0 {
-		t.Fatalf("temporary files left after failed write: %#v", matches)
-	}
-}
-
 func readConfigFileForTest(t *testing.T, root string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, "config.json"))
@@ -585,8 +558,8 @@ func TestAppConfigStoreCanPersistPlugins(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	store := newAppConfigStore(root)
-	err := store.Save(AppConfig{
+	store := configstore.New(root)
+	_, err := store.CompareAndSave(t.Context(), AppConfig{
 		Plugins: []PluginConfig{
 			{
 				ID:          "superpowers",
@@ -603,7 +576,7 @@ func TestAppConfigStoreCanPersistPlugins(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	doc, err := store.Load()
@@ -624,8 +597,8 @@ func TestAppConfigStoreCanPersistMCPServers(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	store := newAppConfigStore(root)
-	err := store.Save(AppConfig{
+	store := configstore.New(root)
+	_, err := store.CompareAndSave(t.Context(), AppConfig{
 		MCPServers: mcpconfig.Servers{
 			"context7": {
 				Command: "npx",
@@ -634,7 +607,7 @@ func TestAppConfigStoreCanPersistMCPServers(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
 	doc, err := store.Load()
@@ -652,11 +625,11 @@ func TestAppConfigStorePersistsWorkspaceTrustDecision(t *testing.T) {
 
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
-	store := newAppConfigStore(root)
-	if err := store.Save(AppConfig{WorkspaceTrust: workspacetrust.Configuration{
+	store := configstore.New(root)
+	if _, err := store.CompareAndSave(t.Context(), AppConfig{WorkspaceTrust: workspacetrust.Configuration{
 		workspace: workspacetrust.Untrusted,
 	}}); err != nil {
-		t.Fatalf("Save() error = %v", err)
+		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 	doc, err := store.Load()
 	if err != nil {
@@ -665,4 +638,109 @@ func TestAppConfigStorePersistsWorkspaceTrustDecision(t *testing.T) {
 	if got := workspacetrust.Lookup(doc.WorkspaceTrust, workspace); got != workspacetrust.Untrusted {
 		t.Fatalf("workspace trust = %q, want %q", got, workspacetrust.Untrusted)
 	}
+}
+
+func checkConcurrentConfigWriters(t *testing.T, root string, expected uint64, mutate func(*Stack, string) (uint64, error)) {
+	t.Helper()
+	type outcome struct {
+		revision uint64
+		err      error
+	}
+	sessions := sessionmemory.NewStore(sessionmemory.Config{})
+	start := make(chan struct{})
+	results := make(chan outcome, 2)
+	var writes atomic.Int32
+	for _, name := range []string{"first", "second"} {
+		store := configstore.New(root)
+		store.WriteOps.SyncFile = func(file *os.File) error {
+			writes.Add(1)
+			return file.Sync()
+		}
+		stack := &Stack{composition: runtimeComposition{authorities: runtimeHostAuthorities{store: store}, sessions: sessions}}
+		testControlCommandBackend(stack)
+		go func() {
+			<-start
+			revision, err := mutate(stack, name)
+			results <- outcome{revision, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || !errors.Is(second.err, configstore.ErrConfigurationRevisionConflict) ||
+		first.revision != expected+1 || second.revision != expected+1 || writes.Load() != 1 {
+		t.Fatalf("writers = %+v, %+v, writes = %d, want commit and conflict at revision %d", first, second, writes.Load(), expected+1)
+	}
+}
+
+// Inject faults at the filesystem boundary so revision checks, serialization,
+// replacement and committed-write classification all use the production path.
+func installCommittedConfigSaveFault(t *testing.T, stack *Stack, stage string, fault error) func() int {
+	t.Helper()
+	store := stack.composition.authorities.store
+	writes := 0
+	switch stage {
+	case "chmod":
+		store.WriteOps.Chmod = func(path string, mode os.FileMode) error {
+			if path != store.Path() {
+				return os.Chmod(path, mode)
+			}
+			writes++
+			return fault
+		}
+	case "fsync":
+		store.WriteOps.FsyncDir = func(string) error {
+			writes++
+			return fault
+		}
+	default:
+		t.Fatalf("unknown committed fault stage %q", stage)
+	}
+	return func() int { return writes }
+}
+
+func blockReadAfterCommit(t *testing.T, store *configstore.Store) func() {
+	t.Helper()
+	var restore func()
+	after := store.AfterSave
+	store.AfterSave = func() {
+		if after != nil {
+			after()
+		}
+		restore = blockConfigRead(t, store)
+	}
+	return func() {
+		t.Helper()
+		if restore == nil {
+			t.Fatal("configuration was never committed")
+		}
+		restore()
+	}
+}
+
+func blockConfigRead(t *testing.T, store *configstore.Store) func() {
+	t.Helper()
+	path := store.Path()
+	backup := path + ".unavailable"
+	err := os.Rename(path, backup)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restore := sync.OnceFunc(func() {
+		if removeErr := os.Remove(path); removeErr != nil {
+			t.Fatal(removeErr)
+		}
+		if err == nil {
+			if restoreErr := os.Rename(backup, path); restoreErr != nil {
+				t.Fatal(restoreErr)
+			}
+		}
+	})
+	t.Cleanup(restore)
+	return restore
 }
