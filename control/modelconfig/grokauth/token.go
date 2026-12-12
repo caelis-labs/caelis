@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 type tokenResponse struct {
@@ -119,7 +121,7 @@ func (m *Manager) installLoginTokens(ctx context.Context, tokens tokenResponse) 
 	if err := ensureCredentialDirectory(m.credentialPath); err != nil {
 		return err
 	}
-	lock, err := acquireCredentialFileLock(ctx, m.credentialPath+".lock")
+	lock, err := filelock.Acquire(ctx, m.credentialPath+".lock")
 	if err != nil {
 		return fmt.Errorf("grokauth: acquire credential login lock: %w", err)
 	}

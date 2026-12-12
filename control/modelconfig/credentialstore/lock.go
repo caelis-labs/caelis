@@ -7,6 +7,8 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 var referenceGates = struct {
@@ -41,7 +43,7 @@ func (s *Store) acquireReferenceLock(ctx context.Context, ref string) (*referenc
 	if err != nil {
 		return nil, err
 	}
-	file, err := acquireReferenceFileLock(ctx, lockPath)
+	file, err := filelock.Acquire(ctx, lockPath)
 	if err != nil {
 		release()
 		return nil, fmt.Errorf("control/modelconfig/credentialstore: lock credential reference: %w", err)

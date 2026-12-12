@@ -2,31 +2,33 @@ package file
 
 import (
 	"context"
-	"time"
+	"io"
+	"os"
+
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
-const ownerLockRetryInterval = 25 * time.Millisecond
-
-func waitForOwnerLock(ctx context.Context, try func() (bool, error)) error {
-	for {
-		acquired, err := try()
-		if err != nil {
-			return err
-		}
-		if acquired {
-			return nil
-		}
-		timer := time.NewTimer(ownerLockRetryInterval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return ctx.Err()
-		case <-timer.C:
-		}
+func acquireOwnerLock(ctx context.Context, root *os.Root, path string) (io.Closer, error) {
+	file, err := root.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
 	}
+	if err := validateOpenedRegular(root, path, file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	lock, err := filelock.AcquireFile(ctx, file)
+	if err != nil {
+		return nil, err
+	}
+	// A different file could have taken this path while we waited.
+	if err := validateOpenedRegular(root, path, file); err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return lock, nil
 }

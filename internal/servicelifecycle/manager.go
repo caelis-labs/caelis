@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/caelis-labs/caelis/internal/filelock"
 	"github.com/caelis-labs/caelis/internal/productpaths"
 	"github.com/caelis-labs/caelis/internal/version"
+	"github.com/caelis-labs/caelis/platform/filelock"
 	"golang.org/x/mod/semver"
 )
 

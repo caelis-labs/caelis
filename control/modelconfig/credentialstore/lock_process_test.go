@@ -11,13 +11,15 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 func TestReferenceFileLockHelperProcess(t *testing.T) {
 	if os.Getenv("CAELIS_CREDENTIALSTORE_LOCK_HELPER") != "1" {
 		return
 	}
-	lock, err := acquireReferenceFileLock(context.Background(), os.Getenv("CAELIS_CREDENTIALSTORE_LOCK_PATH"))
+	lock, err := filelock.Acquire(context.Background(), os.Getenv("CAELIS_CREDENTIALSTORE_LOCK_PATH"))
 	if err != nil {
 		fmt.Fprintf(os.Stdout, "error: %v\n", err)
 		os.Exit(2)

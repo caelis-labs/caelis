@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 // Keep the third-party flow least-privileged: Caelis uses only Codex model
@@ -113,7 +114,7 @@ func (m *Manager) installLoginTokens(ctx context.Context, tokens tokenResponse) 
 	if err := ensureCredentialDirectory(m.credentialPath); err != nil {
 		return err
 	}
-	lock, err := acquireCredentialFileLock(ctx, m.credentialPath+".lock")
+	lock, err := filelock.Acquire(ctx, m.credentialPath+".lock")
 	if err != nil {
 		return fmt.Errorf("codexauth: acquire credential login lock: %w", err)
 	}

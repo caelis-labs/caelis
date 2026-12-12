@@ -10,7 +10,7 @@ fi
 # Leave implicit vet enabled for Windows-only source files.
 go test -count=1 -p=2 -timeout "${GO_TEST_TIMEOUT:-5m}" \
   ./platform/winproc ./platform/atomicfile \
-  ./internal/filelock ./internal/productpaths ./internal/workspaceidentity ./internal/servicelifecycle ./internal/updater \
+  ./platform/filelock ./internal/productpaths ./internal/workspaceidentity ./internal/servicelifecycle ./internal/updater \
   ./control/appserver/httpclient ./control/sessionprofile \
   ./agent-sdk/policy/presets \
   ./agent-sdk/sandbox/internal/consoleoutput ./agent-sdk/sandbox/internal/winproc \

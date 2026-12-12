@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/caelis-labs/caelis/internal/filelock"
 	"github.com/caelis-labs/caelis/internal/productpaths"
 	"github.com/caelis-labs/caelis/internal/servicelifecycle"
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 // This short-lived CLI waiter never serves requests or opens the Store writer.
