@@ -4,23 +4,33 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 	policyapi "github.com/caelis-labs/caelis/agent-sdk/policy"
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
+	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
-func TestSandboxPolicyMetadataAddsConfiguredWrites(t *testing.T) {
-	got := sandboxpolicy.WithPolicyMetadata(map[string]any{
-		policyapi.MetadataWritableRoots: []any{"/existing-write"},
-	}, SandboxConfig{
-		WritableRoots: []string{"/configured-write"},
+func TestTurnUsesEffectiveSandboxRootsAndNetwork(t *testing.T) {
+	workspace, configured := t.TempDir(), t.TempDir()
+	stack, err := newGatewayAppTestStack(t, Config{
+		StoreDir: t.TempDir(), WorkspaceCWD: workspace,
+		Sandbox: SandboxConfig{WritableRoots: []string{configured, workspace, configured}, NetworkEnabled: new(false)},
+		Model:   ModelConfig{Provider: "ollama", API: model.APIOllama, Model: "llama3"},
 	})
-
-	writeRoots, ok := got[policyapi.MetadataWritableRoots].([]string)
-	if !ok {
-		t.Fatalf("policy_writable_roots = %#v, want []string", got[policyapi.MetadataWritableRoots])
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := []string{"/existing-write", "/configured-write"}; !slices.Equal(writeRoots, want) {
-		t.Fatalf("policy_writable_roots = %#v, want %#v", writeRoots, want)
+	active, err := startGatewayAppTestSession(t.Context(), stack, "policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := stack.composition.currentGateway().Resolver().ResolveTurn(t.Context(), kernel.TurnIntent{SessionRef: active.SessionRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := turn.RunRequest.AgentSpec.Metadata
+	roots, _ := metadata[policyapi.MetadataWritableRoots].([]string)
+	if !slices.Equal(roots, []string{workspace, configured}) || metadata["policy_network_enabled"] != false {
+		t.Fatalf("turn roots = %v, network = %v", roots, metadata["policy_network_enabled"])
 	}
 }
 

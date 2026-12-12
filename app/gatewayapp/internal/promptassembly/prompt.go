@@ -2,6 +2,7 @@ package promptassembly
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
@@ -21,6 +23,7 @@ const (
 	workspaceAgentsFile  = "AGENTS.md"
 )
 
+// Config describes the workspace and instructions available when building the prompt.
 type Config struct {
 	AppName       string
 	WorkspaceDir  string
@@ -31,31 +34,11 @@ type Config struct {
 	SandboxPolicy sandbox.PolicySnapshot
 }
 
-type fragmentKind string
-
-const (
-	fragmentSystem   fragmentKind = "system"
-	fragmentUser     fragmentKind = "user"
-	fragmentContext  fragmentKind = "context"
-	fragmentMetadata fragmentKind = "metadata"
-)
-
-type fragment struct {
-	Kind    fragmentKind
-	Stage   string
-	Source  string
-	Content string
-}
-
+// Result pairs the initial prompt with its catalog and the base used for live skill selection.
 type Result struct {
 	Prompt       string
 	BasePrompt   string
 	SkillCatalog skill.Catalog
-}
-
-func BuildSystemPrompt(cfg Config) (string, error) {
-	result, err := BuildSystemPromptResult(cfg)
-	return result.Prompt, err
 }
 
 // WithCollaborationGuidance inserts Control's collaboration instructions into
@@ -67,7 +50,8 @@ func WithCollaborationGuidance(prompt, guidance string) string {
 	return withSystemInstructionSection(prompt, "## Collaboration\n\n"+guidance)
 }
 
-func BuildSystemPromptResult(cfg Config) (Result, error) {
+// Build renders the shared instructions once, keeping skill metadata ahead of the environment.
+func Build(cfg Config) (Result, error) {
 	workspaceDir, err := resolvePromptPath(cfg.WorkspaceDir)
 	if err != nil {
 		return Result{}, err
@@ -92,55 +76,19 @@ func BuildSystemPromptResult(cfg Config) (Result, error) {
 	sort.Slice(skills, func(i, j int) bool {
 		return skills[i].Path < skills[j].Path
 	})
-	fragments := []fragment{
-		{
-			Kind:    fragmentSystem,
-			Stage:   "identity",
-			Source:  "app:built-in-identity",
-			Content: builtInSystemIdentityPrompt(cfg.AppName),
-		},
-		{
-			Kind:    fragmentSystem,
-			Stage:   "instruction_boundary",
-			Source:  "app:instruction-evidence-boundary",
-			Content: builtInInstructionEvidencePrompt(),
-		},
-		{
-			Kind:    fragmentSystem,
-			Stage:   "workflow",
-			Source:  "app:workflow",
-			Content: builtInWorkflowPrompt(),
-		},
-		{
-			Kind:    fragmentSystem,
-			Stage:   "workspace_stewardship",
-			Source:  "app:workspace-stewardship",
-			Content: builtInWorkspaceStewardshipPrompt(),
-		},
-		{
-			Kind:    fragmentSystem,
-			Stage:   "permissions",
-			Source:  "app:permission-boundaries",
-			Content: builtInPermissionBoundariesPrompt(),
-		},
-		{
-			Kind:    fragmentUser,
-			Stage:   "user_custom_instructions",
-			Source:  "app:user-custom-instructions",
-			Content: buildUserCustomInstructionsPrompt(cfg.BasePrompt, workspaceAgents, globalAgents),
-		},
-		{
-			Kind:    fragmentContext,
-			Stage:   "dynamic_runtime_context",
-			Source:  "app:workspace-context",
-			Content: builtInEnvironmentContextPrompt(workspaceDir, cfg),
-		},
-	}
-	base := renderPromptFragments(fragments)
-	fragments = append(fragments, fragment{Kind: fragmentMetadata, Stage: "skills_meta", Source: "skills metadata", Content: buildSkillsMetaPrompt(skills)})
+	system := renderInstructionBlock("system_instructions",
+		builtInSystemIdentityPrompt(cfg.AppName),
+		builtInInstructionEvidencePrompt(),
+		builtInWorkflowPrompt(),
+		builtInWorkspaceStewardshipPrompt(),
+		builtInPermissionBoundariesPrompt(),
+	)
+	user := renderInstructionBlock("user_custom_instructions",
+		buildUserCustomInstructionsPrompt(cfg.BasePrompt, workspaceAgents, globalAgents))
+	environment := builtInEnvironmentContextPrompt(workspaceDir, cfg)
 	return Result{
-		Prompt:       renderPromptFragments(fragments),
-		BasePrompt:   base,
+		Prompt:       joinPromptSections(system, user, buildSkillsMetaPrompt(skills), environment),
+		BasePrompt:   joinPromptSections(system, user, environment),
 		SkillCatalog: skill.NewCatalog(skills),
 	}, nil
 }
@@ -211,7 +159,7 @@ func builtInEnvironmentContextPrompt(workspaceDir string, cfg Config) string {
 	if workspaceDir == "" {
 		return ""
 	}
-	osName := firstNonEmpty(strings.TrimSpace(cfg.RuntimeOS), runtime.GOOS)
+	osName := cmp.Or(strings.TrimSpace(cfg.RuntimeOS), runtime.GOOS)
 	sandboxPolicy, _ := json.Marshal(sandbox.SummarizePolicy(cfg.SandboxPolicy))
 	return fmt.Sprintf(`<environment_context>
   <cwd>%s</cwd>
@@ -300,52 +248,6 @@ func promptSingleLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func renderPromptFragments(fragments []fragment) string {
-	systemFragments := make([]fragment, 0, len(fragments))
-	userFragments := make([]fragment, 0, len(fragments))
-	contextFragments := make([]fragment, 0, len(fragments))
-	metadataFragments := make([]fragment, 0, len(fragments))
-	for _, fragment := range fragments {
-		if normalizePromptText(fragment.Content) == "" {
-			continue
-		}
-		switch fragment.Kind {
-		case fragmentUser:
-			userFragments = append(userFragments, fragment)
-		case fragmentContext:
-			contextFragments = append(contextFragments, fragment)
-		case fragmentMetadata:
-			metadataFragments = append(metadataFragments, fragment)
-		default:
-			systemFragments = append(systemFragments, fragment)
-		}
-	}
-
-	parts := make([]string, 0, 4)
-	if block := renderInstructionBlock("system_instructions", systemFragments); block != "" {
-		parts = append(parts, block)
-	}
-	if block := renderInstructionBlock("user_custom_instructions", userFragments); block != "" {
-		parts = append(parts, block)
-	}
-	if block := renderRawFragments(metadataFragments); block != "" {
-		parts = append(parts, block)
-	}
-	if block := renderRawFragments(contextFragments); block != "" {
-		parts = append(parts, block)
-	}
-	return strings.Join(parts, "\n\n")
-}
-
 func withSystemInstructionSection(prompt, section string) string {
 	prompt = strings.TrimSpace(prompt)
 	section = normalizePromptText(section)
@@ -372,55 +274,36 @@ func withSystemInstructionSection(prompt, section string) string {
 	return prompt + "\n\n" + section
 }
 
-func renderInstructionBlock(tag string, fragments []fragment) string {
-	body := renderRawFragments(fragments)
+func renderInstructionBlock(tag string, sections ...string) string {
+	body := joinPromptSections(sections...)
 	if body == "" {
 		return ""
 	}
 	return "<" + tag + ">\n" + body + "\n</" + tag + ">"
 }
 
-func renderRawFragments(fragments []fragment) string {
-	parts := make([]string, 0, len(fragments))
-	for _, fragment := range fragments {
-		if text := normalizePromptText(fragment.Content); text != "" {
+func joinPromptSections(sections ...string) string {
+	parts := make([]string, 0, len(sections))
+	for _, section := range sections {
+		if text := normalizePromptText(section); text != "" {
 			parts = append(parts, text)
 		}
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-func ResolvePromptPath(path string) (string, error) {
-	return resolvePromptPath(path)
-}
-
-func EstimateModelPromptPrefixTokens(metadata map[string]any, tools []tool.Tool) int {
-	total := EstimatePromptTextTokens(stringFromMap(metadata, "system_prompt"))
-	total += EstimateToolPromptTokens(tools)
+// EstimateModelPromptPrefixTokens includes the initial prompt, tools and request overhead.
+func EstimateModelPromptPrefixTokens(prompt string, tools []tool.Tool) int {
+	total := EstimatePromptTextTokens(prompt) + tool.EstimateModelPromptTokens(tools)
 	if total > 0 {
 		total += 96
 	}
 	return total
 }
 
-func EstimateToolPromptTokens(tools []tool.Tool) int {
-	return tool.EstimateModelPromptTokens(tools)
-}
-
+// EstimatePromptTextTokens approximates one token per four non-padding runes.
 func EstimatePromptTextTokens(text string) int {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0
-	}
-	runes := len([]rune(text))
-	tokens := runes / 4
-	if runes%4 != 0 {
-		tokens++
-	}
-	if tokens < 1 {
-		return 1
-	}
-	return tokens
+	return (utf8.RuneCountInString(strings.TrimSpace(text)) + 3) / 4
 }
 
 func readOptionalPromptFile(path string) (string, error) {
@@ -461,12 +344,4 @@ func normalizePromptText(input string) string {
 	input = strings.ReplaceAll(input, "\r", "\n")
 	input = strings.TrimPrefix(input, "\ufeff")
 	return strings.TrimSpace(input)
-}
-
-func stringFromMap(values map[string]any, key string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	value, _ := values[key].(string)
-	return strings.TrimSpace(value)
 }

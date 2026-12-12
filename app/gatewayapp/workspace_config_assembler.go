@@ -196,7 +196,7 @@ func cloneSessionRuntimeConfig(config stackRuntimeConfig) stackRuntimeConfig {
 	config.Assembly = assembly.CloneResolvedAssembly(config.BaseAssembly)
 	config.PluginSkills = nil
 	config.SkillCatalog = skill.Catalog{}
-	config.BaseMetadata = nil
+	config.ResolvedPrompt = ""
 	config.EstimatedPromptPrefixTokens = 0
 	return config
 }

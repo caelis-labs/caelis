@@ -238,7 +238,7 @@ func TestPluginServiceAddPathAffectsFutureSessionSkillPrompt(t *testing.T) {
 	stack := buildPluginStack(t, storeDir, workspaceDir)
 	ctx := context.Background()
 
-	systemPrompt, _ := stack.composition.activeRuntime.BaseMetadata["system_prompt"].(string)
+	systemPrompt := stack.composition.activeRuntime.ResolvedPrompt
 	if strings.Contains(systemPrompt, "runtime-skill") {
 		t.Fatalf("runtime-skill unexpectedly present before plugin add:\n%s", systemPrompt)
 	}
@@ -247,7 +247,7 @@ func TestPluginServiceAddPathAffectsFutureSessionSkillPrompt(t *testing.T) {
 		t.Fatalf("AddPath() error = %v", err)
 	}
 	activated := activateFutureAssemblyRuntime(t, stack, "plugin-skill-enabled")
-	systemPrompt, _ = activated.activeRuntime.BaseMetadata["system_prompt"].(string)
+	systemPrompt = activated.activeRuntime.ResolvedPrompt
 	if !strings.Contains(systemPrompt, "skillplugin:runtime-skill") {
 		t.Fatalf("runtime-skill missing from future Session activation:\n%s", systemPrompt)
 	}
@@ -255,11 +255,11 @@ func TestPluginServiceAddPathAffectsFutureSessionSkillPrompt(t *testing.T) {
 	if _, err := stack.plugins().Disable(ctx, "skillplugin"); err != nil {
 		t.Fatalf("Disable() error = %v", err)
 	}
-	if current, _ := activated.activeRuntime.BaseMetadata["system_prompt"].(string); !strings.Contains(current, "skillplugin:runtime-skill") {
+	if current := activated.activeRuntime.ResolvedPrompt; !strings.Contains(current, "skillplugin:runtime-skill") {
 		t.Fatalf("active Session lost its fixed plugin skill:\n%s", current)
 	}
 	disabled := activateFutureAssemblyRuntime(t, stack, "plugin-skill-disabled")
-	systemPrompt, _ = disabled.activeRuntime.BaseMetadata["system_prompt"].(string)
+	systemPrompt = disabled.activeRuntime.ResolvedPrompt
 	if strings.Contains(systemPrompt, "runtime-skill") {
 		t.Fatalf("runtime-skill present in activation after plugin disable:\n%s", systemPrompt)
 	}

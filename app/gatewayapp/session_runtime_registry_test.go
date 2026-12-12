@@ -3540,7 +3540,7 @@ func assertWorkspaceRuntimeComposition(
 	if actualCWD != wantCWD {
 		t.Fatalf("Session sandbox CWD = %q, want %q", actualCWD, wantCWD)
 	}
-	prompt := stringFromMap(instance.activeRuntime.BaseMetadata, "system_prompt")
+	prompt := instance.activeRuntime.ResolvedPrompt
 	if !strings.Contains(prompt, wantInstruction) {
 		t.Fatalf("Session prompt does not contain %q:\n%s", wantInstruction, prompt)
 	}

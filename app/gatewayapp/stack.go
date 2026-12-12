@@ -16,7 +16,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
-	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 	hostacpendpoint "github.com/caelis-labs/caelis/app/gatewayapp/internal/acpendpoint"
@@ -529,7 +528,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		Assembly:                   assembly.CloneResolvedAssembly(baseAssembly),
 	}
 	securityPosture := resolveProcessSecurityPosture(runtimeCfg)
-	sandboxCfg := mergeSandboxConfig(doc.Sandbox, cfg.Sandbox)
+	sandboxCfg := sandboxpolicy.MergeConfig(doc.Sandbox, cfg.Sandbox)
 	if securityPosture.RequiredSandboxBackend != "" {
 		sandboxCfg.RequestedType = string(securityPosture.RequiredSandboxBackend)
 	}
@@ -676,35 +675,6 @@ func newStackFenceOwnerID() (string, error) {
 		return "", fmt.Errorf("gatewayapp: generate runtime fence owner id: %w", err)
 	}
 	return "gateway-" + hex.EncodeToString(value[:]), nil
-}
-
-type stackBaseMetadata struct {
-	Metadata     map[string]any
-	BasePrompt   string
-	SkillCatalog skill.Catalog
-}
-
-func buildStackBaseMetadata(appName, workspaceCWD, basePrompt string, sandboxCfg SandboxConfig, sandboxPolicy sandbox.PolicySnapshot, skillDirs []string, pluginSkills []skill.PluginBundle) (stackBaseMetadata, error) {
-	baseMetadata := map[string]any{}
-	result, err := buildSystemPromptResult(promptConfig{
-		AppName:       appName,
-		WorkspaceDir:  workspaceCWD,
-		BasePrompt:    basePrompt,
-		SkillDirs:     skillDirs,
-		PluginSkills:  pluginSkills,
-		SandboxPolicy: sandbox.ClonePolicySnapshot(sandboxPolicy),
-	})
-	if err != nil {
-		return stackBaseMetadata{}, err
-	}
-	if strings.TrimSpace(result.Prompt) != "" {
-		baseMetadata["system_prompt"] = result.Prompt
-	}
-	return stackBaseMetadata{
-		Metadata:     sandboxpolicy.WithPolicyMetadata(baseMetadata, sandboxCfg),
-		BasePrompt:   result.BasePrompt,
-		SkillCatalog: result.SkillCatalog,
-	}, nil
 }
 
 // Quiesce permanently closes Control Turn admission and waits for every active

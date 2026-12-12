@@ -102,6 +102,5 @@ func cloneActiveRuntimeConfig(config stackRuntimeConfig) stackRuntimeConfig {
 	config.Plugins = clonePluginConfigs(config.Plugins)
 	config.BaseAssembly = assembly.CloneResolvedAssembly(config.BaseAssembly)
 	config.Assembly = assembly.CloneResolvedAssembly(config.Assembly)
-	config.BaseMetadata = cloneMap(config.BaseMetadata)
 	return config
 }

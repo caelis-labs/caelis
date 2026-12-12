@@ -25,6 +25,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/promptassembly"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/skilldiscovery"
 	"github.com/caelis-labs/caelis/control/agentbinding"
@@ -131,21 +132,20 @@ type gatewayBuildPlan struct {
 }
 
 type gatewayRuntimeBundle struct {
-	Guardian                    *guardianApprovalReviewer
-	Gateway                     *kernelimpl.Gateway
-	Exec                        sandbox.Runtime
-	Engine                      *runtime.Runtime
-	IdleCompaction              *idleCompactionCoordinator
-	Placement                   controlplane.PlacementExecutor
-	ACPControlPlane             *acpassembly.ControlPlane
-	MCP                         *mcp.Manager
-	CloseCapabilities           func()
-	CapabilityStatus            func(uint64) sessionprofile.MCPStatus
-	CapabilityRefresh           func(context.Context, string, string) error
-	CapabilityUpdated           func(context.Context, sessionprofile.Configuration)
-	RuntimeConfig               stackRuntimeConfig
-	EstimatedPromptPrefixTokens int
-	ReleasePluginCache          func() error
+	Guardian           *guardianApprovalReviewer
+	Gateway            *kernelimpl.Gateway
+	Exec               sandbox.Runtime
+	Engine             *runtime.Runtime
+	IdleCompaction     *idleCompactionCoordinator
+	Placement          controlplane.PlacementExecutor
+	ACPControlPlane    *acpassembly.ControlPlane
+	MCP                *mcp.Manager
+	CloseCapabilities  func()
+	CapabilityStatus   func(uint64) sessionprofile.MCPStatus
+	CapabilityRefresh  func(context.Context, string, string) error
+	CapabilityUpdated  func(context.Context, sessionprofile.Configuration)
+	RuntimeConfig      stackRuntimeConfig
+	ReleasePluginCache func() error
 }
 
 func (b *gatewayRuntimeBundle) Close() {
@@ -317,21 +317,24 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 			NetworkEnabled: &networkEnabled,
 		},
 	)
-	baseMetadata, err := buildStackBaseMetadata(
-		s.authorities.appName,
-		s.workspace.CWD,
-		runtimeCfg.SystemPrompt,
-		sandboxCfg,
-		sandboxPolicySnapshot,
-		plan.SkillDirs,
-		runtimeCfg.PluginSkills,
-	)
+	prompt, err := promptassembly.Build(promptassembly.Config{
+		AppName:       s.authorities.appName,
+		WorkspaceDir:  s.workspace.CWD,
+		BasePrompt:    runtimeCfg.SystemPrompt,
+		SandboxPolicy: sandboxPolicySnapshot,
+		SkillDirs:     plan.SkillDirs,
+		PluginSkills:  runtimeCfg.PluginSkills,
+	})
 	if err != nil {
 		bundle.Close()
 		return nil, err
 	}
-	runtimeCfg.BaseMetadata = baseMetadata.Metadata
-	runtimeCfg.SkillCatalog = baseMetadata.SkillCatalog
+	runtimeCfg.ResolvedPrompt = prompt.Prompt
+	runtimeCfg.SkillCatalog = prompt.SkillCatalog
+	metadata := map[string]any{"system_prompt": prompt.Prompt, "policy_network_enabled": networkEnabled}
+	if len(sandboxCfg.WritableRoots) > 0 {
+		metadata[policy.MetadataWritableRoots] = sandboxCfg.WritableRoots
+	}
 
 	if err := ctx.Err(); err != nil {
 		bundle.Close()
@@ -366,7 +369,6 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		}
 	}
 	policyRegistry = toolpolicy.Registry{Base: policyRegistry, Authority: s.authorities.userID, Rules: s.policyRules}
-	effectiveBaseMetadata := cloneMap(runtimeCfg.BaseMetadata)
 	resolveSkills := func(ctx context.Context) (skill.Catalog, error) {
 		if err := ctx.Err(); err != nil {
 			return skill.Catalog{}, err
@@ -387,11 +389,11 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 
 	enableDesktopWorldJSONOutput(tools)
 
-	estimatedPrefixTokens := estimateModelPromptPrefixTokens(effectiveBaseMetadata, tools)
+	runtimeCfg.EstimatedPromptPrefixTokens = promptassembly.EstimateModelPromptPrefixTokens(prompt.Prompt, tools)
 	compactionCfg := defaultCompactionConfig(runtimeCfg.ContextWindow)
 	compactionCfg.Async.Enabled = runtimeCfg.Experimental[experimental.AsyncCompact]
 	compactionCfg.Idle.Enabled = runtimeCfg.Experimental[experimental.IdleCompact]
-	compactionCfg.EstimatedPromptPrefixTokens = estimatedPrefixTokens
+	compactionCfg.EstimatedPromptPrefixTokens = runtimeCfg.EstimatedPromptPrefixTokens
 	contextRouter, err := controlplane.NewContextRouter(s.sessions)
 	if err != nil {
 		bundle.Close()
@@ -442,7 +444,7 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		ContextWindow:                 runtimeCfg.ContextWindow,
 		ModelLookup:                   s.lookup,
 		Tools:                         tools,
-		BaseMetadata:                  cloneMap(effectiveBaseMetadata),
+		BaseMetadata:                  metadata,
 		ApprovalConfigurationSnapshot: s.captureTeamSnapshot,
 		ApprovalJudgmentResolver: func(ctx context.Context, _ session.SessionRef) (judgment.Evaluator, error) {
 			return s.boundJudgment(ctx, agentbinding.HandleGuardianScreen)
@@ -468,10 +470,8 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 			if _, frozen := req.State[codemode.MetadataCatalog].(string); !frozen && mcpMgr != nil {
 				metadata[codemode.MetadataSelectedTools] = selectedCodeModeTools(mcpMgr.Tools())
 			}
-			if systemPrompt := baseMetadata.BasePrompt; systemPrompt != "" {
-				guidance := s.collaborationInstructions(ctx, activeSession, augmentedTools)
-				metadata["system_prompt"] = systemPromptWithCollaborationGuidance(systemPrompt, guidance)
-			}
+			guidance := s.collaborationInstructions(ctx, activeSession, augmentedTools)
+			metadata["system_prompt"] = promptassembly.WithCollaborationGuidance(prompt.BasePrompt, guidance)
 			augmentation := kernelimpl.ToolAugmentation{
 				Tools:                      augmentedTools,
 				Metadata:                   metadata,
@@ -509,7 +509,6 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 	}
 	bundle.Gateway = gw
 	bundle.RuntimeConfig = runtimeCfg
-	bundle.EstimatedPromptPrefixTokens = estimatedPrefixTokens
 	return bundle, nil
 }
 
@@ -584,9 +583,7 @@ func (s *runtimeComposition) swapGatewayRuntime(bundle *gatewayRuntimeBundle) {
 	oldMcpMgr := s.mcpMgr
 	oldCapabilityClose := s.capabilityClose
 	oldPluginCacheRelease := s.pluginCacheRelease
-	currentRuntime := cloneActiveRuntimeConfig(bundle.RuntimeConfig)
-	currentRuntime.EstimatedPromptPrefixTokens = bundle.EstimatedPromptPrefixTokens
-	s.activeRuntime = currentRuntime
+	s.activeRuntime = cloneActiveRuntimeConfig(bundle.RuntimeConfig)
 	s.gateway = bundle.Gateway
 	s.exec = bundle.Exec
 	s.engine = bundle.Engine

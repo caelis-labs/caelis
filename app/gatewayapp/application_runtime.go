@@ -24,6 +24,7 @@ import (
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/promptassembly"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/experimental"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
@@ -127,7 +128,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	compaction.EstimatedPromptPrefixTokens = estimateModelPromptPrefixTokens(nil, estimateTools) + estimatePromptTextTokens(guidance)
+	compaction.EstimatedPromptPrefixTokens = promptassembly.EstimateModelPromptPrefixTokens("", estimateTools) + promptassembly.EstimatePromptTextTokens(guidance)
 	var sandboxPolicy sandbox.PolicySnapshot
 	if execRuntime != nil {
 		logWindowsSandboxFallback(a.deps.authorities.diagnostics, execRuntime.Runtime)
@@ -169,7 +170,8 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	bundle := &gatewayRuntimeBundle{ACPControlPlane: childPlane, RuntimeConfig: instance.activeRuntime, EstimatedPromptPrefixTokens: compaction.EstimatedPromptPrefixTokens}
+	bundle := &gatewayRuntimeBundle{ACPControlPlane: childPlane, RuntimeConfig: instance.activeRuntime}
+	bundle.RuntimeConfig.EstimatedPromptPrefixTokens = compaction.EstimatedPromptPrefixTokens
 	bundle.CloseCapabilities = resolver.closeCapabilities
 	bundle.CapabilityStatus = resolver.capabilityStatus
 	bundle.CapabilityRefresh = resolver.refreshMCPTools

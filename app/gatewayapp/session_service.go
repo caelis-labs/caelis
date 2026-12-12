@@ -11,8 +11,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/spawn"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/promptassembly"
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
-	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 )
 
 // compactSession forces a model-backed checkpoint compaction for the given
@@ -111,17 +111,12 @@ func (s *runtimeComposition) estimatedPromptPrefixTokens(ctx context.Context, re
 		return 0
 	}
 	s.mu.RLock()
-	runtimeCfg := s.activeRuntime
-	runtimeCfg.Assembly = assembly.CloneResolvedAssembly(runtimeCfg.Assembly)
-	runtimeCfg.BaseMetadata = cloneMap(runtimeCfg.BaseMetadata)
+	baseSystemPrompt := s.activeRuntime.ResolvedPrompt
 	// This is an initial/static status estimate only. The Runtime model gate and
 	// durable usage snapshots derive the authoritative prefix from each actual
 	// model request, including the currently admitted deferred-tool projection.
-	base := runtimeCfg.EstimatedPromptPrefixTokens
+	base := max(s.activeRuntime.EstimatedPromptPrefixTokens, 0)
 	s.mu.RUnlock()
-	if base < 0 {
-		base = 0
-	}
 
 	active, err := s.sessions.Session(ctx, ref)
 	if err != nil {
@@ -131,11 +126,10 @@ func (s *runtimeComposition) estimatedPromptPrefixTokens(ctx context.Context, re
 	if !sessionvisibility.IsSpawnedSubagentSession(active) {
 		tools = append(tools, spawnTools(s.delegationAgentsForSpawn())...)
 	}
-	baseSystemPrompt := stringFromMap(runtimeCfg.BaseMetadata, "system_prompt")
 	guidance := s.collaborationInstructions(ctx, active, tools)
-	withCollaboration := systemPromptWithCollaborationGuidance(baseSystemPrompt, guidance)
-	extra := max(estimatePromptTextTokens(withCollaboration)-estimatePromptTextTokens(baseSystemPrompt), 0)
-	extra += estimateToolPromptTokens(tools)
+	withCollaboration := promptassembly.WithCollaborationGuidance(baseSystemPrompt, guidance)
+	extra := max(promptassembly.EstimatePromptTextTokens(withCollaboration)-promptassembly.EstimatePromptTextTokens(baseSystemPrompt), 0)
+	extra += tool.EstimateModelPromptTokens(tools)
 	return base + extra
 }
 

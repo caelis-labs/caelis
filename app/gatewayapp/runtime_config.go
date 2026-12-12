@@ -34,7 +34,7 @@ type stackRuntimeConfig struct {
 	Plugins                     []PluginConfig
 	BaseAssembly                assembly.ResolvedAssembly
 	Assembly                    assembly.ResolvedAssembly
-	BaseMetadata                map[string]any
+	ResolvedPrompt              string
 	EstimatedPromptPrefixTokens int
 }
 
@@ -107,17 +107,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func cloneMap(values map[string]any) map[string]any {
-	if len(values) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
-	return out
 }
 
 func clonePluginConfigs(values []PluginConfig) []PluginConfig {

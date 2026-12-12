@@ -734,7 +734,7 @@ func TestLoadGatewayBuildPlanSkipsInvalidPluginWithoutMutatingStack(t *testing.T
 	beforeExec := stack.composition.exec
 	beforeMCP := stack.composition.mcpMgr
 	beforePlugins := clonePluginConfigs(stack.composition.activeRuntime.Plugins)
-	beforeBaseMetadata := cloneMap(stack.composition.activeRuntime.BaseMetadata)
+	beforePrompt := stack.composition.activeRuntime.ResolvedPrompt
 
 	pluginRoot := filepath.Join(t.TempDir(), "malformed-plugin")
 	manifestDir := filepath.Join(pluginRoot, ".caelis-plugin")
@@ -782,8 +782,8 @@ func TestLoadGatewayBuildPlanSkipsInvalidPluginWithoutMutatingStack(t *testing.T
 	if !reflect.DeepEqual(stack.composition.activeRuntime.Plugins, beforePlugins) {
 		t.Fatalf("runtime plugins = %+v, want unchanged %+v", stack.composition.activeRuntime.Plugins, beforePlugins)
 	}
-	if !reflect.DeepEqual(stack.composition.activeRuntime.BaseMetadata, beforeBaseMetadata) {
-		t.Fatalf("runtime base metadata = %+v, want unchanged %+v", stack.composition.activeRuntime.BaseMetadata, beforeBaseMetadata)
+	if stack.composition.activeRuntime.ResolvedPrompt != beforePrompt {
+		t.Fatal("building a candidate modified the active system prompt")
 	}
 }
 
