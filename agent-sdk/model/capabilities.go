@@ -129,6 +129,10 @@ func DeriveContentRequiredCapabilities(declared Capabilities, request *Request) 
 // encoding when the selected model does not declare every required feature.
 func ValidateRequestCapabilities(llm LLM, request *Request) error {
 	actual, _ := CapabilitiesOf(llm)
+	// Only media requirements depend on the assembled content.
+	if actual.ImageInput && actual.AudioInput {
+		return nil
+	}
 	name := ""
 	if llm != nil {
 		name = llm.Name()

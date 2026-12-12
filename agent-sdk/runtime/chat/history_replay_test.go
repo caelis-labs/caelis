@@ -18,8 +18,8 @@ import (
 )
 
 func messagesFromContext(ctx agent.Context) []model.Message {
-	messages, _, _ := messagesFromContextChecked(ctx, "")
-	return messages
+	history, _ := messagesFromContextChecked(ctx, "")
+	return history.messages()
 }
 
 func TestProjectMessagesReusedCallIDAfterUnsettledBatch(t *testing.T) {

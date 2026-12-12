@@ -39,7 +39,6 @@ func (a *Agent) refreshModelRequest(ctx agent.Context) error {
 	next.resolveModelRequest = a.resolveModelRequest
 	next.resolveSessionInstructions = a.resolveSessionInstructions
 	next.summaryID = a.summaryID
-	next.historical = a.historical
 	*a = *next
 	return nil
 }
@@ -52,14 +51,14 @@ func (a *Agent) AssembleCompactionRequest(ctx agent.Context) (model.LLM, *model.
 	if err := capture.refreshModelRequest(ctx); err != nil {
 		return nil, nil, nil, nil, err
 	}
-	messages, historical, err := messagesFromContextChecked(ctx, "")
+	history, err := messagesFromContextChecked(ctx, "")
 	if err == nil {
 		if events := ctx.Events(); events.Len() > 0 {
 			capture.summaryID = promptSummaryID(events.At(0))
 		}
-		request := capture.modelRequest(messages, newToolVisibility(capture.tools))
+		request := capture.modelRequest(history.messages(), newToolVisibility(capture.tools))
 		capture.applyModelToolPresentation(request)
-		request = projectRequestHistory(request, capture.model, historical)
+		request = history.projectRequest(request, capture.model)
 		if _, err = capture.addSessionInstructions(ctx, request); err == nil {
 			return capture.model, request, capture.validateModelRequest, capture.releaseModelRequest, nil
 		}
@@ -73,14 +72,17 @@ func (a *Agent) AssembleCompactionRequest(ctx agent.Context) (model.LLM, *model.
 // Only the normalized history has source turns. Live tool results and
 // steering appended by the loop are never eligible. A standalone compaction
 // assembles only history, with no active input turn.
-func projectRequestHistory(req *model.Request, llm model.LLM, historical []bool) *model.Request {
+func (h chatHistory) projectRequest(req *model.Request, llm model.LLM) *model.Request {
 	caps, _ := model.CapabilitiesOf(llm)
+	if caps.AudioInput && caps.ImageInput {
+		return req
+	}
 	out := req
-	for i, prior := range historical {
-		if !prior {
+	for i, entry := range h.prefix {
+		if !entry.prior {
 			continue
 		}
-		message, changed := requestmeta.HistoryMedia(req.Messages[i], caps)
+		message, changed := requestmeta.HistoryMedia(entry.Message, caps)
 		if !changed {
 			continue
 		}

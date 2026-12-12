@@ -221,10 +221,17 @@ func (t runtimeCommandTool) Call(ctx context.Context, call tool.Call) (tool.Resu
 		req.Yield = max(time.Until(started.time.Add(req.Yield)), 0)
 	}
 	snapshot, err := t.tasks.StartCommand(ctx, t.session, t.sessionRef, runtime, req)
-	// A Task snapshot alone is not a recoverable reply. The approval
-	// continuation reports settlement failures to its own Run, not the script.
-	if !approved && isCodeModeChild(ctx) && (snapshot.State == taskapi.StateUnknownOutcome || err != nil && !isCommandToolError(err)) {
-		return commandSettlementFailure(ctx, snapshot, err)
+	// The approval continuation reports settlement failures to its own Run.
+	if !approved && isCodeModeChild(ctx) {
+		var waitErr *runningCommandWaitError
+		if errors.As(err, &waitErr) {
+			payload := taskToolPayload(snapshot)
+			payload["system_hint"] = "The command started and is still running. The initial wait failed. Use Task.wait with this handle. Do not rerun the command."
+			return taskSnapshotToolResultWithPayload(ctx, snapshot, payload)
+		}
+		if snapshot.State == taskapi.StateUnknownOutcome || err != nil && !isCommandToolError(err) {
+			return commandSettlementFailure(ctx, snapshot, err)
+		}
 	}
 	if err != nil {
 		if strings.TrimSpace(snapshot.Ref.TaskID) != "" {

@@ -127,23 +127,43 @@ func TestRuntimeViewImageUsesModelSelectedByPrepareHook(t *testing.T) {
 
 func TestRuntimeRejectsUnsupportedCurrentImage(t *testing.T) {
 	t.Parallel()
-	sessions, active := newTestSessionService(t, "current-image")
-	core, err := New(Config{Sessions: sessions, AgentFactory: chat.Factory{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	llm := &viewImageRuntimeModel{}
-	run, err := core.Run(t.Context(), agent.RunRequest{
-		SessionRef: active.SessionRef, Input: "inspect this",
-		ContentParts: []model.ContentPart{{Type: model.ContentPartImage, Data: runtimeViewImagePNG, MimeType: "image/png"}},
-		AgentSpec:    agent.AgentSpec{Model: llm},
-	})
-	if err == nil {
-		err = runnerError(run.Handle)
-	}
-	var capability *model.CapabilityError
-	if !errors.As(err, &capability) || capability.Capability != model.CapabilityImageInput || len(llm.requests) != 0 {
-		t.Fatalf("current attachment: err=%v requests=%d, want image rejection before dispatch", err, len(llm.requests))
+	image := model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png")
+	for _, tc := range []struct {
+		name  string
+		parts []model.ContentPart
+		hooks hook.Set
+	}{
+		{name: "attachment", parts: []model.ContentPart{{Type: model.ContentPartImage, Data: runtimeViewImagePNG, MimeType: "image/png"}}},
+		{name: "input context", hooks: hook.Set{Input: []hook.Input{{Name: "inject", Apply: func(_ context.Context, _ hook.InputContext, v hook.InputView) (hook.InputDecision, error) {
+			return hook.InputDecision{Message: v.Message, Context: []model.Part{image}}, nil
+		}}}}},
+		{name: "turn start context", hooks: hook.Set{TurnStart: []hook.TurnStart{{Name: "inject", Apply: func(context.Context, hook.TurnContext) (hook.TurnStartDecision, error) {
+			return hook.TurnStartDecision{Context: []model.Part{image}}, nil
+		}}}}},
+		{name: "instructions", hooks: hook.Set{ModelPrepare: []hook.ModelPrepare{{Name: "inject", Apply: func(_ context.Context, _ hook.PrepareContext, p hook.ModelPreparation) (hook.ModelPreparation, error) {
+			p.Request.Instructions = append(p.Request.Instructions, image)
+			return p, nil
+		}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessions, active := newTestSessionService(t, "current-image")
+			core, err := New(Config{Sessions: sessions, AgentFactory: chat.Factory{}, Hooks: tc.hooks})
+			if err != nil {
+				t.Fatal(err)
+			}
+			llm := &viewImageRuntimeModel{}
+			run, err := core.Run(t.Context(), agent.RunRequest{
+				SessionRef: active.SessionRef, Input: "inspect this", ContentParts: tc.parts,
+				AgentSpec: agent.AgentSpec{Model: llm},
+			})
+			if err == nil {
+				err = runnerError(run.Handle)
+			}
+			var capability *model.CapabilityError
+			if !errors.As(err, &capability) || capability.Capability != model.CapabilityImageInput || len(llm.requests) != 0 {
+				t.Fatalf("err=%v requests=%d, want image rejection before dispatch", err, len(llm.requests))
+			}
+		})
 	}
 }
 

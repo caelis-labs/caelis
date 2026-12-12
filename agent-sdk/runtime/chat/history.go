@@ -13,9 +13,32 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-func messagesFromContextChecked(ctx agent.Context, currentTurn string) ([]model.Message, []bool, error) {
+type historyMessage struct {
+	model.Message
+	prior bool
+}
+
+// A committed ContextEdit rebuilds the entire prefix, including any live
+// messages it covered. Subsequent tool results and steering stay live.
+type chatHistory struct {
+	prefix []historyMessage
+	live   []model.Message
+}
+
+func (h chatHistory) messages() []model.Message {
+	if len(h.prefix) == 0 && len(h.live) == 0 {
+		return nil
+	}
+	messages := make([]model.Message, 0, len(h.prefix)+len(h.live))
+	for _, entry := range h.prefix {
+		messages = append(messages, entry.Message)
+	}
+	return append(messages, h.live...)
+}
+
+func messagesFromContextChecked(ctx agent.Context, currentTurn string) (chatHistory, error) {
 	if ctx == nil {
-		return nil, nil, nil
+		return chatHistory{}, nil
 	}
 	events := make([]*session.Event, 0, ctx.Events().Len())
 	for event := range ctx.Events().All() {
@@ -36,20 +59,19 @@ func promptSummaryID(event *session.Event) string {
 
 // ProjectMessages builds the ordinary Chat history from an already-selected Session view.
 func ProjectMessages(ctx context.Context, activeSession session.Session, events []*session.Event) ([]model.Message, error) {
-	messages, _, err := projectHistory(ctx, activeSession, events, "")
-	return messages, err
+	history, err := projectHistory(ctx, activeSession, events, "")
+	return history.messages(), err
 }
 
 // Preserve turn ownership through batch ordering and normalization. The
 // current input is already durable by the time Chat reads the Session.
-func projectHistory(ctx context.Context, activeSession session.Session, events []*session.Event, currentTurn string) ([]model.Message, []bool, error) {
+func projectHistory(ctx context.Context, activeSession session.Session, events []*session.Event, currentTurn string) (chatHistory, error) {
 	ordered, err := session.OrderToolFacts(events)
 	if err != nil {
-		return nil, nil, err
+		return chatHistory{}, err
 	}
 	events = ordered
-	out := make([]model.Message, 0, len(events))
-	historical := make([]bool, 0, len(events))
+	out := make([]historyMessage, 0, len(events))
 	add := func(event *session.Event, message model.Message) {
 		turn := ""
 		if event.Scope != nil {
@@ -58,8 +80,7 @@ func projectHistory(ctx context.Context, activeSession session.Session, events [
 		// Runtime scopes live inputs and results. Unscoped context, unlike
 		// old user/tool events, may have just been supplied by a hook.
 		prior := turn != currentTurn && (turn != "" || session.EventTypeOf(event) != session.EventTypeContext)
-		out = append(out, message)
-		historical = append(historical, currentTurn == "" || prior)
+		out = append(out, historyMessage{Message: message, prior: currentTurn == "" || prior})
 	}
 	for i := 0; i < len(events); {
 		event := events[i]
@@ -83,8 +104,7 @@ func projectHistory(ctx context.Context, activeSession session.Session, events [
 		add(event, message)
 		i++
 	}
-	out, historical = normalizeToolCallHistory(out, historical)
-	return out, historical, nil
+	return chatHistory{prefix: normalizeToolCallHistory(out)}, nil
 }
 
 func eventWithParticipantContextMeta(event *session.Event, activeSession session.Session) *session.Event {
@@ -192,12 +212,8 @@ func toolCallFromEventTool(event *session.Event) (model.ToolCall, bool) {
 	return call, true
 }
 
-func normalizeToolCallHistory(messages []model.Message, historical []bool) ([]model.Message, []bool) {
-	if len(messages) == 0 {
-		return nil, nil
-	}
+func normalizeToolCallHistory(messages []historyMessage) []historyMessage {
 	out := messages[:0]
-	kept := historical[:0]
 	for i := 0; i < len(messages); {
 		start := i
 		message := messages[i]
@@ -206,7 +222,6 @@ func normalizeToolCallHistory(messages []model.Message, historical []bool) ([]mo
 		if len(calls) == 0 {
 			if message.ToolResultCount() == 0 {
 				out = append(out, message)
-				kept = append(kept, historical[start])
 			}
 			continue
 		}
@@ -238,10 +253,9 @@ func normalizeToolCallHistory(messages []model.Message, historical []bool) ([]mo
 		}
 		if valid && len(required) == 0 {
 			out = append(out, messages[start:i]...)
-			kept = append(kept, historical[start:i]...)
 		}
 	}
-	return out, kept
+	return out
 }
 
 func messageFromInvocationEvent(ctx context.Context, event *session.Event) (model.Message, bool) {

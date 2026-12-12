@@ -2091,15 +2091,12 @@ func TestHistoryRequiresMatchingOutcomesForWholeBatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			group := model.MessageFromToolCalls(model.RoleAssistant, []model.ToolCall{call, tc.second}, "")
 			replies := model.NewMessage(model.RoleTool, tc.reply, result)
-			history := []model.Message{before, group, replies, after}
-			want := []model.Message{before, after}
+			history := []historyMessage{{before, true}, {group, true}, {replies, true}, {after, false}}
+			want := []historyMessage{{before, true}, {after, false}}
 			if tc.keep {
-				want = []model.Message{before, group, replies, after}
+				want = []historyMessage{{before, true}, {group, true}, {replies, true}, {after, false}}
 			}
-			got, kept := normalizeToolCallHistory(history, []bool{true, true, true, false})
-			if len(kept) != len(want) || !kept[0] || kept[len(kept)-1] {
-				t.Fatalf("normalized history lost turn identity: %v", kept)
-			}
+			got := normalizeToolCallHistory(history)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("replayed messages = %+v, want %+v", got, want)
 			}

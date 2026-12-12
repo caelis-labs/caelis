@@ -43,6 +43,12 @@ func isCommandToolError(err error) bool {
 	return ok
 }
 
+// runningCommandWaitError records a failed wait that Status reconciled to a
+// live command on its original Task.
+type runningCommandWaitError struct{ error }
+
+func (e *runningCommandWaitError) Unwrap() error { return e.error }
+
 func commandRequestDigest(req taskapi.CommandStartRequest) (string, error) {
 	payload := struct {
 		Command     string              `json:"command"`
@@ -671,6 +677,9 @@ func (tm *taskRuntime) reconcileCommandWaitError(ctx context.Context, task *comm
 		task.mu.Lock()
 		snapshot := task.snapshotLocked(status)
 		task.mu.Unlock()
+		if snapshot.State == taskapi.StateRunning && snapshot.Running {
+			return snapshot, &runningCommandWaitError{waitErr}
+		}
 		return snapshot, waitErr
 	}
 	snapshot, completeErr := tm.reconcileCommandStatus(context.WithoutCancel(ctx), task, status)
