@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
@@ -76,6 +75,9 @@ func TestStoreAppendAndPersistCanonicalEvents(t *testing.T) {
 	if err := json.Unmarshal(data, &persisted); err != nil {
 		t.Fatalf("Unmarshal(document) error = %v", err)
 	}
+	if _, ok := persisted["idle_compaction"]; ok {
+		t.Fatal("foreground appends should not create idle compaction state")
+	}
 	if events, ok := persisted["events"].([]any); ok && len(events) > 0 {
 		t.Fatalf("session document must not store canonical events: %#v", events)
 	}
@@ -89,58 +91,6 @@ func TestStoreAppendAndPersistCanonicalEvents(t *testing.T) {
 	}
 	if strings.Contains(logText, "retrying") {
 		t.Fatal("event log must not contain transient notice text")
-	}
-}
-
-func TestStoreExecutionConfigCreationBoundRoundTrip(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	ctx := context.Background()
-	store := newLogicalTestStore(t, Config{RootDir: root})
-	inherit := false
-	requested := &sandbox.ExecutionConfig{
-		Environment: sandbox.EnvironmentConfig{Inherit: &inherit, Set: map[string]string{"APP_MODE": "test", "MODEL_HIDDEN_SECRET": "should-not-enter-context"}, Unset: []string{"SECRET"}},
-	}
-	active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "user", ExecutionConfig: requested})
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := model.NewTextMessage(model.RoleUser, "runtime-authored turn input")
-	if _, err := store.AppendEvent(ctx, session.AppendEventRequest{SessionRef: active.SessionRef, Event: &session.Event{
-		Type: session.EventTypeUser, Message: &message,
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	requested.Environment.Set["APP_MODE"] = "modified"
-	*requested.Environment.Inherit = true
-	active.ExecutionConfig.Environment.Unset[0] = "modified"
-	loaded, err := newLogicalTestStore(t, Config{RootDir: root}).LoadSession(ctx, session.LoadSessionRequest{SessionRef: active.SessionRef})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.Session.ExecutionConfig == nil || loaded.Session.ExecutionConfig.Environment.Inherit == nil ||
-		*loaded.Session.ExecutionConfig.Environment.Inherit || loaded.Session.ExecutionConfig.Environment.Set["APP_MODE"] != "test" ||
-		!reflect.DeepEqual(loaded.Session.ExecutionConfig.Environment.Unset, []string{"SECRET"}) {
-		t.Fatalf("loaded creation-bound execution config = %#v", loaded.Session.ExecutionConfig)
-	}
-	if len(loaded.Events) != 1 {
-		t.Fatalf("replayed events = %#v, want one canonical message", loaded.Events)
-	}
-	replayed, ok := session.ModelMessageOf(loaded.Events[0])
-	if !ok || !reflect.DeepEqual(replayed, message) {
-		t.Fatalf("replayed model context = %#v, want only canonical turn input %#v", replayed, message)
-	}
-	same := sandbox.CloneExecutionConfig(loaded.Session.ExecutionConfig)
-	if _, err := store.StartSession(ctx, session.StartSessionRequest{
-		AppName: "caelis", UserID: "user", PreferredSessionID: active.SessionID, ExecutionConfig: same,
-	}); err != nil {
-		t.Fatalf("reusing identical creation config: %v", err)
-	}
-	same.Environment.Set["APP_MODE"] = "changed"
-	if _, err := store.StartSession(ctx, session.StartSessionRequest{
-		AppName: "caelis", UserID: "user", PreferredSessionID: active.SessionID, ExecutionConfig: same,
-	}); !errors.Is(err, session.ErrInvalidSession) {
-		t.Fatalf("reusing Session ID with different creation config: %v", err)
 	}
 }
 
@@ -748,64 +698,6 @@ func TestStoreAppendRegeneratesDuplicateEventIDAcrossProcesses(t *testing.T) {
 			t.Fatalf("duplicate persisted event id %q in %#v", event.ID, events)
 		}
 		seen[event.ID] = struct{}{}
-	}
-}
-
-func TestServiceAppendEventCASAndStableIDConflict(t *testing.T) {
-	t.Parallel()
-
-	service := newLogicalTestStore(t, Config{RootDir: t.TempDir(), SessionIDGenerator: func() string { return "sess-cas" }})
-	ctx := context.Background()
-	created, err := service.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "user-1"})
-	if err != nil {
-		t.Fatalf("StartSession() error = %v", err)
-	}
-	message := model.NewTextMessage(model.RoleUser, "stable")
-	zero := uint64(0)
-	first, err := service.AppendEvent(ctx, session.AppendEventRequest{
-		SessionRef:       created.SessionRef,
-		ExpectedRevision: &zero,
-		Event:            &session.Event{ID: "event-stable", Type: session.EventTypeUser, Message: &message},
-	})
-	if err != nil {
-		t.Fatalf("AppendEvent(first) error = %v", err)
-	}
-	if first.Seq != 1 {
-		t.Fatalf("first.Seq = %d, want 1", first.Seq)
-	}
-	one := uint64(1)
-	reopened := newLogicalTestStore(t, Config{RootDir: service.rootDir})
-	retried, err := reopened.AppendEvent(ctx, session.AppendEventRequest{
-		SessionRef:       created.SessionRef,
-		ExpectedRevision: &one,
-		Event: &session.Event{
-			ID:      "event-stable",
-			Type:    session.EventTypeUser,
-			Message: &message,
-			Text:    message.TextContent(),
-		},
-	})
-	if err != nil {
-		t.Fatalf("AppendEvent(retry after reopen) error = %v", err)
-	}
-	if retried.Seq != first.Seq {
-		t.Fatalf("retry seq = %d, want %d", retried.Seq, first.Seq)
-	}
-	different := model.NewTextMessage(model.RoleUser, "different")
-	_, err = reopened.AppendEvent(ctx, session.AppendEventRequest{
-		SessionRef:       created.SessionRef,
-		ExpectedRevision: &one,
-		Event:            &session.Event{ID: "event-stable", Type: session.EventTypeUser, Message: &different},
-	})
-	if !errors.Is(err, session.ErrEventConflict) {
-		t.Fatalf("AppendEvent(conflict) error = %v, want ErrEventConflict", err)
-	}
-	loaded, err := reopened.LoadSession(ctx, session.LoadSessionRequest{SessionRef: created.SessionRef})
-	if err != nil {
-		t.Fatalf("LoadSession() error = %v", err)
-	}
-	if loaded.Session.Revision != 1 || len(loaded.Events) != 1 {
-		t.Fatalf("loaded after conflict = revision %d events %d, want 1/1", loaded.Session.Revision, len(loaded.Events))
 	}
 }
 

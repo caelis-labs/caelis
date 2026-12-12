@@ -2,15 +2,15 @@ package inmemory
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 // Config defines one in-memory session store and service instance.
@@ -25,17 +25,24 @@ type Store struct {
 	mu                 sync.RWMutex
 	sessionIDGenerator func() string
 	eventIDGenerator   func() string
-	clock              func() time.Time
+	now                func() time.Time
 	sessions           map[string]*record
 }
 
-var (
-	_ session.ApprovalRecoveryService = (*Store)(nil)
-)
+var _ session.ApprovalRecoveryService = (*Store)(nil)
 
 // NewStore constructs one new in-memory session store.
 func NewStore(cfg Config) *Store {
-	return newStore(cfg)
+	store := &Store{
+		sessionIDGenerator: cfg.SessionIDGenerator,
+		eventIDGenerator:   cfg.EventIDGenerator,
+		now:                cfg.Clock,
+		sessions:           map[string]*record{},
+	}
+	if store.now == nil {
+		store.now = time.Now
+	}
+	return store
 }
 
 // NewStoreWithPriorHostFences constructs a Store plus a distinct privileged
@@ -45,69 +52,30 @@ func NewStoreWithPriorHostFences(
 	cfg Config,
 	authorize func(context.Context) (release func(), ok bool),
 ) (*Store, session.PriorHostFenceService) {
-	store := newStore(cfg)
+	store := NewStore(cfg)
 	return store, priorHostFenceService{store: store, authorize: authorize}
-}
-
-func newStore(cfg Config) *Store {
-	store := &Store{
-		sessionIDGenerator: cfg.SessionIDGenerator,
-		eventIDGenerator:   cfg.EventIDGenerator,
-		clock:              cfg.Clock,
-		sessions:           map[string]*record{},
-	}
-	if store.clock == nil {
-		store.clock = time.Now
-	}
-	return store
 }
 
 func (s *Store) StartSession(
 	_ context.Context,
 	req session.StartSessionRequest,
 ) (session.Session, error) {
-	if err := session.ValidateMetadata(req.Metadata); err != nil {
+	ref, err := storetx.StartRef(req, s.sessionIDGenerator, "session")
+	if err != nil {
 		return session.Session{}, err
-	}
-	if err := sandbox.ValidateExecutionConfig(req.ExecutionConfig); err != nil {
-		return session.Session{}, err
-	}
-	ref := session.NormalizeSessionRef(session.SessionRef{
-		AppName:      req.AppName,
-		UserID:       req.UserID,
-		SessionID:    req.PreferredSessionID,
-		WorkspaceKey: req.Workspace.Key,
-	})
-	if ref.AppName == "" || ref.UserID == "" {
-		return session.Session{}, session.ErrInvalidSession
-	}
-	if ref.SessionID == "" {
-		ref.SessionID = s.nextID("session", s.sessionIDGenerator)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, occupied := s.sessions[ref.SessionID]; occupied {
-		existing, matches := s.lookupLocked(ref)
-		if !matches || !session.EqualExecutionConfig(existing.session.ExecutionConfig, req.ExecutionConfig) {
+	if existing, occupied := s.sessions[ref.SessionID]; occupied {
+		if !storetx.MatchesRef(existing.session.SessionRef, ref) || !session.EqualExecutionConfig(existing.session.ExecutionConfig, req.ExecutionConfig) {
 			return session.Session{}, session.ErrInvalidSession
 		}
 		return existing.cloneSession(), nil
 	}
 
-	now := s.now()
-	createdSession := session.Session{
-		SessionRef:      ref,
-		CWD:             strings.TrimSpace(req.Workspace.CWD),
-		ExecutionConfig: sandbox.CloneExecutionConfig(req.ExecutionConfig),
-		Title:           strings.TrimSpace(req.Title),
-		Metadata:        session.CloneState(req.Metadata),
-		Controller:      session.CloneControllerBinding(req.Controller),
-		Participants:    nil,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}
+	createdSession := storetx.NewSession(ref, req, s.now())
 	s.sessions[ref.SessionID] = &record{
 		session: createdSession,
 		state:   map[string]any{},
@@ -254,8 +222,7 @@ func (s *Store) SettlePendingApproval(
 func (s *Store) prepareAppendTransactionForRecord(record *record, req session.PrepareAppendTransactionRequest) (session.PreparedAppendTransaction, error) {
 	id := strings.TrimSpace(req.TransactionID)
 	req.Session, req.State, req.Now = record.session, record.state, s.now()
-	req.TransactionApplied = record.appliedTransactions[id]
-	req.AppliedTransactionDigest = record.appliedTransactionDigests[id]
+	req.AppliedTransactionDigest, req.TransactionApplied = record.appliedTransactionDigests[id]
 	req.ExistingEvents = record.index.Matches(req.Events)
 	req.AllocateEventID = record.index.Allocator(s.eventIDGenerator)
 	req.LastSeq = record.index.LastSeq
@@ -267,16 +234,12 @@ func (s *Store) applyAppendTransactionToRecord(record *record, tx session.Prepar
 		return
 	}
 	record.session = session.CloneSession(tx.Session)
-	record.state = cloneState(tx.State)
+	record.state = storetx.MutableState(tx.State)
 	record.events = append(record.events, tx.Prepared.Persisted...)
 	for _, event := range tx.Prepared.Persisted {
 		record.index.Add(event, event)
 	}
 	if tx.RecordTransaction {
-		if record.appliedTransactions == nil {
-			record.appliedTransactions = map[string]bool{}
-		}
-		record.appliedTransactions[tx.TransactionID] = true
 		if record.appliedTransactionDigests == nil {
 			record.appliedTransactionDigests = map[string]string{}
 		}
@@ -295,10 +258,10 @@ func (s *Store) AppendEventsAndUpdateState(ctx context.Context, req session.Appe
 	if len(req.Events) == 0 && req.UpdateState == nil {
 		return nil, nil
 	}
-	return appendtx.BatchResult(s.commitAppend(ctx, appendtx.Batch(req)))
+	return storetx.BatchResult(s.commitAppend(ctx, storetx.Batch(req)))
 }
 
-func (s *Store) commitAppend(_ context.Context, req appendtx.Request) (session.PreparedAppendTransaction, error) {
+func (s *Store) commitAppend(_ context.Context, req storetx.Request) (session.PreparedAppendTransaction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, ok := s.lookupLocked(req.Ref)
@@ -396,7 +359,7 @@ func (s *Store) BindController(
 }
 
 func (s *Store) BindControllerWithEvent(ctx context.Context, req session.BindControllerWithEventRequest) (session.Session, *session.Event, error) {
-	tx, err := s.commitAppend(ctx, appendtx.BindController(req))
+	tx, err := s.commitAppend(ctx, storetx.BindController(req))
 	if err != nil {
 		return session.Session{}, nil, err
 	}
@@ -441,7 +404,7 @@ func (s *Store) PutParticipant(ctx context.Context, req session.PutParticipantRe
 }
 
 func (s *Store) PutParticipantWithEvent(ctx context.Context, req session.PutParticipantWithEventRequest) (session.Session, *session.Event, error) {
-	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.PutParticipant(req)))
+	return storetx.ParticipantResult(s.commitAppend(ctx, storetx.PutParticipant(req)))
 }
 
 func (s *Store) RemoveParticipant(ctx context.Context, req session.RemoveParticipantRequest) (session.Session, error) {
@@ -451,7 +414,7 @@ func (s *Store) RemoveParticipant(ctx context.Context, req session.RemovePartici
 }
 
 func (s *Store) RemoveParticipantWithEvent(ctx context.Context, req session.RemoveParticipantWithEventRequest) (session.Session, *session.Event, error) {
-	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.RemoveParticipant(req)))
+	return storetx.ParticipantResult(s.commitAppend(ctx, storetx.RemoveParticipant(req)))
 }
 
 func (s *Store) SnapshotState(
@@ -465,7 +428,7 @@ func (s *Store) SnapshotState(
 	if !ok {
 		return nil, session.ErrSessionNotFound
 	}
-	return cloneState(record.state), nil
+	return storetx.MutableState(record.state), nil
 }
 
 func (s *Store) UpdateState(
@@ -488,14 +451,14 @@ func (s *Store) UpdateState(
 	if req.Update == nil {
 		return record.cloneSession(), nil
 	}
-	next, err := req.Update(cloneState(record.state))
+	next, err := req.Update(storetx.MutableState(record.state))
 	if err != nil {
 		return session.Session{}, err
 	}
 	if err := session.ValidateState(next); err != nil {
 		return session.Session{}, err
 	}
-	record.state = cloneState(next)
+	record.state = storetx.MutableState(next)
 	record.session.Revision++
 	record.session.UpdatedAt = s.now()
 	return record.cloneSession(), nil
@@ -514,7 +477,7 @@ func (s *Store) LoadSession(
 	return session.LoadedSession{
 		Session: record.cloneSession(),
 		Events:  session.FilterEvents(record.events, req.Limit, req.IncludeTransient),
-		State:   cloneState(record.state),
+		State:   storetx.MutableState(record.state),
 	}, nil
 }
 
@@ -529,36 +492,16 @@ func (s *Store) PendingApprovals(ctx context.Context) ([]session.PendingApproval
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	type pendingKey struct {
-		sessionID string
-		requestID string
-		ref       session.SessionRef
-		revision  uint64
-		request   *session.Event
-	}
-	keys := make([]pendingKey, 0)
+	out := make([]session.PendingApproval, 0)
 	for _, record := range s.sessions {
 		pending := map[string]*session.Event{}
 		session.ApplyPendingApprovalEvents(pending, record.events)
-		for requestID, request := range pending {
-			keys = append(keys, pendingKey{
-				sessionID: record.session.SessionID, requestID: requestID,
-				ref: record.session.SessionRef, request: request, revision: record.session.Revision,
-			})
-		}
+		out = append(out, storetx.PendingApprovals(record.session, pending)...)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].sessionID != keys[j].sessionID {
-			return keys[i].sessionID < keys[j].sessionID
-		}
-		return keys[i].requestID < keys[j].requestID
+	// Keep the request-ID order within each Session.
+	slices.SortStableFunc(out, func(a, b session.PendingApproval) int {
+		return strings.Compare(a.SessionRef.SessionID, b.SessionRef.SessionID)
 	})
-	out := make([]session.PendingApproval, 0, len(keys))
-	for _, key := range keys {
-		out = append(out, session.PendingApproval{
-			SessionRef: key.ref, Revision: key.revision, Request: session.CloneEvent(key.request),
-		})
-	}
 	return out, nil
 }
 
@@ -566,9 +509,8 @@ type record struct {
 	idle                      session.IdleCompactionState
 	session                   session.Session
 	events                    []*session.Event
-	index                     appendtx.Index[*session.Event]
+	index                     storetx.Index[*session.Event]
 	state                     map[string]any
-	appliedTransactions       map[string]bool
 	appliedTransactionDigests map[string]string
 	fence                     session.SessionFence
 	fenceEpoch                uint64
@@ -581,38 +523,8 @@ func (r *record) cloneSession() session.Session {
 func (s *Store) lookupLocked(ref session.SessionRef) (*record, bool) {
 	normalized := session.NormalizeSessionRef(ref)
 	record, ok := s.sessions[normalized.SessionID]
-	if !ok {
-		return nil, false
-	}
-	if normalized.AppName != "" && record.session.AppName != normalized.AppName {
-		return nil, false
-	}
-	if normalized.UserID != "" && record.session.UserID != normalized.UserID {
-		return nil, false
-	}
-	if normalized.WorkspaceKey != "" && record.session.WorkspaceKey != normalized.WorkspaceKey {
+	if !ok || !storetx.MatchesRef(record.session.SessionRef, normalized) {
 		return nil, false
 	}
 	return record, true
-}
-
-func (s *Store) nextID(prefix string, custom func() string) string {
-	if custom != nil {
-		if id := strings.TrimSpace(custom()); id != "" {
-			return id
-		}
-	}
-	return sdkctx.NewID(prefix)
-}
-
-func cloneState(state map[string]any) map[string]any {
-	out := session.CloneState(state)
-	if out == nil {
-		return map[string]any{}
-	}
-	return out
-}
-
-func (s *Store) now() time.Time {
-	return s.clock()
 }

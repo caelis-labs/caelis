@@ -65,10 +65,11 @@ func (s *TaskStore) put(ctx context.Context, entry *taskapi.Entry, expected *uin
 		}
 		doc, err := s.store.readDocumentForRef(entry.Session)
 		if err == nil {
+			epoch := doc.Idle.Epoch
 			if err := authorizeDocumentMutation(&doc, guard); err != nil {
 				return err
 			}
-			if doc.Idle.Window != nil {
+			if doc.Idle.Epoch != epoch {
 				if err := s.store.writeFenceDocument(ctx, doc); err != nil && !documentWriteCommitted(err) {
 					return err
 				}

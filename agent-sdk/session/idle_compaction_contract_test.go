@@ -168,8 +168,9 @@ func TestIdleCompactionStoreContract(t *testing.T) {
 				if err = f.store.ReleaseSessionFence(t.Context(), session.SessionFenceReleaseRequest(fence)); err != nil {
 					t.Fatal(err)
 				}
-				if _, err = f.store.ReleaseSessionFenceForIdleCompaction(t.Context(), f.release); err == nil {
-					t.Fatal("old transition recreated a window")
+				f.store = f.reopen()
+				if _, err = f.store.ReleaseSessionFenceForIdleCompaction(t.Context(), f.release); !errors.Is(err, session.ErrIdleCompactionRevoked) {
+					t.Fatalf("old transition after reopen: %v", err)
 				}
 				if _, err = f.store.AppendIdleCompactionCheckpoint(t.Context(), session.AppendIdleCompactionCheckpointRequest{Grant: grant, Event: f.event, ExpectedRevision: f.revision(t)}); !errors.Is(err, session.ErrIdleCompactionRevoked) {
 					t.Fatalf("foreground revocation=%v", err)

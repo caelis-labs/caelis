@@ -1,4 +1,4 @@
-package appendtx
+package storetx
 
 import (
 	"maps"

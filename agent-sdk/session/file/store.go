@@ -9,14 +9,29 @@ import (
 	"strings"
 	"time"
 
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 // NewStore constructs one new file-backed session store.
 func NewStore(cfg Config) *Store {
-	return newStore(cfg)
+	store := &Store{
+		attachments:        cfg.Attachments,
+		rootDir:            strings.TrimSpace(cfg.RootDir),
+		sessionIDGenerator: cfg.SessionIDGenerator,
+		eventIDGenerator:   cfg.EventIDGenerator,
+		now:                cfg.Clock,
+		diagnostics:        cfg.Diagnostics,
+		pathCache:          map[string]string{},
+		eventPageIndexes:   map[string]*eventPageIndex{},
+		eventLogCaches:     map[string]*eventLogCache{},
+		eventAppendIndexes: map[string]*eventAppendIndex{},
+	}
+	store.rootDir = store.normalizedRootDir()
+	if store.now == nil {
+		store.now = time.Now
+	}
+	return store
 }
 
 // NewStoreWithPriorHostFences constructs a Store plus a distinct privileged
@@ -26,28 +41,8 @@ func NewStoreWithPriorHostFences(
 	cfg Config,
 	authorize func(context.Context) (release func(), ok bool),
 ) (*Store, session.PriorHostFenceService) {
-	store := newStore(cfg)
+	store := NewStore(cfg)
 	return store, priorHostFenceService{store: store, authorize: authorize}
-}
-
-func newStore(cfg Config) *Store {
-	store := &Store{
-		attachments:        cfg.Attachments,
-		rootDir:            strings.TrimSpace(cfg.RootDir),
-		sessionIDGenerator: cfg.SessionIDGenerator,
-		eventIDGenerator:   cfg.EventIDGenerator,
-		clock:              cfg.Clock,
-		diagnostics:        cfg.Diagnostics,
-		pathCache:          map[string]string{},
-		eventPageIndexes:   map[string]*eventPageIndex{},
-		eventLogCaches:     map[string]*eventLogCache{},
-		eventAppendIndexes: map[string]*eventAppendIndex{},
-	}
-	store.rootDir = store.normalizedRootDir()
-	if store.clock == nil {
-		store.clock = time.Now
-	}
-	return store
 }
 
 // withRootLockContext holds the exclusive root lock for a complete recovery
@@ -129,23 +124,9 @@ func (s *Store) StartSession(
 	ctx context.Context,
 	req session.StartSessionRequest,
 ) (session.Session, error) {
-	if err := session.ValidateMetadata(req.Metadata); err != nil {
+	ref, err := storetx.StartRef(req, s.sessionIDGenerator, "s")
+	if err != nil {
 		return session.Session{}, err
-	}
-	if err := sandbox.ValidateExecutionConfig(req.ExecutionConfig); err != nil {
-		return session.Session{}, err
-	}
-	ref := session.NormalizeSessionRef(session.SessionRef{
-		AppName:      req.AppName,
-		UserID:       req.UserID,
-		SessionID:    req.PreferredSessionID,
-		WorkspaceKey: req.Workspace.Key,
-	})
-	if ref.AppName == "" || ref.UserID == "" {
-		return session.Session{}, session.ErrInvalidSession
-	}
-	if ref.SessionID == "" {
-		ref.SessionID = s.nextID("session", s.sessionIDGenerator)
 	}
 
 	if err := s.mu.LockContext(ctx); err != nil {
@@ -158,7 +139,7 @@ func (s *Store) StartSession(
 		doc, err := s.readDocument(ref.SessionID)
 		switch {
 		case err == nil:
-			if !matchesRef(doc.Session, ref) || !session.EqualExecutionConfig(doc.Session.ExecutionConfig, req.ExecutionConfig) {
+			if !storetx.MatchesRef(doc.Session.SessionRef, ref) || !session.EqualExecutionConfig(doc.Session.ExecutionConfig, req.ExecutionConfig) {
 				return fmt.Errorf(
 					"agent-sdk/session/file: session %q already exists with different identity or execution configuration: %w",
 					ref.SessionID,
@@ -171,17 +152,9 @@ func (s *Store) StartSession(
 			return err
 		}
 
-		now := s.now()
-		createdSession := session.Session{
-			SessionRef:      ref,
-			CWD:             strings.TrimSpace(req.Workspace.CWD),
-			ExecutionConfig: sandbox.CloneExecutionConfig(req.ExecutionConfig),
-			Title:           strings.TrimSpace(req.Title),
-			Metadata:        cloneState(req.Metadata),
-			Controller:      session.CloneControllerBinding(req.Controller),
-			CreatedAt:       now,
-			UpdatedAt:       now,
-			Participants:    nil,
+		createdSession := storetx.NewSession(ref, req, s.now())
+		if createdSession.Metadata == nil {
+			createdSession.Metadata = map[string]any{}
 		}
 		doc = persistedDocument{
 			Kind:             documentKind,
@@ -195,7 +168,7 @@ func (s *Store) StartSession(
 		// document/index recovery boundary as a compound mutation. Otherwise a
 		// crash after the document rename can leave a valid Session permanently
 		// absent from the only lookup/listing index.
-		if err := s.writeRecoverableDocumentTransaction(ctx, doc, nil, nil); err != nil {
+		if err := s.commitTransaction(ctx, persistedTransaction{Document: doc}, nil, nil); err != nil {
 			return err
 		}
 		return nil
@@ -277,7 +250,7 @@ func (s *Store) prepareAppendTransactionForDocument(
 	knownExistingEvents := req.ExistingEvents
 	if knownExistingEvents != nil {
 		// Recovery and idle compaction already hold the full locked history.
-		var index appendtx.Index[*session.Event]
+		var index storetx.Index[*session.Event]
 		for _, e := range knownExistingEvents {
 			index.Add(e, e)
 		}
@@ -305,7 +278,7 @@ func (s *Store) prepareAppendTransactionForDocument(
 		return persistedDocument{}, session.PreparedAppendTransaction{}, err
 	}
 	doc.Session = tx.Session
-	doc.State = cloneState(tx.State)
+	doc.State = storetx.MutableState(tx.State)
 	if doc.PendingApprovals == nil {
 		existingEvents := knownExistingEvents
 		if existingEvents == nil {
@@ -336,11 +309,10 @@ func (s *Store) writeDocumentWithEvents(
 	events []*session.Event,
 	prewarm *eventAppendPrewarm,
 ) error {
-	events = persistedEvents(events)
 	if len(events) == 0 {
 		return s.writeDocument(ctx, doc)
 	}
-	if err := s.writeRecoverableDocumentTransaction(ctx, doc, events, prewarm); err != nil {
+	if err := s.commitTransaction(ctx, persistedTransaction{Document: doc, Events: events}, prewarm, nil); err != nil {
 		if documentWriteCommitted(err) {
 			return &session.CommittedError{Err: err}
 		}
@@ -360,10 +332,10 @@ func (s *Store) AppendEventsAndUpdateState(ctx context.Context, req session.Appe
 	if len(req.Events) == 0 && req.UpdateState == nil {
 		return nil, nil
 	}
-	return appendtx.BatchResult(s.commitAppend(ctx, appendtx.Batch(req)))
+	return storetx.BatchResult(s.commitAppend(ctx, storetx.Batch(req)))
 }
 
-func (s *Store) commitAppend(ctx context.Context, req appendtx.Request) (session.PreparedAppendTransaction, error) {
+func (s *Store) commitAppend(ctx context.Context, req storetx.Request) (session.PreparedAppendTransaction, error) {
 	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.Ref)
 	if err != nil {
 		return session.PreparedAppendTransaction{}, err
@@ -507,7 +479,7 @@ func (s *Store) BindController(
 }
 
 func (s *Store) BindControllerWithEvent(ctx context.Context, req session.BindControllerWithEventRequest) (session.Session, *session.Event, error) {
-	tx, err := s.commitAppend(ctx, appendtx.BindController(req))
+	tx, err := s.commitAppend(ctx, storetx.BindController(req))
 	if err != nil {
 		return session.Session{}, nil, err
 	}
@@ -571,7 +543,7 @@ func (s *Store) PutParticipant(ctx context.Context, req session.PutParticipantRe
 }
 
 func (s *Store) PutParticipantWithEvent(ctx context.Context, req session.PutParticipantWithEventRequest) (session.Session, *session.Event, error) {
-	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.PutParticipant(req)))
+	return storetx.ParticipantResult(s.commitAppend(ctx, storetx.PutParticipant(req)))
 }
 
 func (s *Store) RemoveParticipant(ctx context.Context, req session.RemoveParticipantRequest) (session.Session, error) {
@@ -581,7 +553,7 @@ func (s *Store) RemoveParticipant(ctx context.Context, req session.RemovePartici
 }
 
 func (s *Store) RemoveParticipantWithEvent(ctx context.Context, req session.RemoveParticipantWithEventRequest) (session.Session, *session.Event, error) {
-	return appendtx.ParticipantResult(s.commitAppend(ctx, appendtx.RemoveParticipant(req)))
+	return storetx.ParticipantResult(s.commitAppend(ctx, storetx.RemoveParticipant(req)))
 }
 
 func (s *Store) SnapshotState(
@@ -599,7 +571,7 @@ func (s *Store) SnapshotState(
 		if err != nil {
 			return err
 		}
-		out = cloneState(doc.State)
+		out = storetx.MutableState(doc.State)
 		return nil
 	}); err != nil {
 		return nil, err
@@ -632,14 +604,14 @@ func (s *Store) UpdateState(
 			out = session.CloneSession(doc.Session)
 			return nil
 		}
-		next, err := req.Update(cloneState(doc.State))
+		next, err := req.Update(storetx.MutableState(doc.State))
 		if err != nil {
 			return err
 		}
 		if err := session.ValidateState(next); err != nil {
 			return err
 		}
-		doc.State = cloneState(next)
+		doc.State = storetx.MutableState(next)
 		doc.Session.Revision++
 		doc.Session.UpdatedAt = s.now()
 		out = session.CloneSession(doc.Session)
@@ -665,6 +637,6 @@ func (s *Store) LoadSession(
 	return session.LoadedSession{
 		Session: session.CloneSession(doc.Session),
 		Events:  events,
-		State:   cloneState(doc.State),
+		State:   storetx.MutableState(doc.State),
 	}, nil
 }

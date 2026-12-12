@@ -1,7 +1,4 @@
-// Package appendtx adapts the reference stores' append operations to Session
-// transaction preparation. Each Store supplies its own locked snapshot and
-// commit primitive. Session owns validation, idempotency and revision checks.
-package appendtx
+package storetx
 
 import "github.com/caelis-labs/caelis/agent-sdk/session"
 

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/agent-sdk/session/internal/appendtx"
+	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 const (
@@ -31,7 +31,7 @@ type eventLogCache struct {
 	lineNo   int
 	tail     eventPageCheckpoint
 	events   []*session.Event
-	index    appendtx.Index[*session.Event]
+	index    storetx.Index[*session.Event]
 	lastUsed uint64
 }
 

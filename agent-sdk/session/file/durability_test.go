@@ -1,7 +1,6 @@
 package file
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -23,52 +22,64 @@ func newLogicalTestStore(t testing.TB, cfg Config) *Store {
 	return sdkctx.UseLogicalFileStore(t, NewStore(cfg))
 }
 
-func TestWriteDocumentDurabilityBoundaries(t *testing.T) {
+func TestDocumentAndTransactionDurabilityBoundaries(t *testing.T) {
 	t.Parallel()
-	t.Run("temporary file sync failure is not committed", func(t *testing.T) {
-		fault := errors.New("sync temporary document")
-		store := NewStore(Config{RootDir: t.TempDir()})
-		doc, path := durabilityTestDocument(store, "document-sync-failure")
-		store.durability = durabilityOps{
-			syncFile: func(*os.File) error { return fault },
+	for _, target := range []string{"document", "transaction"} {
+		for _, failure := range []string{"sync-file", "sync-directory"} {
+			t.Run(target+"/"+failure, func(t *testing.T) {
+				store := NewStore(Config{RootDir: t.TempDir()})
+				doc, path := durabilityTestDocument(store, "session")
+				write := func() error { return store.writeDocumentInternal(t.Context(), doc, false, false) }
+				if target == "transaction" {
+					path = transactionPath(path)
+					write = func() error {
+						return store.commitTransaction(t.Context(), persistedTransaction{Document: doc}, nil, nil)
+					}
+				}
+				fault := errors.New(failure)
+				store.durability = durabilityOps{
+					syncFile: func(file *os.File) error {
+						if failure == "sync-file" && filepath.Base(file.Name()) != transactionRecoveryMarkerFilename {
+							return fault
+						}
+						return nil
+					},
+					syncDirectory: func(dir string) error {
+						// Ignore the recovery marker. Fail only once the target exists.
+						if _, err := os.Stat(path); failure == "sync-directory" && dir == filepath.Dir(path) && err == nil {
+							return fault
+						}
+						return nil
+					},
+				}
+				err := write()
+				committed := failure == "sync-directory"
+				if !errors.Is(err, fault) || documentWriteCommitted(err) != committed {
+					t.Fatalf("write error = %v, committed = %t, want %v/%t", err, documentWriteCommitted(err), fault, committed)
+				}
+				raw, err := os.ReadFile(path)
+				if !committed {
+					if !os.IsNotExist(err) {
+						t.Fatalf("target before rename: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var persisted persistedDocument
+				if target == "transaction" {
+					record, decodeErr := decodePersistedTransaction(raw)
+					persisted, err = record.Document, decodeErr
+				} else {
+					persisted, err = decodePersistedDocument(raw)
+				}
+				if err != nil || persisted.Session.SessionID != doc.Session.SessionID {
+					t.Fatalf("committed Session = %q, %v", persisted.Session.SessionID, err)
+				}
+			})
 		}
-
-		err := store.writeDocumentInternal(context.Background(), doc, false, false)
-		if !errors.Is(err, fault) {
-			t.Fatalf("writeDocumentInternal() error = %v, want %v", err, fault)
-		}
-		if documentWriteCommitted(err) {
-			t.Fatalf("writeDocumentInternal() error = %v, want uncommitted failure", err)
-		}
-		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-			t.Fatalf("Stat(document) error = %v, want document absent", statErr)
-		}
-	})
-
-	t.Run("directory sync failure follows committed rename", func(t *testing.T) {
-		fault := errors.New("sync document directory")
-		store := NewStore(Config{RootDir: t.TempDir()})
-		doc, path := durabilityTestDocument(store, "document-directory-failure")
-		store.durability = durabilityOps{
-			syncFile:      func(*os.File) error { return nil },
-			syncDirectory: func(string) error { return fault },
-		}
-
-		err := store.writeDocumentInternal(context.Background(), doc, false, false)
-		if !errors.Is(err, fault) {
-			t.Fatalf("writeDocumentInternal() error = %v, want %v", err, fault)
-		}
-		if !documentWriteCommitted(err) {
-			t.Fatalf("writeDocumentInternal() error = %v, want committed failure", err)
-		}
-		persisted, readErr := store.readDocumentAt(path)
-		if readErr != nil {
-			t.Fatalf("readDocumentAt() error = %v", readErr)
-		}
-		if persisted.Session.SessionID != doc.Session.SessionID {
-			t.Fatalf("persisted SessionID = %q, want %q", persisted.Session.SessionID, doc.Session.SessionID)
-		}
-	})
+	}
 }
 
 func TestAppendEventLogDurabilityRollback(t *testing.T) {
@@ -123,63 +134,6 @@ func TestAppendEventLogDurabilityRollback(t *testing.T) {
 			t.Fatalf("directory sync calls = %d, want append barrier plus rollback barrier", directorySyncCalls)
 		}
 		assertDurabilityTestLogUnchanged(t, documentPath, before)
-	})
-}
-
-func TestWriteTransactionDurabilityBoundaries(t *testing.T) {
-	t.Parallel()
-	t.Run("temporary file sync failure is not committed", func(t *testing.T) {
-		fault := errors.New("sync temporary transaction")
-		store := NewStore(Config{RootDir: t.TempDir()})
-		path := filepath.Join(store.rootDir, "session.txn.json")
-		store.durability = durabilityOps{
-			syncFile: func(file *os.File) error {
-				if filepath.Base(file.Name()) == transactionRecoveryMarkerFilename {
-					return nil
-				}
-				return fault
-			},
-			syncDirectory: func(string) error { return nil },
-		}
-
-		err := store.writeTransaction(context.Background(), path, persistedTransaction{})
-		if !errors.Is(err, fault) {
-			t.Fatalf("writeTransaction() error = %v, want %v", err, fault)
-		}
-		if documentWriteCommitted(err) {
-			t.Fatalf("writeTransaction() error = %v, want uncommitted failure", err)
-		}
-		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-			t.Fatalf("Stat(transaction) error = %v, want transaction absent", statErr)
-		}
-	})
-
-	t.Run("directory sync failure follows committed rename", func(t *testing.T) {
-		fault := errors.New("sync transaction directory")
-		store := NewStore(Config{RootDir: t.TempDir()})
-		path := filepath.Join(store.rootDir, "session.txn.json")
-		directorySyncCalls := 0
-		store.durability = durabilityOps{
-			syncFile: func(*os.File) error { return nil },
-			syncDirectory: func(string) error {
-				directorySyncCalls++
-				if directorySyncCalls == 2 {
-					return fault
-				}
-				return nil
-			},
-		}
-
-		err := store.writeTransaction(context.Background(), path, persistedTransaction{})
-		if !errors.Is(err, fault) {
-			t.Fatalf("writeTransaction() error = %v, want %v", err, fault)
-		}
-		if !documentWriteCommitted(err) {
-			t.Fatalf("writeTransaction() error = %v, want committed failure", err)
-		}
-		if _, statErr := os.Stat(path); statErr != nil {
-			t.Fatalf("Stat(transaction) error = %v, want committed transaction", statErr)
-		}
 	})
 }
 

@@ -45,30 +45,38 @@ func (record persistedTransaction) MarshalJSON() ([]byte, error) {
 
 func transactionPath(documentPath string) string { return documentPath + transactionSuffix }
 
-// writeRecoverableDocumentTransaction commits one document plus any canonical
+// commitTransaction commits one document plus any canonical
 // events behind a durable WAL. Once the WAL rename succeeds, every later error
 // is a committed reporting error: recovery owns completing the document, index,
 // and WAL cleanup in that order.
-func (s *Store) writeRecoverableDocumentTransaction(
+func (s *Store) commitTransaction(
 	ctx context.Context,
-	doc persistedDocument,
-	events []*session.Event,
+	record persistedTransaction,
 	prewarm *eventAppendPrewarm,
+	beforeCommit func() error,
 ) error {
 	if s.writeDocumentFault != nil {
 		if err := s.writeDocumentFault(); err != nil {
 			return err
 		}
 	}
-	path, err := s.resolveWritePath(doc.Session)
+	path, err := s.resolveWritePath(record.Document.Session)
 	if err != nil {
 		return err
 	}
 	txnPath := transactionPath(path)
-	record := persistedTransaction{
-		Kind: transactionKind, Version: transactionVersion, Document: doc, Events: persistedEvents(events),
+	if err := s.markTransactionRecoveryPending(); err != nil {
+		return err
 	}
-	if err := s.writeTransaction(ctx, txnPath, record); err != nil {
+	record.Kind = transactionKind
+	record.Version = transactionVersion
+	record.Document = record.Document.forWrite()
+	record.Events = persistedEvents(record.Events)
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return fmt.Errorf("agent-sdk/session/file: encode transaction: %w", err)
+	}
+	if err := s.replaceDurableFile(ctx, fileOperationReplaceTransaction, txnPath, data, beforeCommit); err != nil {
 		return err
 	}
 	if err := s.injectTransactionFault("after_commit"); err != nil {
@@ -133,59 +141,6 @@ func (s *Store) clearTransactionRecoveryMarker(ctx context.Context) error {
 		return err
 	}
 	return s.durability.SyncDirectory(filepath.Dir(path))
-}
-
-func (s *Store) writeTransaction(ctx context.Context, path string, record persistedTransaction) error {
-	if err := s.markTransactionRecoveryPending(); err != nil {
-		return err
-	}
-	record.Kind = transactionKind
-	record.Version = transactionVersion
-	record.Document.Session = session.CloneSession(record.Document.Session)
-	record.Document.State = cloneState(record.Document.State)
-	record.Document.PendingApprovals = clonePendingApprovals(record.Document.PendingApprovals)
-	record.Events = session.CloneEvents(record.Events)
-	data, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		return fmt.Errorf("agent-sdk/session/file: encode transaction: %w", err)
-	}
-	data = append(data, '\n')
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := s.durability.SyncFile(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if validate, ok := ctx.Value(idleCommitValidationKey{}).(func() error); ok {
-		if err := validate(); err != nil {
-			return err
-		}
-	}
-	if err := replaceFile(ctx, s.diagnostics, fileOperationReplaceTransaction, tmpName, path); err != nil {
-		return err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return committedDocumentWrite(err)
-	}
-	if err := s.durability.SyncDirectory(dir); err != nil {
-		return committedDocumentWrite(err)
-	}
-	return nil
 }
 
 func decodePersistedTransaction(data []byte) (persistedTransaction, error) {
