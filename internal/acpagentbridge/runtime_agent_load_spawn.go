@@ -1,4 +1,4 @@
-package loader
+package acpagentbridge
 
 import (
 	"strings"
@@ -19,28 +19,21 @@ func normalizeSpawnReplay(
 	notification eventstream.SessionNotification,
 ) eventstream.SessionNotification {
 	update, ok := notification.Update.(eventstream.ToolCallUpdate)
-	if !ok || !toolStatusFinal(update.Status) || !sessionEventOwnsSpawnCall(event, update.ToolCallID) {
+	if !ok || update.Status == nil || !sessionEventOwnsSpawnCall(event, update.ToolCallID) {
 		return notification
 	}
-	update = withSpawnReplayResult(update, session.NormalizeProtocolRawMap(update.RawOutput))
-	notification.Update = update
-	return notification
-}
-
-func withSpawnReplayResult(update eventstream.ToolCallUpdate, rawOutput map[string]any) eventstream.ToolCallUpdate {
-	if strings.TrimSpace(update.ToolCallID) == "" {
-		return update
+	status := strings.ToLower(strings.TrimSpace(*update.Status))
+	if !acpToolStatusFinalString(status) && status != "unknown_outcome" {
+		return notification
 	}
-	status := ""
-	if update.Status != nil {
-		status = *update.Status
+	if status != eventstream.ToolStatusCompleted {
+		status = eventstream.ToolStatusFailed
 	}
-	if toolStatusFinal(update.Status) {
-		status = spawnReplayStatus(status, rawOutput)
-		update.Status = &status
-	}
+	rawOutput := session.NormalizeProtocolRawMap(update.RawOutput)
+	status = spawnToolStatus(display.MapString(rawOutput, "state"), status)
+	update.Status = &status
 	text := spawnReplayResultText(status, rawOutput)
-	if strings.TrimSpace(text) == "" && !strings.EqualFold(strings.TrimSpace(status), eventstream.ToolStatusFailed) {
+	if strings.TrimSpace(text) == "" && status != eventstream.ToolStatusFailed {
 		if output, ok := acpmeta.ReadTerminalOutput(update.Meta); ok {
 			text = output.Data
 		}
@@ -61,7 +54,7 @@ func withSpawnReplayResult(update eventstream.ToolCallUpdate, rawOutput map[stri
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(item.Type), "content") {
-			if strings.EqualFold(strings.TrimSpace(status), eventstream.ToolStatusFailed) {
+			if status == eventstream.ToolStatusFailed {
 				continue
 			}
 			hasResult = true
@@ -75,11 +68,12 @@ func withSpawnReplayResult(update eventstream.ToolCallUpdate, rawOutput map[stri
 		})
 	}
 	update.Content = content
-	return update
+	notification.Update = update
+	return notification
 }
 
 func spawnReplayResultText(status string, rawOutput map[string]any) string {
-	if strings.EqualFold(strings.TrimSpace(status), eventstream.ToolStatusFailed) {
+	if status == eventstream.ToolStatusFailed {
 		for _, key := range []string{"error", "reason"} {
 			if text := display.MapString(rawOutput, key); strings.TrimSpace(text) != "" {
 				return text
@@ -116,33 +110,4 @@ func sessionEventOwnsSpawnCall(event *session.Event, toolCallID string) bool {
 	response := message.ToolResponse()
 	return response != nil && strings.TrimSpace(response.ID) == toolCallID &&
 		response.Name == names.StartThread
-}
-
-func spawnReplayStatus(status string, rawOutput map[string]any) string {
-	switch strings.ToLower(strings.TrimSpace(display.MapString(rawOutput, "state"))) {
-	case "completed", "complete", "succeeded", "success", "done":
-		return eventstream.ToolStatusCompleted
-	case "failed", "interrupted", "cancelled", "canceled", "terminated", "timed_out", "timeout", "unknown_outcome":
-		return eventstream.ToolStatusFailed
-	}
-	if strings.EqualFold(strings.TrimSpace(status), eventstream.ToolStatusCompleted) {
-		return eventstream.ToolStatusCompleted
-	}
-	return eventstream.ToolStatusFailed
-}
-
-func toolStatusFinal(status *string) bool {
-	if status == nil {
-		return false
-	}
-	return toolStatusFinalString(*status)
-}
-
-func toolStatusFinalString(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case eventstream.ToolStatusCompleted, eventstream.ToolStatusFailed, "interrupted", "cancelled", "canceled", "terminated", "timed_out", "timeout", "unknown_outcome":
-		return true
-	default:
-		return false
-	}
 }

@@ -13,7 +13,7 @@ func TestACPPresentationSnapshotDoesNotExposeApprovalRoutingAsACPMode(t *testing
 		Target:        appserver.PresentationModeTargetApproval,
 		CurrentModeID: "manual",
 	}}
-	modes, _, _ := acpPresentationSnapshot(approval)
+	modes := acpPresentationModes(approval.Modes)
 	if modes != nil {
 		t.Fatalf("approval routing projected as ACP mode: %#v", modes)
 	}
@@ -32,7 +32,7 @@ func TestACPPresentationSnapshotDoesNotExposeApprovalRoutingAsACPMode(t *testing
 		CurrentModeID:  "focus",
 		AvailableModes: []appserver.PresentationMode{{ID: "focus", Name: "Focus"}},
 	}
-	modes, _, _ = acpPresentationSnapshot(appOwned)
+	modes = acpPresentationModes(appOwned.Modes)
 	if modes == nil || modes.CurrentModeId != "focus" || len(modes.AvailableModes) != 1 {
 		t.Fatalf("app-owned ACP modes = %#v", modes)
 	}

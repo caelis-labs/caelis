@@ -20,12 +20,6 @@ type PromptCallbacks interface {
 	RequestPermission(context.Context, acpsdk.RequestPermissionRequest) (acpsdk.RequestPermissionResponse, error)
 }
 
-// SessionLoader supplies the lower-level direct-runtime bridge with durable
-// ACP replay. Product AppServer assembly uses its typed Session client instead.
-type SessionLoader interface {
-	LoadSession(context.Context, acpsdk.LoadSessionRequest, PromptCallbacks) (acpsdk.LoadSessionResponse, error)
-}
-
 // CommandProvider supplies direct-runtime conformance with ACP command
 // discovery. Product assembly reads commands from AppServer presentation.
 type CommandProvider interface {

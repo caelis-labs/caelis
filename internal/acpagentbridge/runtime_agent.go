@@ -19,7 +19,7 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpcleanup"
-	"github.com/caelis-labs/caelis/internal/acpagentbridge/loader"
+
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/steeringwire"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/version"
@@ -59,7 +59,6 @@ type Config struct {
 	// and does not expose Runtime, Stack, or ACP surface providers.
 	PresentationClient appserver.PresentationClient
 	BuildAgentSpec     BuildAgentSpecFunc
-	Loader             SessionLoader
 	Modes              SessionModeReader
 	ModeWriter         SessionModeWriter
 	// ApprovalModes is the dedicated approval-routing mode source. Do not point
@@ -101,7 +100,6 @@ type RuntimeAgent struct {
 	configurationClient   appserver.ConfigurationClient
 	presentationClient    appserver.PresentationClient
 	buildAgentSpec        BuildAgentSpecFunc
-	loader                SessionLoader
 	modes                 SessionModeReader
 	modeWriter            SessionModeWriter
 	approvalModes         SessionModeReader
@@ -148,25 +146,6 @@ func New(cfg Config) (*RuntimeAgent, error) {
 	if cfg.PromptRouterFactory != nil && cfg.SlashResultFormatter == nil {
 		return nil, errors.New("internal/acpagentbridge: slash result formatter is required with prompt router factory")
 	}
-	appName := strings.TrimSpace(cfg.AppName)
-	if appName == "" {
-		appName = "caelis"
-	}
-	userID := strings.TrimSpace(cfg.UserID)
-	if userID == "" {
-		userID = "acp"
-	}
-	sessionLoader := cfg.Loader
-	if sessionLoader == nil && cfg.SessionClient == nil {
-		sessionLoader = defaultSessionLoader{inner: loader.NewSessionServiceLoader(loader.SessionServiceLoaderConfig{
-			Sessions:     cfg.Sessions,
-			AppName:      appName,
-			UserID:       userID,
-			WorkspaceKey: strings.TrimSpace(cfg.WorkspaceKey),
-			Modes:        cfg.Modes,
-			Config:       cfg.Config,
-		})}
-	}
 	approvalModes := cfg.ApprovalModes
 	if approvalModes == nil {
 		approvalModes = cfg.Modes
@@ -179,6 +158,7 @@ func New(cfg Config) (*RuntimeAgent, error) {
 			return nil, fmt.Errorf("internal/acpagentbridge: bind Task stream client: %w", err)
 		}
 	}
+	appName := firstNonEmpty(cfg.AppName, "caelis")
 	return &RuntimeAgent{
 		runtime:               cfg.Runtime,
 		sessions:              cfg.Sessions,
@@ -186,7 +166,6 @@ func New(cfg Config) (*RuntimeAgent, error) {
 		configurationClient:   cfg.ConfigurationClient,
 		presentationClient:    cfg.PresentationClient,
 		buildAgentSpec:        cfg.BuildAgentSpec,
-		loader:                sessionLoader,
 		modes:                 cfg.Modes,
 		modeWriter:            cfg.ModeWriter,
 		approvalModes:         approvalModes,
@@ -200,7 +179,7 @@ func New(cfg Config) (*RuntimeAgent, error) {
 		approvalReviewer:      cfg.ApprovalReviewer,
 		approvalModelResolver: cfg.ApprovalModelResolver,
 		appName:               appName,
-		userID:                userID,
+		userID:                firstNonEmpty(cfg.UserID, "acp"),
 		workspaceKey:          strings.TrimSpace(cfg.WorkspaceKey),
 		workspaceCWD:          strings.TrimSpace(cfg.WorkspaceCWD),
 		agentInfo:             normalizeAgentInfo(cfg.AgentInfo, appName),
@@ -246,6 +225,7 @@ func (a *RuntimeAgent) Initialize(ctx context.Context, _ acpsdk.InitializeReques
 		promptCaps = acpsdk.PromptCapabilities{Audio: caps.Audio, EmbeddedContext: caps.EmbeddedContext, Image: caps.Image}
 	}
 	caps := acpsdk.AgentCapabilities{
+		LoadSession:        true,
 		Auth:               acpsdk.AgentAuthCapabilities{},
 		McpCapabilities:    acpsdk.McpCapabilities{},
 		PromptCapabilities: promptCaps,
@@ -254,9 +234,6 @@ func (a *RuntimeAgent) Initialize(ctx context.Context, _ acpsdk.InitializeReques
 			Resume: &acpsdk.SessionResumeCapabilities{},
 			Close:  &acpsdk.SessionCloseCapabilities{},
 		},
-	}
-	if a.loader != nil || a.sessionClient != nil {
-		caps.LoadSession = true
 	}
 	var meta map[string]json.RawMessage
 	if a.sessionClient != nil {
@@ -350,32 +327,13 @@ func (a *RuntimeAgent) NewSession(ctx context.Context, req acpsdk.NewSessionRequ
 	return a.newSessionResponse(ctx, activeSession)
 }
 
-func (a *RuntimeAgent) newSessionResponse(ctx context.Context, activeSession session.Session) (acpsdk.NewSessionResponse, error) {
-	a.rememberManagedSession(activeSession)
-	resp := acpsdk.NewSessionResponse{SessionId: acpsdk.SessionId(activeSession.SessionID)}
-	if a.presentationClient != nil {
-		snapshot, err := a.presentationClient.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: activeSession.SessionID})
-		if err != nil {
-			return acpsdk.NewSessionResponse{}, err
-		}
-		resp.Modes, resp.ConfigOptions, _ = acpPresentationSnapshot(snapshot)
-		return resp, nil
+func (a *RuntimeAgent) newSessionResponse(ctx context.Context, active session.Session) (acpsdk.NewSessionResponse, error) {
+	a.rememberManagedSession(active)
+	modes, options, err := a.sessionOptions(ctx, active)
+	if err != nil {
+		return acpsdk.NewSessionResponse{}, err
 	}
-	if a.modes != nil {
-		modes, err := a.modes.SessionModes(ctx, activeSession)
-		if err != nil {
-			return acpsdk.NewSessionResponse{}, err
-		}
-		resp.Modes = modes
-	}
-	if a.config != nil {
-		options, err := a.config.SessionConfigOptions(ctx, activeSession)
-		if err != nil {
-			return acpsdk.NewSessionResponse{}, err
-		}
-		resp.ConfigOptions = options
-	}
-	return resp, nil
+	return acpsdk.NewSessionResponse{SessionId: acpsdk.SessionId(active.SessionID), Modes: modes, ConfigOptions: options}, nil
 }
 
 func (a *RuntimeAgent) ListSessions(ctx context.Context, req acpsdk.ListSessionsRequest) (acpsdk.ListSessionsResponse, error) {
@@ -445,90 +403,21 @@ func canonicalACPWorkspacePath(path string) string {
 	return filepath.Clean(absolute)
 }
 
-func (a *RuntimeAgent) LoadSession(ctx context.Context, req acpsdk.LoadSessionRequest, cb PromptCallbacks) (acpsdk.LoadSessionResponse, error) {
-	if a.loader == nil && a.sessionClient == nil {
-		return acpsdk.LoadSessionResponse{}, ErrCapabilityUnsupported
-	}
-	sessionID := strings.TrimSpace(string(req.SessionId))
-	activeSession, err := a.session(ctx, sessionID)
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	if !a.authorizeManagedSessionReconnect(activeSession, acpRawMeta(req.Meta)) {
-		return acpsdk.LoadSessionResponse{}, session.ErrSessionNotFound
-	}
-	loadCallbacks := cb
-	if cb != nil {
-		loadCallbacks = normalizingPromptCallbacks{inner: cb}
-	}
-	var resp acpsdk.LoadSessionResponse
-	if a.sessionClient != nil {
-		resp, err = a.loadSessionFromClient(ctx, req, loadCallbacks)
-	} else {
-		resp, err = a.loader.LoadSession(ctx, req, loadCallbacks)
-	}
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	if a.presentationClient != nil {
-		snapshot, err := a.presentationClient.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: sessionID})
-		if err != nil {
-			return acpsdk.LoadSessionResponse{}, err
-		}
-		resp.Modes, resp.ConfigOptions, _ = acpPresentationSnapshot(snapshot)
-	}
-	if a.authorizeManagedSessionReconnect(activeSession, acpRawMeta(req.Meta)) {
-		a.rememberManagedSession(activeSession)
-	}
-	return resp, nil
-}
-
 func (a *RuntimeAgent) ResumeSession(ctx context.Context, req acpsdk.ResumeSessionRequest) (acpsdk.ResumeSessionResponse, error) {
-	sessionID := strings.TrimSpace(string(req.SessionId))
-	activeSession, err := a.session(ctx, sessionID)
+	active, err := a.reconnectTarget(ctx, string(req.SessionId), acpRawMeta(req.Meta))
 	if err != nil {
 		return acpsdk.ResumeSessionResponse{}, err
 	}
-	if !a.authorizeManagedSessionReconnect(activeSession, acpRawMeta(req.Meta)) {
-		return acpsdk.ResumeSessionResponse{}, session.ErrSessionNotFound
-	}
-	return a.resumeAuthorizedSession(ctx, activeSession)
+	return a.resumeAuthorizedSession(ctx, active)
 }
 
-func (a *RuntimeAgent) resumeAuthorizedSession(ctx context.Context, activeSession session.Session) (acpsdk.ResumeSessionResponse, error) {
-	sessionID := activeSession.SessionID
-	managedSession := sessionvisibility.IsSystemManagedSession(activeSession)
-	claimManagedSession := managedSession && !a.ownsManagedSession(sessionID)
-	resp := acpsdk.ResumeSessionResponse{}
-	if a.presentationClient != nil {
-		snapshot, err := a.presentationClient.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: sessionID})
-		if err != nil {
-			return acpsdk.ResumeSessionResponse{}, err
-		}
-		resp.Modes, resp.ConfigOptions, _ = acpPresentationSnapshot(snapshot)
-		if claimManagedSession {
-			a.rememberManagedSession(activeSession)
-		}
-		return resp, nil
+func (a *RuntimeAgent) resumeAuthorizedSession(ctx context.Context, active session.Session) (acpsdk.ResumeSessionResponse, error) {
+	modes, options, err := a.sessionOptions(ctx, active)
+	if err != nil {
+		return acpsdk.ResumeSessionResponse{}, err
 	}
-	if a.modes != nil {
-		modes, err := a.modes.SessionModes(ctx, activeSession)
-		if err != nil {
-			return acpsdk.ResumeSessionResponse{}, err
-		}
-		resp.Modes = modes
-	}
-	if a.config != nil {
-		options, err := a.config.SessionConfigOptions(ctx, activeSession)
-		if err != nil {
-			return acpsdk.ResumeSessionResponse{}, err
-		}
-		resp.ConfigOptions = options
-	}
-	if claimManagedSession {
-		a.rememberManagedSession(activeSession)
-	}
-	return resp, nil
+	a.rememberManagedSession(active)
+	return acpsdk.ResumeSessionResponse{Modes: modes, ConfigOptions: options}, nil
 }
 
 func (a *RuntimeAgent) CloseSession(ctx context.Context, req acpsdk.CloseSessionRequest) (acpsdk.CloseSessionResponse, error) {
@@ -736,22 +625,18 @@ func requireCommittedACPConfiguration(action string, result appserver.CommandRes
 }
 
 func (a *RuntimeAgent) AvailableCommands(ctx context.Context, sessionID string) ([]acpsdk.AvailableCommand, error) {
-	if a.presentationClient != nil {
-		if _, err := a.targetSession(ctx, sessionID); err != nil {
-			return nil, err
-		}
-		snapshot, err := a.presentationClient.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: sessionID})
-		if err != nil {
-			return nil, err
-		}
-		_, _, commands := acpPresentationSnapshot(snapshot)
-		return commands, nil
-	}
-	if a.commands == nil {
+	if a.presentationClient == nil && a.commands == nil {
 		return nil, nil
 	}
 	if _, err := a.targetSession(ctx, sessionID); err != nil {
 		return nil, err
+	}
+	if a.presentationClient != nil {
+		snapshot, err := a.presentationClient.PresentationSnapshot(ctx, appserver.PresentationRequest{SessionID: sessionID})
+		if err != nil {
+			return nil, err
+		}
+		return acpAvailableCommands(snapshot.Commands), nil
 	}
 	return a.commands.AvailableCommands(ctx, sessionID)
 }
@@ -1016,17 +901,21 @@ func (a *RuntimeAgent) ownsManagedSession(sessionID string) bool {
 	return ok
 }
 
-// authorizeManagedSessionReconnect gives load and resume the same exact-target
-// authorization. The principal-bound Host client authorizes access; the relation
-// must match the durable parent and Task. Direct bridges retain local ownership.
-func (a *RuntimeAgent) authorizeManagedSessionReconnect(activeSession session.Session, meta map[string]any) bool {
-	if !sessionvisibility.IsSystemManagedSession(activeSession) {
-		return true
-	}
+// Load and resume authorize the same exact target. AppServer checks the
+// principal. A managed Session also needs its durable parent and Task claim,
+// or existing local ownership for direct-runtime conformance.
+func (a *RuntimeAgent) reconnectTarget(ctx context.Context, sessionID string, meta map[string]any) (session.Session, error) {
 	if a.sessionClient == nil {
-		return a.ownsManagedSession(activeSession.SessionID)
+		return a.targetSession(ctx, sessionID)
 	}
-	return matchesManagedSubagentRelationClaim(activeSession, meta)
+	active, err := a.session(ctx, sessionID)
+	if err != nil {
+		return session.Session{}, err
+	}
+	if sessionvisibility.IsSystemManagedSession(active) && !matchesManagedSubagentRelationClaim(active, meta) {
+		return session.Session{}, session.ErrSessionNotFound
+	}
+	return active, nil
 }
 
 func (a *RuntimeAgent) activeSessionRef(activeSession session.Session, sessionID string) session.SessionRef {
@@ -1081,66 +970,6 @@ func newACPSessionOperationID(action string) string {
 		action = "session"
 	}
 	return "acp-" + action + "-" + uuid.NewString()
-}
-
-func (a *RuntimeAgent) loadSessionFromClient(
-	ctx context.Context,
-	req acpsdk.LoadSessionRequest,
-	cb PromptCallbacks,
-) (acpsdk.LoadSessionResponse, error) {
-	sessionID := strings.TrimSpace(string(req.SessionId))
-	reconnected, err := a.sessionClient.Reconnect(ctx, appserver.ReconnectRequest{SessionID: sessionID})
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	if reconnected.Subscription == nil {
-		return acpsdk.LoadSessionResponse{}, errors.New("internal/acpagentbridge: Session reconnect returned no subscription")
-	}
-	defer reconnected.Subscription.Close()
-	if cb != nil {
-		filter := newACPNarrativeFilter(false)
-		assembler := &appserver.FeedDeliveryAssembler{}
-		irreversible := false
-		for delivery := range reconnected.Subscription.Deliveries() {
-			events, replacement, err := assembler.Accept(delivery)
-			if err != nil {
-				return acpsdk.LoadSessionResponse{}, err
-			}
-			if replacement && irreversible {
-				return acpsdk.LoadSessionResponse{}, errors.New("internal/acpagentbridge: Session replacement crossed emitted ACP load output")
-			}
-			for _, envelope := range events {
-				if err := a.emitControlBackfillEnvelope(ctx, cb, sessionID, envelope, filter); err != nil {
-					return acpsdk.LoadSessionResponse{}, err
-				}
-				irreversible = true
-			}
-			if delivery.Kind == appserver.FeedDeliverySync {
-				break
-			}
-		}
-	}
-	if err := reconnected.Subscription.Err(); err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	activeSession, err := a.session(ctx, sessionID)
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	resp := acpsdk.LoadSessionResponse{}
-	if a.modes != nil {
-		resp.Modes, err = a.modes.SessionModes(ctx, activeSession)
-		if err != nil {
-			return acpsdk.LoadSessionResponse{}, err
-		}
-	}
-	if a.config != nil {
-		resp.ConfigOptions, err = a.config.SessionConfigOptions(ctx, activeSession)
-		if err != nil {
-			return acpsdk.LoadSessionResponse{}, err
-		}
-	}
-	return resp, nil
 }
 
 func promptContent(prompt []json.RawMessage) (string, []model.ContentPart, error) {
@@ -1209,19 +1038,4 @@ func splitDataURL(mimeType string, data string) (string, string) {
 		mimeType = "image/png"
 	}
 	return strings.TrimSpace(mimeType), strings.TrimSpace(data)
-}
-
-type defaultSessionLoader struct {
-	inner *loader.SessionServiceLoader
-}
-
-func (l defaultSessionLoader) LoadSession(
-	ctx context.Context,
-	req acpsdk.LoadSessionRequest,
-	cb PromptCallbacks,
-) (acpsdk.LoadSessionResponse, error) {
-	if l.inner == nil {
-		return acpsdk.LoadSessionResponse{}, ErrCapabilityUnsupported
-	}
-	return l.inner.LoadSession(ctx, req, cb)
 }

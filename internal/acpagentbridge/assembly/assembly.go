@@ -5,85 +5,110 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 )
 
-// ProviderConfig configures one set of app-owned ACP providers built from pure
-// assembly data. When Sessions is set, current mode/config selections are kept
-// in durable session state; otherwise providers fall back to in-memory state.
+// SelectionStore is the Session authority for assembly-backed choices.
+type SelectionStore interface {
+	session.StateStore
+	Session(context.Context, session.SessionRef) (session.Session, error)
+}
+
+// ProviderConfig binds declared modes and configuration to one Session store.
 type ProviderConfig struct {
 	Assembly assembly.ResolvedAssembly
-	Sessions session.ManagedService
+	Sessions SelectionStore
 	AppName  string
 	UserID   string
 }
 
-// ModeReader exposes only the assembly-backed ACP mode projection.
-type ModeReader interface {
+// ModeProvider is a declared set of Session modes backed by a single store.
+type ModeProvider interface {
 	SessionModes(context.Context, session.Session) (*acpsdk.SessionModeState, error)
-}
-
-// ModeWriter exposes only the assembly-backed ACP mode mutation.
-type ModeWriter interface {
 	SetSessionMode(context.Context, acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error)
 }
 
-// ConfigReader exposes only the assembly-backed ACP config projection.
-type ConfigReader interface {
+// ConfigProvider reads and selects options from the same declaration.
+type ConfigProvider interface {
 	SessionConfigOptions(context.Context, session.Session) ([]acpsdk.SessionConfigOption, error)
-}
-
-// ConfigWriter exposes only the assembly-backed ACP config mutation.
-type ConfigWriter interface {
 	SetSessionConfigOption(context.Context, acpsdk.SetSessionConfigOptionRequest) (acpsdk.SetSessionConfigOptionResponse, error)
 }
 
-// Providers is a capability set, not an aggregate provider. Each absent
-// capability remains a nil interface when the resolved assembly omits it.
+// Providers leaves undeclared capabilities nil. Product presentation accepts
+// only the read methods. Direct-runtime conformance also uses the setters.
 type Providers struct {
-	Modes        ModeReader
-	ModeWriter   ModeWriter
-	Config       ConfigReader
-	ConfigWriter ConfigWriter
+	Modes  ModeProvider
+	Config ConfigProvider
 }
 
-// ProvidersFromAssembly builds app-owned ACP mode/config providers from one
-// pure resolved assembly. When the assembly does not declare a capability, the
-// returned provider is nil.
+// ProvidersFromAssembly exposes only capabilities backed by declarations and
+// a Session store. Product writes go through AppServer. The direct-runtime ACP
+// fixture uses the writers below against the same revisioned Session state.
 func ProvidersFromAssembly(cfg ProviderConfig) Providers {
-	resolved := assembly.CloneResolvedAssembly(cfg.Assembly)
-	providers := Providers{}
-	if len(resolved.Modes) > 0 {
-		modes := newModeProvider(resolved.Modes, cfg.Sessions, cfg.AppName, cfg.UserID)
-		providers.Modes = modes
-		providers.ModeWriter = modes
+	if cfg.Sessions == nil {
+		return Providers{}
 	}
-	if len(resolved.Configs) > 0 {
-		configs := newConfigProvider(resolved.Configs, cfg.Sessions, cfg.AppName, cfg.UserID)
+	store := selections{cfg.Sessions, strings.TrimSpace(cfg.AppName), strings.TrimSpace(cfg.UserID)}
+	var providers Providers
+	if modes := newModeProvider(cfg.Assembly.Modes, store); modes != nil {
+		providers.Modes = modes
+	}
+	if configs := newConfigProvider(cfg.Assembly.Configs, store); configs != nil {
 		providers.Config = configs
-		providers.ConfigWriter = configs
 	}
 	return providers
 }
 
-type modeProvider struct {
-	available []acpsdk.SessionMode
-	defaultID string
-	sessions  session.ManagedService
-	appName   string
-	userID    string
-
-	mu      sync.RWMutex
-	current map[string]string
+type selections struct {
+	sessions SelectionStore
+	appName  string
+	userID   string
 }
 
-func newModeProvider(modes []assembly.ModeConfig, sessions session.ManagedService, appName string, userID string) *modeProvider {
+func (s selections) ref(ref session.SessionRef) session.SessionRef {
+	ref = session.NormalizeSessionRef(ref)
+	if ref.AppName == "" {
+		ref.AppName = s.appName
+	}
+	if ref.UserID == "" {
+		ref.UserID = s.userID
+	}
+	return ref
+}
+
+func (s selections) state(ctx context.Context, ref session.SessionRef) (map[string]any, error) {
+	if strings.TrimSpace(ref.SessionID) == "" {
+		return nil, nil
+	}
+	return s.sessions.SnapshotState(ctx, s.ref(ref))
+}
+
+func (s selections) update(ctx context.Context, id string, apply func(map[string]any) map[string]any) (session.Session, error) {
+	active, err := s.sessions.Session(ctx, s.ref(session.SessionRef{SessionID: id}))
+	if err != nil {
+		return session.Session{}, err
+	}
+	return s.sessions.UpdateState(ctx, session.UpdateStateRequest{
+		SessionRef:       active.SessionRef,
+		ExpectedRevision: &active.Revision,
+		MutationGuard:    session.ControlMutationGuard(session.ControlMutationPurposeConfiguration),
+		Update: func(state map[string]any) (map[string]any, error) {
+			return apply(state), nil
+		},
+	})
+}
+
+type modeProvider struct {
+	selections
+	available []acpsdk.SessionMode
+	defaultID string
+}
+
+func newModeProvider(modes []assembly.ModeConfig, store selections) *modeProvider {
 	available := make([]acpsdk.SessionMode, 0, len(modes))
-	defaultID := ""
 	for _, one := range modes {
 		id := strings.TrimSpace(one.ID)
 		if id == "" {
@@ -99,46 +124,30 @@ func newModeProvider(modes []assembly.ModeConfig, sessions session.ManagedServic
 		if mode.Name == "" {
 			mode.Name = id
 		}
-		if defaultID == "" || strings.EqualFold(id, "default") {
-			defaultID = id
-		}
 		available = append(available, mode)
 	}
 	if len(available) == 0 {
 		return nil
 	}
-	return &modeProvider{
-		available: available,
-		defaultID: defaultID,
-		sessions:  sessions,
-		appName:   strings.TrimSpace(appName),
-		userID:    strings.TrimSpace(userID),
-		current:   map[string]string{},
-	}
+	return &modeProvider{selections: store, available: available, defaultID: assembly.DefaultModeID(modes)}
 }
 
-func (p *modeProvider) SessionModes(ctx context.Context, session session.Session) (*acpsdk.SessionModeState, error) {
-	if p == nil || len(p.available) == 0 {
-		return &acpsdk.SessionModeState{}, nil
-	}
-	currentID := p.defaultID
-	selected, err := p.currentModeID(ctx, session.SessionRef)
+func (p *modeProvider) SessionModes(ctx context.Context, active session.Session) (*acpsdk.SessionModeState, error) {
+	state, err := p.state(ctx, active.SessionRef)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(selected) != "" {
-		currentID = selected
+	currentID := assembly.CurrentModeID(state)
+	if currentID == "" {
+		currentID = p.defaultID
 	}
 	return &acpsdk.SessionModeState{
-		AvailableModes: append([]acpsdk.SessionMode(nil), p.available...),
+		AvailableModes: slices.Clone(p.available),
 		CurrentModeId:  acpsdk.SessionModeId(currentID),
 	}, nil
 }
 
 func (p *modeProvider) SetSessionMode(ctx context.Context, req acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {
-	if p == nil {
-		return acpsdk.SetSessionModeResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: mode provider is unavailable")
-	}
 	sessionID := strings.TrimSpace(string(req.SessionId))
 	modeID := strings.TrimSpace(string(req.ModeId))
 	if sessionID == "" {
@@ -147,64 +156,21 @@ func (p *modeProvider) SetSessionMode(ctx context.Context, req acpsdk.SetSession
 	if modeID == "" {
 		return acpsdk.SetSessionModeResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: mode id is required")
 	}
-	if !p.hasMode(modeID) {
+	if !slices.ContainsFunc(p.available, func(mode acpsdk.SessionMode) bool { return string(mode.Id) == modeID }) {
 		return acpsdk.SetSessionModeResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: mode %q not found", modeID)
 	}
-	if p.sessions != nil {
-		ref, err := resolveProviderSessionRef(ctx, p.sessions, p.appName, p.userID, sessionID)
-		if err != nil {
-			return acpsdk.SetSessionModeResponse{}, err
-		}
-		if err := updateProviderSessionState(ctx, p.sessions, ref, func(state map[string]any) (map[string]any, error) {
-			return assembly.SetCurrentModeID(state, modeID), nil
-		}); err != nil {
-			return acpsdk.SetSessionModeResponse{}, err
-		}
-		return acpsdk.SetSessionModeResponse{}, nil
-	}
-	p.mu.Lock()
-	p.current[sessionID] = modeID
-	p.mu.Unlock()
-	return acpsdk.SetSessionModeResponse{}, nil
-}
-
-func (p *modeProvider) hasMode(modeID string) bool {
-	for _, one := range p.available {
-		if string(one.Id) == modeID {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *modeProvider) currentModeID(ctx context.Context, ref session.SessionRef) (string, error) {
-	sessionID := strings.TrimSpace(ref.SessionID)
-	if sessionID == "" {
-		return "", nil
-	}
-	if p.sessions != nil {
-		state, err := p.sessions.SnapshotState(ctx, normalizeSessionRef(ref, p.appName, p.userID))
-		if err != nil {
-			return "", err
-		}
-		return assembly.CurrentModeID(state), nil
-	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return strings.TrimSpace(p.current[sessionID]), nil
+	_, err := p.update(ctx, sessionID, func(state map[string]any) map[string]any {
+		return assembly.SetCurrentModeID(state, modeID)
+	})
+	return acpsdk.SetSessionModeResponse{}, err
 }
 
 type configProvider struct {
-	configs  []assembly.ConfigOption
-	sessions session.ManagedService
-	appName  string
-	userID   string
-
-	mu      sync.RWMutex
-	current map[string]map[string]string
+	selections
+	configs []assembly.ConfigOption
 }
 
-func newConfigProvider(configs []assembly.ConfigOption, sessions session.ManagedService, appName string, userID string) *configProvider {
+func newConfigProvider(configs []assembly.ConfigOption, store selections) *configProvider {
 	out := make([]assembly.ConfigOption, 0, len(configs))
 	for _, one := range configs {
 		id := strings.TrimSpace(one.ID)
@@ -231,123 +197,23 @@ func newConfigProvider(configs []assembly.ConfigOption, sessions session.Managed
 		if cfg.Name == "" {
 			cfg.Name = cfg.ID
 		}
-		if cfg.DefaultValue == "" {
-			cfg.DefaultValue = cfg.Options[0].Value
-		}
 		out = append(out, cfg)
 	}
 	if len(out) == 0 {
 		return nil
 	}
-	return &configProvider{
-		configs:  out,
-		sessions: sessions,
-		appName:  strings.TrimSpace(appName),
-		userID:   strings.TrimSpace(userID),
-		current:  map[string]map[string]string{},
-	}
+	return &configProvider{selections: store, configs: out}
 }
 
-func (p *configProvider) SessionConfigOptions(ctx context.Context, session session.Session) ([]acpsdk.SessionConfigOption, error) {
-	if p == nil || len(p.configs) == 0 {
-		return nil, nil
-	}
-	selected, err := p.currentValues(ctx, session.SessionRef)
+func (p *configProvider) SessionConfigOptions(ctx context.Context, active session.Session) ([]acpsdk.SessionConfigOption, error) {
+	state, err := p.state(ctx, active.SessionRef)
 	if err != nil {
 		return nil, err
 	}
-	return p.renderOptions(selected), nil
-}
-
-func (p *configProvider) SetSessionConfigOption(ctx context.Context, req acpsdk.SetSessionConfigOptionRequest) (acpsdk.SetSessionConfigOptionResponse, error) {
-	if p == nil {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config provider is unavailable")
-	}
-	if req.ValueId == nil {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config value must be a string selection")
-	}
-	sessionID := strings.TrimSpace(string(req.ValueId.SessionId))
-	configID := strings.TrimSpace(string(req.ValueId.ConfigId))
-	if sessionID == "" {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: session id is required")
-	}
-	if configID == "" {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config id is required")
-	}
-	value := string(req.ValueId.Value)
-	cfg, ok := p.lookup(configID)
-	if !ok {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config %q not found", configID)
-	}
-	value = strings.TrimSpace(value)
-	if !hasConfigValue(cfg, value) {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: invalid value %q for config %q", value, configID)
-	}
-	if p.sessions != nil {
-		ref, err := resolveProviderSessionRef(ctx, p.sessions, p.appName, p.userID, sessionID)
-		if err != nil {
-			return acpsdk.SetSessionConfigOptionResponse{}, err
-		}
-		if err := updateProviderSessionState(ctx, p.sessions, ref, func(state map[string]any) (map[string]any, error) {
-			return assembly.SetCurrentConfigValue(state, configID, value), nil
-		}); err != nil {
-			return acpsdk.SetSessionConfigOptionResponse{}, err
-		}
-		selected, err := p.currentValues(ctx, ref)
-		if err != nil {
-			return acpsdk.SetSessionConfigOptionResponse{}, err
-		}
-		return acpsdk.SetSessionConfigOptionResponse{
-			ConfigOptions: p.renderOptions(selected),
-		}, nil
-	}
-	p.mu.Lock()
-	if p.current[sessionID] == nil {
-		p.current[sessionID] = map[string]string{}
-	}
-	p.current[sessionID][configID] = value
-	selected := mapsCloneStringMap(p.current[sessionID])
-	p.mu.Unlock()
-	return acpsdk.SetSessionConfigOptionResponse{
-		ConfigOptions: p.renderOptions(selected),
-	}, nil
-}
-
-func updateProviderSessionState(
-	ctx context.Context,
-	sessions session.ManagedService,
-	ref session.SessionRef,
-	update func(map[string]any) (map[string]any, error),
-) error {
-	current, err := sessions.Session(ctx, ref)
-	if err != nil {
-		return err
-	}
-	_, err = sessions.UpdateState(ctx, session.UpdateStateRequest{
-		SessionRef:       ref,
-		ExpectedRevision: &current.Revision,
-		MutationGuard:    session.ControlMutationGuard(session.ControlMutationPurposeConfiguration),
-		Update:           update,
-	})
-	return err
-}
-
-func (p *configProvider) lookup(configID string) (assembly.ConfigOption, bool) {
-	for _, one := range p.configs {
-		if one.ID == configID {
-			return assembly.CloneConfigOption(one), true
-		}
-	}
-	return assembly.ConfigOption{}, false
-}
-
-func (p *configProvider) renderOptions(selected map[string]string) []acpsdk.SessionConfigOption {
+	selected := assembly.CurrentConfigValues(state)
 	out := make([]acpsdk.SessionConfigOption, 0, len(p.configs))
 	for _, one := range p.configs {
-		value := strings.TrimSpace(selected[one.ID])
-		if value == "" || !hasConfigValue(one, value) {
-			value = one.DefaultValue
-		}
+		current, _ := one.SelectedOption(selected[one.ID])
 		options := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(one.Options))
 		for _, option := range one.Options {
 			mapped := acpsdk.SessionConfigSelectOption{Value: acpsdk.SessionConfigValueId(option.Value), Name: option.Name}
@@ -358,7 +224,7 @@ func (p *configProvider) renderOptions(selected map[string]string) []acpsdk.Sess
 		}
 		selectOption := acpsdk.SessionConfigOptionSelect{
 			Type: "select", Id: acpsdk.SessionConfigId(one.ID), Name: one.Name,
-			CurrentValue: acpsdk.SessionConfigValueId(value),
+			CurrentValue: acpsdk.SessionConfigValueId(current.Value),
 			Options:      acpsdk.SessionConfigSelectOptions{Ungrouped: &options},
 		}
 		if description := strings.TrimSpace(one.Description); description != "" {
@@ -370,76 +236,35 @@ func (p *configProvider) renderOptions(selected map[string]string) []acpsdk.Sess
 		}
 		out = append(out, acpsdk.SessionConfigOption{Select: &selectOption})
 	}
-	return out
+	return out, nil
 }
 
-func (p *configProvider) currentValues(ctx context.Context, ref session.SessionRef) (map[string]string, error) {
-	sessionID := strings.TrimSpace(ref.SessionID)
+func (p *configProvider) SetSessionConfigOption(ctx context.Context, req acpsdk.SetSessionConfigOptionRequest) (acpsdk.SetSessionConfigOptionResponse, error) {
+	if req.ValueId == nil {
+		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config value must be a string selection")
+	}
+	sessionID := strings.TrimSpace(string(req.ValueId.SessionId))
+	configID := strings.TrimSpace(string(req.ValueId.ConfigId))
 	if sessionID == "" {
-		return map[string]string{}, nil
+		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: session id is required")
 	}
-	if p.sessions != nil {
-		state, err := p.sessions.SnapshotState(ctx, normalizeSessionRef(ref, p.appName, p.userID))
-		if err != nil {
-			return nil, err
-		}
-		return assembly.CurrentConfigValues(state), nil
+	if configID == "" {
+		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config id is required")
 	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return mapsCloneStringMap(p.current[sessionID]), nil
-}
-
-func hasConfigValue(config assembly.ConfigOption, value string) bool {
-	return slices.ContainsFunc(config.Options, func(option assembly.ConfigSelectOption) bool {
-		return option.Value == value
+	index := slices.IndexFunc(p.configs, func(cfg assembly.ConfigOption) bool { return cfg.ID == configID })
+	if index < 0 {
+		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: config %q not found", configID)
+	}
+	value := strings.TrimSpace(string(req.ValueId.Value))
+	if _, ok := p.configs[index].LookupOption(value); !ok {
+		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("internal/acpagentbridge/assembly: invalid value %q for config %q", value, configID)
+	}
+	updated, err := p.update(ctx, sessionID, func(state map[string]any) map[string]any {
+		return assembly.SetCurrentConfigValue(state, configID, value)
 	})
-}
-
-func mapsCloneStringMap(in map[string]string) map[string]string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(in))
-	for key, value := range in {
-		out[key] = value
-	}
-	return out
-}
-
-func normalizeSessionRef(ref session.SessionRef, appName string, userID string) session.SessionRef {
-	ref = session.NormalizeSessionRef(ref)
-	if ref.AppName == "" {
-		ref.AppName = strings.TrimSpace(appName)
-	}
-	if ref.UserID == "" {
-		ref.UserID = strings.TrimSpace(userID)
-	}
-	return ref
-}
-
-func sessionRef(appName string, userID string, sessionID string) session.SessionRef {
-	return normalizeSessionRef(session.SessionRef{
-		AppName:   strings.TrimSpace(appName),
-		UserID:    strings.TrimSpace(userID),
-		SessionID: strings.TrimSpace(sessionID),
-	}, appName, userID)
-}
-
-func resolveProviderSessionRef(
-	ctx context.Context,
-	sessions session.Reader,
-	appName string,
-	userID string,
-	sessionID string,
-) (session.SessionRef, error) {
-	if sessions == nil {
-		return sessionRef(appName, userID, sessionID), nil
-	}
-	ref := sessionRef(appName, userID, sessionID)
-	activeSession, err := sessions.Session(ctx, ref)
 	if err != nil {
-		return session.SessionRef{}, err
+		return acpsdk.SetSessionConfigOptionResponse{}, err
 	}
-	return activeSession.SessionRef, nil
+	options, err := p.SessionConfigOptions(ctx, updated)
+	return acpsdk.SetSessionConfigOptionResponse{ConfigOptions: options}, err
 }
