@@ -130,6 +130,49 @@ func TestFeedReplacementPageBuilderMarshalErrorDoesNotFlushPending(t *testing.T)
 	}
 }
 
+// This reader splits on source records, so filtering a journal record can
+// produce an empty client page that still advances the durable cursor.
+type sourcePageReader struct {
+	*checkpointPageReader
+	stall bool
+}
+
+func (r *sourcePageReader) EventsPage(ctx context.Context, req session.EventPageRequest) (session.EventPage, error) {
+	if req.ThroughSeq > req.AfterSeq {
+		if r.stall && req.AfterSeq == 1 {
+			return session.EventPage{NextSeq: req.AfterSeq}, nil
+		}
+		high := req.ThroughSeq
+		req.ThroughSeq = req.AfterSeq + 1
+		page, err := r.checkpointPageReader.EventsPage(ctx, req)
+		page.HasMore = page.NextSeq < high
+		return page, err
+	}
+	return r.checkpointPageReader.EventsPage(ctx, req)
+}
+
+func TestCanonicalReplacementTracksConsumedSourceSequences(t *testing.T) {
+	for _, stall := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stalled=%t", stall), func(t *testing.T) {
+			reader := &sourcePageReader{checkpointPageReader: &checkpointPageReader{}, stall: stall}
+			first, last := durableProtocolEvent(1, "first"), durableProtocolEvent(3, "last")
+			reader.setEvents(first, &session.Event{Seq: 2, Visibility: session.VisibilityJournal, Type: session.EventTypeLifecycle}, last)
+			result := subscribeSealedCanonicalReplacementReader(t, reader)
+			if stall {
+				deliveries := drainReplacementUntilClose(t, result.Subscription)
+				err := result.Subscription.Err()
+				if len(deliveries) != 1 || err == nil || !strings.Contains(err.Error(), "after 1") || !strings.Contains(err.Error(), "through 3") {
+					t.Fatalf("stalled reader delivered %d records, err = %v", len(deliveries), err)
+				}
+				return
+			}
+			begin, _, pages, assembled := collectCanonicalReplacement(t, result.Subscription)
+			assertCursorlessReplacementPages(t, begin.SnapshotID, pages)
+			assertReplacementMatchesProjection(t, []*session.Event{first, last}, assembled)
+		})
+	}
+}
+
 func TestFeedBrokerCanonicalReplacementPacksStorePages(t *testing.T) {
 	t.Parallel()
 

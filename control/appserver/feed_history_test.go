@@ -1,12 +1,54 @@
 package appserver
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 )
+
+func TestFeedPublishDoesNotWaitForHistoryRebuild(t *testing.T) {
+	broker, _ := newTestFeedBroker(t, nil, FeedBrokerConfig{})
+	publish := func(id string) error {
+		return broker.Publish(eventstream.Envelope{Kind: eventstream.KindNotice, SessionID: "session-1", TurnID: id, Notice: id})
+	}
+	if err := publish("first"); err != nil {
+		t.Fatal(err)
+	}
+	// A history reader can hold this lock across spool I/O. The producer
+	// must be able to commit the next record without waiting for that read.
+	entry := broker.histories.Get(sessionSpoolGeneration(broker.key))
+	entry.Lock()
+	published := make(chan error, 1)
+	go func() { published <- publish("second") }()
+	select {
+	case err := <-published:
+		entry.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		entry.Unlock()
+		t.Fatal("history indexing blocked the publisher")
+	}
+	if err := publish("third"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := broker.Subscribe(t.Context(), SubscribeRequest{SessionID: "session-1", HistoryTurns: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Subscription.Close()
+	events, sync := collectHistoryWindow(t, result.Subscription)
+	if len(events) != 2 || events[0].Notice != "second" || events[1].Notice != "third" || sync.HistoryBefore == "" {
+		t.Fatalf("gap was not rebuilt from the spool: %+v", events)
+	}
+}
 
 func collectHistoryWindow(t *testing.T, sub FeedSubscription) ([]eventstream.Envelope, FeedDelivery) {
 	t.Helper()
@@ -139,5 +181,58 @@ func TestFeedHistoryLateApprovalRetainsOriginalTurn(t *testing.T) {
 	events, _ := collectHistoryWindow(t, result.Subscription)
 	if len(events) != 3 || events[0].TurnID != "turn-1" || events[2].ApprovalReview == nil {
 		t.Fatalf("late decision lost its original Turn: %#v", events)
+	}
+}
+
+type retryApprovalReader struct {
+	checkpointPageReader
+	metadataAfter []uint64
+	readError     error
+}
+
+func (r *retryApprovalReader) EventMetadataPage(_ context.Context, req session.EventPageRequest) (session.EventMetadataPage, error) {
+	r.metadataAfter = append(r.metadataAfter, req.AfterSeq)
+	anchors := []session.EventMetadata{
+		{Seq: 1, HasScope: true, TurnID: "a"},
+		{Seq: 2, HasScope: true, TurnID: "b"},
+		{Seq: 3, HasScope: true, TurnID: "c"},
+		{Seq: 4, ReviewedApproval: true},
+	}
+	return session.EventMetadataPage{Events: anchors[req.AfterSeq:], NextSeq: 4}, nil
+}
+
+func (r *retryApprovalReader) EventsPage(ctx context.Context, req session.EventPageRequest) (session.EventPage, error) {
+	if req.AfterSeq == 3 && req.ThroughSeq == 4 && r.readError != nil {
+		err := r.readError
+		r.readError = nil
+		return session.EventPage{}, err
+	}
+	return r.checkpointPageReader.EventsPage(ctx, req)
+}
+
+func TestFeedHistoryRetriesAtFailedApproval(t *testing.T) {
+	unavailable := errors.New("approval unavailable")
+	reader := &retryApprovalReader{readError: unavailable}
+	reader.setEvents(
+		feedIdentifiedNarrative(1, "first", "a", "outside window"),
+		feedIdentifiedNarrative(2, "second", "b", "reviewed turn"),
+		feedIdentifiedNarrative(3, "third", "c", "latest"),
+		&session.Event{ID: "review", Seq: 4, Type: session.EventTypeLifecycle, Visibility: session.VisibilityJournal,
+			Approval: &session.ApprovalRecord{Status: session.ApprovalRecordResolved, TurnID: "b", ToolCallID: "call", Approved: true, ReviewText: "approved"}},
+	)
+	broker, _ := newTestFeedBroker(t, reader, FeedBrokerConfig{})
+	req := SubscribeRequest{SessionID: "session-1", HistoryTurns: 1}
+	if _, err := broker.Subscribe(t.Context(), req); !errors.Is(err, unavailable) {
+		t.Fatalf("first attempt = %v", err)
+	}
+	result, err := broker.Subscribe(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Subscription.Close()
+	events, _ := collectHistoryWindow(t, result.Subscription)
+	if !slices.Equal(reader.metadataAfter, []uint64{0, 3}) || len(events) != 3 ||
+		events[0].TurnID != "b" || events[1].TurnID != "c" || events[2].ApprovalReview == nil {
+		t.Fatalf("metadata cursors = %v, window = %#v", reader.metadataAfter, events)
 	}
 }
