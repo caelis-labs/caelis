@@ -4124,83 +4124,35 @@ func TestCompactLatestOutputKeepsTailOnly(t *testing.T) {
 	}
 }
 
-func TestRuntimeRunCommandToolUsesDefaultYieldWhenOmitted(t *testing.T) {
+func TestRuntimeRunCommandToolYield(t *testing.T) {
 	t.Parallel()
-
-	_, activeSession, runtime := newRuntimeRunCommandToolTestHarness(t)
-	fake := &yieldProbeSandboxRuntime{session: newYieldProbeSandboxSession()}
-	targetTool := runtimeCommandTool{
-		base:       mustRuntimeRunCommandTool(t, fake),
-		session:    session.CloneSession(activeSession),
-		sessionRef: activeSession.SessionRef,
-		tasks:      runtime.tasks,
+	for _, tc := range []struct {
+		name    string
+		yieldMS *int
+		want    time.Duration
+	}{
+		{"omitted", nil, 10 * time.Second},
+		{"explicit zero", new(0), 0},
+		{"explicit duration", new(125), 125 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, active, runtime := newRuntimeRunCommandToolTestHarness(t)
+			fake := &yieldProbeSandboxRuntime{session: newYieldProbeSandboxSession()}
+			target := runtimeCommandTool{
+				base:       mustRuntimeRunCommandTool(t, fake),
+				session:    session.CloneSession(active),
+				sessionRef: active.SessionRef,
+				tasks:      runtime.tasks,
+			}
+			args := map[string]any{"command": "printf 'ok'", "workdir": active.CWD}
+			if tc.yieldMS != nil {
+				args["yield_time_ms"] = *tc.yieldMS
+			}
+			result := callRuntimeRunCommandTool(t, target, args)
+			fake.session.assertWaits(t, tc.want)
+			assertRunningTaskSnapshot(t, result)
+		})
 	}
-
-	result := callRuntimeRunCommandTool(t, targetTool, map[string]any{
-		"command": "printf 'ok'",
-		"workdir": activeSession.CWD,
-	})
-
-	if got := fake.session.lastWait; got != defaultCommandYield {
-		t.Fatalf("omitted yield wait = %v, want %v", got, defaultCommandYield)
-	}
-	assertRunningTaskSnapshot(t, result)
-}
-
-func TestRuntimeRunCommandDefaultYieldIsTenSeconds(t *testing.T) {
-	t.Parallel()
-
-	if defaultCommandYield != 10*time.Second {
-		t.Fatalf("default command yield = %v, want %v", defaultCommandYield, 10*time.Second)
-	}
-}
-
-func TestRuntimeRunCommandToolKeepsExplicitZeroYield(t *testing.T) {
-	t.Parallel()
-
-	_, activeSession, runtime := newRuntimeRunCommandToolTestHarness(t)
-	fake := &yieldProbeSandboxRuntime{session: newYieldProbeSandboxSession()}
-	targetTool := runtimeCommandTool{
-		base:       mustRuntimeRunCommandTool(t, fake),
-		session:    session.CloneSession(activeSession),
-		sessionRef: activeSession.SessionRef,
-		tasks:      runtime.tasks,
-	}
-
-	result := callRuntimeRunCommandTool(t, targetTool, map[string]any{
-		"command":       "printf 'ok'",
-		"workdir":       activeSession.CWD,
-		"yield_time_ms": 0,
-	})
-
-	if got := fake.session.lastWait; got != 0 {
-		t.Fatalf("explicit zero yield wait = %v, want 0", got)
-	}
-	assertRunningTaskSnapshot(t, result)
-}
-
-func TestRuntimeRunCommandToolPassesExplicitYieldThrough(t *testing.T) {
-	t.Parallel()
-
-	_, activeSession, runtime := newRuntimeRunCommandToolTestHarness(t)
-	fake := &yieldProbeSandboxRuntime{session: newYieldProbeSandboxSession()}
-	targetTool := runtimeCommandTool{
-		base:       mustRuntimeRunCommandTool(t, fake),
-		session:    session.CloneSession(activeSession),
-		sessionRef: activeSession.SessionRef,
-		tasks:      runtime.tasks,
-	}
-
-	result := callRuntimeRunCommandTool(t, targetTool, map[string]any{
-		"command":       "printf 'ok'",
-		"workdir":       activeSession.CWD,
-		"yield_time_ms": 125,
-	})
-
-	if got := fake.session.lastWait; got != 125*time.Millisecond {
-		t.Fatalf("explicit yield wait = %v, want %v", got, 125*time.Millisecond)
-	}
-	assertRunningTaskSnapshot(t, result)
 }
 
 func TestRuntimeRunCommandToolPassesConfiguredTimeoutThrough(t *testing.T) {
@@ -4378,21 +4330,7 @@ func TestRuntimeTaskWaitDefaultsToOneMinute(t *testing.T) {
 
 	_, activeSession, runtime := newRuntimeRunCommandToolTestHarness(t)
 	fake := &yieldProbeSandboxRuntime{session: newYieldProbeSandboxSession()}
-	runCommandTool := runtimeCommandTool{
-		base:       mustRuntimeRunCommandTool(t, fake),
-		session:    session.CloneSession(activeSession),
-		sessionRef: activeSession.SessionRef,
-		tasks:      runtime.tasks,
-	}
-	runCommandResult := callRuntimeRunCommandTool(t, runCommandTool, map[string]any{
-		"command":       "printf 'ok'",
-		"workdir":       activeSession.CWD,
-		"yield_time_ms": 0,
-	})
-	taskID, _ := testToolResultRuntimeMeta(t, runCommandResult.observation, "task")["handle"].(string)
-	if strings.TrimSpace(taskID) == "" {
-		t.Fatalf("command result metadata = %#v, want handle", runCommandResult.observation)
-	}
+	taskID := startProbeCommandTask(t, activeSession, runtime, fake)
 	taskResult := callRuntimeTaskTool(t, runtimeTaskTool{
 		base:       tasktool.New(),
 		sessionRef: activeSession.SessionRef,
@@ -4402,9 +4340,7 @@ func TestRuntimeTaskWaitDefaultsToOneMinute(t *testing.T) {
 		"handle": taskID,
 	})
 
-	if got := fake.session.lastWait; got != taskWaitMaxYield {
-		t.Fatalf("TASK wait completion budget = %v, want %v", got, taskWaitMaxYield)
-	}
+	fake.session.assertWaits(t, 0, taskWaitMaxYield)
 	toolMeta := testToolResultRuntimeMeta(t, taskResult.observation, "tool")
 	if got := toolMeta["effective_yield_time_ms"]; got != float64(60000) && got != 60000 {
 		t.Fatalf("effective_yield_time_ms = %#v, want 60000", got)
@@ -4477,9 +4413,7 @@ func TestRuntimeTaskWaitRejectsNegativeYield(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "yield_"+"time_ms") {
 		t.Fatalf("TASK wait error = %v, want negative yield rejection", err)
 	}
-	if got := fake.session.lastWait; got != 0 {
-		t.Fatalf("TASK wait invoked sandbox with legacy argument, lastWait = %v", got)
-	}
+	fake.session.assertWaits(t, 0)
 }
 
 func TestRuntimeTaskWaitAcceptsCommaSeparatedTaskIDs(t *testing.T) {
@@ -4500,9 +4434,8 @@ func TestRuntimeTaskWaitAcceptsCommaSeparatedTaskIDs(t *testing.T) {
 		"handle": taskOne + ", " + taskTwo, "yield_time_ms": 300000,
 	})
 
-	if fakeOne.session.lastWait != 5*time.Minute || fakeTwo.session.lastWait != 5*time.Minute {
-		t.Fatalf("completion waits = %v/%v, want %v shared budgets", fakeOne.session.lastWait, fakeTwo.session.lastWait, 5*time.Minute)
-	}
+	fakeOne.session.assertWaits(t, 0, 5*time.Minute)
+	fakeTwo.session.assertWaits(t, 0, 5*time.Minute)
 	payload := testToolResultPayload(t, taskResult)
 	if got, _ := payload["action"].(string); got != "wait" {
 		t.Fatalf("payload[action] = %q, want wait", got)
@@ -4544,15 +4477,8 @@ func TestRuntimeTaskBatchWaitUsesConcurrentCompletionObservers(t *testing.T) {
 		"handle": taskOne + "," + taskTwo,
 	})
 
-	if len(fakeOne.session.waitCalls) != 2 || len(fakeTwo.session.waitCalls) != 2 {
-		t.Fatalf("completion wait calls = %#v/%#v, want initial and Task waits", fakeOne.session.waitCalls, fakeTwo.session.waitCalls)
-	}
-	if got := fakeOne.session.lastWait; got != taskWaitMaxYield {
-		t.Fatalf("first completion budget = %v, want %v", got, taskWaitMaxYield)
-	}
-	if got := fakeTwo.session.lastWait; got != taskWaitMaxYield {
-		t.Fatalf("second completion budget = %v, want %v", got, taskWaitMaxYield)
-	}
+	fakeOne.session.assertWaits(t, 0, taskWaitMaxYield)
+	fakeTwo.session.assertWaits(t, 0, taskWaitMaxYield)
 }
 
 func TestRuntimeCommandTaskBatchWaitDoesNotTreatOutputAsWinner(t *testing.T) {
