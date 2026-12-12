@@ -3,8 +3,10 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
@@ -20,198 +22,171 @@ type ToolPair struct {
 // PairToolFacts pairs occurrences, including known pre-schema-3 partial batches.
 // Ambiguous legacy IDs fail closed instead of assigning a result to another call.
 func PairToolFacts(events []*Event) ([]ToolPair, error) {
-	return pairToolFacts(toolPairInputs(events))
+	p, err := pairToolFacts(toolPairInputs(events))
+	if err != nil {
+		return nil, err
+	}
+	return p.pairs, nil
 }
 
-func pairToolFacts(events []*Event) ([]ToolPair, error) {
-	var pairs []ToolPair
-	occurrences := map[string]int{}
-	sibling := map[*Event]bool{}
+// Keep the input position with each call. Neither a provider's ID nor a zero
+// sequence can identify the source of an uncommitted or legacy batch.
+type toolPairing struct {
+	pairs        []ToolPair
+	sources      []int
+	byExecution  map[tool.InvocationContext]int
+	byLegacyCall map[legacyCallKey][]int
+}
+
+func pairToolFacts(events []*Event) (toolPairing, error) {
+	p := toolPairing{byExecution: make(map[tool.InvocationContext]int)}
+	siblings := make(map[*Event]bool)
 	for index, event := range events {
-		if event == nil || event.Type != EventTypeToolCall || event.Tool == nil || sibling[event] {
+		if event == nil || event.Type != EventTypeToolCall || event.Tool == nil || siblings[event] {
 			continue
 		}
-		if !IsMainInvocationVisibleEvent(event) && (event.Tool.Parent == nil || event.Tool.Parent.Kind != "code_mode") && (event.Scope == nil || event.Scope.Source != "runtime_tool" || event.Tool.Execution.ItemID == "") {
+		visible := IsMainInvocationVisibleEvent(event)
+		if !visible && !nestedToolFact(event) {
 			continue
 		}
-		calls := event.Message
-		if calls != nil && len(calls.ToolCalls()) > 0 && IsMainInvocationVisibleEvent(event) {
-			batch := event.Tool.BatchID
-			if batch == "" {
-				batch = event.ID
-				if batch == "" {
-					batch = fmt.Sprintf("legacy-batch:%d", index)
-				}
+		if visible && event.Message != nil && event.Message.ToolCallCount() > 0 {
+			if err := p.addBatch(events, index, siblings); err != nil {
+				return toolPairing{}, err
 			}
-			for ordinal, protocol := range calls.ToolCalls() {
-				fact := CloneEvent(event)
-				fact.Message = nil
-				var typed *Event
-				if ordinal == 0 && event.Tool.ID == protocol.ID {
-					typed = event
-				}
-				for _, next := range events[index+1:] {
-					if next == nil {
-						continue
-					}
-					if next.Type != EventTypeToolCall || !IsMainInvocationVisibleEvent(next) {
-						break
-					}
-					if next.Message != nil {
-						break
-					}
-					if next.Tool != nil && next.Tool.ID == protocol.ID {
-						typed = next
-						sibling[next] = true
-						break
-					}
-				}
-				if typed != nil {
-					fact = CloneEvent(typed)
-				} else {
-					if event.Tool.Execution.ItemID != "" {
-						return nil, fmt.Errorf("incomplete schema-3 tool batch %q", batch)
-					}
-					input := map[string]any{}
-					decoder := json.NewDecoder(strings.NewReader(protocol.Args))
-					decoder.UseNumber()
-					if err := decoder.Decode(&input); err != nil {
-						return nil, err
-					}
-					fact.Tool = &EventTool{ID: protocol.ID, Name: protocol.Name, Input: input}
-				}
-				if fact.Tool.Execution.ItemID == "" {
-					fact.Tool.Execution = tool.InvocationContext{SessionID: event.SessionID, TurnID: turnOf(event), ItemID: fmt.Sprintf("legacy:%s:%d", batch, ordinal)}
-				}
-				if ordinal == 0 {
-					fact.Message = event.Message
-					fact.MessageID = event.MessageID
-				}
-				fact.Tool.BatchID = batch
-				key := occurrenceKey(fact.Tool.Execution)
-				if _, exists := occurrences[key]; exists {
-					return nil, fmt.Errorf("duplicate tool occurrence %q", key)
-				}
-				occurrences[key] = len(pairs)
-				pairs = append(pairs, ToolPair{Call: fact, BatchID: batch})
+			continue
+		}
+		fact := CloneEvent(event)
+		if fact.Tool.Execution.ItemID == "" {
+			fact.Tool.Execution = tool.InvocationContext{SessionID: event.SessionID, TurnID: turnOf(event), ItemID: "legacy:" + event.ID}
+		}
+		if fact.Tool.BatchID == "" && visible {
+			fact.Tool.BatchID = "legacy-batch:" + event.ID
+			if index > 0 && events[index-1] != nil && events[index-1].Type == EventTypeToolCall && events[index-1].Message == nil && len(p.pairs) > 0 {
+				fact.Tool.BatchID = p.pairs[len(p.pairs)-1].BatchID
 			}
-		} else {
-			fact := CloneEvent(event)
-			if fact.Tool.Execution.ItemID == "" {
-				fact.Tool.Execution = tool.InvocationContext{SessionID: event.SessionID, TurnID: turnOf(event), ItemID: "legacy:" + event.ID}
-			}
-			if fact.Tool.BatchID == "" && IsMainInvocationVisibleEvent(fact) {
-				fact.Tool.BatchID = "legacy-batch:" + event.ID
-				if index > 0 && events[index-1] != nil && events[index-1].Type == EventTypeToolCall && events[index-1].Message == nil && len(pairs) > 0 {
-					fact.Tool.BatchID = pairs[len(pairs)-1].BatchID
-				}
-			}
-			key := occurrenceKey(fact.Tool.Execution)
-			if _, exists := occurrences[key]; exists {
-				return nil, fmt.Errorf("duplicate tool occurrence %q", key)
-			}
-			occurrences[key] = len(pairs)
-			pairs = append(pairs, ToolPair{Call: fact, BatchID: fact.Tool.BatchID})
+		}
+		if err := p.addCall(fact, index); err != nil {
+			return toolPairing{}, err
 		}
 	}
+	// An outcome can arrive after other batches or after a checkpoint.
 	for _, event := range events {
-		if event == nil || event.Type != EventTypeToolResult {
-			continue
-		}
-		if isLegacyResultBatch(event) {
-			if err := pairLegacyBatch(pairs, event); err != nil {
-				return nil, err
+		if event != nil && event.Type == EventTypeToolResult {
+			if err := p.matchResult(event); err != nil {
+				return toolPairing{}, err
 			}
-			continue
-		}
-		if event.Tool == nil {
-			continue
-		}
-		if event.Tool.Execution.ItemID != "" {
-			if n, ok := occurrences[occurrenceKey(event.Tool.Execution)]; ok {
-				if pairs[n].Call.Tool.ID != event.Tool.ID || pairs[n].Call.Tool.Name != event.Tool.Name {
-					return nil, fmt.Errorf("tool result identity differs for occurrence %s", event.Tool.Execution.ItemID)
-				}
-				if original := pairs[n].Result; original != nil {
-					// Older repair passes overlooked message-only result batches.
-					// Prefer the earlier durable outcome to their interruption marker.
-					if isLegacyResultBatch(original) && event.Tool.ErrorCode == "execution_interrupted" && event.Tool.Outcome == ToolOutcomeUnknown &&
-						event.ID == "interrupted:"+event.Tool.Execution.TurnID+":"+event.Tool.Execution.ItemID && event.IdempotencyKey == event.ID {
-						continue
-					}
-					return nil, fmt.Errorf("multiple results for occurrence %s", event.Tool.Execution.ItemID)
-				}
-				pairs[n].Result = event
-			}
-			continue
-		}
-		n, err := legacyResultIndex(pairs, event, event.Tool.ID)
-		if err != nil {
-			return nil, err
-		}
-		if n >= 0 {
-			pairs[n].Result = event
 		}
 	}
-	return pairs, nil
+	return p, nil
 }
 
-// A pre-occurrence model envelope may represent several outcomes in one
-// message, with an optional typed fact for one member. Preserve its part order.
-func isLegacyResultBatch(event *Event) bool {
-	return (event.Tool == nil || event.Tool.Execution.ItemID == "") && event.Message != nil && len(event.Message.Parts) > 1 &&
-		len(event.Message.ToolResults()) > 1 && IsMainInvocationVisibleEvent(event)
+// Nested work needs settlement and repair but never enters the main model view.
+func nestedToolFact(event *Event) bool {
+	return event.Tool.Parent != nil && event.Tool.Parent.Kind == "code_mode" ||
+		event.Scope != nil && event.Scope.Source == "runtime_tool" && event.Tool.Execution.ItemID != ""
 }
 
-func pairLegacyBatch(pairs []ToolPair, event *Event) error {
-	results := event.Message.ToolResults()
-	matched := 0
-	var batch string
-	for _, result := range results {
-		index, err := legacyResultIndex(pairs, event, result.ToolUseID)
-		if err != nil {
+func (p *toolPairing) addCall(fact *Event, source int) error {
+	key := fact.Tool.Execution
+	if prior, exists := p.byExecution[key]; exists {
+		return fmt.Errorf("duplicate tool occurrence %q in Turn %q at events %q and %q (seq %d)", key.ItemID, key.TurnID, p.pairs[prior].Call.ID, fact.ID, fact.Seq)
+	}
+	p.byExecution[key] = len(p.pairs)
+	p.pairs = append(p.pairs, ToolPair{Call: fact, BatchID: fact.Tool.BatchID})
+	p.sources = append(p.sources, source)
+	return nil
+}
+
+func (p *toolPairing) addBatch(events []*Event, index int, siblings map[*Event]bool) error {
+	event := events[index]
+	batch := event.Tool.BatchID
+	if batch == "" {
+		batch = event.ID
+		if batch == "" {
+			batch = fmt.Sprintf("legacy-batch:%d", index)
+		}
+	}
+	calls := event.Message.ToolCalls()
+	var typed map[string]*Event
+	if len(calls) > 1 || calls[0].ID != event.Tool.ID {
+		typed = batchSiblings(event, events[index+1:])
+	}
+	for ordinal, call := range calls {
+		var fact *Event
+		switch {
+		case ordinal == 0 && event.Tool.ID == call.ID:
+			fact = CloneEvent(event)
+		case typed[call.ID] != nil:
+			record := typed[call.ID]
+			siblings[record] = true
+			fact = CloneEvent(record)
+		default:
+			if event.Tool.Execution.ItemID != "" {
+				return fmt.Errorf("incomplete schema-3 tool batch %q at seq %d: missing call %q (index %d)", batch, event.Seq, call.ID, ordinal)
+			}
+			var err error
+			fact, err = legacyCall(event, call)
+			if err != nil {
+				return fmt.Errorf("legacy tool batch %q at seq %d, call %q: %w", batch, event.Seq, call.ID, err)
+			}
+		}
+		if fact.Tool.Execution.ItemID == "" {
+			fact.Tool.Execution = tool.InvocationContext{SessionID: event.SessionID, TurnID: turnOf(event), ItemID: fmt.Sprintf("legacy:%s:%d", batch, ordinal)}
+		}
+		if ordinal == 0 && fact.Message == nil {
+			message := model.CloneMessage(*event.Message)
+			fact.Message, fact.MessageID = &message, event.MessageID
+		}
+		fact.Tool.BatchID = batch
+		if err := p.addCall(fact, index); err != nil {
 			return err
 		}
-		if index < 0 {
-			continue
-		}
-		if matched > 0 && batch != pairs[index].BatchID {
-			return fmt.Errorf("legacy result message %q crosses tool batches", event.ID)
-		}
-		batch = pairs[index].BatchID
-		pairs[index].Result = event
-		matched++
-	}
-	if matched > 0 && matched != len(results) {
-		return fmt.Errorf("legacy result message %q only partially matches its tool batch", event.ID)
 	}
 	return nil
 }
 
-func legacyResultIndex(pairs []ToolPair, event *Event, id string) (int, error) {
-	index := -1
-	for n, pair := range pairs {
-		call := pair.Call
-		if pair.Result != nil || call.Tool.ID != id || turnOf(call) != turnOf(event) || call.Seq > event.Seq && event.Seq > 0 {
+// Index contiguous typed siblings once. An explicit different batch or
+// Turn is a boundary even if the provider reused a call ID.
+func batchSiblings(event *Event, following []*Event) map[string]*Event {
+	typed := make(map[string]*Event)
+	batch, turn := event.Tool.BatchID, turnOf(event)
+	for _, next := range following {
+		if next == nil {
 			continue
 		}
-		if (call.Tool.Parent != nil) != (event.Tool != nil && event.Tool.Parent != nil) {
+		if next.Type != EventTypeToolCall || next.Message != nil || !IsMainInvocationVisibleEvent(next) {
+			break
+		}
+		if next.Tool == nil {
 			continue
 		}
-		if call.Tool.Parent != nil && call.Tool.Parent.CallID != event.Tool.Parent.CallID {
-			continue
+		if batch != "" && next.Tool.BatchID != "" && batch != next.Tool.BatchID ||
+			turn != "" && turnOf(next) != "" && turn != turnOf(next) {
+			break
 		}
-		if index >= 0 {
-			return -1, fmt.Errorf("ambiguous legacy tool result %q in Turn %q", id, turnOf(event))
+		if typed[next.Tool.ID] == nil {
+			typed[next.Tool.ID] = next
 		}
-		index = n
 	}
-	return index, nil
+	return typed
 }
 
-func occurrenceKey(execution tool.InvocationContext) string {
-	return execution.SessionID + "/" + execution.TurnID + "/" + execution.ItemID
+// A pre-schema-3 message may be the only surviving record of a sibling.
+// Remove the complete envelope before cloning the individual fact.
+func legacyCall(event *Event, call model.ToolCall) (*Event, error) {
+	input := map[string]any{}
+	decoder := json.NewDecoder(strings.NewReader(call.Args))
+	decoder.UseNumber()
+	if err := decoder.Decode(&input); err != nil {
+		return nil, err
+	}
+	base := *event
+	base.Message, base.Tool = nil, nil
+	fact := CloneEvent(&base)
+	fact.Tool = &EventTool{ID: call.ID, Name: call.Name, Input: input}
+	return fact, nil
 }
+
 func turnOf(event *Event) string {
 	if event.Scope != nil {
 		return event.Scope.TurnID
@@ -224,80 +199,88 @@ func turnOf(event *Event) string {
 // tail do not reintroduce already covered calls.
 func OrderToolFacts(events []*Event) ([]*Event, error) {
 	events = toolPairInputs(events)
-	pairs, err := pairToolFacts(events)
+	p, err := pairToolFacts(events)
 	if err != nil {
 		return nil, err
 	}
-	bySeq := map[uint64][]ToolPair{}
-	byPtr := map[*Event][]ToolPair{}
-	batches := map[string][]ToolPair{}
-	for _, pair := range pairs {
+	first := make(map[string]int)
+	groups := make(map[int][]ToolPair)
+	for n, pair := range p.pairs {
 		if !IsMainInvocationVisibleEvent(pair.Call) {
 			continue
 		}
-		key := pair.BatchID
-		if key == "" {
-			key = occurrenceKey(pair.Call.Tool.Execution)
+		pos, seen := first[pair.BatchID]
+		if !seen {
+			pos = p.sources[n]
+			first[pair.BatchID] = pos
 		}
-		batches[key] = append(batches[key], pair)
-	}
-	for _, group := range batches {
-		seq := group[0].Call.Seq
-		bySeq[seq] = append(bySeq[seq], group...)
-		if seq == 0 {
-			for _, event := range events {
-				if event.Type == EventTypeToolCall && (event.Message == group[0].Call.Message && event.Message != nil || event.Tool != nil && event.Tool.BatchID != "" && event.Tool.BatchID == group[0].Call.Tool.BatchID || event.Message == nil && event.Tool != nil && event.Tool.ID == group[0].Call.Tool.ID) {
-					byPtr[event] = group
-					break
-				}
-			}
-		}
+		groups[pos] = append(groups[pos], pair)
 	}
 	emitted := make(map[*Event]bool)
-	var out []*Event
-	for _, event := range events {
+	out := make([]*Event, 0, len(events))
+	for index, event := range events {
 		if event == nil {
 			continue
 		}
-		if IsMainInvocationVisibleEvent(event) && (event.Type == EventTypeToolCall || event.Type == EventTypeToolResult) {
-			group := bySeq[event.Seq]
-			if event.Seq == 0 {
-				group = byPtr[event]
-			}
-			if event.Type == EventTypeToolCall && len(group) > 0 {
-				// Keep the original complete assistant message and typed siblings.
-				for _, pair := range group {
-					out = append(out, pair.Call)
-				}
-				for _, pair := range group {
-					if pair.Result != nil && !emitted[pair.Result] {
-						emitted[pair.Result] = true
-						out = append(out, pair.Result)
-					}
-				}
-			}
+		if (event.Type != EventTypeToolCall && event.Type != EventTypeToolResult) || !IsMainInvocationVisibleEvent(event) {
+			out = append(out, event)
 			continue
 		}
-		out = append(out, event)
+		// Keep the original assistant message and all siblings before any
+		// result. A grouped legacy outcome appears once, in its own part order.
+		group := groups[index]
+		for _, pair := range group {
+			out = append(out, pair.Call)
+		}
+		for _, pair := range group {
+			if pair.Result != nil && !emitted[pair.Result] {
+				emitted[pair.Result] = true
+				out = append(out, pair.Result)
+			}
+		}
 	}
 	return out, nil
 }
 
+// Older envelopes may carry only model parts. Copy the slice only when
+// filling in an absent typed identity, without modifying the caller's event.
 func toolPairInputs(events []*Event) []*Event {
-	out := make([]*Event, 0, len(events))
-	for _, event := range events {
-		if event != nil && event.Tool == nil && event.Message != nil {
-			if calls := event.Message.ToolCalls(); (event.Type == EventTypeToolCall || event.Type == EventTypeAssistant) && len(calls) > 0 {
-				event = CloneEvent(event)
-				event.Tool = &EventTool{ID: calls[0].ID, Name: calls[0].Name}
-				event.Type = EventTypeToolCall
+	var out []*Event
+	for index, event := range events {
+		if event == nil || event.Tool != nil || event.Message == nil {
+			continue
+		}
+		var fact *EventTool
+		kind := event.Type
+		switch kind {
+		case EventTypeAssistant, EventTypeToolCall:
+			for _, part := range event.Message.Parts {
+				if call := part.ToolUse; call != nil {
+					fact = &EventTool{ID: call.ID, Name: call.Name}
+					kind = EventTypeToolCall
+					break
+				}
 			}
-			if results := event.Message.ToolResults(); event.Type == EventTypeToolResult && len(results) == 1 {
-				event = CloneEvent(event)
-				event.Tool = &EventTool{ID: results[0].ToolUseID, Name: results[0].Name}
+		case EventTypeToolResult:
+			if event.Message.ToolResultCount() == 1 {
+				for _, part := range event.Message.Parts {
+					if result := part.ToolResult; result != nil {
+						fact = &EventTool{ID: result.ToolUseID, Name: result.Name}
+						break
+					}
+				}
 			}
 		}
-		out = append(out, event)
+		if fact != nil {
+			if out == nil {
+				out = slices.Clone(events)
+			}
+			out[index] = CloneEvent(event)
+			out[index].Type, out[index].Tool = kind, fact
+		}
+	}
+	if out == nil {
+		return events
 	}
 	return out
 }

@@ -14,30 +14,35 @@ import (
 // ApplyResultPresentation projects the bounded result into the Session tool event.
 func ApplyResultPresentation(event *session.Event, result tool.Result, err error, statusOverride string, extraMeta ...map[string]any) {
 	call := model.ToolCall{Name: event.Tool.Name}
-	message := event.Message
-	var parts []model.Part
-	if message != nil && len(message.ToolResults()) > 0 {
-		parts = message.ToolResults()[0].Content
-	} else if statusOverride == "in_progress" {
-		// Progress carries the preview that was already bounded for live publication.
-		parts = tool.ModelParts(result.Content)
-	} else {
-		view, _ := (tool.ResultProjection{}).Preview(context.Background(), result)
-		parts = tool.ModelParts(view.Content)
-	}
+	parts := presentationParts(event.Message, result, statusOverride == "in_progress")
 	rawOutput := toolResultRawOutput(parts, err != nil)
 	trustedTaskResult := runtimeTaskResultSourceDeclared(extraMeta)
 	resultMetadata := session.CloneState(MergeEventMeta(extraMeta...))
 	resultMetadata = withoutUntrustedRuntimeTaskAuthority(resultMetadata, trustedTaskResult)
-	metaParts := []map[string]any{resultMetadata}
-	metaParts = append(metaParts, ToolMeta(call.Name), TaskResultSourceMeta(trustedTaskResult))
 	status := strings.TrimSpace(statusOverride)
 	if status == "" {
 		status = toolCallStatus(call, resultMetadata, err, rawOutput, trustedTaskResult)
 	}
 	event.Tool.Status = status
-	event.Tool.Output = session.CloneState(rawOutput)
-	event.Meta = MergeEventMeta(metaParts...)
+	event.Tool.Output = rawOutput
+	event.Meta = MergeEventMeta(resultMetadata, ToolMeta(call.Name), TaskResultSourceMeta(trustedTaskResult))
+}
+
+// Borrow the bounded model reply for decoding. Progress already carries a
+// bounded preview. Only a final result without a reply needs one built here.
+func presentationParts(message *model.Message, result tool.Result, progress bool) []model.Part {
+	if message != nil {
+		for _, part := range message.Parts {
+			if part.ToolResult != nil {
+				return part.ToolResult.Content
+			}
+		}
+	}
+	if progress {
+		return tool.ModelParts(result.Content)
+	}
+	view, _ := (tool.ResultProjection{}).Preview(context.Background(), result)
+	return tool.ModelParts(view.Content)
 }
 
 func runtimeTaskResultSourceDeclared(metaParts []map[string]any) bool {
@@ -67,6 +72,7 @@ func withoutUntrustedRuntimeTaskAuthority(meta map[string]any, trusted bool) map
 	return meta
 }
 
+// toolResultRawOutput always constructs a fresh value owned by the event.
 func toolResultRawOutput(parts []model.Part, isError bool) map[string]any {
 	for _, part := range parts {
 		if part.JSON == nil || len(part.JSON.Value) == 0 {
@@ -77,7 +83,7 @@ func toolResultRawOutput(parts []model.Part, isError bool) map[string]any {
 			return map[string]any{"result": string(part.JSON.Value)}
 		}
 		if payload, ok := decoded.(map[string]any); ok {
-			return session.CloneState(payload)
+			return payload
 		}
 		return map[string]any{"result": decoded}
 	}

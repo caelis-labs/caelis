@@ -31,7 +31,7 @@ func (r *Runtime) prepareHookInputs(ctx context.Context, inputs []*session.Event
 			if err != nil {
 				return nil, err
 			}
-			if decision.Message.Role != e.Message.Role || len(decision.Message.ToolCalls()) > 0 || len(decision.Message.ToolResults()) > 0 {
+			if decision.Message.Role != e.Message.Role || decision.Message.ToolCallCount() > 0 || decision.Message.ToolResultCount() > 0 {
 				return nil, &hook.Error{Phase: "input", Name: h.Name, Cause: fmt.Errorf("input role and protocol identity cannot change")}
 			}
 			if err := validateEarlyResponse(decision.Response); err != nil {
@@ -78,7 +78,7 @@ func (r *Runtime) runTurnStartHooks(ctx context.Context) ([]*session.Event, erro
 }
 
 func validateEarlyResponse(m *model.Message) error {
-	if m != nil && (m.Role != model.RoleAssistant || len(m.ToolCalls()) > 0 || len(m.ToolResults()) > 0) {
+	if m != nil && (m.Role != model.RoleAssistant || m.ToolCallCount() > 0 || m.ToolResultCount() > 0) {
 		return fmt.Errorf("early response must be an assistant final without tool calls")
 	}
 	return nil

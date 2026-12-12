@@ -38,7 +38,7 @@ func (a *Agent) completeCandidate(ctx agent.Context, candidate model.Message) (m
 				return bad("candidate rejected")
 			}
 		case hook.CompletionReplace:
-			if d.Message == nil || len(d.Feedback) > 0 || d.Message.Role != model.RoleAssistant || len(d.Message.ToolCalls()) > 0 || len(d.Message.ToolResults()) > 0 {
+			if d.Message == nil || len(d.Feedback) > 0 || d.Message.Role != model.RoleAssistant || d.Message.ToolCallCount() > 0 || d.Message.ToolResultCount() > 0 {
 				return bad("replacement requires one assistant final")
 			}
 			candidate = *d.Message

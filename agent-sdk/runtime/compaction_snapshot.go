@@ -52,7 +52,7 @@ func (r *Runtime) rememberCompactionRequest(ref session.SessionRef, llm model.LL
 }
 
 func (r *Runtime) completeCompactionRequest(ref session.SessionRef, llm model.LLM, req *model.Request, final *model.Response) {
-	if final == nil || len(final.Message.ToolCalls()) > 0 || strings.TrimSpace(final.Message.TextContent()) == "" {
+	if final == nil || final.Message.ToolCallCount() > 0 || strings.TrimSpace(final.Message.TextContent()) == "" {
 		return
 	}
 	completed := model.CloneRequest(req)

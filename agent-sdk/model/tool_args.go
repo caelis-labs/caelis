@@ -10,75 +10,8 @@ import (
 // ParseToolCallArgs parses tool-call argument JSON with compatibility fallback.
 // It accepts common model outputs such as fenced JSON and quoted JSON strings.
 func ParseToolCallArgs(raw string) (map[string]any, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return map[string]any{}, nil
-	}
-
-	var lastErr error
-	for _, c := range toolCallArgCandidates(trimmed) {
-		if c == "" {
-			continue
-		}
-		parsed, err := decodeJSONObject(c)
-		if err == nil {
-			return parsed, nil
-		}
-		lastErr = err
-	}
-
-	if lastErr == nil {
-		lastErr = fmt.Errorf("invalid tool arguments")
-	}
-	return nil, lastErr
-}
-
-// ParseToolCallArgsRaw parses tool-call argument JSON and returns valid object
-// JSON without decoding numbers through float64. It accepts the same
-// compatibility wrappers as ParseToolCallArgs. The returned bytes use the same
-// whitespace and HTML escaping as durable JSON encoding, so a live tool-call
-// prefix is identical to its replayed form.
-func ParseToolCallArgsRaw(raw string) (json.RawMessage, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return json.RawMessage(`{}`), nil
-	}
-
-	var lastErr error
-	for _, c := range toolCallArgCandidates(trimmed) {
-		if c == "" {
-			continue
-		}
-		parsed, err := decodeJSONObjectRaw(c)
-		if err == nil {
-			return parsed, nil
-		}
-		lastErr = err
-	}
-
-	if lastErr == nil {
-		lastErr = fmt.Errorf("invalid tool arguments")
-	}
-	return nil, lastErr
-}
-
-func toolCallArgCandidates(trimmed string) []string {
-	candidates := []string{
-		trimmed,
-		stripCodeFence(trimmed),
-	}
-
-	// Try unquoted JSON string wrapper: "{\"k\":\"v\"}".
-	if unquoted, ok := unquoteJSON(trimmed); ok {
-		candidates = append(candidates, strings.TrimSpace(unquoted))
-		candidates = append(candidates, stripCodeFence(strings.TrimSpace(unquoted)))
-	}
-	return candidates
-}
-
-func decodeJSONObject(input string) (map[string]any, error) {
 	var out map[string]any
-	if err := json.Unmarshal([]byte(input), &out); err != nil {
+	if err := json.Unmarshal([]byte(toolCallArgObject(raw)), &out); err != nil {
 		return nil, err
 	}
 	if out == nil {
@@ -87,8 +20,21 @@ func decodeJSONObject(input string) (map[string]any, error) {
 	return out, nil
 }
 
-func decodeJSONObjectRaw(input string) (json.RawMessage, error) {
-	trimmed := strings.TrimSpace(input)
+// ParseToolCallArgsRaw parses tool-call argument JSON and returns valid object
+// JSON without decoding numbers through float64. It accepts the same
+// compatibility wrappers as ParseToolCallArgs. The returned bytes use the same
+// whitespace and HTML escaping as durable JSON encoding, so a live tool-call
+// prefix is identical to its replayed form.
+func ParseToolCallArgsRaw(raw string) (json.RawMessage, error) {
+	trimmed := toolCallArgObject(raw)
+	// Marshaling a RawMessage validates the entire object and applies the
+	// durable encoder's escaping without constructing a tree of Go values.
+	if strings.HasPrefix(trimmed, "{") {
+		if canonical, err := json.Marshal(json.RawMessage(trimmed)); err == nil {
+			return canonical, nil
+		}
+	}
+	// Keep the existing diagnostics for invalid, trailing or non-object JSON.
 	decoder := json.NewDecoder(strings.NewReader(trimmed))
 	decoder.UseNumber()
 	var decoded any
@@ -111,16 +57,24 @@ func decodeJSONObjectRaw(input string) (json.RawMessage, error) {
 	return json.Marshal(json.RawMessage(trimmed))
 }
 
-func unquoteJSON(input string) (string, bool) {
-	trimmed := strings.TrimSpace(input)
-	if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
-		return "", false
+// The provider may quote an object or a fenced block once. Neither a string
+// nor a fence can itself be a JSON object, so both parsers can unwrap first.
+// Empty wrappers remain invalid, unlike absent input.
+func toolCallArgObject(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "{}"
 	}
-	var out string
-	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
-		return "", false
+	if trimmed[0] == '"' {
+		var inner string
+		if json.Unmarshal([]byte(trimmed), &inner) == nil && strings.TrimSpace(inner) != "" {
+			trimmed = strings.TrimSpace(inner)
+		}
 	}
-	return out, true
+	if body := stripCodeFence(trimmed); body != "" {
+		return body
+	}
+	return trimmed
 }
 
 func stripCodeFence(input string) string {
@@ -130,9 +84,6 @@ func stripCodeFence(input string) string {
 	}
 	lines := strings.Split(trimmed, "\n")
 	if len(lines) < 2 {
-		return trimmed
-	}
-	if !strings.HasPrefix(lines[0], "```") {
 		return trimmed
 	}
 	end := -1

@@ -76,7 +76,7 @@ func (a *Agent) prepareModel(ctx agent.Context, e hook.PrepareContext, req *mode
 				err = fmt.Errorf("model selection %q has no admitted configuration binding", next.ModelName)
 			}
 		}
-		if err == nil && next.Response != nil && (next.Response.Message.Role != model.RoleAssistant || len(next.Response.Message.ToolResults()) > 0) {
+		if err == nil && next.Response != nil && (next.Response.Message.Role != model.RoleAssistant || next.Response.Message.ToolResultCount() > 0) {
 			err = fmt.Errorf("cached response requires assistant content or tool proposals")
 		}
 		if err == nil && next.ContextEdit != nil && a.resolveModelRequest != nil && a.validateModelRequest == nil {
@@ -172,7 +172,7 @@ func resultModel(ctx agent.Context, e hook.OutputContext, r *model.Response) (*m
 		if err != nil {
 			return nil, err
 		}
-		if next.Message.Role != model.RoleAssistant || len(next.Message.ToolResults()) > 0 {
+		if next.Message.Role != model.RoleAssistant || next.Message.ToolResultCount() > 0 {
 			return nil, &hook.Error{Phase: "model_result", Name: h.Name, Cause: fmt.Errorf("model result requires assistant content or tool proposals")}
 		}
 		// Only the semantic Message is editable. Original actual accounting and
@@ -181,7 +181,7 @@ func resultModel(ctx agent.Context, e hook.OutputContext, r *model.Response) (*m
 		original.Message = next.Message
 		r = &original
 	}
-	if r.Message.Role != model.RoleAssistant || len(r.Message.ToolResults()) > 0 {
+	if r.Message.Role != model.RoleAssistant || r.Message.ToolResultCount() > 0 {
 		return nil, fmt.Errorf("model result requires assistant role")
 	}
 	return r, nil
