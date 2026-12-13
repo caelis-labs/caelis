@@ -225,8 +225,8 @@ func (s *ProgramSender) CancelPendingRuns() bool {
 	return len(cancels) > 0
 }
 
-func (s *ProgramSender) startForwarder(fn func()) bool {
-	if s == nil || fn == nil {
+func (s *ProgramSender) beginForwarder() bool {
+	if s == nil {
 		return false
 	}
 	s.mu.Lock()
@@ -236,6 +236,13 @@ func (s *ProgramSender) startForwarder(fn func()) bool {
 	}
 	s.forwarders.Add(1)
 	s.mu.Unlock()
+	return true
+}
+
+func (s *ProgramSender) startForwarder(fn func()) bool {
+	if fn == nil || !s.beginForwarder() {
+		return false
+	}
 	go func() {
 		defer s.forwarders.Done()
 		fn()
@@ -511,20 +518,11 @@ func ConfigFromControlService(service ControlServices, sender *ProgramSender, ba
 		}
 	}
 
-	if base.ReadClipboardText == nil {
-		base.ReadClipboardText = defaultReadClipboardText
-	}
-
 	if base.WriteClipboardText == nil {
 		base.WriteClipboardText = defaultWriteClipboardText
 	}
 
-	if base.PasteClipboardImage == nil {
-		base.PasteClipboardImage = defaultPasteClipboardImage
-		if base.HasClipboardImage == nil {
-			base.HasClipboardImage = defaultHasClipboardImage
-		}
-	}
+	base.systemClipboardImages = base.PasteClipboardImage == nil
 
 	return base
 }

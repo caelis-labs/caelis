@@ -1,7 +1,6 @@
 package tuiapp
 
 import (
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -17,50 +16,17 @@ func (state *subagentOutputOverlayState) reconcileEditorAttachments() {
 	state.attachments = items
 }
 
-func (m *Model) pastePaneClipboard(state *subagentOutputOverlayState, msg tea.KeyMsg) {
-	pasteImage := func() (bool, error) {
-		if m.cfg.PasteClipboardImage == nil {
-			return false, nil
-		}
-		names, _, err := m.cfg.PasteClipboardImage()
-		if err != nil {
-			return false, err
-		}
-		for _, name := range names {
-			id, _ := nextPromptAttachmentIdentity(state.editor.Value(), state.attachments)
-			item := inputAttachment{ID: id, Name: name, Kind: attachmentKindImage, Offset: promptTextareaCursorIndex(state.editor)}
-			state.editor.InsertString(string(item.sentinelRune()))
-			state.attachments = append(state.attachments, item)
-		}
-		state.reconcileEditorAttachments()
-		return len(names) > 0, nil
+func (state *subagentOutputOverlayState) insertClipboardPaste(r clipboardPasteResult) {
+	for _, name := range r.names {
+		id, _ := nextPromptAttachmentIdentity(state.editor.Value(), state.attachments)
+		item := inputAttachment{ID: id, Name: name, Kind: attachmentKindImage, Offset: promptTextareaCursorIndex(state.editor)}
+		state.editor.InsertString(string(item.sentinelRune()))
+		state.attachments = append(state.attachments, item)
 	}
-	imageFirst := key.Matches(msg, m.keys.ImagePaste)
-	if imageFirst {
-		if pasted, err := pasteImage(); pasted || err != nil {
-			if err != nil {
-				state.inputStatus = "Paste failed: " + err.Error()
-			}
-			return
-		}
+	if r.text != "" {
+		state.editor.InsertString(normalizeClipboardText(r.text))
 	}
-	text, err := m.readClipboardText()
-	if err == nil && text != "" {
-		state.editor.InsertString(normalizeClipboardText(text))
-		state.reconcileEditorAttachments()
-		return
-	}
-	if !imageFirst && m.shouldFallbackTextPasteToImage(msg) {
-		if pasted, imageErr := pasteImage(); pasted || imageErr != nil {
-			if imageErr != nil {
-				state.inputStatus = "Paste failed: " + imageErr.Error()
-			}
-			return
-		}
-	}
-	if err != nil {
-		state.inputStatus = "Paste failed: " + err.Error()
-	}
+	state.reconcileEditorAttachments()
 }
 
 func (m *Model) handlePaneEditorMouse(msg tea.MouseMsg) (bool, tea.Cmd) {

@@ -19,6 +19,9 @@ func (m *Model) paneDivider(rect paneRect) string {
 }
 
 func (m *Model) renderPaneHint(view *subagentOutputView, state *subagentOutputOverlayState, width int) string {
+	if m.paste != nil && m.paste.pane == state {
+		return truncateTailDisplay(m.theme.HelpHintTextStyle().Render(clipboardPasteHint), width)
+	}
 	notice := state.inputStatus
 	label := ""
 	if view != nil {

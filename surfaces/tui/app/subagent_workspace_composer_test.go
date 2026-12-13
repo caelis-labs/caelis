@@ -73,7 +73,8 @@ func TestPaneComposerImagesKeepOrderAndRecall(t *testing.T) {
 	state := m.subagentOutputOverlay
 	state.editor.SetValue("beforeafter")
 	movePromptTextareaCursor(&state.editor, 6)
-	m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
+	_, paste := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
+	runTeaCmds(t, m, paste)
 	if !strings.Contains(ansi.Strip(m.View().Content), "[image #1]") {
 		t.Fatal("image token missing")
 	}

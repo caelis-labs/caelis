@@ -166,10 +166,11 @@ type Config struct {
 	SessionWorkbench       func(context.Context, appserver.SessionWorkbenchRequest) (appserver.SessionWorkbenchPage, error)
 	AcknowledgeSessionRead func(context.Context, string, appserver.SessionReadReceipt) error
 	SlashArgComplete       func(context.Context, string, string, int) ([]SlashArgCandidate, error)
-	ReadClipboardText      func() (string, error)
+	ReadClipboardText      func() (string, error) // Clipboard readers run in commands and may outlive cancellation.
 	WriteClipboardText     func(string) error
+	systemClipboardImages  bool
 	HasClipboardImage      func() bool
-	PasteClipboardImage    func() ([]string, string, error)
+	PasteClipboardImage    func() ([]string, string, error) // Second result is the generated temporary image, if any.
 	ClearAttachments       func() []string
 	SetAttachments         func([]string) []string
 	OnDiagnostics          func(Diagnostics)
@@ -362,7 +363,8 @@ type Model struct {
 	focused                 bool
 	sessionRead             sessionReadState
 	clipboardImageAvailable bool
-	clipboardProbeInFlight  bool
+	cancelClipboardProbe    context.CancelFunc
+	paste                   *clipboardPaste
 	nextClipboardProbe      time.Time
 
 	terminalResponseGuardUntil time.Time
