@@ -9,10 +9,26 @@ Go builds or tests:
 python3 scripts/prepare_builtin_dtw.py
 ```
 
-The normal Make build, test and lint targets run this step. `--all` prepares all
-supported packages for cross builds, as GoReleaser does. The script reuses verified
-cache bytes, downloads only missing pinned assets, and writes ignored go:embed
-archives. Ordinary Host tests use an empty fixed package. Tests of Desktop World
+The normal Make build, test and lint targets run this step. On Windows, Make
+also prepares the pinned MXC library and license and sets `-tags=caelis_mxc`.
+Source archives and fresh worktrees omit these ignored `go:embed` inputs.
+For a direct Guardian test on Windows x64, run from the repository root in
+PowerShell 7 with the Go version in `go.mod` and Python 3.13.
+
+```powershell
+$env:GOWORK = 'off'
+python scripts/prepare_builtin_dtw.py &&
+  python scripts/prepare_builtin_mxc.py &&
+  go test -tags=caelis_mxc -count=1 -v ./internal/kernel -run Guardian
+```
+
+For a cross-build, set `GOOS=windows` and `GOARCH=amd64` for **both** preparation
+scripts and the Go command. Use `go test -tags=caelis_mxc -c ./internal/kernel`
+to compile only. GoReleaser uses `--all` on both scripts to prepare every
+supported target. The scripts verify pinned packages and reuse cached bytes.
+A missing DTW ZIP, MXC DLL or license stops the tagged build before tests run.
+
+Ordinary Host tests use an empty fixed package. Tests of Desktop World
 routing use a loopback MCP fixture, and cache tests extract a text-only archive.
 The CLI process-lifecycle fixture launches the current test executable in place.
 
