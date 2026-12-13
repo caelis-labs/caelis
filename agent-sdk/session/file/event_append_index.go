@@ -25,12 +25,8 @@ const (
 // EventReceipt reads an exact durable record using the append index. An
 // evicted index can be rebuilt from the durable log without changing Event IDs.
 func (s *Store) EventReceipt(ctx context.Context, ref session.SessionRef, id string) (*session.Event, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
 	var out *session.Event
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err

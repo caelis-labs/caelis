@@ -19,12 +19,8 @@ func authorizeDocumentMutation(doc *persistedDocument, guard session.MutationGua
 }
 
 func (s *Store) idleTransaction(ctx context.Context, ref session.SessionRef, update storetx.IdleUpdate) (*session.Event, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
 	var result *session.Event
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -152,11 +148,7 @@ func (s priorHostFenceService) RecoverCompactionReceipts(ctx context.Context, re
 	}
 	defer release()
 	store := s.store
-	if err := store.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer store.mu.Unlock()
-	return store.withRootLockContext(ctx, func() error {
+	return store.withSessionLock(ctx, ref, func() error {
 		doc, err := store.readDocumentForRef(ref)
 		if err != nil {
 			return err

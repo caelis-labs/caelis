@@ -3,6 +3,7 @@ package file
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -65,6 +66,12 @@ func (s *Store) commitTransaction(
 		return err
 	}
 	txnPath := transactionPath(path)
+	// Only the writer that found a clean root can clear the marker. Earlier
+	// WALs may still be the sole record of unindexed Session creations.
+	prior, err := s.readTransactionRecoveryMarker()
+	if err != nil {
+		return err
+	}
 	if err := s.markTransactionRecoveryPending(); err != nil {
 		return err
 	}
@@ -86,29 +93,42 @@ func (s *Store) commitTransaction(
 	if err := s.applyTransaction(ctx, txnPath, record, appendIndex); err != nil {
 		return committedDocumentWrite(err)
 	}
-	if err := s.clearTransactionRecoveryMarker(ctx); err != nil {
-		return committedDocumentWrite(err)
+	s.pathCache[record.Document.Session.SessionID] = path
+	if prior.present {
+		// A successful unrelated append has no outstanding work. Restore
+		// the previous generation so a busy writer cannot starve a scan.
+		return committedDocumentWrite(s.writeTransactionRecoveryMarker(prior.generation))
 	}
-	return nil
+	return committedDocumentWrite(s.clearTransactionRecoveryMarker(ctx))
 }
 
 func (s *Store) transactionRecoveryMarkerPath() string {
 	return filepath.Join(s.normalizedRootDir(), transactionRecoveryMarkerFilename)
 }
 
-func (s *Store) transactionRecoveryPending() (bool, error) {
-	_, err := os.Stat(s.transactionRecoveryMarkerPath())
-	switch {
-	case err == nil:
-		return true, nil
-	case os.IsNotExist(err):
-		return false, nil
-	default:
-		return false, err
+type transactionMarker struct {
+	present    bool
+	generation string
+}
+
+func (s *Store) readTransactionRecoveryMarker() (transactionMarker, error) {
+	data, err := os.ReadFile(s.transactionRecoveryMarkerPath())
+	if os.IsNotExist(err) {
+		return transactionMarker{}, nil
 	}
+	if err != nil {
+		return transactionMarker{}, err
+	}
+	return transactionMarker{present: true, generation: string(data)}, nil
 }
 
 func (s *Store) markTransactionRecoveryPending() error {
+	// Any abandoned WAL must invalidate an overlapping scan. Older writers
+	// check only for marker existence and take the original exclusive lock.
+	return s.writeTransactionRecoveryMarker(rand.Text() + "\n")
+}
+
+func (s *Store) writeTransactionRecoveryMarker(generation string) error {
 	root := s.normalizedRootDir()
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
@@ -118,7 +138,7 @@ func (s *Store) markTransactionRecoveryPending() error {
 	if err != nil {
 		return err
 	}
-	if _, err := file.WriteString("pending\n"); err != nil {
+	if _, err := file.WriteString(generation); err != nil {
 		_ = file.Close()
 		return err
 	}

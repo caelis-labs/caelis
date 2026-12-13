@@ -42,10 +42,6 @@ func (s *Store) PendingApprovals(ctx context.Context) ([]session.PendingApproval
 }
 
 func (s *Store) pendingApprovalSessionRefs(ctx context.Context) ([]session.SessionRef, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
 	var out []session.SessionRef
 	err := s.withRootLockContext(ctx, func() error {
 		list, err := s.listFromSessionIndex(session.ListSessionsRequest{})
@@ -71,12 +67,8 @@ func (s *Store) pendingApprovalSessionRefs(ctx context.Context) ([]session.Sessi
 }
 
 func (s *Store) pendingApprovalsForSession(ctx context.Context, ref session.SessionRef) ([]session.PendingApproval, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
 	var out []session.PendingApproval
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -113,12 +105,8 @@ func (s *Store) SettlePendingApproval(
 	if err != nil {
 		return err
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.mu.Unlock()
 
-	return s.withRootLockContext(ctx, func() error {
+	return s.withSessionLock(ctx, req.SessionRef, func() error {
 		doc, err := s.readDocumentForRef(req.SessionRef)
 		if err != nil {
 			return err

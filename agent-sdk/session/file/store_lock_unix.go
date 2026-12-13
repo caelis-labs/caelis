@@ -6,19 +6,18 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 )
 
-func lockSessionStoreRoot(ctx context.Context, root string) (*os.File, error) {
+func lockStoreFile(ctx context.Context, path string, shared bool) (*os.File, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(root, lockFilename), os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -26,12 +25,16 @@ func lockSessionStoreRoot(ctx context.Context, root string) (*os.File, error) {
 		_ = file.Close()
 		return nil, err
 	}
+	mode := syscall.LOCK_EX
+	if shared {
+		mode = syscall.LOCK_SH
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			_ = file.Close()
 			return nil, err
 		}
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err = syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB)
 		if err == nil {
 			if err := ctx.Err(); err != nil {
 				_ = unlockSessionStoreRoot(file)

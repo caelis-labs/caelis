@@ -103,9 +103,6 @@ func TestRepairWorkspaceKeysResumesPersistedPlan(t *testing.T) {
 	repair := WorkspaceKeyRepair{
 		SessionID: active.SessionID, ExpectedWorkspaceKey: "legacy", ReplacementWorkspaceKey: "/tmp/project-a",
 	}
-	if err := store.mu.LockContext(ctx); err != nil {
-		t.Fatal(err)
-	}
 	err = store.withRootLockContext(ctx, func() error {
 		if err := store.writeWorkspaceKeyRepairMarker(ctx, []WorkspaceKeyRepair{repair}); err != nil {
 			return err
@@ -113,7 +110,6 @@ func TestRepairWorkspaceKeysResumesPersistedPlan(t *testing.T) {
 		_, err := store.repairSessionWorkspaceKey(ctx, repair)
 		return err
 	})
-	store.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}

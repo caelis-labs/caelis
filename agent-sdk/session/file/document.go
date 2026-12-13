@@ -133,6 +133,7 @@ func (s *Store) writeDocumentInternal(ctx context.Context, doc persistedDocument
 	if err := s.writeDocumentAt(ctx, path, doc); err != nil {
 		return err
 	}
+	s.pathCache[doc.Session.SessionID] = path
 	if updateIndex {
 		if err := s.upsertSessionIndex(doc.Session, path); err != nil {
 			return committedDocumentWrite(err)
@@ -160,9 +161,7 @@ func (s *Store) writeDocumentAt(ctx context.Context, path string, doc persistedD
 	if err != nil {
 		return fmt.Errorf("agent-sdk/session/file: encode session %q: %w", doc.Session.SessionID, err)
 	}
-	if err := s.replaceDurableFile(ctx, fileOperationReplaceDocument, path, data, nil); err != nil {
-		return err
-	}
-	s.pathCache[doc.Session.SessionID] = path
-	return nil
+	// Recovery writes outside the Store mutex. Only the locked caller
+	// may update pathCache.
+	return s.replaceDurableFile(ctx, fileOperationReplaceDocument, path, data, nil)
 }

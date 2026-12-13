@@ -51,13 +51,8 @@ func (s *TaskStore) put(ctx context.Context, entry *taskapi.Entry, expected *uin
 		return nil, fmt.Errorf("agent-sdk/session/file: task_id and session_id are required")
 	}
 
-	if err := s.store.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.store.mu.Unlock()
-
 	var out *taskapi.Entry
-	err := s.store.withRootLockContext(ctx, func() error {
+	err := s.store.withSessionLock(ctx, entry.Session, func() error {
 		if guard.Purpose == session.ControlMutationPurposeSubagentCancellation {
 			if err := s.validateDetachedSubagentLifecycle(entry, expected, guard.Purpose); err != nil {
 				return err
@@ -192,13 +187,8 @@ func (s *TaskStore) Get(ctx context.Context, taskID string) (*taskapi.Entry, err
 		return nil, fmt.Errorf("agent-sdk/session/file: task_id is required")
 	}
 
-	if err := s.store.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.store.mu.Unlock()
-
 	var out *taskapi.Entry
-	if err := s.store.withRootLockContext(ctx, func() error {
+	if err := s.store.withIndexLock(ctx, func() error {
 		entry, err := s.store.getTaskIndex(taskID)
 		if err != nil {
 			return err
@@ -220,13 +210,8 @@ func (s *TaskStore) ListSession(ctx context.Context, ref session.SessionRef) ([]
 		return []*taskapi.Entry{}, nil
 	}
 
-	if err := s.store.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.store.mu.Unlock()
-
 	var out []*taskapi.Entry
-	if err := s.store.withRootLockContext(ctx, func() error {
+	if err := s.store.withIndexLock(ctx, func() error {
 		entries, err := s.store.listTaskIndex(ref)
 		if err != nil {
 			return err
@@ -249,12 +234,8 @@ func (s *TaskStore) RunningSessionIDs(ctx context.Context, ids []string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.store.mu.Unlock()
 	var running []string
-	err = s.store.withRootLockContext(ctx, func() error {
+	err = s.store.withIndexLock(ctx, func() error {
 		db, err := s.store.openTaskIndex()
 		if err != nil {
 			return err
@@ -291,13 +272,8 @@ func (s *TaskStore) GetSessionTaskByHandle(ctx context.Context, ref session.Sess
 		return nil, fmt.Errorf("agent-sdk/session/file: task handle is required")
 	}
 
-	if err := s.store.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.store.mu.Unlock()
-
 	var out *taskapi.Entry
-	if err := s.store.withRootLockContext(ctx, func() error {
+	if err := s.store.withIndexLock(ctx, func() error {
 		entry, err := s.store.getSessionTaskIndexByHandle(ref, handle)
 		if err != nil {
 			return err

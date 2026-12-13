@@ -50,9 +50,6 @@ func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, li
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return persistedDocument{}, nil, err
-	}
 	var doc persistedDocument
 	var events []*session.Event
 	var log *os.File
@@ -62,7 +59,7 @@ func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, li
 			_ = log.Close()
 		}
 	}()
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, ref, func() error {
 		var err error
 		doc, err = s.readDocumentForRef(ref)
 		if err != nil {
@@ -101,7 +98,6 @@ func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, li
 		events, err = s.readCachedEventLog(ctx, log, path, info)
 		return err
 	})
-	s.mu.Unlock()
 	if err != nil {
 		return persistedDocument{}, nil, err
 	}

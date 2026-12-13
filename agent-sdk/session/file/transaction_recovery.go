@@ -2,6 +2,7 @@ package file
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -13,13 +14,80 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-// The root lock covers the scan, WAL application, index publication and marker
-// removal. Only failures in the contents of a single rollout may be isolated.
-func (s *Store) recoverTransactions(ctx context.Context) error {
+type transactionRecovery struct {
+	scope      recoveryScope
+	indexedWAL string
+	retained   map[string]string
+	scanned    bool
+	marker     transactionMarker
+	deferred   bool
+}
+
+// Under the operation lock, use the exact indexed rollout for point access.
+// Only an index miss (a creation WAL can predate its row), a namespace read,
+// or final marker cleanup needs to enumerate rollout names.
+func (s *Store) recoveryWork(ctx context.Context, root *storeRootLock, r *transactionRecovery) (func() error, error) {
+	if !r.scope.all && r.scope.sessionID == "" {
+		return nil, nil
+	}
+	marker, err := s.readTransactionRecoveryMarker()
+	if err != nil || (!marker.present && root.recoveryInitialized) {
+		return nil, err
+	}
+	if !r.scope.all && r.retained == nil {
+		path, err := s.resolveDocumentPath(r.scope.sessionID, "")
+		switch {
+		case err == nil:
+			wal := transactionPath(path)
+			info, err := os.Lstat(wal)
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			key := rolloutPathKey(s.rootDir, path)
+			if key == "" || !info.Mode().IsRegular() {
+				return nil, nil // readDocument still rejects a retained WAL.
+			}
+			r.indexedWAL = wal
+			r.retained = make(map[string]string)
+			return func() error { return s.recoverPendingTransaction(ctx, wal, key, r) }, nil
+		case !errors.Is(err, session.ErrSessionNotFound):
+			return nil, err
+		}
+	}
+
+	// A writer that left another WAL invalidates the scan, including
+	// one that began before the first marker was published.
+	if !r.scanned || r.marker != marker {
+		r.marker = marker
+		return func() error { return s.scanTransactions(ctx, r) }, nil
+	}
+	// A partial scan must reserve unreadable creations before a retry can
+	// choose another timestamp. Preserve all other reservations and the marker.
+	if r.deferred && len(r.retained) == 0 {
+		return nil, nil
+	}
+	if err := s.indexRetainedTransactions(r.retained, !r.deferred); err != nil || r.deferred {
+		return nil, err
+	}
+	if err := s.clearTransactionRecoveryMarker(ctx); err != nil {
+		return nil, err
+	}
+	root.recoveryInitialized = true
+	return nil, nil
+}
+
+func (s *Store) scanTransactions(ctx context.Context, r *transactionRecovery) error {
 	if s.transactionRecoveryScan != nil {
 		s.transactionRecoveryScan()
 	}
-	retained := map[string]string{}
+	if r.retained == nil {
+		r.retained = make(map[string]string)
+	}
+	r.deferred = false
+	key := sanitizeSessionID(r.scope.sessionID)
 	err := filepath.WalkDir(s.rootDir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -30,44 +98,128 @@ func (s *Store) recoverTransactions(ctx context.Context) error {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), transactionSuffix) {
 			return nil
 		}
-		key := rolloutPathKey(s.rootDir, strings.TrimSuffix(path, transactionSuffix))
-		if key == "" {
+		physical := rolloutPathKey(s.rootDir, strings.TrimSuffix(path, transactionSuffix))
+		if physical == "" || r.retained[path] == physical {
 			return nil
 		}
-		err = s.recoverTransaction(ctx, path, key)
-		if errors.Is(err, session.ErrUnreadableSession) {
-			retained[path] = key
-			return nil
+		if !r.scope.all {
+			match := path == r.indexedWAL
+			if r.indexedWAL == "" && physical == key {
+				match, err = s.matchesPendingCreation(path, key, r.scope.sessionID)
+				if err != nil {
+					return err
+				}
+			}
+			if !match {
+				r.deferred = true
+				return nil
+			}
 		}
-		if err != nil {
-			return fmt.Errorf("agent-sdk/session/file: recover committed transaction %s: %w", path, err)
-		}
-		return nil
+		return s.recoverPendingTransaction(ctx, path, physical, r)
 	})
-	if err != nil {
-		return err
-	}
-	if err := s.indexRetainedTransactions(retained); err != nil {
-		return err
-	}
-	return s.clearTransactionRecoveryMarker(ctx)
+	r.scanned = err == nil
+	return err
 }
 
-func (s *Store) recoverTransaction(ctx context.Context, path, pathKey string) error {
-	data, err := os.ReadFile(path)
+// A missing Session can have a committed creation without an index row.
+// Exclude other indexed owners before touching their WAL or waiting on a
+// lock. For an unindexed candidate only a validated identity can rule it out.
+// Unreadable candidates still need the normal locked reservation path.
+func (s *Store) matchesPendingCreation(path, key, id string) (bool, error) {
+	doc := strings.TrimSuffix(path, transactionSuffix)
+	rel, err := filepath.Rel(s.rootDir, doc)
+	if err != nil {
+		return false, err
+	}
+	db, err := s.openSessionIndex()
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var owner string
+	err = db.QueryRow(`SELECT session_id FROM sessions WHERE path IN (?, ?)`, rel, doc).Scan(&owner)
+	if err == nil {
+		return owner == id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	record, err := s.readRecoveryTransaction(path, key)
+	if errors.Is(err, session.ErrUnreadableSession) || os.IsNotExist(err) {
+		// A concurrent recovery may already have removed it. Recheck under lock.
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return record.Document.Session.SessionID == id, nil
+}
+
+// All callers lock the same root-relative WAL path, including namespace scans
+// and creations that gain an index row during recovery. A sanitized filename
+// alone can name many unrelated Sessions. Recheck after waiting outside the
+// operation lock. Keep the lock file stable so process exit releases ownership.
+func (s *Store) recoverPendingTransaction(ctx context.Context, path, key string, r *transactionRecovery) error {
+	rel, err := filepath.Rel(s.rootDir, path)
 	if err != nil {
 		return err
+	}
+	name := fmt.Sprintf(".sessions.recovery-%x.lock", sha256.Sum256([]byte(rel)))
+	lock, err := lockStoreFile(ctx, filepath.Join(s.rootDir, name), false)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unlockSessionStoreRoot(lock) }()
+	var exists bool
+	err = s.withOperationLock(ctx, func(*storeRootLock) error {
+		_, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		exists = err == nil
+		return err
+	})
+	if err != nil || !exists {
+		return err
+	}
+	err = s.recoverTransaction(ctx, path, key, r)
+	if errors.Is(err, session.ErrUnreadableSession) {
+		r.retained[path] = key
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("agent-sdk/session/file: recover committed transaction %s: %w", path, err)
+	}
+	return nil
+}
+
+func (s *Store) readRecoveryTransaction(path, pathKey string) (persistedTransaction, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return persistedTransaction{}, err
 	}
 	record, err := decodePersistedTransaction(data)
 	if err != nil {
-		return fmt.Errorf("%w: %w", session.ErrUnreadableSession, err)
+		return persistedTransaction{}, fmt.Errorf("%w: %w", session.ErrUnreadableSession, err)
 	}
 	if sanitizeSessionID(record.Document.Session.SessionID) != pathKey {
-		return fmt.Errorf("%w: transaction names a different Session than its rollout", session.ErrUnreadableSession)
+		return persistedTransaction{}, fmt.Errorf("%w: transaction names a different Session than its rollout", session.ErrUnreadableSession)
 	}
 	documentPath := strings.TrimSuffix(path, transactionSuffix)
 	if err := s.validateRecoveryIdentity(documentPath, record.Document.Session); err != nil {
+		return persistedTransaction{}, err
+	}
+	return record, nil
+}
+
+func (s *Store) recoverTransaction(ctx context.Context, path, key string, r *transactionRecovery) error {
+	record, err := s.readRecoveryTransaction(path, key)
+	if err != nil {
 		return err
+	}
+	if !r.scope.all && record.Document.Session.SessionID != r.scope.sessionID {
+		r.deferred = true
+		return nil
 	}
 	// Recovery uses the physical suffix. A prewarmed index belongs to the
 	// caller's subsequent append and cannot authorize this committed batch.
@@ -117,7 +269,7 @@ func (s *Store) validateRecoveryIdentity(documentPath string, sess session.Sessi
 // A creation WAL may be the only bytes on disk for its Session. Index the
 // physical addresses of retained WALs before clearing the shared marker so an
 // already-running process cannot recreate one under a different timestamp.
-func (s *Store) indexRetainedTransactions(retained map[string]string) error {
+func (s *Store) indexRetainedTransactions(retained map[string]string, complete bool) error {
 	db, err := s.openSessionIndex()
 	if err != nil {
 		return err
@@ -128,8 +280,10 @@ func (s *Store) indexRetainedTransactions(retained map[string]string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`DELETE FROM unreadable_transactions`); err != nil {
-		return err
+	if complete {
+		if _, err := tx.Exec(`DELETE FROM unreadable_transactions`); err != nil {
+			return err
+		}
 	}
 	for path, key := range retained {
 		rel, err := filepath.Rel(s.rootDir, path)
@@ -137,7 +291,8 @@ func (s *Store) indexRetainedTransactions(retained map[string]string) error {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO unreadable_transactions(path_key, path)
-			SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE path IN (?, ?))`,
+			SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE path IN (?, ?))
+            ON CONFLICT(path_key, path) DO NOTHING`,
 			key, rel, strings.TrimSuffix(rel, transactionSuffix), strings.TrimSuffix(path, transactionSuffix)); err != nil {
 			return err
 		}

@@ -45,70 +45,6 @@ func NewStoreWithPriorHostFences(
 	return store, priorHostFenceService{store: store, authorize: authorize}
 }
 
-// withRootLockContext holds the exclusive root lock for a complete recovery
-// barrier and operation. Reads may need to finish a committed WAL transaction.
-func (s *Store) withRootLockContext(ctx context.Context, fn func() error) error {
-	if s == nil || fn == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	root := s.normalizedRootDir()
-	lockValue, _ := storeRootLocks.LoadOrStore(root, &storeRootLock{})
-	rootLock := lockValue.(*storeRootLock)
-	if err := rootLock.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer rootLock.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := os.Chmod(root, 0o700); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	file, err := lockSessionStoreRoot(ctx, root)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_ = unlockSessionStoreRoot(file)
-	}()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	pending, err := s.transactionRecoveryPending()
-	if err != nil {
-		return err
-	}
-	// Scan outstanding transactions once per process/root. Current writers
-	// maintain a durable root marker, so subsequent operations pay only one
-	// Stat unless a committed WAL was abandoned by a crashed process.
-	if !rootLock.recoveryInitialized || pending {
-		if err := s.recoverTransactions(ctx); err != nil {
-			return err
-		}
-		rootLock.recoveryInitialized = true
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return fn()
-}
-
 func (s *Store) normalizedRootDir() string {
 	root := strings.TrimSpace(s.rootDir)
 	if root == "" {
@@ -129,13 +65,8 @@ func (s *Store) StartSession(
 		return session.Session{}, err
 	}
 
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.Session
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocument(ref.SessionID)
 		switch {
 		case err == nil:
@@ -173,7 +104,7 @@ func (s *Store) StartSession(
 		}
 		return nil
 	}); err != nil {
-		if documentWriteCommitted(err) {
+		if out.SessionID != "" && documentWriteCommitted(err) {
 			return out, &session.CommittedError{Err: err}
 		}
 		return session.Session{}, err
@@ -185,13 +116,8 @@ func (s *Store) Session(
 	ctx context.Context,
 	ref session.SessionRef,
 ) (session.Session, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.Session
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -208,11 +134,6 @@ func (s *Store) ListSessions(
 	ctx context.Context,
 	req session.ListSessionsRequest,
 ) (session.SessionList, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.SessionList{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.SessionList
 	if err := s.withRootLockContext(ctx, func() error {
 		list, err := s.listFromSessionIndex(req)
@@ -340,13 +261,9 @@ func (s *Store) commitAppend(ctx context.Context, req storetx.Request) (session.
 	if err != nil {
 		return session.PreparedAppendTransaction{}, err
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.PreparedAppendTransaction{}, err
-	}
-	defer s.mu.Unlock()
 
 	var result session.PreparedAppendTransaction
-	err = s.withRootLockContext(ctx, func() error {
+	err = s.withSessionLock(ctx, req.Ref, func() error {
 		doc, err := s.readDocumentForRef(req.Ref)
 		if err != nil {
 			return err
@@ -386,13 +303,8 @@ func (s *Store) EventsPage(
 	ctx context.Context,
 	req session.EventPageRequest,
 ) (session.EventPage, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.EventPage{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.EventPage
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, req.SessionRef, func() error {
 		doc, err := s.readDocumentForRef(req.SessionRef)
 		if err != nil {
 			return err
@@ -415,13 +327,8 @@ func (s *Store) EventCheckpoint(
 	ctx context.Context,
 	ref session.SessionRef,
 ) (session.EventCheckpoint, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.EventCheckpoint{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.EventCheckpoint
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -450,13 +357,8 @@ func (s *Store) BindController(
 	ctx context.Context,
 	req session.BindControllerRequest,
 ) (session.Session, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.Session
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, req.SessionRef, func() error {
 		doc, err := s.readDocumentForRef(req.SessionRef)
 		if err != nil {
 			return err
@@ -493,13 +395,8 @@ func (s *Store) updateParticipant(
 	expectedRevision *uint64,
 	mutate func(*session.Session) (bool, error),
 ) (session.Session, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.Session
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -560,13 +457,8 @@ func (s *Store) SnapshotState(
 	ctx context.Context,
 	ref session.SessionRef,
 ) (map[string]any, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
-
 	var out map[string]any
-	if err := s.withRootLockContext(ctx, func() error {
+	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -583,13 +475,8 @@ func (s *Store) UpdateState(
 	ctx context.Context,
 	req session.UpdateStateRequest,
 ) (session.Session, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.Session{}, err
-	}
-	defer s.mu.Unlock()
-
 	var out session.Session
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, req.SessionRef, func() error {
 		doc, err := s.readDocumentForRef(req.SessionRef)
 		if err != nil {
 			return err
