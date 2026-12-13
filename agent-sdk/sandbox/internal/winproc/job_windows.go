@@ -75,6 +75,19 @@ func (j *JobObject) Terminate(exitCode uint32) error {
 	return windows.TerminateJobObject(j.handle, exitCode)
 }
 
+func terminateRoot(root windows.Handle, code uint32) error {
+	if root == 0 {
+		return os.ErrProcessDone
+	}
+	err := windows.TerminateProcess(root, code)
+	if err != nil {
+		if event, waitErr := windows.WaitForSingleObject(root, 0); waitErr == nil && event == windows.WAIT_OBJECT_0 {
+			return os.ErrProcessDone
+		}
+	}
+	return err
+}
+
 func terminateRunningRoot(root windows.Handle, job *JobObject) (bool, error) {
 	if root == 0 || job == nil {
 		return false, nil

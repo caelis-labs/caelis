@@ -85,13 +85,13 @@ func (tm *taskRuntime) executeClaimedCommandCancel(ctx context.Context, task *co
 			}
 			return snapshot, settleErr
 		}
-		snapshot, persistErr := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelUnknown,
-			"command cancellation outcome could not be confirmed")
+		cause := errors.Join(err, statusErr)
+		snapshot, persistErr := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelUnknown, cause.Error())
 		tm.observePendingCommandCancel(ctx, task)
 		if errors.Is(err, sandbox.ErrSessionExitPending) && statusErr == nil {
 			return snapshot, persistErr
 		}
-		return snapshot, errors.Join(err, statusErr, persistErr)
+		return snapshot, errors.Join(cause, persistErr)
 	}
 	if _, err := tm.persistCommandCancelPhase(context.WithoutCancel(ctx), task, commandPhaseCancelApplied,
 		"command cancellation effect completed; terminal status is pending"); err != nil {

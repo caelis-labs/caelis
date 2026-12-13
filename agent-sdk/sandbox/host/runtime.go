@@ -10,12 +10,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/consoleoutput"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/executil"
@@ -173,19 +173,14 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 	if err != nil {
 		return nil, err
 	}
-	cmdCtx := context.WithoutCancel(ctx)
-	cancel := func() {}
-	if req.Timeout > 0 {
-		cmdCtx, cancel = context.WithTimeout(cmdCtx, req.Timeout)
-	}
-	cmd := newShellCommand(cmdCtx, req.Command, req.TTY, r.execution, r.fs.cwd, dir)
+	now := time.Now()
+	cmd := newShellCommand(context.WithoutCancel(ctx), req.Command, req.TTY, r.execution, r.fs.cwd, dir)
 	cmd.Dir = dir
 	cmd.Env = r.env.ForCommand(req)
-	if !req.TTY {
-		setProcessGroup(cmd)
+	proc, err := startHostProcess(cmd, req.TTY)
+	if err != nil {
+		return nil, err
 	}
-
-	now := time.Now()
 	session := &hostSession{
 		ref: sandbox.SessionRef{
 			Backend:   sandbox.BackendHost,
@@ -196,8 +191,7 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 			SessionID:  sessionID,
 			TerminalID: terminalID,
 		},
-		cmd:           cmd,
-		cancel:        cancel,
+		process:       proc,
 		running:       true,
 		supportsInput: req.TTY,
 		startedAt:     now,
@@ -206,66 +200,22 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 		onOutput:      req.OnOutput,
 		outputSignal:  make(chan struct{}),
 	}
-	if req.TTY {
-		terminal, ttyProcess, err := startHostTTYCommand(cmd)
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("impl/sandbox/host: start tty: %w", err)
-		}
-		session.stdin = terminal
-		session.ttyProcess = ttyProcess
-		r.mu.Lock()
-		r.sessions[sessionID] = session
-		r.mu.Unlock()
-		session.wg.Add(1)
-		go session.readStream(terminal, "stdout")
-		go session.waitForExit()
-		if ttyProcess != nil {
-			go func() {
-				select {
-				case <-cmdCtx.Done():
-					_ = ttyProcess.Terminate()
-				case <-session.done:
-				}
-			}()
-		}
-		return session, nil
+	if req.Timeout > 0 {
+		session.timer = time.AfterFunc(time.Until(now.Add(req.Timeout)), func() {
+			_ = session.stop(context.DeadlineExceeded)
+		})
 	}
-
-	stdout, stdoutWriter, err := os.Pipe()
-	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("impl/sandbox/host: create stdout pipe: %w", err)
-	}
-	stderr, stderrWriter, err := os.Pipe()
-	if err != nil {
-		_ = stdout.Close()
-		_ = stdoutWriter.Close()
-		cancel()
-		return nil, fmt.Errorf("impl/sandbox/host: create stderr pipe: %w", err)
-	}
-	cmd.Stdout = stdoutWriter
-	cmd.Stderr = stderrWriter
-	if err := cmd.Start(); err != nil {
-		_ = stdout.Close()
-		_ = stdoutWriter.Close()
-		_ = stderr.Close()
-		_ = stderrWriter.Close()
-		cancel()
-		return nil, err
-	}
-	_ = stdoutWriter.Close()
-	_ = stderrWriter.Close()
-
 	r.mu.Lock()
 	r.sessions[sessionID] = session
 	r.mu.Unlock()
 
-	session.wg.Add(2)
-	go session.readStream(stdout, "stdout")
-	go session.readStream(stderr, "stderr")
+	session.wg.Add(1)
+	go session.readStream(proc.stdout, "stdout")
+	if proc.stderr != nil {
+		session.wg.Add(1)
+		go session.readStream(proc.stderr, "stderr")
+	}
 	go session.waitForExit()
-
 	return session, nil
 }
 
@@ -312,12 +262,10 @@ type hostSession struct {
 	ref      sandbox.SessionRef
 	terminal sandbox.TerminalRef
 
-	cmd        *exec.Cmd
-	ttyProcess hostTTYProcess
-	stdin      io.WriteCloser
-	cancel     context.CancelFunc
-	done       chan struct{}
-	wg         sync.WaitGroup
+	process hostProcess
+	timer   *time.Timer
+	done    chan struct{}
+	wg      sync.WaitGroup
 
 	onOutput func(sandbox.OutputChunk)
 
@@ -335,16 +283,22 @@ type hostSession struct {
 	supportsInput bool
 	exitCode      int
 	waitErr       error
-	terminating   bool
+	outcome       sandbox.SessionOutcome
+	rootExited    bool
+	stopCause     error
 	callbacks     int
 	startedAt     time.Time
 	updatedAt     time.Time
 }
 
-type hostTTYProcess interface {
-	Wait() (int, error)
-	Terminate() error
-	CloseAfterExit()
+// The root receipt precedes descendant cleanup and EOF. Only waitForExit
+// owns those steps; observers and cancellation never close the output pipes.
+type hostProcess struct {
+	stdin          io.WriteCloser
+	stdout, stderr io.ReadCloser
+	wait           func() (int, error)
+	terminate      func() error
+	drain          func() error
 }
 
 func (s *hostSession) Ref() sandbox.SessionRef {
@@ -357,8 +311,8 @@ func (s *hostSession) Terminal() sandbox.TerminalRef {
 
 func (s *hostSession) WriteInput(_ context.Context, input []byte) error {
 	s.mu.RLock()
-	writer := s.stdin
-	running := s.running
+	writer := s.process.stdin
+	running := s.running && !s.rootExited
 	s.mu.RUnlock()
 	if !running {
 		return fmt.Errorf("impl/sandbox/host: session %q is not running", s.ref.SessionID)
@@ -420,7 +374,8 @@ func (s *hostSession) statusLocked() sandbox.SessionStatus {
 		SessionRef:    s.ref,
 		Terminal:      s.terminal,
 		Running:       s.running,
-		SupportsInput: s.supportsInput && s.running,
+		SupportsInput: s.supportsInput && !s.rootExited && s.running,
+		Outcome:       s.outcome,
 		ExitCode:      s.exitCode,
 		StartedAt:     s.startedAt,
 		UpdatedAt:     s.updatedAt,
@@ -459,29 +414,35 @@ func (s *hostSession) Result(_ context.Context) (sandbox.CommandResult, error) {
 	return result, s.waitErr
 }
 
+func (s *hostSession) stop(cause error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.rootExited || s.stopCause != nil {
+		return nil
+	}
+	if err := s.process.terminate(); err != nil {
+		if errors.Is(err, os.ErrProcessDone) {
+			return nil
+		}
+		return errorcode.Wrap(errorcode.UnknownOutcome, "", fmt.Errorf("impl/sandbox/host: terminate session %q: %w", s.ref.SessionID, err))
+	}
+	s.stopCause = cause
+	return nil
+}
+
 func (s *hostSession) Terminate(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.mu.Lock()
-	cmd := s.cmd
-	ttyProcess := s.ttyProcess
-	running := s.running
-	if !running || (ttyProcess == nil && (cmd == nil || cmd.Process == nil)) {
-		s.mu.Unlock()
+	err := s.stop(context.Canceled)
+	s.mu.RLock()
+	settled, inCallback := !s.running, s.callbacks > 0
+	s.mu.RUnlock()
+	if settled {
 		return nil
 	}
-	s.terminating = true
-	s.mu.Unlock()
-	var terminateErr error
-	if ttyProcess != nil {
-		terminateErr = ttyProcess.Terminate()
-	} else {
-		terminateErr = killProcessTree(cmd.Process)
-	}
-	s.cancel()
-	if s.outputCallbackActive() {
-		return terminateErr
+	if inCallback {
+		return err
 	}
 	timer := time.NewTimer(hostTerminateDrain)
 	defer timer.Stop()
@@ -489,12 +450,12 @@ func (s *hostSession) Terminate(ctx context.Context) error {
 	case <-s.done:
 		return nil
 	case <-ctx.Done():
-		return errors.Join(terminateErr, ctx.Err())
+		return errors.Join(err, ctx.Err())
 	case <-timer.C:
-		return errors.Join(
-			terminateErr,
-			fmt.Errorf("impl/sandbox/host: session %q terminated before process wait completed", s.ref.SessionID),
-		)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("impl/sandbox/host: session %q: %w", s.ref.SessionID, sandbox.ErrSessionExitPending)
 	}
 }
 
@@ -540,14 +501,40 @@ func (s *hostSession) readStream(reader io.Reader, stream string) {
 }
 
 func (s *hostSession) waitForExit() {
-	exitCode := 0
-	var err error
-	if s.ttyProcess != nil {
-		exitCode, err = s.ttyProcess.Wait()
-		s.ttyProcess.CloseAfterExit()
-	} else {
-		err = s.cmd.Wait()
-		s.cleanupProcessGroupAfterExit()
+	exitCode, err := s.process.wait()
+	s.mu.Lock()
+	s.rootExited = true
+	cause := s.stopCause
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.mu.Unlock()
+
+	// A successful stop request alone is not proof it won the exit race.
+	// Preserve natural exits, including failures, even during a slow drain.
+	var outcome sandbox.SessionOutcome
+	switch {
+	case cause != nil && hostKilled(exitCode, err):
+		exitCode, err = -1, cause
+		outcome = sandbox.SessionOutcomeCancelled
+		if errors.Is(cause, context.DeadlineExceeded) {
+			outcome = sandbox.SessionOutcomeFailed
+		}
+	case exitCode < 0 && !sandbox.IsCommandExit(err):
+		outcome = sandbox.SessionOutcomeUnknown
+		err = fmt.Errorf("impl/sandbox/host: session %q exit unavailable: %w", s.ref.SessionID, err)
+	case exitCode < 0:
+		outcome = sandbox.SessionOutcomeFailed
+	case exitCode != 0:
+		err = sandbox.MarkCommandExit(err)
+	}
+	if drainErr := s.process.drain(); drainErr != nil {
+		outcome = sandbox.SessionOutcomeUnknown
+		err = errors.Join(err, fmt.Errorf("impl/sandbox/host: session %q cleanup: %w", s.ref.SessionID, drainErr))
+	}
+	if outcome == sandbox.SessionOutcomeUnknown {
+		err = errorcode.Wrap(errorcode.UnknownOutcome, "", err)
 	}
 	s.wg.Wait()
 
@@ -564,19 +551,7 @@ func (s *hostSession) waitForExit() {
 	}
 	stdoutCursor := s.stdoutTotal
 	stderrCursor := s.stderrTotal
-	if s.stdin != nil {
-		_ = s.stdin.Close()
-		s.stdin = nil
-	}
-	if s.terminating {
-		s.exitCode = -1
-	} else if s.ttyProcess != nil {
-		s.exitCode = exitCode
-	} else if s.cmd.ProcessState != nil {
-		s.exitCode = s.cmd.ProcessState.ExitCode()
-	}
-	s.updatedAt = time.Now()
-	s.waitErr = err
+	s.process = hostProcess{}
 	s.mu.Unlock()
 	if s.onOutput != nil {
 		if len(stdoutTail.Emit) > 0 {
@@ -589,7 +564,9 @@ func (s *hostSession) waitForExit() {
 	s.mu.Lock()
 	s.stdoutCursor = stdoutCursor
 	s.stderrCursor = stderrCursor
+	s.exitCode, s.outcome, s.waitErr = exitCode, outcome, err
 	s.running = false
+	s.onOutput = nil
 	s.updatedAt = time.Now()
 	close(s.done)
 	s.notifyOutputLocked()
@@ -606,12 +583,6 @@ func (s *hostSession) emitOutput(chunk sandbox.OutputChunk) {
 		s.mu.Unlock()
 	}()
 	s.onOutput(chunk)
-}
-
-func (s *hostSession) outputCallbackActive() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.callbacks > 0
 }
 
 func (s *hostSession) publishOutput(stream string, cursor int64) {
@@ -637,13 +608,6 @@ func (s *hostSession) notifyOutputLocked() {
 		close(s.outputSignal)
 	}
 	s.outputSignal = make(chan struct{})
-}
-
-func (s *hostSession) cleanupProcessGroupAfterExit() {
-	if s == nil || s.ttyProcess != nil || s.cmd == nil || s.cmd.Process == nil {
-		return
-	}
-	_ = killProcessTree(s.cmd.Process)
 }
 
 type hostFS struct {
