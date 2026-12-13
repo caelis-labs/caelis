@@ -90,11 +90,7 @@ func (s *Store) withEventMetadata(ctx context.Context, ref session.SessionRef, f
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.mu.Unlock()
-	return s.withRootLockContext(ctx, func() error {
+	return s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err

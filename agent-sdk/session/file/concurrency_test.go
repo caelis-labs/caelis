@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"testing"
@@ -165,6 +167,10 @@ func TestSessionInteractionsProgressWithConcurrentWriterAndReaders(t *testing.T)
 	if durableFence.FenceID != fence.FenceID || durableFence.FencingToken != fence.FencingToken {
 		t.Fatalf("durable fence changed during concurrent interactions: got %#v, want %#v", durableFence, fence)
 	}
+}
+
+func lockSessionStoreRoot(ctx context.Context, root string) (*os.File, error) {
+	return lockStoreFile(ctx, filepath.Join(root, lockFilename), false)
 }
 
 func TestSessionStoreRootLockHonorsContextCancellation(t *testing.T) {

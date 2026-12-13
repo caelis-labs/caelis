@@ -21,12 +21,8 @@ func (s *TaskStore) ReadTaskStates(ctx context.Context, ref session.SessionRef, 
 	if ref.SessionID == "" {
 		return []task.StateSnapshot{}, nil
 	}
-	if err := s.store.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.store.mu.Unlock()
 	var out []task.StateSnapshot
-	err := s.store.withRootLockContext(ctx, func() error {
+	err := s.store.withIndexLock(ctx, func() error {
 		var err error
 		out, err = s.store.readTaskStates(ctx, ref, taskIDs)
 		return err

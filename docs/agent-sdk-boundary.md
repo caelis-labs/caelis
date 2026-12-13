@@ -347,9 +347,13 @@ the marker. Existing Session history is the source of past messages.
 The file Store reads and writes document version 2. Version 1 and embedded
 event histories are unsupported. ACP participants require a sealed placement.
 A damaged or unsupported Session returns `session.ErrUnreadableSession`.
-Recovery leaves an unreadable WAL at its rollout path and continues with other
-Sessions. The retained WAL blocks access to its own Session. Shared Store I/O,
-locking, and index failures still stop recovery.
+Point reads and mutations recover the addressed Session. An indexed Session
+can proceed while another Session's WAL is being restored. A creation may need
+to locate an unindexed WAL before reusing an ID. Listing and administrative
+rewrites require namespace recovery. A retained unreadable WAL blocks its own
+Session and stays at its rollout path. I/O, locking and index failures propagate
+to the operation that needs the affected recovery. A maintenance failure after
+WAL publication remains a committed result.
 
 A host supplies one `session.Service` to `runtime.Config.Sessions`.
 Each `Runtime.Run` selects an existing Session through `RunRequest.SessionRef`

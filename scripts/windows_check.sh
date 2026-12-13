@@ -40,7 +40,7 @@ bash ./scripts/go_test_nonempty.sh ./agent-sdk/tool/mcp \
 # Large packages run only native process, storage, path, and clipboard contracts.
 # Selectors must match tests, so renames cannot silently remove this coverage.
 bash ./scripts/go_test_nonempty.sh ./agent-sdk/session/file \
-  '^Test(Windows|StoreListCWD)' windows-session-storage -count=1
+  '^Test(Windows|StoreListCWD|SessionRecovery)' windows-session-storage -count=1
 bash ./scripts/go_test_nonempty.sh ./agent-sdk/runtime \
   '^Test(Runtime(CommandTTYDefaultTaskWriteSubmitsWindowsLine|SpawnToolIsParallelSafeAndConcurrentAttachmentsConverge)|CommandApproval|CommandExecutionSpec|TaskContinuation)' windows-runtime -count=1
 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \

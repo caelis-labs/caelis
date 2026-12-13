@@ -45,12 +45,8 @@ func (s *Store) PendingWorkspaceKeyRepairs(ctx context.Context) ([]WorkspaceKeyR
 	if s == nil {
 		return nil, errors.New("agent-sdk/session/file: store is not initialized")
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return nil, err
-	}
-	defer s.mu.Unlock()
 	var repairs []WorkspaceKeyRepair
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withIndexLock(ctx, func() error {
 		loaded, err := s.readWorkspaceKeyRepairMarker()
 		if err != nil {
 			return err
@@ -72,10 +68,6 @@ func (s *Store) RepairWorkspaceKeys(
 	if s == nil {
 		return WorkspaceKeyRepairReport{}, errors.New("agent-sdk/session/file: store is not initialized")
 	}
-	if err := s.mu.LockContext(ctx); err != nil {
-		return WorkspaceKeyRepairReport{}, err
-	}
-	defer s.mu.Unlock()
 
 	var report WorkspaceKeyRepairReport
 	err := s.withRootLockContext(ctx, func() error {

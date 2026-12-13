@@ -20,11 +20,7 @@ type priorHostFenceService struct {
 
 // ValidateMutationGuard reloads the claim under the cross-process store lock.
 func (s *Store) ValidateMutationGuard(ctx context.Context, ref session.SessionRef, guard session.MutationGuard) error {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.mu.Unlock()
-	return s.withRootLockContext(ctx, func() error {
+	return s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -34,12 +30,8 @@ func (s *Store) ValidateMutationGuard(ctx context.Context, ref session.SessionRe
 }
 
 func (s *Store) SessionFence(ctx context.Context, ref session.SessionRef) (session.SessionFence, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.SessionFence{}, err
-	}
-	defer s.mu.Unlock()
 	var out session.SessionFence
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
 		if err != nil {
 			return err
@@ -72,12 +64,8 @@ func (s priorHostFenceService) ReplacePriorHostSessionFence(ctx context.Context,
 }
 
 func (s *Store) acquireSessionFence(ctx context.Context, req session.AcquireSessionFenceRequest, replacePriorHost bool) (session.SessionFence, error) {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return session.SessionFence{}, err
-	}
-	defer s.mu.Unlock()
 	var out session.SessionFence
-	err := s.withRootLockContext(ctx, func() error {
+	err := s.withSessionLock(ctx, req.SessionRef, func() error {
 		doc, err := s.readDocumentForRef(req.SessionRef)
 		if err != nil {
 			return err
@@ -120,11 +108,7 @@ func (s *Store) acquireSessionFence(ctx context.Context, req session.AcquireSess
 }
 
 func (s *Store) ReleaseSessionFence(ctx context.Context, req session.ReleaseSessionFenceRequest) error {
-	if err := s.mu.LockContext(ctx); err != nil {
-		return err
-	}
-	defer s.mu.Unlock()
-	return s.withRootLockContext(ctx, func() error {
+	return s.withSessionLock(ctx, req.SessionRef, func() error {
 		doc, err := s.readDocumentForRef(req.SessionRef)
 		if err != nil {
 			return err
