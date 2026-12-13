@@ -52,6 +52,13 @@ does not create a Session or read stdin as a prompt. Missing IDs fail. It reject
 the Worker continues. Use the TUI's explicit interrupt action or the cancel
 endpoint to stop work. Host shutdown or replacement can interrupt execution.
 
+In the TUI [Sessions list](control-client-schema.md#sessions-workbench),
+`Active` means the Host has a live Turn, a pending approval or a live background
+Task. A yielded command can keep a Worker active after its Turn completes.
+Once execution settles, keeping the Runtime loaded or retaining command output
+for a later Task read does not count as activity. The next list refresh shows
+`Ready` for an unread result and `Inactive` for a read result.
+
 The [compilable Bot example](../control/appserver/httpclient/worker_example_test.go)
 uses supported public packages. The OpenAPI source and generated TypeScript/Go
 wire clients include the same requests and receipts.

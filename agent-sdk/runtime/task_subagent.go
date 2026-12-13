@@ -432,6 +432,10 @@ func (tm *taskRuntime) hasActiveSubagentTask(entry *taskapi.Entry) bool {
 	if task == nil || strings.TrimSpace(task.sessionRef.SessionID) != sessionID {
 		return false
 	}
+	return task.hasLiveProducer()
+}
+
+func (task *subagentTask) hasLiveProducer() bool {
 	task.mu.Lock()
 	defer task.mu.Unlock()
 	return task.running && task.producerLive || task.pendingInput != nil && !task.pendingInput.settled.Load()

@@ -71,30 +71,20 @@ func (r *controlRuntimeStateReader) ActiveSessionIDs(ctx context.Context) ([]str
 	if registry == nil {
 		return nil, nil
 	}
-	var active, others []string
+	var active []string
 	for _, runtime := range registry.snapshot() {
-		if r.SessionRunning(runtime.sessionID) {
+		if current, ok := registry.loaded(runtime.sessionID); !ok || current != runtime {
+			continue
+		}
+		instance := runtime.instance
+		instance.mu.RLock()
+		gateway, engine := instance.gateway, instance.engine
+		instance.mu.RUnlock()
+		if gateway.SessionRunning(runtime.sessionID) || engine.HasLiveTasks(ctx, session.SessionRef{SessionID: runtime.sessionID}) {
 			active = append(active, runtime.sessionID)
-		} else {
-			others = append(others, runtime.sessionID)
 		}
 	}
-	if tasks, ok := registry.tasks.(interface {
-		RunningSessionIDs(context.Context, []string) ([]string, error)
-	}); ok {
-		ids, err := tasks.RunningSessionIDs(ctx, others)
-		return append(active, ids...), err
-	}
-	for _, id := range others {
-		running, err := registry.hasRunningTasks(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if running {
-			active = append(active, id)
-		}
-	}
-	return active, nil
+	return active, ctx.Err()
 }
 
 // ControlClientRuntimeState reads an activated Runtime or recovers the last
