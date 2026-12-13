@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
@@ -128,13 +129,45 @@ func TestApplicationResourceBridgeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestApplicationPublishArtifactInvalidArguments(t *testing.T) {
+	workspace := t.TempDir()
+	store := &resourceBridgeStore{}
+	bridge := testResourceBridge(workspace, store)
+	check := func(field, value string) {
+		t.Helper()
+		input := map[string]string{"path": "result.txt", "name": "result.txt", "media_type": "text/plain"}
+		input[field] = value
+		_, err := bridge.publish(t.Context(), testResourceInput(t, input), testResourceInvocation())
+		if !errors.Is(err, sessionprofile.ErrInvalid) || !strings.Contains(err.Error(), "PublishArtifact "+field) {
+			t.Errorf("%s = %q: expected a field-specific invalid argument error, got %v", field, value, err)
+		}
+	}
+	absolute := filepath.Join(workspace, "result.txt")
+	for _, path := range []string{"", ".", absolute, "../outside.txt", "a/../../outside.txt", "a/../result.txt", "./result.txt", "a//result.txt"} {
+		check("path", path)
+	}
+	if runtime.GOOS == "windows" {
+		for _, path := range []string{filepath.ToSlash(absolute), `..\outside.txt`, `a\..\result.txt`, `a/..\../outside.txt`, `\\server\share\file`, `C:result.txt`} {
+			check("path", path)
+		}
+	}
+	check("name", " ")
+	check("media_type", "")
+	if store.calls != 0 {
+		t.Fatalf("invalid arguments reached Store: %d", store.calls)
+	}
+}
+
 func TestApplicationPublishArtifactConfinesPaths(t *testing.T) {
 	workspace := t.TempDir()
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "outside.txt"), []byte("outside"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{"../outside.txt", filepath.Join(outside, "outside.txt"), filepath.Join("linkdir", "outside.txt"), "directory", ".", "a/../directory"}
+	paths := []string{filepath.Join(outside, "outside.txt"), "linkdir/outside.txt", "directory"}
+	if runtime.GOOS == "windows" {
+		paths = append(paths, `linkdir\outside.txt`)
+	}
 	if err := os.Symlink(filepath.Join(outside, "outside.txt"), filepath.Join(workspace, "link.txt")); err == nil {
 		paths = append(paths, "link.txt")
 	} else if runtime.GOOS != "windows" {
