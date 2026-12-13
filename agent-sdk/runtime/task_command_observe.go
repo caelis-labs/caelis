@@ -455,6 +455,7 @@ func (tm *taskRuntime) observeRunningCommand(
 	}
 	task.state = state
 	task.running = true
+	task.yielded = true
 	task.metadata = map[string]any{
 		"task_id":     task.ref.TaskID,
 		"task_kind":   string(taskapi.KindCommand),

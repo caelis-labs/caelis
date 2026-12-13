@@ -108,6 +108,7 @@ func (tm *taskRuntime) rehydrateCommandTask(entry *taskapi.Entry) (*commandTask,
 		revision:      entry.Revision,
 		state:         entry.State,
 		running:       entry.Running,
+		yielded:       entry.Running,
 		output:        seededOutput,
 		outputState: commandOutputState{
 			backend:    restoredCheckpoint.backend,

@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/executil"
 	"github.com/creack/pty"
 )
 
@@ -27,18 +28,19 @@ func newShellCommand(ctx context.Context, command string, _ bool, cfg *sandbox.E
 func hostTTYSupported() bool { return true }
 
 func startHostProcess(cmd *exec.Cmd, tty bool) (hostProcess, error) {
+	var killed bool
 	proc := hostProcess{
 		wait: func() (int, error) {
 			err := cmd.Wait()
-			return cmd.ProcessState.ExitCode(), err
+			code := cmd.ProcessState.ExitCode()
+			killed = hostKilled(code, err)
+			return code, err
 		},
-		terminate: func() error {
-			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
-				return cmd.Process.Kill()
-			}
-			return nil
-		},
+		terminate: func() error { return executil.KillProcess(cmd) },
 		drain: func() error {
+			if killed {
+				return drainCancelledJobs(cmd.Process.Pid)
+			}
 			// A child can keep the terminal or a pipe open past root exit.
 			err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			if errors.Is(err, syscall.ESRCH) {
@@ -55,7 +57,9 @@ func startHostProcess(cmd *exec.Cmd, tty bool) (hostProcess, error) {
 		proc.stdin, proc.stdout = terminal, terminal
 		return proc, nil
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Like a PTY, give this command a private session. Shell job control
+	// can create multiple process groups inside it.
+	executil.SetProcessGroup(cmd)
 	stdout, stdoutWriter, err := os.Pipe()
 	if err != nil {
 		return hostProcess{}, fmt.Errorf("impl/sandbox/host: create stdout pipe: %w", err)

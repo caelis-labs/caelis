@@ -39,13 +39,15 @@ func (p *hostCommandProbe) Start(ctx context.Context, req sandbox.CommandRequest
 
 type hostWaitProbe struct {
 	sandbox.Session
-	once    sync.Once
 	waiting chan struct{}
 }
 
 func (s *hostWaitProbe) Wait(ctx context.Context, timeout time.Duration) (sandbox.SessionStatus, error) {
 	if timeout > 0 {
-		s.once.Do(func() { close(s.waiting) })
+		select {
+		case s.waiting <- struct{}{}:
+		default:
+		}
 	}
 	return s.Session.Wait(ctx, timeout)
 }
@@ -69,7 +71,7 @@ func TestHostCommandTaskCancel(t *testing.T) {
 			dir := t.TempDir()
 			native := hostRuntimeForTest(t, dir)
 			defer func() { _ = native.Close() }()
-			backend := &hostCommandProbe{Runtime: native, release: make(chan struct{}), waiting: make(chan struct{})}
+			backend := &hostCommandProbe{Runtime: native, release: make(chan struct{}), waiting: make(chan struct{}, 1)}
 			command := `printf 'started\n'; ` + tc.unix
 			if stdruntime.GOOS == "windows" {
 				command = `[Console]::WriteLine('started'); ` + tc.windows
@@ -200,5 +202,58 @@ func TestHostCommandTaskUnknownExitWithOutput(t *testing.T) {
 	again, err := rt.tasks.StartCommand(t.Context(), active, active.SessionRef, backend, req)
 	if err != nil || again.Ref != started.Ref || again.State != taskapi.StateUnknownOutcome || backend.startCalls() != 1 || handle.terminateCalls() != 1 {
 		t.Fatalf("same operation = %+v, %v starts=%d cancels=%d", again, err, backend.startCalls(), handle.terminateCalls())
+	}
+}
+
+// Both waits enter the producer before the output gate opens. Neither
+// has a canonical tool result to recover when its peer removes the live Task.
+func TestHostCommandTaskParallelWait(t *testing.T) {
+	_, active, rt := newRuntimeRunCommandToolTestHarness(t)
+	rt.tasks.store = newFileTaskStoreForTest(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	native := hostRuntimeForTest(t, dir)
+	defer func() { _ = native.Close() }()
+	backend := &hostCommandProbe{Runtime: native, release: make(chan struct{}), waiting: make(chan struct{}, 2)}
+	release := sync.OnceFunc(func() { close(backend.release) })
+	defer release()
+	command := `printf 'marker\ntail\n'; exit 7`
+	if stdruntime.GOOS == "windows" {
+		command = `[Console]::WriteLine('marker'); [Console]::WriteLine('tail'); exit 7`
+	}
+	req := taskapi.CommandStartRequest{Command: command, OperationID: "parallel-wait", Workdir: dir}
+	started, err := rt.tasks.StartCommand(ctx, active, active.SessionRef, backend, req)
+	if err != nil || !started.Running {
+		t.Fatalf("start=%+v, %v", started, err)
+	}
+	wait := taskapi.ControlRequest{TaskID: started.Ref.TaskID, Principal: session.ActorKindUser, Yield: 20 * time.Second}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			got, err := rt.tasks.Wait(ctx, active.SessionRef, wait)
+			code, ok := taskInt64Value(got.Result["exit_code"])
+			output := strings.ReplaceAll(taskStringValue(got.Result["result"]), "\r\n", "\n")
+			if err == nil && (got.Ref != started.Ref || got.State != taskapi.StateFailed || !ok || code != 7 || output != "marker\ntail" || got.Result["latest_output"] != nil) {
+				err = fmt.Errorf("incomplete terminal receipt: %+v", got)
+			}
+			results <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-backend.waiting:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	release()
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if backend.starts != 1 {
+		t.Fatalf("starts = %d", backend.starts)
 	}
 }

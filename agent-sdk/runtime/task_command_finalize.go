@@ -114,9 +114,10 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	task.emitOutputTerminalLocked(state, status, commandExitCodeAvailable(state, result.ExitCode, resultErr))
 	snapshot := commandObservationSnapshot(task.snapshotLocked(status), exactStartCursor, exactOutputDelta)
 	entry := task.entrySnapshot(tm.runtime.now())
-	// Cancel only returns a state receipt. Its observer may also settle without
-	// a tool call, so there is no canonical result event to supply this text.
-	if text, ok := task.result["result"].(string); cancelling && ok {
+	// A peer wait can reopen the yielded handle before this batch commits
+	// its tool events. Cancel may never emit a result. Keep the bounded
+	// terminal receipt in both cases, without replaying observation deltas.
+	if text, ok := task.result["result"].(string); (task.yielded || cancelling) && ok {
 		entry.Result["result"], _ = tool.TruncateText(text, tool.DefaultTruncationPolicy())
 	}
 	task.mu.Unlock()
