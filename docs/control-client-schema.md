@@ -115,6 +115,15 @@ requests; producer terminal state is observed separately. The Session remains
 open for later user input. `POST /sessions/{session_id}/cancel` retains its exact
 Turn target requirement.
 
+## Turn failure categories
+
+A native Turn can carry an optional top-level `error_code` on `caelis/error`
+and on the `caelis/lifecycle` event with state `failed`. Use the failed
+lifecycle for the outcome of the matching Turn. A separate approval or tool
+event cannot establish that outcome. A missing code or `unknown` means no
+reliable category is available. Display text carries no classification or
+retry authority. An accepted prompt retains its original operation receipt.
+
 ## Sessions workbench
 
 The optional `session-workbench-v1` capability exposes the authorized

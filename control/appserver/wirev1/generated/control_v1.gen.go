@@ -777,6 +777,7 @@ type Envelope struct {
 	Cursor                   *string             `json:"cursor,omitempty"`
 	Delivery                 Delivery            `json:"delivery"`
 	Error                    *string             `json:"error,omitempty"`
+	ErrorCode                ErrorCode           `json:"error_code,omitempty"`
 	EventId                  *string             `json:"event_id,omitempty"`
 	Final                    *bool               `json:"final,omitempty"`
 	HandleId                 *string             `json:"handle_id,omitempty"`
@@ -875,6 +876,7 @@ type ErrorEnvelope struct {
 	Cursor           *string             `json:"cursor,omitempty"`
 	Delivery         Delivery            `json:"delivery"`
 	Error            string              `json:"error"`
+	ErrorCode        ErrorCode           `json:"error_code,omitempty"`
 	EventId          *string             `json:"event_id,omitempty"`
 	Final            *bool               `json:"final,omitempty"`
 	HandleId         *string             `json:"handle_id,omitempty"`
@@ -993,6 +995,7 @@ type LifecycleEnvelope struct {
 	Actor            *string             `json:"actor,omitempty"`
 	Cursor           *string             `json:"cursor,omitempty"`
 	Delivery         Delivery            `json:"delivery"`
+	ErrorCode        ErrorCode           `json:"error_code,omitempty"`
 	EventId          *string             `json:"event_id,omitempty"`
 	Final            *bool               `json:"final,omitempty"`
 	HandleId         *string             `json:"handle_id,omitempty"`

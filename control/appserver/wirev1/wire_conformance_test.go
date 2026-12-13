@@ -317,6 +317,10 @@ func TestEveryProductionEnvelopeVariantConformsToOpenAPI(t *testing.T) {
 	review.ApprovalReview = &eventstream.ApprovalReview{ToolCallID: "tool-1", ItemID: "item-1", Status: "completed", RawInput: map[string]any{"path": "README.md"}}
 	failure := baseEnvelope(eventstream.KindError)
 	failure.Error = "failed"
+	failure.ErrorCode = errorcode.Timeout
+	failedTurn := baseEnvelope(eventstream.KindLifecycle)
+	failedTurn.Lifecycle = &eventstream.Lifecycle{State: eventstream.LifecycleStateFailed}
+	failedTurn.ErrorCode = errorcode.Timeout
 	for name, envelope := range map[string]eventstream.Envelope{
 		"request_permission":  permission,
 		"notice":              noticeEnvelope(),
@@ -326,6 +330,7 @@ func TestEveryProductionEnvelopeVariantConformsToOpenAPI(t *testing.T) {
 		"agent_communication": communication,
 		"approval_review":     review,
 		"error":               failure,
+		"failed_turn":         failedTurn,
 	} {
 		t.Run(name, func(t *testing.T) { validateWireValue(t, "Envelope", envelope) })
 	}
