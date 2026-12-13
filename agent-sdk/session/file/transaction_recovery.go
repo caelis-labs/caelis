@@ -15,11 +15,12 @@ import (
 )
 
 type transactionRecovery struct {
-	scope    recoveryScope
-	retained map[string]string
-	scanned  bool
-	marker   transactionMarker
-	deferred bool
+	scope      recoveryScope
+	indexedWAL string
+	retained   map[string]string
+	scanned    bool
+	marker     transactionMarker
+	deferred   bool
 }
 
 // Under the operation lock, use the exact indexed rollout for point access.
@@ -49,8 +50,9 @@ func (s *Store) recoveryWork(ctx context.Context, root *storeRootLock, r *transa
 			if key == "" || !info.Mode().IsRegular() {
 				return nil, nil // readDocument still rejects a retained WAL.
 			}
+			r.indexedWAL = wal
 			r.retained = make(map[string]string)
-			return func() error { return s.recoverPendingTransaction(ctx, wal, key, r.retained) }, nil
+			return func() error { return s.recoverPendingTransaction(ctx, wal, key, r) }, nil
 		case !errors.Is(err, session.ErrSessionNotFound):
 			return nil, err
 		}
@@ -100,23 +102,69 @@ func (s *Store) scanTransactions(ctx context.Context, r *transactionRecovery) er
 		if physical == "" || r.retained[path] == physical {
 			return nil
 		}
-		if !r.scope.all && physical != key {
-			r.deferred = true
-			return nil
+		if !r.scope.all {
+			match := path == r.indexedWAL
+			if r.indexedWAL == "" && physical == key {
+				match, err = s.matchesPendingCreation(path, key, r.scope.sessionID)
+				if err != nil {
+					return err
+				}
+			}
+			if !match {
+				r.deferred = true
+				return nil
+			}
 		}
-		return s.recoverPendingTransaction(ctx, path, physical, r.retained)
+		return s.recoverPendingTransaction(ctx, path, physical, r)
 	})
 	r.scanned = err == nil
 	return err
 }
 
-// A WAL stays at its canonical path until document and index publication.
-// Every operation that could consume it encounters that same barrier. Lock
-// the physical key (including opaque IDs with identical rollout spellings)
-// outside the operation lock, then recheck after a competing recovery or
-// commit. Keep the lock file stable so process exit releases ownership.
-func (s *Store) recoverPendingTransaction(ctx context.Context, path, key string, retained map[string]string) error {
-	name := fmt.Sprintf(".sessions.recovery-%x.lock", sha256.Sum256([]byte(key)))
+// A missing Session can have a committed creation without an index row.
+// Exclude other indexed owners before touching their WAL or waiting on a
+// lock. For an unindexed candidate only a validated identity can rule it out.
+// Unreadable candidates still need the normal locked reservation path.
+func (s *Store) matchesPendingCreation(path, key, id string) (bool, error) {
+	doc := strings.TrimSuffix(path, transactionSuffix)
+	rel, err := filepath.Rel(s.rootDir, doc)
+	if err != nil {
+		return false, err
+	}
+	db, err := s.openSessionIndex()
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var owner string
+	err = db.QueryRow(`SELECT session_id FROM sessions WHERE path IN (?, ?)`, rel, doc).Scan(&owner)
+	if err == nil {
+		return owner == id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	record, err := s.readRecoveryTransaction(path, key)
+	if errors.Is(err, session.ErrUnreadableSession) || os.IsNotExist(err) {
+		// A concurrent recovery may already have removed it. Recheck under lock.
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return record.Document.Session.SessionID == id, nil
+}
+
+// All callers lock the same root-relative WAL path, including namespace scans
+// and creations that gain an index row during recovery. A sanitized filename
+// alone can name many unrelated Sessions. Recheck after waiting outside the
+// operation lock. Keep the lock file stable so process exit releases ownership.
+func (s *Store) recoverPendingTransaction(ctx context.Context, path, key string, r *transactionRecovery) error {
+	rel, err := filepath.Rel(s.rootDir, path)
+	if err != nil {
+		return err
+	}
+	name := fmt.Sprintf(".sessions.recovery-%x.lock", sha256.Sum256([]byte(rel)))
 	lock, err := lockStoreFile(ctx, filepath.Join(s.rootDir, name), false)
 	if err != nil {
 		return err
@@ -134,9 +182,9 @@ func (s *Store) recoverPendingTransaction(ctx context.Context, path, key string,
 	if err != nil || !exists {
 		return err
 	}
-	err = s.recoverTransaction(ctx, path, key)
+	err = s.recoverTransaction(ctx, path, key, r)
 	if errors.Is(err, session.ErrUnreadableSession) {
-		retained[path] = key
+		r.retained[path] = key
 		return nil
 	}
 	if err != nil {
@@ -145,21 +193,33 @@ func (s *Store) recoverPendingTransaction(ctx context.Context, path, key string,
 	return nil
 }
 
-func (s *Store) recoverTransaction(ctx context.Context, path, pathKey string) error {
+func (s *Store) readRecoveryTransaction(path, pathKey string) (persistedTransaction, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return persistedTransaction{}, err
 	}
 	record, err := decodePersistedTransaction(data)
 	if err != nil {
-		return fmt.Errorf("%w: %w", session.ErrUnreadableSession, err)
+		return persistedTransaction{}, fmt.Errorf("%w: %w", session.ErrUnreadableSession, err)
 	}
 	if sanitizeSessionID(record.Document.Session.SessionID) != pathKey {
-		return fmt.Errorf("%w: transaction names a different Session than its rollout", session.ErrUnreadableSession)
+		return persistedTransaction{}, fmt.Errorf("%w: transaction names a different Session than its rollout", session.ErrUnreadableSession)
 	}
 	documentPath := strings.TrimSuffix(path, transactionSuffix)
 	if err := s.validateRecoveryIdentity(documentPath, record.Document.Session); err != nil {
+		return persistedTransaction{}, err
+	}
+	return record, nil
+}
+
+func (s *Store) recoverTransaction(ctx context.Context, path, key string, r *transactionRecovery) error {
+	record, err := s.readRecoveryTransaction(path, key)
+	if err != nil {
 		return err
+	}
+	if !r.scope.all && record.Document.Session.SessionID != r.scope.sessionID {
+		r.deferred = true
+		return nil
 	}
 	// Recovery uses the physical suffix. A prewarmed index belongs to the
 	// caller's subsequent append and cannot authorize this committed batch.

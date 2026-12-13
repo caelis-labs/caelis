@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,12 @@ func interruptedSessionAppend(t *testing.T) (*Store, session.Session, session.Se
 		return active
 	}
 	a, b := start("a"), start("b")
+	interruptAppend(t, store, a)
+	return store, a, b
+}
+
+func interruptAppend(t *testing.T, store *Store, active session.Session) {
+	t.Helper()
 	crash := errors.New("interrupted after WAL rename")
 	store.transactionFault = func(phase string) error {
 		if phase == "after_commit" {
@@ -39,12 +46,11 @@ func interruptedSessionAppend(t *testing.T) (*Store, session.Session, session.Se
 		}
 		return nil
 	}
-	_, err := store.AppendEvent(t.Context(), isolationAppend(a))
+	_, err := store.AppendEvent(t.Context(), isolationAppend(active))
 	store.transactionFault = nil
 	if !session.IsCommitted(err) || !errors.Is(err, crash) {
-		t.Fatalf("append A = %v, want committed maintenance failure", err)
+		t.Fatalf("append %s = %v, want committed maintenance failure", active.SessionID, err)
 	}
-	return store, a, b
 }
 
 func isolationAppend(active session.Session) session.AppendEventRequest {
@@ -97,6 +103,10 @@ func checkIsolatedEvent(t *testing.T, store *Store, active session.Session) {
 	got, err := store.LoadSession(t.Context(), session.LoadSessionRequest{SessionRef: active.SessionRef})
 	if err != nil || got.Session.Revision != 1 || len(got.Events) != 1 || got.Events[0].ID != "event-"+active.SessionID || got.Events[0].Seq != 1 {
 		t.Fatalf("%s after recovery = %#v, %v", active.SessionID, got, err)
+	}
+	receipt, err := store.EventReceipt(t.Context(), active.SessionRef, got.Events[0].ID)
+	if err != nil || receipt == nil || receipt.SessionID != active.SessionID || !reflect.DeepEqual(receipt, got.Events[0]) {
+		t.Fatalf("%s receipt = %#v, %v", active.SessionID, receipt, err)
 	}
 }
 
@@ -248,11 +258,14 @@ func TestSessionRecoveryProcessExit(t *testing.T) {
 			}
 			return nil
 		}
-		_, err := store.Session(t.Context(), session.SessionRef{SessionID: "a"})
+		_, err := store.Session(t.Context(), session.SessionRef{SessionID: "日报"})
 		t.Fatalf("child did not exit during recovery: %v", err)
 	}
 	t.Parallel()
-	store, a, b := interruptedSessionAppend(t)
+	store, daily, weekly := reportSessions(t)
+	a := startReport(t, store, daily)
+	b := startReport(t, store, weekly)
+	interruptAppend(t, store, a)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSessionRecoveryProcessExit$", "--", store.rootDir)
@@ -286,8 +299,12 @@ func TestSessionRecoveryProcessExit(t *testing.T) {
 	if _, err := store.LoadSession(waiter, session.LoadSessionRequest{SessionRef: a.SessionRef}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("read of in-flight A: %v", err)
 	}
-	if _, err := store.AppendEvent(ctx, isolationAppend(b)); err != nil {
-		t.Fatalf("write B while child owns A: %v", err)
+	// Both IDs end in the same filename component. B must replay its own
+	// WAL before the child releases A, even in a different process.
+	interruptAppend(t, store, b)
+	loaded, err := store.LoadSession(ctx, session.LoadSessionRequest{SessionRef: b.SessionRef})
+	if err != nil || len(loaded.Events) != 1 || loaded.Events[0].ID != "event-"+b.SessionID {
+		t.Fatalf("load B while child owns A: %#v, %v", loaded, err)
 	}
 	if _, err := exit.Write([]byte{1}); err != nil {
 		t.Fatal(err)
