@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.94.1](https://github.com/caelis-labs/caelis/compare/v0.94.0...v0.94.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* accept slash-separated PublishArtifact paths on Windows ([#394](https://github.com/caelis-labs/caelis/issues/394)) ([47c2414](https://github.com/caelis-labs/caelis/commit/47c24148acf0c638407b1613873c0bf4cfdcd183))
+* isolate file Session WAL recovery across sessions ([#391](https://github.com/caelis-labs/caelis/issues/391)) ([260a0b4](https://github.com/caelis-labs/caelis/commit/260a0b4fd91c0db9bda9c76938b25b0f4a591a1d))
+* keep TUI image paste responsive and bound to its draft ([#397](https://github.com/caelis-labs/caelis/issues/397)) ([f92e0ab](https://github.com/caelis-labs/caelis/commit/f92e0ab8a7fc19eb808ad0d935dede750ad9cc9e))
+* preserve Control Turn failure codes and correlate fence diagnostics ([#392](https://github.com/caelis-labs/caelis/issues/392)) ([38a481e](https://github.com/caelis-labs/caelis/commit/38a481eb81d000b7b9e7f35539ebe6c298465365))
+* preserve Host command outcomes across cancellation ([#395](https://github.com/caelis-labs/caelis/issues/395)) ([ec0e66a](https://github.com/caelis-labs/caelis/commit/ec0e66ae9e687d8e8dab98a738584c7de4453eb8))
+* preserve user authority and current evidence in Guardian Host reviews ([#406](https://github.com/caelis-labs/caelis/issues/406)) ([d3f5614](https://github.com/caelis-labs/caelis/commit/d3f56142c0df52d862ce2f17081d8d7f180fde09))
+* recheck pending Guardian decisions and bind command retry evidence ([#402](https://github.com/caelis-labs/caelis/issues/402)) ([0127f13](https://github.com/caelis-labs/caelis/commit/0127f134780a5eb52dc863c6960b09672e5b6728))
+* report live Worker execution in the Sessions list ([#393](https://github.com/caelis-labs/caelis/issues/393)) ([29082f3](https://github.com/caelis-labs/caelis/commit/29082f3e4cc9e9011d1f1dcedcbe9e3ff090dc42))
+* **runtime:** recover timed-out tool result writes without replaying effects ([#400](https://github.com/caelis-labs/caelis/issues/400)) ([157c509](https://github.com/caelis-labs/caelis/commit/157c50947112042a5c34ff8b684f089f310d7830)), closes [#383](https://github.com/caelis-labs/caelis/issues/383)
+
 ## [0.94.0](https://github.com/caelis-labs/caelis/compare/v0.93.4...v0.94.0) (2026-12-12)
 
 
