@@ -7,34 +7,10 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
-	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
-
-// Search results and accepted ToolCalls share the canonical binding order.
-// An accepted Code Mode intent retains its binding even if its outcome is unknown;
-// reading that binding never replays the child.
-func codeModeBindings(events []*session.Event) map[string]tool.Binding {
-	bindings := map[string]tool.Binding{}
-	for _, event := range events {
-		applyMCPDiscoveryBindings(bindings, event)
-		if event == nil || event.Type != session.EventTypeToolCall || event.Tool == nil {
-			continue
-		}
-		record := event.Tool
-		if record.Parent == nil || record.Parent.Kind != codemode.ToolKind || record.Binding == nil {
-			continue
-		}
-		binding := *record.Binding
-		if binding.Name == record.Name && binding.Identity != "" && binding.Version != "" {
-			bindings[binding.Name] = binding
-		}
-
-	}
-	return bindings
-}
 
 func (h *codeModeHost) eligibleTarget(one tool.Tool, def tool.Definition) bool {
 	return def.Name != h.parent.Name && !mcp.IsSearchDefinition(def) &&
@@ -42,8 +18,8 @@ func (h *codeModeHost) eligibleTarget(one tool.Tool, def tool.Definition) bool {
 		(!mcp.IsDefinition(def) || mcp.BindingForDefinition(def).Identity != "")
 }
 
-func (h *codeModeHost) prepareTargets(ctx context.Context, events []*session.Event) error {
-	h.bindings = codeModeBindings(events)
+func (h *codeModeHost) prepareTargets(ctx context.Context, bindings map[string]tool.Binding) error {
+	h.bindings = bindings
 	for _, one := range h.owner.availableTools() {
 		if err := ctx.Err(); err != nil {
 			return err

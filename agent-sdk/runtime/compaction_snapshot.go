@@ -135,7 +135,7 @@ func compactionModelIdentity(llm model.LLM) (string, string) {
 
 func (tm *taskRuntime) activeSubagentSessionEntries(ctx context.Context, ref session.SessionRef) ([]*taskapi.Entry, error) {
 	ref = session.NormalizeSessionRef(ref)
-	listed, err := tm.listSessionEntries(ctx, ref)
+	listed, err := tm.recoveryEntries(ctx, ref)
 	if err != nil {
 		return nil, err
 	}

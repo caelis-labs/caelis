@@ -191,7 +191,7 @@ func EventsAfterLatestCompact(events []*session.Event) []*session.Event {
 }
 
 func eventsAfterCheckpointCoverage(events []*session.Event, checkpointIndex int, data session.CheckpointData) []*session.Event {
-	if (data.ContractVersion != CompactContractVersion && data.ContractVersion != 2) || data.SummarizedThroughSeq == 0 {
+	if !data.CoversPrefix() {
 		return nonCompactEvents(events[checkpointIndex+1:])
 	}
 	out := make([]*session.Event, 0, len(events)-checkpointIndex-1)
@@ -250,7 +250,7 @@ func lastCompactIndex(events []*session.Event) int {
 			continue
 		}
 		data, ok := session.CheckpointDataFromEvent(event)
-		if !ok || (data.ContractVersion != CompactContractVersion && data.ContractVersion != 2) || data.SummarizedThroughSeq == 0 {
+		if !ok || !data.CoversPrefix() {
 			legacyIndex = i
 			continue
 		}

@@ -78,6 +78,11 @@ func eventMediaID(data string) string {
 }
 
 func expandEventMedia(raw []byte) ([]byte, error) {
+	// Every table or reference contains "media". Escaped keys and kinds
+	// still go through the complete structural checks below.
+	if !bytes.Contains(raw, []byte("media")) && !bytes.Contains(raw, []byte("\\u")) {
+		return raw, nil
+	}
 	var media map[string]string
 	table := gjson.GetBytes(raw, "media")
 	if table.Exists() {

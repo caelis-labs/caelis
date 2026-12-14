@@ -385,6 +385,9 @@ func (tm *taskRuntime) existingCommandForStart(ctx context.Context, ref session.
 		return cached, true, nil
 	}
 	entry, err := tm.store.Get(ctx, taskID)
+	if errorcode.Is(err, errorcode.NotFound) {
+		return nil, false, nil
+	}
 	if err != nil {
 		listed, listErr := tm.store.ListSession(ctx, ref)
 		if listErr != nil {

@@ -388,8 +388,15 @@ implement `session.StateWriter` on the service supplied by the host.
 `session.NewService(store)` exposes only the four-operation adapter's core
 service. Initializing the catalog through that wrapper returns `Unsupported`.
 
-The file backend persists the Turn claim and validates writes under its file
-lock. A PostgreSQL adapter can hold the claim in a Session row alongside its
+The file backend persists the Turn claim and validates writes under the
+addressed Session's cross-process lock. Listing and administrative rewrites
+take the exclusive namespace lock. New physical addresses are reserved
+separately so a slow append in another Session need not block Worker creation.
+A bounded admission wait lets a pending namespace writer drain active readers.
+Every point operation still acquires the shared namespace lock, including when
+a stalled peer outlives that wait. Recovery serializes by rollout path and
+keeps an interrupted write visible to the next namespace sweep.
+A PostgreSQL adapter can hold the claim in a Session row alongside its
 revision and state. Short transactions lock that row to acquire or release
 ownership and to append events. Each append checks ownership, revision and
 existing event identities, assigns sequence numbers, inserts event rows and
@@ -407,6 +414,26 @@ by a different writer. The memory store updates its index only when the batch
 commits. When investigating a retry, check the original event and key first,
 then [Session append preparation](../agent-sdk/session/append_prepare.go) for
 payload equality, revision checks and IDs reserved within the current batch.
+
+The optional `session.DispatchHistoryReader` and `session.PendingToolCallReader`
+serve tool admission from the same committed Session facts as a full history
+read. A Store must enforce the original identity, fence and recovery checks.
+An index error stops admission. Omitted capabilities use the full history.
+The file Store retains compact offsets and admission facts separately from
+decoded event payloads. Cold reads rebuild these bounded caches from JSONL.
+An optional `task.AdmissionReader` returns running Tasks and all subagent
+lifecycles for recovery, and reserved handles for allocation. The final Task
+write still verifies ownership.
+
+On an ambiguous write, `session.AppendMatchReader` may supply the matching
+IDs and keys at a single Session revision. Runtime compares the original
+payload before accepting a receipt. A live producer can repair a proven
+absent initial user input, invocation receipt or eligible tool record once,
+using the original mutation authority and a revision check. Nested intent
+repair also requires the original live Host occurrence and current discovery.
+Repair only writes the missing record. It never replays the producer, model,
+tool or hook. Cancellation permits bounded confirmation of an existing write
+and prevents starting another repair.
 
 The `agent-sdk/session` conformance suite (`conformance_runtime_test.go`) verifies
 full model conversation across reopen as well as conflicting prompts and
@@ -498,6 +525,17 @@ of the source revision. A checkpoint may advance past concurrent journal writes
 only after verifying unchanged model-visible history and Session state; its
 commit still uses revision CAS and the original fence, except for the separate
 Store-owned idle checkpoint grant described below.
+
+For built-in chat preparation, `session.InvocationSessionReader` can return
+the retained inputs, current checkpoint and ordered uncovered events at one
+revision. A shortened source requires a `session.InvocationPrefix` over
+**every** main model source event through that cut, including covered
+events. Appending newly committed events extends the same sampling proof
+as a full read. Matching the actual model request remains mandatory. The
+file Store falls back to the complete source if it cannot construct this
+proof. Context editing, checkpoint generation and adoption still read the
+original history. The compact view is never a replay source.
+
 The experimental `runtime.CompactionConfig.Async` is disabled by default. When
 enabled, a fenced native Turn can generate one candidate per durable checkpoint
 window without holding the Session write queue. A new checkpoint permits another

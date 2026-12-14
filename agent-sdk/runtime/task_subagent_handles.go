@@ -17,19 +17,32 @@ func subagentTerminalID(taskID string) string {
 	return "subagent-" + taskID
 }
 
+func (tm *taskRuntime) sessionTaskHandles(ctx context.Context, ref session.SessionRef) ([]string, error) {
+	if reader, ok := tm.store.(taskapi.AdmissionReader); ok {
+		return reader.ListTaskHandles(ctx, ref)
+	}
+	entries, err := tm.store.ListSession(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	handles := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry != nil {
+			handles = append(handles, firstNonEmpty(entry.Handle, taskStringValue(entry.Result["handle"]), taskStringValue(entry.Metadata["handle"]), taskSpecString(entry.Spec, "handle")))
+		}
+	}
+	return handles, nil
+}
+
 func (tm *taskRuntime) reserveTaskHandle(ctx context.Context, activeSession session.Session, ref session.SessionRef, kind taskapi.Kind, hint string, requested string) (string, error) {
 	used := subagentHandlesFromSession(activeSession)
 	sessionID := strings.TrimSpace(ref.SessionID)
 	if tm.store != nil && sessionID != "" {
-		entries, err := tm.store.ListSession(ctx, session.NormalizeSessionRef(ref))
+		handles, err := tm.sessionTaskHandles(ctx, session.NormalizeSessionRef(ref))
 		if err != nil {
 			return "", fmt.Errorf("list Task handles: %w", err)
 		}
-		for _, entry := range entries {
-			if entry == nil {
-				continue
-			}
-			handle := firstNonEmpty(entry.Handle, taskStringValue(entry.Result["handle"]), taskStringValue(entry.Metadata["handle"]), taskSpecString(entry.Spec, "handle"))
+		for _, handle := range handles {
 			if normalized := taskapi.NormalizeHandle(handle); normalized != "" {
 				used[normalized] = struct{}{}
 			}

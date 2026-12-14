@@ -17,8 +17,7 @@ func renderParticipantTurnNarrativeEventRows(blockID string, ev SubagentEvent, l
 func renderParticipantTurnNarrativeRowsWithBuffer(blockID string, raw string, activeBuffer *activeNarrativeBuffer, lineStyle tuikit.LineStyle, width int, ctx BlockRenderContext, active bool) []RenderedRow {
 	rolePrefix, _ := narrativeLinePrefixes(lineStyle)
 	if activeBuffer != nil && !activeBuffer.Empty() {
-		rows := activeBuffer.RenderRowsAtWidth(blockID, rolePrefix, lineStyle, width, ctx)
-		return alignParticipantNarrativeContinuationRows(rows, lineStyle)
+		return activeBuffer.rowsAtWidth(blockID, rolePrefix, lineStyle, width, ctx, true)
 	}
 	mode := RenderFinal
 	policy := MarkdownFull

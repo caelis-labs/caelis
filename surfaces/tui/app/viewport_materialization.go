@@ -142,7 +142,7 @@ func (m *Model) materializeViewportEntries(ctx BlockRenderContext, anchor viewpo
 		if block == nil {
 			return changed, offset
 		}
-		next := m.renderViewportEntry(block, viewportEntryRenderKey(block, ctx, old.compact), ctx, old.viewportRowCache, old.compact)
+		next := m.renderViewportEntry(block, ctx, old.viewportRowCache, old.compact)
 		m.viewportRenderEntries[candidate] = next
 		changed = true
 		total = m.indexViewportEntries()

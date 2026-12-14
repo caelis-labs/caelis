@@ -1,6 +1,7 @@
 package file
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -158,7 +159,7 @@ func (s *Store) lookupSessionIndex(sessionID string) (sessionIndexEntry, error) 
 	return entry, nil
 }
 
-func (s *Store) upsertSessionIndex(sess session.Session, documentPath string) error {
+func (s *Store) upsertSessionIndex(ctx context.Context, sess session.Session, documentPath string) error {
 	entry := s.sessionIndexEntry(sess, documentPath)
 	db, err := s.openSessionIndex()
 	if err != nil {
@@ -169,6 +170,13 @@ func (s *Store) upsertSessionIndex(sess session.Session, documentPath string) er
 	metadata, err := json.Marshal(entry.Session.Metadata)
 	if err != nil {
 		return fmt.Errorf("agent-sdk/session/file: encode session index metadata: %w", err)
+	}
+	// SQLite has a single writer. Queue only the prepared statement locally
+	// so concurrent upserts do not starve on the driver's busy backoff.
+	// No Session reads, callbacks, schema work or directory sync under it.
+	writer := &s.rootLock().indexWriter
+	if err := writer.LockContext(ctx); err != nil {
+		return err
 	}
 	_, err = db.Exec(
 		`INSERT INTO sessions (
@@ -195,6 +203,7 @@ func (s *Store) upsertSessionIndex(sess session.Session, documentPath string) er
 		timeToUnixNano(entry.CreatedAt),
 		timeToUnixNano(entry.Session.UpdatedAt),
 	)
+	writer.Unlock()
 	if err != nil {
 		return fmt.Errorf("agent-sdk/session/file: upsert session index: %w", err)
 	}

@@ -46,7 +46,9 @@ func interruptAppend(t *testing.T, store *Store, active session.Session) {
 		}
 		return nil
 	}
-	_, err := store.AppendEvent(t.Context(), isolationAppend(active))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := store.AppendEvent(ctx, isolationAppend(active))
 	store.transactionFault = nil
 	if !session.IsCommitted(err) || !errors.Is(err, crash) {
 		t.Fatalf("append %s = %v, want committed maintenance failure", active.SessionID, err)

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
@@ -17,6 +18,7 @@ import (
 type transactionRecovery struct {
 	scope      recoveryScope
 	indexedWAL string
+	pointHeld  bool
 	retained   map[string]string
 	scanned    bool
 	marker     transactionMarker
@@ -31,7 +33,7 @@ func (s *Store) recoveryWork(ctx context.Context, root *storeRootLock, r *transa
 		return nil, nil
 	}
 	marker, err := s.readTransactionRecoveryMarker()
-	if err != nil || (!marker.present && root.recoveryInitialized) {
+	if err != nil || (!marker.present && root.recoveryInitialized.Load()) {
 		return nil, err
 	}
 	if !r.scope.all && r.retained == nil {
@@ -75,7 +77,7 @@ func (s *Store) recoveryWork(ctx context.Context, root *storeRootLock, r *transa
 	if err := s.clearTransactionRecoveryMarker(ctx); err != nil {
 		return nil, err
 	}
-	root.recoveryInitialized = true
+	root.recoveryInitialized.Store(true)
 	return nil, nil
 }
 
@@ -88,20 +90,11 @@ func (s *Store) scanTransactions(ctx context.Context, r *transactionRecovery) er
 	}
 	r.deferred = false
 	key := sanitizeSessionID(r.scope.sessionID)
-	err := filepath.WalkDir(s.rootDir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), transactionSuffix) {
+	err := s.walkTransactions(ctx, func(path, physical string) error {
+		if r.retained[path] == physical {
 			return nil
 		}
-		physical := rolloutPathKey(s.rootDir, strings.TrimSuffix(path, transactionSuffix))
-		if physical == "" || r.retained[path] == physical {
-			return nil
-		}
+		var err error
 		if !r.scope.all {
 			match := path == r.indexedWAL
 			if r.indexedWAL == "" && physical == key {
@@ -119,6 +112,59 @@ func (s *Store) scanTransactions(ctx context.Context, r *transactionRecovery) er
 	})
 	r.scanned = err == nil
 	return err
+}
+
+func (s *Store) walkTransactions(ctx context.Context, visit func(path, key string) error) error {
+	return filepath.WalkDir(s.rootDir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), transactionSuffix) {
+			return nil
+		}
+		physical := rolloutPathKey(s.rootDir, strings.TrimSuffix(path, transactionSuffix))
+		if physical == "" {
+			return nil
+		}
+		return visit(path, physical)
+	})
+}
+
+// Creation must reserve the physical address even before the first index row.
+// A marker for a different Session alone does not require exclusive recovery.
+func (s *Store) pendingCreation(ctx context.Context, id string) (bool, error) {
+	// On a process's first miss there can be a legacy creation with
+	// no marker. Check the names under the shared gate, even if a live
+	// writer in another process prevents an exclusive root sweep.
+	root := s.rootLock()
+	initialized := root.recoveryInitialized.Load()
+	if initialized {
+		if _, err := os.Lstat(s.transactionRecoveryMarkerPath()); err != nil {
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return false, err
+		}
+	} else if s.transactionRecoveryScan != nil {
+		s.transactionRecoveryScan()
+	}
+	key := sanitizeSessionID(id)
+	found, anyWAL := false, false
+	err := s.walkTransactions(ctx, func(_ string, physical string) error {
+		anyWAL = true
+		if physical == key {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if !initialized && !anyWAL && err == nil {
+		root.recoveryInitialized.Store(true)
+	}
+	return found, err
 }
 
 // A missing Session can have a committed creation without an index row.
@@ -155,6 +201,52 @@ func (s *Store) matchesPendingCreation(path, key, id string) (bool, error) {
 	return record.Document.Session.SessionID == id, nil
 }
 
+// A stalled writer in another Session must not prevent this indexed WAL
+// from finishing. The caller holds the Session lock throughout. The marker
+// can only be retired after a complete sweep and an exclusive recheck, so
+// defer cleanup to the next listing if the namespace is busy or changed.
+func (s *Store) recoverIndexedTransaction(ctx context.Context, path, id string) error {
+	key := rolloutPathKey(s.rootDir, path)
+	if key == "" {
+		return session.ErrUnreadableSession
+	}
+	r := transactionRecovery{scope: recoveryScope{sessionID: id}, indexedWAL: transactionPath(path), pointHeld: true, retained: make(map[string]string)}
+	if err := s.recoverPendingTransaction(ctx, r.indexedWAL, key, &r); err != nil {
+		return err
+	}
+	if r.deferred || len(r.retained) > 0 {
+		return retainedTransactionError(r.indexedWAL)
+	}
+	// This Session has already recovered. An unrelated unreadable directory
+	// or a busy namespace can defer the sweep but must not break point reads.
+	cleanup, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	// Observe the initial generation under the same exclusive barrier as
+	// the final check. A writer could otherwise have published a marker
+	// before the sweep but commit its WAL after the sweep passed that path.
+	var sweep func() error
+	if err := s.withOperationLock(cleanup, func(root *storeRootLock) error {
+		var err error
+		sweep, err = s.recoveryWork(cleanup, root, &r)
+		return err
+	}); err != nil || sweep == nil {
+		return ctx.Err()
+	}
+	if err := sweep(); err != nil || r.deferred {
+		return ctx.Err()
+	}
+	err := s.withOperationLock(cleanup, func(root *storeRootLock) error {
+		// A changed generation schedules a fresh sweep. This operation
+		// already recovered its own WAL; the listing owns any further work.
+		_, err := s.recoveryWork(cleanup, root, &r)
+		return err
+	})
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil
+	}
+	return err
+}
+
 // All callers lock the same root-relative WAL path, including namespace scans
 // and creations that gain an index row during recovery. A sanitized filename
 // alone can name many unrelated Sessions. Recheck after waiting outside the
@@ -171,14 +263,24 @@ func (s *Store) recoverPendingTransaction(ctx context.Context, path, key string,
 	}
 	defer func() { _ = unlockSessionStoreRoot(lock) }()
 	var exists bool
-	err = s.withOperationLock(ctx, func(*storeRootLock) error {
+	check := func() error {
 		_, err := os.Lstat(path)
 		if os.IsNotExist(err) {
 			return nil
 		}
 		exists = err == nil
 		return err
-	})
+	}
+	if r.pointHeld {
+		gate, lockErr := s.lockNamespace(ctx, true)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer func() { _ = unlockSessionStoreRoot(gate) }()
+		err = check()
+	} else {
+		err = s.withOperationLock(ctx, func(*storeRootLock) error { return check() })
+	}
 	if err != nil || !exists {
 		return err
 	}

@@ -74,6 +74,39 @@ func sharedMediaEvent(t testing.TB, size int) Event {
 	message := model.Message{Role: model.RoleTool, Parts: []model.Part{{Kind: model.PartKindToolResult, ToolResult: &model.ToolResultPart{ToolUseID: "call", Name: "screen", Content: tool.ModelParts([]tool.ContentBlock{image})}}}}
 	return Event{Schema: EventSchemaVersion, Type: EventTypeToolResult, Message: &message, Tool: &EventTool{ID: "call", Name: "screen", Result: &tool.Result{Content: []tool.ContentBlock{image}}}}
 }
+func TestCurrentMediaMigrationMatchesDurableRoundTrip(t *testing.T) {
+	t.Parallel()
+	original := sharedMediaEvent(t, 96<<10)
+	audio := tool.Audio{Data: bytes.Repeat([]byte{0, 1, 255}, 8<<10), MIMEType: "audio/wav", Name: "test"}
+	result := original.Tool.Result
+	result.Content = append(result.Content, tool.Text("a < b"), audio, tool.StructuredContent{Value: json.RawMessage(`{"big":9007199254740993}`)})
+	result.HostMetadata = map[string]json.RawMessage{"n": json.RawMessage("9007199254740993")}
+	original.Tool.Input = map[string]any{"n": json.Number("9007199254740993")}
+	original.Meta = map[string]any{"n": json.Number("9007199254740993")}
+	raw, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want Event
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := MigrateEvent(original)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("migration changed receipt or model view: %v", err)
+	}
+	got.Tool.Result.Content[0].(tool.Image).Data[0]++
+	got.Tool.Result.Content[2].(tool.Audio).Data[0]++
+	if after, err := json.Marshal(original); err != nil || !bytes.Equal(raw, after) {
+		t.Fatal("migration aliased or modified the original content")
+	}
+	audio.MIMEType = "invalid"
+	result.Content[2] = audio
+	if _, err := MigrateEvent(original); err == nil {
+		t.Fatal("migration accepted an invalid recording")
+	}
+}
+
 func TestEventMediaSharesPayloadAndCompleteResult(t *testing.T) {
 	original := sharedMediaEvent(t, 64<<10)
 	before, _ := json.Marshal(original)

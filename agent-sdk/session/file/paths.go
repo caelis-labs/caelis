@@ -14,7 +14,7 @@ import (
 
 func (s *Store) resolveWritePath(sess session.Session) (string, error) {
 	key := sess.SessionID
-	if path, ok := s.pathCache[key]; ok && strings.TrimSpace(path) != "" {
+	if path := s.cachedPath(key); strings.TrimSpace(path) != "" {
 		return path, nil
 	}
 	if entry, err := s.lookupSessionIndex(sess.SessionID); err == nil {
@@ -22,7 +22,7 @@ func (s *Store) resolveWritePath(sess session.Session) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		s.pathCache[key] = path
+		s.cachePath(key, path)
 		return path, nil
 	} else if !errors.Is(err, session.ErrSessionNotFound) {
 		return "", err
@@ -45,7 +45,7 @@ func (s *Store) resolveWritePath(sess session.Session) (string, error) {
 
 func (s *Store) resolveDocumentPath(sessionID string, workspaceKey string) (string, error) {
 	key := sessionID
-	if path, ok := s.pathCache[key]; ok && strings.TrimSpace(path) != "" {
+	if path := s.cachedPath(key); strings.TrimSpace(path) != "" {
 		return path, nil
 	}
 	entry, err := s.lookupSessionIndex(sessionID)
@@ -59,7 +59,7 @@ func (s *Store) resolveDocumentPath(sessionID string, workspaceKey string) (stri
 	if err != nil {
 		return "", err
 	}
-	s.pathCache[key] = path
+	s.cachePath(key, path)
 	return path, nil
 }
 
@@ -163,4 +163,16 @@ func (s *Store) newDocumentPath(session session.Session) string {
 		sanitizeSessionID(session.SessionID),
 	)
 	return filepath.Join(dayDir, name)
+}
+
+func (s *Store) cachedPath(id string) string {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	return s.pathCache[id]
+}
+
+func (s *Store) cachePath(id, path string) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.pathCache[id] = path
 }

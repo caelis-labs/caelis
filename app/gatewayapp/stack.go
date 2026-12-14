@@ -651,7 +651,7 @@ func modelConfigSupplied(cfg ModelConfig) bool {
 }
 
 // StartApprovalRecovery begins the Control-owned abandoned-approval sweep.
-// Turn entry remains gated until the sweep completes.
+// Interactive Turns wait for recovery of their addressed Session.
 func (s *Stack) StartApprovalRecovery(ctx context.Context) {
 	if s == nil || s.composition.authorities.approvalRecovery == nil {
 		return

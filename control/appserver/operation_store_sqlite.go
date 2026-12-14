@@ -35,7 +35,7 @@ type SQLiteOperationStore struct {
 	retention          normalizedOperationRetentionConfig
 	retentionExplicit  bool
 	policyMu           sync.Mutex
-	initialized        bool
+	initialized        atomic.Bool
 	effectiveRetention time.Duration
 	sweepMu            sync.Mutex
 	nextSweep          time.Time
@@ -154,8 +154,13 @@ func (s *SQLiteOperationStore) ensureRetentionPolicy(ctx context.Context) (time.
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	s.policyMu.Lock()
-	defer s.policyMu.Unlock()
+	// Only first use can publish this handle's policy. Keep validating
+	// the persisted policy on every command, but let database/sql observe
+	// caller cancellation directly instead of waiting behind another read.
+	if !s.initialized.Load() {
+		s.policyMu.Lock()
+		defer s.policyMu.Unlock()
+	}
 	var terminalNS int64
 	err := s.db.QueryRowContext(ctx, `
 SELECT terminal_retention_ns
@@ -179,7 +184,7 @@ FROM control_operation_policy WHERE id = ?`, operationPolicyRowID).Scan(&termina
 	if terminal <= 0 {
 		return 0, errors.New("controlclient: invalid operation retention policy")
 	}
-	if s.initialized {
+	if s.initialized.Load() {
 		if terminal != s.effectiveRetention {
 			return 0, ErrOperationRetentionPolicyChanged
 		}
@@ -195,7 +200,7 @@ WHERE id = ?`, int64(terminal), operationPolicyRowID); err != nil {
 		}
 	}
 	s.effectiveRetention = terminal
-	s.initialized = true
+	s.initialized.Store(true)
 	return terminal, nil
 }
 
@@ -457,6 +462,10 @@ func encodeSQLiteOperationRecord(record OperationRecord) ([]byte, string, int64,
 func (s *SQLiteOperationStore) Sweep(ctx context.Context) (OperationSweepResult, error) {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
+	return s.sweepLocked(ctx)
+}
+
+func (s *SQLiteOperationStore) sweepLocked(ctx context.Context) (OperationSweepResult, error) {
 	if _, err := s.ensureRetentionPolicy(ctx); err != nil {
 		return OperationSweepResult{}, err
 	}
@@ -575,24 +584,22 @@ func boolToSQLite(value bool) int {
 }
 
 func (s *SQLiteOperationStore) opportunisticSweep(ctx context.Context) {
-	if s == nil {
+	// Begin checks its own record and expiry independently. Maintenance
+	// for other operation IDs must not queue an incoming prompt.
+	if s == nil || !s.sweepMu.TryLock() {
 		return
 	}
-	s.sweepMu.Lock()
+	defer s.sweepMu.Unlock()
 	now := operationStoreNow(s.now)
 	if !s.nextSweep.IsZero() && now.Before(s.nextSweep) {
-		s.sweepMu.Unlock()
 		return
 	}
 	s.nextSweep = now.Add(s.retention.SweepInterval)
-	s.sweepMu.Unlock()
 	sweepCtx, cancel := context.WithTimeout(contextOrBackground(ctx), s.retention.SweepTimeLimit)
 	defer cancel()
-	result, err := s.Sweep(sweepCtx)
+	result, err := s.sweepLocked(sweepCtx)
 	if err == nil && result.More {
-		s.sweepMu.Lock()
 		s.nextSweep = now
-		s.sweepMu.Unlock()
 	}
 }
 

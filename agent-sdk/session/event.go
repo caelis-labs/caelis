@@ -112,9 +112,10 @@ func (t *EventTool) UnmarshalJSON(data []byte) error {
 		}
 	}
 	if len(fields.Result) > 0 && string(fields.Result) != "null" {
-		decoder := json.NewDecoder(bytes.NewReader(fields.Result))
-		decoder.UseNumber()
-		if err := decoder.Decode(&decoded.Result); err != nil {
+		// The outer decoder already verified this raw object. Result owns
+		// the content decoder, including number preservation.
+		decoded.Result = new(tool.Result)
+		if err := decoded.Result.UnmarshalJSON(fields.Result); err != nil {
 			return err
 		}
 		// Until pre-content-only Sessions leave the supported upgrade window, lift

@@ -59,7 +59,13 @@ func TestFullDiscoveryResultsRequireTheirOwningSource(t *testing.T) {
 }
 
 func searchBindings(event *session.Event) map[string]tool.Binding {
-	bindings := map[string]tool.Binding{}
-	applyMCPDiscoveryBindings(bindings, event)
-	return bindings
+	return codeModeBindings([]*session.Event{event})
+}
+
+func codeModeBindings(events []*session.Event) map[string]tool.Binding {
+	var history session.DispatchIndex
+	for _, event := range events {
+		history.Append(event)
+	}
+	return history.Bindings()
 }

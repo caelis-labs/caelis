@@ -133,9 +133,9 @@ func (s *Store) writeDocumentInternal(ctx context.Context, doc persistedDocument
 	if err := s.writeDocumentAt(ctx, path, doc); err != nil {
 		return err
 	}
-	s.pathCache[doc.Session.SessionID] = path
+	s.cachePath(doc.Session.SessionID, path)
 	if updateIndex {
-		if err := s.upsertSessionIndex(doc.Session, path); err != nil {
+		if err := s.upsertSessionIndex(ctx, doc.Session, path); err != nil {
 			return committedDocumentWrite(err)
 		}
 	}

@@ -3,6 +3,7 @@ package file
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -22,7 +23,12 @@ var storeRootLocks sync.Map
 
 type storeRootLock struct {
 	mu                  contextMutex
-	recoveryInitialized bool
+	recoveryInitialized atomic.Bool
+	points              sessionLocks
+	marker              contextMutex
+	claims              markerClaims
+	completed           atomic.Uint64
+	indexWriter         contextMutex
 }
 
 // Config configures a file-backed Session store rooted at RootDir.
@@ -41,7 +47,7 @@ type Config struct {
 // Store is the file-backed implementation of session.Service.
 type Store struct {
 	attachments           bool
-	mu                    contextMutex
+	cacheMu               sync.Mutex
 	rootDir               string
 	sessionIDGenerator    func() string
 	eventIDGenerator      func() string
@@ -56,12 +62,11 @@ type Store struct {
 	eventLogCacheBytes    int64
 	eventLogCacheClock    uint64
 	// Serialize oversized history scans independently of the Store lock.
-	eventHistoryReadMu contextMutex
+	eventHistoryReadMu sessionLocks
 	// eventLogCacheMaxBytes is an internal test seam for exercising the
 	// oversized-log path without allocating a production-sized fixture.
 	eventLogCacheMaxBytes   int64
-	eventAppendPaths        sync.Map
-	eventAppendIndexMu      contextMutex
+	eventAppendIndexMu      sessionLocks
 	eventAppendIndexes      map[string]*eventAppendIndex
 	eventAppendIndexBytes   int64
 	eventAppendIndexClock   uint64

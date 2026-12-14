@@ -245,6 +245,9 @@ func (m *Model) blockRenderContext(width int) BlockRenderContext {
 	if width <= 0 {
 		width = 1
 	}
+	// BlockRenderContext and per-row styles copy Theme by value. Populate
+	// its lazy token cache once on the owner before making those copies.
+	m.theme.Tokens()
 	return BlockRenderContext{
 		Width:                 width,
 		Height:                m.viewport.Height(),

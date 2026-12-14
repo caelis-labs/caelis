@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -27,6 +28,35 @@ func PairToolFacts(events []*Event) ([]ToolPair, error) {
 		return nil, err
 	}
 	return p.pairs, nil
+}
+
+// PendingToolCallReader can project unresolved calls at one revision without
+// exporting every historical tool result. The ordinary LoadSession fallback
+// uses the same PendingToolCalls pairing and checkpoint rules.
+type PendingToolCallReader interface {
+	PendingToolCalls(context.Context, SessionRef) (revision uint64, calls []*Event, err error)
+}
+
+// PendingToolCalls returns isolated calls requiring repair at Turn start.
+// Validate the entire sequence first, including legacy batches and late facts.
+func PendingToolCalls(events []*Event) ([]*Event, error) {
+	pairs, err := PairToolFacts(events)
+	if err != nil {
+		return nil, err
+	}
+	var through uint64
+	for _, e := range events {
+		if data, ok := CheckpointDataFromEvent(e); ok {
+			through = max(through, data.SummarizedThroughSeq)
+		}
+	}
+	var calls []*Event
+	for _, pair := range pairs {
+		if pair.Result == nil && (pair.Call.Seq == 0 || pair.Call.Seq > through) {
+			calls = append(calls, CanonicalizeEvent(pair.Call))
+		}
+	}
+	return calls, nil
 }
 
 // Keep the input position with each call. Neither a provider's ID nor a zero

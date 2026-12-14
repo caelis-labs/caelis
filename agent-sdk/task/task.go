@@ -213,6 +213,14 @@ type Store interface {
 	GetSessionTaskByHandle(context.Context, session.SessionRef, string) (*Entry, error)
 }
 
+// AdmissionReader is an optional narrow view of a Session's Tasks. Recovery
+// needs running entries and all subagent lifecycles. Handle allocation needs
+// the complete set of reserved names, never past scripts or command output.
+type AdmissionReader interface {
+	ListRecoveryTasks(context.Context, session.SessionRef) ([]*Entry, error)
+	ListTaskHandles(context.Context, session.SessionRef) ([]string, error)
+}
+
 // HandleConflictError reports two Task records claiming the same public
 // identity in one Session. Callers must not guess a winner.
 type HandleConflictError struct {

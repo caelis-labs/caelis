@@ -47,36 +47,74 @@ type AuthorizationEvidence struct {
 // ProjectAuthorizations reads the full durable history independently of model
 // compaction. A fork or another Session incarnation cannot inherit consent.
 func ProjectAuthorizations(active Session, events []*Event) AuthorizationEvidence {
+	var index DispatchIndex
+	for _, e := range events {
+		if e != nil {
+			index.addAuthorization(e)
+		}
+	}
+	return index.Authorizations(active)
+}
+
+type authorizationGrant struct {
+	scope      AuthorizationScope
+	revocation uint64
+}
+
+func (h *DispatchIndex) addAuthorization(event *Event) {
+	if revoked := event.AuthorizationRevocation; revoked != nil && event.Seq > h.revocations[revoked.Scope] {
+		if h.revocations == nil {
+			h.revocations = make(map[AuthorizationScope]uint64)
+		}
+		h.revocations[revoked.Scope] = event.Seq
+	}
+	token := event.Approval
+	if token == nil {
+		return
+	}
+	prior, seen := h.approvals[token.RequestID]
+	if seen && prior.revision >= token.Revision {
+		return
+	}
+	if h.approvals == nil {
+		h.approvals = make(map[string]approvalRevision)
+	}
+	if !seen {
+		h.approvalBytes += int64(64 + len(token.RequestID))
+	}
+	h.approvalBytes += int64(len(event.ID) - len(prior.eventID))
+	h.approvals[token.RequestID] = approvalRevision{event.ID, token.Revision}
+	delete(h.grants, token.RequestID)
+	a := token.Authorization
+	if a == nil || token.Status != ApprovalRecordResolved || !token.Approved || token.Outcome != "selected" || a.Validate(token.Approval) != nil {
+		return
+	}
+	if choice, ok := a.Choice(token.OptionID); ok && choice == AuthorizationSession {
+		if h.grants == nil {
+			h.grants = make(map[string]authorizationGrant)
+		}
+		h.grants[token.RequestID] = authorizationGrant{a.Scope, a.Revocation}
+	}
+}
+
+// Authorizations projects consent and revocations only for the requested
+// Session incarnation, independent of model history or checkpoint coverage.
+func (h DispatchHistory) Authorizations(active Session) AuthorizationEvidence {
 	out := AuthorizationEvidence{Revocations: map[string]uint64{}}
-	latest := map[string]*Event{}
-	for _, event := range events {
-		if event == nil {
-			continue
-		}
-		if revoked := event.AuthorizationRevocation; revoked != nil && revoked.Scope.MatchesSession(active) {
-			key := revoked.Scope.Key()
-			if event.Seq > out.Revocations[key] {
-				out.Revocations[key] = event.Seq
-			}
-		}
-		if event.Approval != nil {
-			token := event.Approval
-			if prior := latest[token.RequestID]; prior == nil || prior.Approval.Revision < token.Revision {
-				latest[token.RequestID] = event
-			}
+	for scope, seq := range h.revocations {
+		if scope.MatchesSession(active) {
+			key := scope.Key()
+			out.Revocations[key] = max(seq, out.Revocations[key])
 		}
 	}
 	consents := map[string]AuthorizationScope{}
-	for _, event := range latest {
-		token := event.Approval
-		a := token.Authorization
-		if a == nil || token.Status != ApprovalRecordResolved || !token.Approved || token.Outcome != "selected" || !a.Scope.MatchesSession(active) || a.Validate(token.Approval) != nil {
+	for _, grant := range h.grants {
+		if !grant.scope.MatchesSession(active) {
 			continue
 		}
-		choice, ok := a.Choice(token.OptionID)
-		key := a.Scope.Key()
-		if ok && choice == AuthorizationSession && a.Revocation == out.Revocations[key] {
-			consents[key] = a.Scope
+		key := grant.scope.Key()
+		if grant.revocation == out.Revocations[key] {
+			consents[key] = grant.scope
 		}
 	}
 	keys := make([]string, 0, len(consents))

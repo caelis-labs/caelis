@@ -36,11 +36,11 @@ type policyDispatchPermit struct {
 }
 
 func (r *Runtime) authorizationEvidence(ctx context.Context, active session.Session) (session.AuthorizationEvidence, error) {
-	events, err := r.sessions.Events(ctx, session.EventsRequest{SessionRef: active.SessionRef, IncludeTransient: true})
+	history, err := session.ReadDispatchHistory(ctx, r.sessions, active.SessionRef)
 	if err != nil {
 		return session.AuthorizationEvidence{}, err
 	}
-	return session.ProjectAuthorizations(active, events), nil
+	return history.Authorizations(active), nil
 }
 
 func (r *Runtime) checkAuthorization(ctx context.Context, active session.Session, a *session.ApprovalAuthorization) (session.AuthorizationEvidence, error) {
@@ -77,8 +77,11 @@ func (r *Runtime) RevokeAuthorization(ctx context.Context, ref session.SessionRe
 	if err := scope.Validate(); err != nil {
 		return err
 	}
-	r.authorizationMu.Lock()
-	defer r.authorizationMu.Unlock()
+	release, err := r.authorizationOrder.acquire(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer release()
 	active, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return err
@@ -136,13 +139,19 @@ func authorizationRevocationConfirmed(events []*session.Event, requestID string,
 	return false, nil
 }
 
-// cancelAuthorizationFlights requires authorizationMu and is shared by every
-// path that confirms the original durable revocation, including readback.
+// Revocation owns the Session's authorization queue. Do not cancel producer
+// contexts while holding the cross-Session flight registry lock.
 func (r *Runtime) cancelAuthorizationFlights(scope session.AuthorizationScope) {
+	r.authorizationMu.Lock()
+	var cancel []context.CancelFunc
 	for _, flight := range r.authorizationFlights {
 		if flight.scope == scope {
-			flight.cancel()
+			cancel = append(cancel, flight.cancel)
 		}
+	}
+	r.authorizationMu.Unlock()
+	for _, stop := range cancel {
+		stop()
 	}
 }
 
@@ -160,19 +169,23 @@ func (t policyAdmission) resolvePolicyApproval(ctx context.Context, request appr
 	if r == nil || !share {
 		return t.resolveApproval(ctx, request)
 	}
-	r.authorizationMu.Lock()
+	release, err := r.authorizationOrder.acquire(ctx, t.session.SessionRef)
+	if err != nil {
+		return approval.Response{}, err
+	}
 	evidence, err := r.checkAuthorization(ctx, t.session, a)
 	if err != nil {
-		r.authorizationMu.Unlock()
+		release()
 		return approval.Response{}, err
 	}
 	for _, scope := range evidence.Consents {
 		if scope == a.Scope {
-			r.authorizationMu.Unlock()
+			release()
 			return approval.Response{Outcome: "selected", OptionID: a.Choices[0].OptionID, Approved: true}, nil
 		}
 	}
 	key := fmt.Sprintf("%s:%d:%v", a.Scope.Key(), a.Revocation, a.Choices)
+	r.authorizationMu.Lock()
 	flight := r.authorizationFlights[key]
 	if flight == nil {
 		owner := t.approval.ctx
@@ -187,6 +200,7 @@ func (t policyAdmission) resolvePolicyApproval(ctx context.Context, request appr
 			if err != nil {
 				cancel()
 				r.authorizationMu.Unlock()
+				release()
 				return approval.Response{}, err
 			}
 			cancel()
@@ -210,15 +224,17 @@ func (t policyAdmission) resolvePolicyApproval(ctx context.Context, request appr
 	}
 	flight.waiters++
 	r.authorizationMu.Unlock()
+	release()
 	defer func() {
 		r.authorizationMu.Lock()
-		defer r.authorizationMu.Unlock()
 		flight.waiters--
-		if flight.waiters == 0 {
+		last := flight.waiters == 0
+		if last && r.authorizationFlights[key] == flight {
+			delete(r.authorizationFlights, key)
+		}
+		r.authorizationMu.Unlock()
+		if last {
 			flight.cancel()
-			if r.authorizationFlights[key] == flight {
-				delete(r.authorizationFlights, key)
-			}
 		}
 	}()
 	select {
@@ -243,8 +259,11 @@ func (p *policyDispatchPermit) consume(ctx context.Context) error {
 	}
 	r := p.runtime
 	if r != nil {
-		r.authorizationMu.Lock()
-		defer r.authorizationMu.Unlock()
+		release, err := r.authorizationOrder.acquire(ctx, p.session.SessionRef)
+		if err != nil {
+			return err
+		}
+		defer release()
 		if _, err := r.checkAuthorization(ctx, p.session, p.decision.Authorization); err != nil {
 			return err
 		}

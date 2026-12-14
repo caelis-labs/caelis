@@ -11,6 +11,16 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
+// Model assembly can use the checkpoint window plus its full source hash.
+// Compaction and edits that inspect original events still read them in full.
+func (r *Runtime) loadInvocationSession(ctx context.Context, ref session.SessionRef, allowWindow bool) (session.InvocationWindow, error) {
+	if reader, ok := r.sessions.(session.InvocationSessionReader); ok && allowWindow {
+		return reader.LoadInvocationSession(ctx, ref)
+	}
+	loaded, err := r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: ref})
+	return session.InvocationWindow{LoadedSession: loaded}, err
+}
+
 func (r *Runtime) prepareInvocationContext(
 	ctx context.Context,
 	ref session.SessionRef,
@@ -27,7 +37,23 @@ func (r *Runtime) prepareInvocationContext(
 		return invocationContext{}, err
 	}
 	defer release()
-	loaded, err := r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: ref})
+	builtin, ok := r.compactor.(*codexStyleCompactor)
+	allowWindow := ok && len(r.hooks.ModelPrepare) == 0
+	window, err := r.loadInvocationSession(ctx, ref, allowWindow)
+	_, rebuildingOverflow := ctx.Value(overflowReplayKey{}).([]*session.Event)
+	if err == nil && window.Prefix != nil && req.AgentSpec.ResolveModelRequest == nil && !rebuildingOverflow {
+		// A static model also estimates only the prompt. Reload the
+		// complete source before generation, including its retention and
+		// conflict checks. The full cut gets its own watermark decision.
+		_, decision := builtin.planPreparation(compact.Request{
+			Session: window.Session, Events: window.Events, PendingEvents: pendingEventsForCompaction(pendingInputs),
+			Model: req.AgentSpec.Model, ServiceTier: req.AgentSpec.Request.ServiceTier,
+		})
+		if decision.ShouldCompact {
+			window, err = r.loadInvocationSession(ctx, ref, false)
+		}
+	}
+	loaded := window.LoadedSession
 	if err != nil {
 		return invocationContext{}, err
 	}
@@ -36,13 +62,13 @@ func (r *Runtime) prepareInvocationContext(
 	if state == nil {
 		state = map[string]any{}
 	}
-	_, rebuildingOverflow := ctx.Value(overflowReplayKey{}).([]*session.Event)
-	if req.AgentSpec.ResolveModelRequest != nil || rebuildingOverflow {
+	if window.Prefix != nil || req.AgentSpec.ResolveModelRequest != nil || rebuildingOverflow {
 		// Resolve dynamic configuration and measure rebuilt overflow context at
 		// the request boundary, with the protected current input already present.
 		return invocationContext{
 			PromptEvents: compact.PromptEventsFromLatestCompact(events),
 			SourceEvents: events,
+			Prefix:       window.Prefix,
 			State:        state,
 		}, nil
 	}
@@ -79,11 +105,13 @@ func (r *Runtime) prepareInvocationContext(
 	return invocationContext{
 		PromptEvents: result.PromptEvents,
 		SourceEvents: events,
+		Prefix:       window.Prefix,
 		State:        state,
 	}, nil
 }
 
 type invocationContext struct {
+	Prefix       *session.InvocationPrefix
 	SourceEvents []*session.Event
 	PromptEvents []*session.Event
 	State        map[string]any

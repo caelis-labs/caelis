@@ -64,7 +64,7 @@ func TestGuardianRepairPersistsAllUsageToParentAndReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	llm := &guardianMeasuredModel{approvalReviewerFakeModel: &approvalReviewerFakeModel{responses: []string{`invalid assessment`, `{"option_id":"allow_once"}`}}}
-	reviewer := newGuardianApprovalApprover(store)
+	reviewer := newGuardianApprovalApprover(reportedLateStore{store})
 	req := approvalReviewerTestRequest(active, llm, "inspect", map[string]any{"cmd": "echo approved"})
 	result, err := reviewer.Decide(context.Background(), req)
 	if err != nil || !result.Approved {

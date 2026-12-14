@@ -23,6 +23,8 @@ type acpTranscriptRenderOptions struct {
 	HideWaitingApprovalRow  bool
 	HideCompletedRow        bool
 	HideFailedRow           bool
+	ScriptPreviews          *scriptPreviews
+	AssistantStart          *int
 	ToolOutputPanels        bool
 	ToolPanelExpanded       func(callID string) bool
 	ToolPanelFullOutput     func(callID string) bool
@@ -166,6 +168,9 @@ func renderACPTranscriptRows(blockID string, events []SubagentEvent, status stri
 			if renderableTextHasContent(ev.Text) {
 				rows = appendACPTranscriptGroupGap(rows, blockID, lastGroup, acpTranscriptGroupNarrative, false)
 				narrativeRows := renderParticipantTurnNarrativeEventRows(blockID, ev, tuikit.LineStyleAssistant, width, ctx, participantNarrativeEventActive(visible, i, status))
+				if opts.AssistantStart != nil && i == len(visible)-1 && !pendingSemanticGap && len(narrativeRows) != 0 {
+					*opts.AssistantStart = len(rows)
+				}
 				rows = appendACPTranscriptSemanticRows(rows, blockID, narrativeRows, &pendingSemanticGap)
 				hasContent = true
 				lastGroup = acpTranscriptGroupNarrative
@@ -410,6 +415,10 @@ func renderACPTranscriptHeaderRowMarked(
 ) RenderedRow {
 	plain = sanitizeRenderableText(plain)
 	styled := styleACPTranscriptHeaderWithMark(ctx, plain, tone, dim)
+	return styledACPHeaderRow(blockID, plain, styled, token, tone, dim)
+}
+
+func styledACPHeaderRow(blockID, plain, styled, token string, tone acpHeaderMarkTone, dim bool) RenderedRow {
 	row := StyledPlainRow(blockID, plain, styled)
 	if token != "" {
 		row.ClickToken = token

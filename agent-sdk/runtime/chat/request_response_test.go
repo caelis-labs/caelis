@@ -35,7 +35,7 @@ func TestRequestCoverageBindsNormalizedHistory(t *testing.T) {
 			for i, event := range events[1:] {
 				event.Seq = uint64(8 + i)
 			}
-			base, tracker := requestmeta.WithTracker(t.Context(), events)
+			base, tracker := requestmeta.WithTracker(t.Context(), events, nil)
 			ctx := agent.NewContext(agent.ContextSpec{Context: base, Events: events})
 			req := &model.Request{Messages: messagesFromContext(ctx)}
 			if !reflect.DeepEqual(req.Messages, []model.Message{input}) {
@@ -78,7 +78,7 @@ func TestRequestCoverageBindsOnlyExactTrackerProjection(t *testing.T) {
 					&session.Event{ID: "result", Seq: 9, Type: session.EventTypeToolResult, Message: &result},
 				)
 			}
-			base, _ := requestmeta.WithTracker(t.Context(), events)
+			base, _ := requestmeta.WithTracker(t.Context(), events, nil)
 			if scenario == "no_tracker" {
 				base = t.Context()
 			}
@@ -131,7 +131,7 @@ func TestRequestCoverageRejectsUnverifiedSources(t *testing.T) {
 		if _, err := session.OrderToolFacts(events); err == nil {
 			t.Fatal("fixture must fail history projection")
 		}
-		base, _ := requestmeta.WithTracker(t.Context(), events)
+		base, _ := requestmeta.WithTracker(t.Context(), events, nil)
 		ctx := agent.NewContext(agent.ContextSpec{Context: base})
 		req := &model.Request{}
 		bindRequestSource(ctx, req, req.Messages)

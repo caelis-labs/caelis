@@ -28,7 +28,7 @@ func bindRequestSource(ctx agent.Context, req *model.Request, canonical []model.
 	if through == 0 {
 		return
 	}
-	prefixHash, err := requestmeta.Fingerprint(events)
+	prefixHash, err := tracker.PrefixHash()
 	if err != nil {
 		return
 	}

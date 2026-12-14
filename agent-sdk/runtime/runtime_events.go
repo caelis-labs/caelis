@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
-	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/plan"
 )
@@ -247,103 +245,4 @@ func entriesToState(entries []plan.Entry) []map[string]any {
 		})
 	}
 	return out
-}
-
-// A failed write may already have committed. Read back the original ID/key and
-// compare through the Store's full-payload idempotency contract. Absence is not
-// permission to replay with a new identity. This function never writes.
-func (r *Runtime) reconcileEventAppend(ctx context.Context, ref session.SessionRef, want *session.Event) (*session.Event, error) {
-	cleanup, cancel := toolbinding.ResultSettlementContext(ctx)
-	defer cancel()
-	confirmed, _, err := r.readEventAppend(cleanup, ref, want)
-	return confirmed, err
-}
-
-func (r *Runtime) readEventAppend(ctx context.Context, ref session.SessionRef, want *session.Event) (*session.Event, session.LoadedSession, error) {
-	loaded, err := r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: ref, IncludeTransient: true})
-	if err != nil {
-		return nil, session.LoadedSession{}, err
-	}
-	for _, event := range loaded.Events {
-		if event.ID != want.ID && (want.IdempotencyKey == "" || event.IdempotencyKey != want.IdempotencyKey) {
-			continue
-		}
-		prepared, err := session.PrepareEventsForAppend(session.PrepareEventsForAppendRequest{
-			SessionID: ref.SessionID, Events: []*session.Event{want}, ExistingEvents: []*session.Event{event}, Now: r.now(),
-		})
-		if err != nil {
-			return nil, loaded, err
-		}
-		if len(prepared.Persisted) == 0 && len(prepared.Events) == 1 {
-			return prepared.Events[0], loaded, nil
-		}
-	}
-	return nil, loaded, nil
-}
-
-// appendToolResult spends the existing readback budget on reconciliation and
-// at most one guarded receipt rewrite. The tool and its hooks have already run.
-func (r *Runtime) appendToolResult(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
-	write, cancel := toolbinding.ResultSettlementContext(ctx)
-	saved, cause := r.sessions.AppendEvent(write, req)
-	cancel()
-	if cause == nil {
-		return saved, nil
-	}
-
-	recovery, cancel := toolbinding.ResultSettlementContext(ctx)
-	defer cancel()
-	event := req.Event
-	confirmed, loaded, err := r.readEventAppend(recovery, req.SessionRef, event)
-	if confirmed != nil {
-		return confirmed, nil
-	}
-	if err != nil || session.IsCommitted(cause) || !errorcode.Is(cause, errorcode.Timeout) ||
-		event.ID == "" || event.IdempotencyKey == "" || event.Tool == nil || event.Tool.Execution.ItemID == "" ||
-		event.Tool.Outcome != session.ToolOutcomeSucceeded {
-		return nil, errors.Join(cause, err)
-	}
-
-	// Absence by event ID alone cannot rule out a prior repair under a
-	// different ID. Only settle the exact pending occurrence at this cut.
-	pairs, err := session.PairToolFacts(loaded.Events)
-	if err != nil {
-		return nil, errors.Join(cause, err)
-	}
-	for _, pair := range pairs {
-		call := pair.Call.Tool
-		if call.Execution != event.Tool.Execution || call.ID != event.Tool.ID || call.Name != event.Tool.Name || pair.Result != nil {
-			continue
-		}
-		if ctx.Err() != nil || recovery.Err() != nil {
-			return nil, cause
-		}
-		req.ExpectedRevision = &loaded.Session.Revision
-		saved, err = r.sessions.AppendEvent(recovery, req)
-		if err == nil {
-			return saved, nil
-		}
-		confirmed, _, readErr := r.readEventAppend(recovery, req.SessionRef, event)
-		if confirmed != nil {
-			return confirmed, nil
-		}
-		return nil, errors.Join(err, readErr)
-	}
-	return nil, cause
-}
-
-func (r *Runtime) appendConfirmedEventBatch(ctx context.Context, ref session.SessionRef, events []*session.Event) ([]*session.Event, error) {
-	persisted, err := r.sessions.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Events: events})
-	if err == nil {
-		return persisted, nil
-	}
-	confirmed := make([]*session.Event, 0, len(events))
-	for _, event := range events {
-		found, readErr := r.reconcileEventAppend(ctx, ref, event)
-		if found == nil {
-			return nil, errors.Join(err, readErr)
-		}
-		confirmed = append(confirmed, found)
-	}
-	return confirmed, nil
 }

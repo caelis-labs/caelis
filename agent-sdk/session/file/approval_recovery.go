@@ -26,7 +26,7 @@ func (s *Store) PendingApprovals(ctx context.Context) ([]session.PendingApproval
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pending, err := s.pendingApprovalsForSession(ctx, ref)
+		pending, err := s.PendingApprovalsForSession(ctx, ref)
 		if errors.Is(err, session.ErrUnreadableSession) {
 			continue
 		}
@@ -66,7 +66,9 @@ func (s *Store) pendingApprovalSessionRefs(ctx context.Context) ([]session.Sessi
 	return out, err
 }
 
-func (s *Store) pendingApprovalsForSession(ctx context.Context, ref session.SessionRef) ([]session.PendingApproval, error) {
+// PendingApprovalsForSession reconstructs a missing legacy index under the
+// same per-Session recovery barrier used by ordinary admissions.
+func (s *Store) PendingApprovalsForSession(ctx context.Context, ref session.SessionRef) ([]session.PendingApproval, error) {
 	var out []session.PendingApproval
 	err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
@@ -93,7 +95,7 @@ func (s *Store) pendingApprovalsForSession(ctx context.Context, ref session.Sess
 
 // SettlePendingApproval appends one approval settlement only while the exact
 // request observed by recovery remains pending at the expected revision. The
-// pending check, fence guard, revision CAS, and append share one root lock.
+// pending check, fence guard, revision CAS, and append share one Session lock.
 func (s *Store) SettlePendingApproval(
 	ctx context.Context,
 	req session.SettlePendingApprovalRequest,

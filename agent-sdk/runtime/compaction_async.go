@@ -177,7 +177,19 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 	if !ok || windowProvider.ContextWindowTokens() <= 0 {
 		return nil, nil
 	}
-	loaded, err := r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: l.sessionRef})
+	window, err := r.loadInvocationSession(ctx, l.sessionRef, true)
+	if err != nil {
+		return nil, err
+	}
+	loaded := window.LoadedSession
+	if window.Prefix != nil {
+		if session.LastEventSeq(window.Events) == req.Source.SourceThroughSeq && !l.asyncThresholdMet(window.Events, req, windowProvider.ContextWindowTokens()) {
+			return nil, nil
+		}
+		// Source proof, retained mail and adoption all require the
+		// original prefix, even when another event arrived mid-assembly.
+		loaded, err = r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: l.sessionRef})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -212,15 +224,7 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 	if len(delta) == 0 || !autoCompactGateHasModelProgress(delta) || !asyncToolPairsComplete(compact.PromptEventsFromLatestCompact(events)) {
 		return nil, nil
 	}
-	usage, _ := usageForModelRequest(events, l.inner, req, r.compaction)
-	ratio := r.compaction.Async.StartRatio
-	if ratio == 0 {
-		ratio = .65
-	}
-	threshold := ratio * float64(windowProvider.ContextWindowTokens())
-	probe := usage
-	probe.TotalTokens = int(threshold) + 1
-	if !(ratio > 0 && ratio < 1) || evaluateWatermark(probe, r.compaction).ShouldCompact || float64(usage.TotalTokens) < threshold {
+	if !l.asyncThresholdMet(events, req, windowProvider.ContextWindowTokens()) {
 		return nil, nil
 	}
 	frozen := model.CloneRequest(req)
@@ -314,4 +318,21 @@ func asyncToolPairsComplete(events []*session.Event) bool {
 		}
 	}
 	return len(pending) == 0
+}
+
+// Only a real candidate requires reading and freezing the entire sampled
+// source. A cheap negative decision is valid only at the exact same cut.
+func (l *autoCompactGatedLLM) asyncThresholdMet(events []*session.Event, req *model.Request, limit int) bool {
+	usage, _ := usageForModelRequest(events, l.inner, req, l.runtime.compaction)
+	ratio := l.runtime.compaction.Async.StartRatio
+	if ratio == 0 {
+		ratio = .65
+	}
+	threshold := ratio * float64(limit)
+	probe := usage
+	probe.TotalTokens = int(threshold) + 1
+	if !(ratio > 0 && ratio < 1) || evaluateWatermark(probe, l.runtime.compaction).ShouldCompact || float64(usage.TotalTokens) < threshold {
+		return false
+	}
+	return true
 }

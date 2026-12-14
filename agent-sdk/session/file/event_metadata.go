@@ -121,7 +121,9 @@ func (s *Store) readEventMetadata(ctx context.Context, documentPath string) (*ev
 	if err != nil {
 		return nil, err
 	}
+	s.cacheMu.Lock()
 	index := s.eventMetadataIndexes[path]
+	s.cacheMu.Unlock()
 	if index == nil {
 		index = loadEventMetadataIndex(path)
 	}
@@ -199,6 +201,8 @@ func (s *Store) readEventMetadata(ctx context.Context, documentPath string) (*ev
 		s.saveEventMetadataIndex(ctx, path, index)
 	}
 	index.info = info
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	if s.eventMetadataIndexes == nil {
 		s.eventMetadataIndexes = make(map[string]*eventMetadataIndex)
 	}
@@ -296,7 +300,9 @@ func eventMetadataFromJSON(raw []byte, path string, line int) (eventMetadataReco
 }
 
 func (s *Store) metadataEventPageCheckpoint(ctx context.Context, file *os.File, path string, info os.FileInfo, after uint64) (eventPageCheckpoint, error) {
+	s.cacheMu.Lock()
 	index := s.eventMetadataIndexes[path]
+	s.cacheMu.Unlock()
 	if index == nil || index.info == nil || !os.SameFile(index.info, info) || info.Size() < index.Size || info.Size() == index.Size && info.ModTime().UnixNano() != index.ModTime {
 		return eventPageCheckpoint{}, nil
 	}

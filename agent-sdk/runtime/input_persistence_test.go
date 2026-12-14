@@ -499,3 +499,106 @@ func assertCommittedSteeringCorrelation(t *testing.T, event *session.Event, oper
 		}
 	}
 }
+
+type latePromptStore struct {
+	*sessionfile.Store
+	commit   bool
+	attempts int
+}
+
+func (s *latePromptStore) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
+	_, err := s.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: req.SessionRef, MutationGuard: req.MutationGuard, Events: []*session.Event{req.Event}})
+	return nil, err
+}
+
+func (s *latePromptStore) AppendEvents(ctx context.Context, req session.AppendEventsRequest) ([]*session.Event, error) {
+	s.attempts++
+	if s.commit {
+		if _, err := s.Store.AppendEvents(ctx, req); err != nil {
+			return nil, err
+		}
+		return nil, &session.CommittedError{Err: context.DeadlineExceeded}
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func TestPromptAppendConfirmsOnlyExactOriginalBatch(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		for _, commit := range []bool{true, false} {
+			files, active, _ := codeModeStore(t)
+			store := &latePromptStore{Store: files, commit: commit}
+			rt, err := New(Config{Sessions: store, AgentFactory: chat.Factory{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := agent.RunRequest{Inputs: []agent.AgentCommunicationInput{{Input: "first"}, {Input: "second"}}[:n]}
+			inputs, err := buildRunInputEvents(active, "turn", req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := rt.appendInputEvents(t.Context(), active.SessionRef, inputs)
+			if store.attempts != 1 || commit && (err != nil || len(got) != n || got[0].Seq != 1) || !commit && (!errors.Is(err, context.DeadlineExceeded) || len(got) != 0) {
+				t.Fatalf("size=%d committed=%v attempts=%d confirmed=%d err=%v", n, commit, store.attempts, len(got), err)
+			}
+		}
+	}
+}
+
+// One transport request and one run. The first local write expires
+// before publication. The second can lose its acknowledgement as well.
+type promptAdmissionStore struct {
+	*sessionfile.Store
+	attempts int
+	lostAck  bool
+	guard    session.MutationGuard
+}
+
+func (s *promptAdmissionStore) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
+	if req.Event.Type != session.EventTypeUser {
+		return s.Store.AppendEvent(ctx, req)
+	}
+	s.attempts++
+	if s.attempts == 1 {
+		s.guard = req.MutationGuard
+		return nil, context.DeadlineExceeded
+	}
+	if s.attempts != 2 || req.ExpectedRevision == nil || s.guard.FenceID == "" || s.guard != req.MutationGuard || req.Event.IdempotencyKey != "turn-input:stable" {
+		return nil, errors.New("unexpected prompt identity, fence or revision")
+	}
+	event, err := s.Store.AppendEvent(ctx, req)
+	if err == nil && s.lostAck {
+		return nil, context.DeadlineExceeded
+	}
+	return event, err
+}
+func TestPromptAppendRepairsOnlyAbsentFencedInput(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		files, active, _ := codeModeStore(t)
+		store := &promptAdmissionStore{Store: files, lostAck: lost}
+		rt, err := New(Config{Sessions: store, AgentFactory: chat.Factory{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		driver := &mcpScriptModel{steps: func(int, *model.Request) []model.ToolCall { return nil }}
+		run, err := rt.Run(t.Context(), agent.RunRequest{SessionRef: active.SessionRef, TurnID: "stable", Input: "one message", AgentSpec: agent.AgentSpec{Model: driver}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = run.Handle.WaitCompletion(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		events, err := files.Events(t.Context(), session.EventsRequest{SessionRef: active.SessionRef})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var prompts int
+		for _, e := range events {
+			if e.Type == session.EventTypeUser {
+				prompts++
+			}
+		}
+		if prompts != 1 || store.attempts != 2 || len(driver.requests) != 1 {
+			t.Fatalf("lost ack=%v: prompts=%d writes=%d model calls=%d", lost, prompts, store.attempts, len(driver.requests))
+		}
+	}
+}

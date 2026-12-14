@@ -131,3 +131,38 @@ func TestWindowsDiscoveryReaderCloseBeforeMutation(t *testing.T) {
 		t.Logf("reader close -> unlock -> remove -> publish replacement succeeded (%s)", filepath.Base(path))
 	})
 }
+
+// An external client may still be polling with os.Open when a replacement
+// Host publishes readiness. It cannot participate in the managed byte lock.
+func TestWindowsDiscoveryPublishesAcrossLegacyPoll(t *testing.T) {
+	path := DefaultDiscoveryFile(t.TempDir())
+	first, next := testDiscoveryRecord(), testDiscoveryRecord()
+	if err := PublishDiscoveryRecord(path, first); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() { done <- PublishDiscoveryRecord(path, next) }()
+	select {
+	case err := <-done:
+		t.Fatalf("publication ended during legacy read: %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveDiscoveryRecord(path, first.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadDiscoveryRecord(path)
+	if err != nil || got.InstanceID != next.InstanceID {
+		t.Fatal("replacement lost", err)
+	}
+}

@@ -55,6 +55,9 @@ func (r *guardianApprovalReviewer) persistGuardianInvocations(ctx context.Contex
 		return &guardianUsagePersistenceError{cause: err}
 	}
 	for _, attempt := range attempts {
+		if err := cleanup.Err(); err != nil {
+			return &guardianUsagePersistenceError{cause: err}
+		}
 		receipt := session.NewModelInvocationReceipt(attempt, "guardian")
 		receipt.SessionID = active.SessionID
 		receipt.Scope = &session.EventScope{
@@ -72,8 +75,11 @@ func (r *guardianApprovalReviewer) persistGuardianInvocations(ctx context.Contex
 		if guard.Authority != session.MutationAuthorityRuntime || (ctx.Err() != nil && ctx.Value(guardianReceiptAuthorityKey{}) == true) {
 			guard = session.ControlMutationGuard(session.ControlMutationPurposeApproval)
 		}
-		if _, err := r.sessions.AppendEvent(cleanup, session.AppendEventRequest{SessionRef: req.SessionRef, MutationGuard: guard, Event: receipt}); err != nil {
-			return &guardianUsagePersistenceError{cause: err}
+		write := session.AppendEventRequest{SessionRef: req.SessionRef, MutationGuard: guard, Event: receipt}
+		if _, err := r.sessions.AppendEvent(cleanup, write); err != nil {
+			if _, err = session.ReconcileInvocationReceipt(ctx, r.sessions, write, err); err != nil {
+				return &guardianUsagePersistenceError{cause: err}
+			}
 		}
 	}
 	return nil

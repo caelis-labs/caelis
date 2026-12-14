@@ -71,6 +71,7 @@ func (v *subagentOutputView) retainDisplayWindow() {
 		b.Events = kept
 		b.toolEventIndex = nil
 		b.toolPanelRenderCache = nil
+		b.scriptPreviews = nil
 		b.explorationProjection = explorationProjectionState{}
 		// Indices changed, but retained message targets still own their live
 		// deltas and final snapshots in the same narrative epoch.

@@ -23,27 +23,25 @@ func (r *Runtime) repairToolPairs(ctx context.Context, ref session.SessionRef) e
 		}
 	}
 }
-func (r *Runtime) repairToolPairsAtCut(ctx context.Context, ref session.SessionRef) error {
+func (r *Runtime) pendingToolCalls(ctx context.Context, ref session.SessionRef) (uint64, []*session.Event, error) {
+	if reader, ok := r.sessions.(session.PendingToolCallReader); ok {
+		return reader.PendingToolCalls(ctx, ref)
+	}
 	loaded, err := r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: ref, IncludeTransient: true})
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
-	pairs, err := session.PairToolFacts(loaded.Events)
+	calls, err := session.PendingToolCalls(loaded.Events)
+	return loaded.Session.Revision, calls, err
+}
+
+func (r *Runtime) repairToolPairsAtCut(ctx context.Context, ref session.SessionRef) error {
+	revision, calls, err := r.pendingToolCalls(ctx, ref)
 	if err != nil {
 		return err
 	}
-	var through uint64
-	for _, event := range loaded.Events {
-		if data, ok := session.CheckpointDataFromEvent(event); ok {
-			through = max(through, data.SummarizedThroughSeq)
-		}
-	}
 	var fixes []*session.Event
-	for _, pair := range pairs {
-		if pair.Result != nil || pair.Call.Seq > 0 && pair.Call.Seq <= through {
-			continue
-		}
-		call := pair.Call
+	for _, call := range calls {
 		event := session.CloneEvent(call)
 		event.Message = nil
 		event.MessageID = ""
@@ -69,7 +67,7 @@ func (r *Runtime) repairToolPairsAtCut(ctx context.Context, ref session.SessionR
 	if len(fixes) == 0 {
 		return nil
 	}
-	_, err = r.sessions.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), ExpectedRevision: &loaded.Session.Revision, Events: fixes})
+	_, err = r.sessions.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), ExpectedRevision: &revision, Events: fixes})
 	if err != nil {
 		for _, fact := range fixes {
 			confirmed, readErr := r.reconcileEventAppend(ctx, ref, fact)

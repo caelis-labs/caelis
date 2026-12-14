@@ -659,11 +659,11 @@ func (m *Model) renderViewportView() string {
 	if m.hasSelectionRange() {
 		vpView = strings.TrimRight(m.renderViewportLinesView(true), "\n")
 		m.diag.SelectionVisibleRenders++
-	} else if m.viewportContentStale {
-		vpView = strings.TrimRight(m.renderViewportLinesView(false), "\n")
 	} else if cachedView, ok := m.renderCachedViewportLinesView(showScrollbar); ok {
 		vpView = cachedView
 		scrollbarRendered = showScrollbar
+	} else if m.viewportContentStale {
+		vpView = strings.TrimRight(m.renderViewportLinesView(false), "\n")
 	} else {
 		vpView = strings.TrimRight(m.viewport.View(), "\n")
 	}
@@ -681,7 +681,8 @@ func (m *Model) renderViewportView() string {
 // renderCachedViewportLinesView renders the already wrapped viewport rows
 // without passing them through viewport.View and Lip Gloss a second time.
 // Caelis owns these rows at the current viewport width and disables horizontal
-// scrolling, so stable transcript movement only needs a visible-row slice.
+// scrolling. While following the live tail only the Bubble viewport copy is
+// stale. viewportVisibleOffset resolves the current offset from our rows.
 func (m *Model) renderCachedViewportLinesView(showScrollbar bool) (string, bool) {
 	if m == nil || len(m.viewportStyledLines) == 0 || m.viewport.Height() <= 0 || m.viewport.XOffset() != 0 {
 		return "", false

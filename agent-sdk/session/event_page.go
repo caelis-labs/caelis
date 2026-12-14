@@ -10,6 +10,13 @@ type EventReceiptReader interface {
 	EventReceipt(context.Context, SessionRef, string) (*Event, error)
 }
 
+// AppendMatchReader optionally returns all durable matches by event ID or
+// idempotency key at one Session revision. Results must be isolated copies.
+// Callers must still verify each payload with PrepareEventsForAppend.
+type AppendMatchReader interface {
+	AppendMatches(context.Context, SessionRef, []*Event) (revision uint64, matches []*Event, err error)
+}
+
 // EventPageVisibility selects the durable visibility classes returned by one
 // sequence page. Transient events have no durable Seq and are never returned.
 type EventPageVisibility string

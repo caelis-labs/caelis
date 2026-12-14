@@ -149,11 +149,28 @@ func New(cfg Config) (*Gateway, error) {
 	}, nil
 }
 
-func (g *Gateway) waitForTurnStart(ctx context.Context) error {
-	if g == nil || g.turnStartGate == nil {
-		return nil
+// Resolve a binding once so the Session checked by Control is also the
+// one used to attach a participant or start a Turn. A global gate still
+// runs before any Session I/O.
+func (g *Gateway) turnStartTarget(ctx context.Context, ref session.SessionRef, bindingKey string) (session.SessionRef, error) {
+	scoped, ok := g.turnStartGate.(interface {
+		WaitSession(context.Context, session.SessionRef) error
+	})
+	if !ok && g.turnStartGate != nil {
+		if err := g.turnStartGate.Wait(ctx); err != nil {
+			return session.SessionRef{}, err
+		}
 	}
-	return g.turnStartGate.Wait(ctx)
+	target, err := g.sessionTarget(ref, bindingKey)
+	if err != nil {
+		return session.SessionRef{}, err
+	}
+	if ok {
+		if err := scoped.WaitSession(ctx, target); err != nil {
+			return session.SessionRef{}, err
+		}
+	}
+	return target, nil
 }
 
 func (g *Gateway) sessionApprovals(ref session.SessionRef) *approvalCoordinator {

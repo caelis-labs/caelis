@@ -3,12 +3,12 @@ package file
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
@@ -24,24 +24,29 @@ type persistedTransaction struct {
 	Version  int               `json:"version"`
 	Document persistedDocument `json:"document"`
 	Events   []*session.Event  `json:"events"`
+
+	// Only the writer of this WAL can reuse the exact JSONL records.
+	// Recovery decodes the committed batch and proves the missing suffix.
+	lines []json.RawMessage
 }
 
 // MarshalJSON uses the same event encoding in the WAL and JSONL. Attachment
 // references address files published before the WAL commit.
 func (record persistedTransaction) MarshalJSON() ([]byte, error) {
-	type transactionJSON persistedTransaction
-	events := make([]json.RawMessage, len(record.Events))
-	for i, event := range record.Events {
-		raw, err := session.MarshalEventJSON(event)
-		if err != nil {
-			return nil, err
-		}
-		events[i] = raw
+	return record.encode()
+}
+
+func (record *persistedTransaction) encode() ([]byte, error) {
+	lines, err := encodeEventLines(record.Events)
+	if err != nil {
+		return nil, err
 	}
+	record.lines = lines
+	type transactionJSON persistedTransaction
 	return json.Marshal(struct {
-		transactionJSON
+		*transactionJSON
 		Events []json.RawMessage `json:"events"`
-	}{transactionJSON: transactionJSON(record), Events: events})
+	}{transactionJSON: (*transactionJSON)(record), Events: lines})
 }
 
 func transactionPath(documentPath string) string { return documentPath + transactionSuffix }
@@ -55,7 +60,7 @@ func (s *Store) commitTransaction(
 	record persistedTransaction,
 	prewarm *eventAppendPrewarm,
 	beforeCommit func() error,
-) error {
+) (result error) {
 	if s.writeDocumentFault != nil {
 		if err := s.writeDocumentFault(); err != nil {
 			return err
@@ -66,101 +71,45 @@ func (s *Store) commitTransaction(
 		return err
 	}
 	txnPath := transactionPath(path)
-	// Only the writer that found a clean root can clear the marker. Earlier
-	// WALs may still be the sole record of unindexed Session creations.
-	prior, err := s.readTransactionRecoveryMarker()
+	started := time.Now()
+	claim, err := s.claimTransactionMarker(ctx)
+	s.reportOperation("wal_marker", started, err)
 	if err != nil {
 		return err
 	}
-	if err := s.markTransactionRecoveryPending(); err != nil {
-		return err
-	}
+	finished := false
+	defer func() {
+		if releaseErr := s.releaseTransactionMarker(ctx, claim, finished); releaseErr != nil {
+			result = committedDocumentWrite(releaseErr)
+		}
+	}()
+	started = time.Now()
 	record.Kind = transactionKind
 	record.Version = transactionVersion
 	record.Document = record.Document.forWrite()
 	record.Events = persistedEvents(record.Events)
-	data, err := json.MarshalIndent(record, "", "  ")
+	data, err := record.encode()
 	if err != nil {
 		return fmt.Errorf("agent-sdk/session/file: encode transaction: %w", err)
 	}
-	if err := s.replaceDurableFile(ctx, fileOperationReplaceTransaction, txnPath, data, beforeCommit); err != nil {
-		return err
-	}
-	if err := s.injectTransactionFault("after_commit"); err != nil {
-		return committedDocumentWrite(err)
-	}
-	appendIndex := prewarm.indexFor(path)
-	if err := s.applyTransaction(ctx, txnPath, record, appendIndex); err != nil {
-		return committedDocumentWrite(err)
-	}
-	s.pathCache[record.Document.Session.SessionID] = path
-	if prior.present {
-		// A successful unrelated append has no outstanding work. Restore
-		// the previous generation so a busy writer cannot starve a scan.
-		return committedDocumentWrite(s.writeTransactionRecoveryMarker(prior.generation))
-	}
-	return committedDocumentWrite(s.clearTransactionRecoveryMarker(ctx))
-}
-
-func (s *Store) transactionRecoveryMarkerPath() string {
-	return filepath.Join(s.normalizedRootDir(), transactionRecoveryMarkerFilename)
-}
-
-type transactionMarker struct {
-	present    bool
-	generation string
-}
-
-func (s *Store) readTransactionRecoveryMarker() (transactionMarker, error) {
-	data, err := os.ReadFile(s.transactionRecoveryMarkerPath())
-	if os.IsNotExist(err) {
-		return transactionMarker{}, nil
-	}
-	if err != nil {
-		return transactionMarker{}, err
-	}
-	return transactionMarker{present: true, generation: string(data)}, nil
-}
-
-func (s *Store) markTransactionRecoveryPending() error {
-	// Any abandoned WAL must invalidate an overlapping scan. Older writers
-	// check only for marker existence and take the original exclusive lock.
-	return s.writeTransactionRecoveryMarker(rand.Text() + "\n")
-}
-
-func (s *Store) writeTransactionRecoveryMarker(generation string) error {
-	root := s.normalizedRootDir()
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return err
-	}
-	path := s.transactionRecoveryMarkerPath()
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	err = s.replaceDurableFile(ctx, fileOperationReplaceTransaction, txnPath, data, beforeCommit)
+	s.reportOperation("wal_commit", started, err)
 	if err != nil {
 		return err
 	}
-	if _, err := file.WriteString(generation); err != nil {
-		_ = file.Close()
+	started = time.Now()
+	err = s.injectTransactionFault("after_commit")
+	if err == nil {
+		err = s.applyTransaction(ctx, txnPath, record, prewarm.indexFor(path))
+	}
+	err = committedDocumentWrite(err)
+	s.reportOperation("wal_apply", started, err)
+	if err != nil {
 		return err
 	}
-	if err := s.durability.SyncFile(file); err != nil {
-		_ = file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return s.durability.SyncDirectory(root)
-}
-
-func (s *Store) clearTransactionRecoveryMarker(ctx context.Context) error {
-	path := s.transactionRecoveryMarkerPath()
-	if err := removeFile(ctx, s.diagnostics, fileOperationRemoveRecoveryMarker, path); err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	return s.durability.SyncDirectory(filepath.Dir(path))
+	s.cachePath(record.Document.Session.SessionID, path)
+	finished = true
+	return nil
 }
 
 func decodePersistedTransaction(data []byte) (persistedTransaction, error) {
@@ -209,7 +158,7 @@ func (s *Store) applyTransaction(
 ) error {
 	documentPath := strings.TrimSuffix(path, transactionSuffix)
 	if len(record.Events) > 0 {
-		if err := s.appendMissingTransactionEvents(documentPath, record.Events, appendIndex); err != nil {
+		if err := s.appendMissingTransactionEvents(documentPath, record, appendIndex); err != nil {
 			return err
 		}
 	}
@@ -226,7 +175,7 @@ func (s *Store) applyTransaction(
 	// path. Keep the committed WAL until the corresponding index entry is
 	// durable so a restart can repair an index failure without losing the
 	// Session or rebuilding the canonical event log.
-	if err := s.upsertSessionIndex(record.Document.Session, documentPath); err != nil {
+	if err := s.upsertSessionIndex(ctx, record.Document.Session, documentPath); err != nil {
 		return committedDocumentWrite(err)
 	}
 	if err := s.injectTransactionFault("after_index"); err != nil {
@@ -243,10 +192,23 @@ func (s *Store) applyTransaction(
 
 func (s *Store) appendMissingTransactionEvents(
 	documentPath string,
-	events []*session.Event,
+	batch persistedTransaction,
 	appendIndex *eventAppendIndex,
 ) error {
+	events := batch.Events
 	if appendIndex == nil {
+		// The previous record can be a large tool result. When the locked
+		// preparation already decoded that complete prefix, verify its file
+		// and tail hash instead of decoding the same payload a second time.
+		if len(batch.lines) != 0 {
+			cache, err := s.validatedDecodedLog(context.Background(), documentPath)
+			if err != nil {
+				return err
+			}
+			if cache != nil && cache.tail.Seq == cache.records.LastSeq && cache.tail.Seq+1 == events[0].Seq {
+				return s.appendEventLogLines(documentPath, batch.lines)
+			}
+		}
 		return s.appendMissingTransactionEventsFromTail(documentPath, events)
 	}
 	// Revalidate the prewarmed snapshot against the locked document, even
@@ -263,7 +225,7 @@ func (s *Store) appendMissingTransactionEvents(
 		defer file.Close()
 	}
 	missing := make([]*session.Event, 0, len(events))
-	for _, event := range persistedEvents(events) {
+	for _, event := range events {
 		id := strings.TrimSpace(event.ID)
 		record, exists := index.records.ByID(id)
 		if !exists {
@@ -280,6 +242,9 @@ func (s *Store) appendMissingTransactionEvents(
 	}
 	if len(missing) == 0 {
 		return nil
+	}
+	if len(missing) == len(batch.lines) {
+		return s.appendEventLogLines(documentPath, batch.lines)
 	}
 	return s.appendEventLogTransaction(documentPath, missing)
 }

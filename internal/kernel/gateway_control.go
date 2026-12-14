@@ -101,7 +101,8 @@ func (g *Gateway) DetachParticipant(ctx context.Context, req DetachParticipantRe
 }
 
 func (g *Gateway) PromptParticipant(ctx context.Context, req PromptParticipantRequest) (BeginTurnResult, error) {
-	if err := g.waitForTurnStart(ctx); err != nil {
+	ref, err := g.turnStartTarget(ctx, req.SessionRef, req.BindingKey)
+	if err != nil {
 		return BeginTurnResult{}, err
 	}
 	if g.control == nil {
@@ -111,10 +112,6 @@ func (g *Gateway) PromptParticipant(ctx context.Context, req PromptParticipantRe
 			UserVisible: true,
 			Message:     "gateway: control plane is not available",
 		}
-	}
-	ref, err := g.sessionTarget(req.SessionRef, req.BindingKey)
-	if err != nil {
-		return BeginTurnResult{}, err
 	}
 	session, err := g.sessions.Session(ctx, ref)
 	if err != nil {

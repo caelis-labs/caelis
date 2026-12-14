@@ -30,10 +30,7 @@ type startParticipantRequest struct {
 }
 
 func (g *Gateway) StartParticipant(ctx context.Context, req StartParticipantRequest) (BeginTurnResult, error) {
-	if err := g.waitForTurnStart(ctx); err != nil {
-		return BeginTurnResult{}, err
-	}
-	ref, err := g.sessionTarget(req.SessionRef, req.BindingKey)
+	ref, err := g.turnStartTarget(ctx, req.SessionRef, req.BindingKey)
 	if err != nil {
 		return BeginTurnResult{}, err
 	}
@@ -48,7 +45,7 @@ func (g *Gateway) StartParticipant(ctx context.Context, req StartParticipantRequ
 		return BeginTurnResult{}, err
 	}
 	result, attached, participantID, err := g.startParticipant(ctx, startParticipantRequest{
-		SessionRef:     req.SessionRef,
+		SessionRef:     ref,
 		BindingKey:     req.BindingKey,
 		RuntimeContext: req.RuntimeContext,
 		Agent:          req.Agent,

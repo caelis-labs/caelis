@@ -47,3 +47,41 @@ func (m *contextMutex) Unlock() {
 	m.init()
 	m.token <- struct{}{}
 }
+
+// sessionLocks queues in-process waiters without polling the OS or keeping
+// an entry for every Session the Host has ever opened.
+type sessionLocks struct {
+	mu      sync.Mutex
+	entries map[string]*sessionLock
+}
+type sessionLock struct {
+	mutex contextMutex
+	refs  int
+}
+
+func (l *sessionLocks) lock(ctx context.Context, key string) (func(), error) {
+	l.mu.Lock()
+	if l.entries == nil {
+		l.entries = make(map[string]*sessionLock)
+	}
+	entry := l.entries[key]
+	if entry == nil {
+		entry = &sessionLock{}
+		l.entries[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+	drop := func() {
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.entries, key)
+		}
+		l.mu.Unlock()
+	}
+	if err := entry.mutex.LockContext(ctx); err != nil {
+		drop()
+		return nil, err
+	}
+	return func() { entry.mutex.Unlock(); drop() }, nil
+}

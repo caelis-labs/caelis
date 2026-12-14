@@ -70,6 +70,9 @@ func defaultWriteClipboardText(text string) error {
 }
 
 func nativeReadText(ctx context.Context) (string, error) {
+	if clipboardGOOS == "windows" {
+		return readWindowsClipboardText(ctx)
+	}
 	cmds := readClipboardCommands()
 	if len(cmds) == 0 {
 		return "", fmt.Errorf("clipboard read is unsupported on %s", clipboardGOOS)
@@ -115,8 +118,6 @@ func readClipboardCommands() []clipboardCommand {
 	switch clipboardGOOS {
 	case "darwin":
 		return []clipboardCommand{{name: "pbpaste"}}
-	case "windows":
-		return []clipboardCommand{{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"}}}
 	case "linux":
 		cmds := make([]clipboardCommand, 0, 3)
 		if clipboardGetenv("WAYLAND_DISPLAY") != "" {

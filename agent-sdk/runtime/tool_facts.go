@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -92,34 +91,38 @@ func (r *Runtime) appendToolFact(ctx context.Context, ref session.SessionRef, tu
 			event.Tool.Error = codeModeReplyDiagnostic(ctx, full, message)
 		}
 	}
-	cleanup, cancel := toolbinding.ResultSettlementContext(ctx)
-	defer cancel()
-	var release func()
-	bindingIntent := result == nil && isCodeModeChild(ctx) && toolbinding.Target(ctx) != nil
-	if result != nil && call.Name == mcp.SearchToolName || bindingIntent {
-		var err error
-		release, err = r.acquireSessionWrite(cleanup, ref)
+	// Resolve a nested binding under the live admission context. Work waiting
+	// for the writer or a cold index must not consume the receipt budget.
+	if result == nil && isCodeModeChild(ctx) && toolbinding.Target(ctx) != nil {
+		release, err := r.acquireSessionWrite(ctx, ref)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
-		if bindingIntent {
-			events, err := r.sessions.Events(cleanup, session.EventsRequest{SessionRef: ref, IncludeTransient: true})
-			if err != nil {
-				return nil, err
-			}
-			if err := validateRecordedCodeModeBinding(ctx, events, call); err != nil {
-				return nil, err
-			}
+		history, err := session.ReadDispatchHistory(ctx, r.sessions, ref)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateRecordedCodeModeBinding(ctx, history, call); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
-	persisted, err := r.sessions.AppendEvent(cleanup, session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event})
-	if err != nil {
-		var readErr error
-		persisted, readErr = r.reconcileEventAppend(cleanup, ref, event)
-		if persisted == nil {
-			return nil, errors.Join(err, readErr)
+	req := session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event}
+	if result != nil && call.Name == mcp.SearchToolName {
+		wait, stop := toolbinding.ResultSettlementContext(ctx)
+		release, err := r.acquireSessionWrite(wait, ref)
+		stop()
+		if err != nil {
+			return nil, err
 		}
+		defer release()
+	}
+	persisted, err := r.appendToolRecord(ctx, req)
+	if err != nil {
+		return nil, err
 	}
 	if sink, ok := ctx.Value(nestedToolEventSinkKey{}).(func(*session.Event)); ok {
 		sink(persisted)

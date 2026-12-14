@@ -23,6 +23,25 @@ func Replace(source, destination string) error {
 	return replaceWith(source, destination, os.Rename, time.Sleep)
 }
 
+// ReplaceWriteThrough publishes a flushed temporary file with the Windows
+// write-through flag. Use the same bounded conflict handling as Replace for
+// readers outside the caller's mutation lock.
+func ReplaceWriteThrough(source, destination string) error {
+	return replaceWith(source, destination, moveWriteThrough, time.Sleep)
+}
+
+func moveWriteThrough(source, target string) error {
+	sourcePath, err := windows.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	targetPath, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(sourcePath, targetPath, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}
+
 func replaceWith(source, destination string, rename func(string, string) error, sleep func(time.Duration)) error {
 	var err error
 	for attempt := 0; attempt < windowsReplaceRetryLimit; attempt++ {
