@@ -80,7 +80,7 @@ func TestInvocationWindowMatchesFullProjection(t *testing.T) {
 			}
 		}
 	}
-	appendPeer(historyToolStep(active.SessionID, 1, mcp.BindingForDefinition(fixtureMCPDefinition("fixture")))...)
+	appendPeer(historyToolStep(active.SessionID, 1, mcp.BindingForDefinition(fixtureMCPDefinition("fixture")), "")...)
 	events := appendPeer(input("one"), input("two"), input("three"), input("after-cut"))
 	check(true)
 	appendPeer(summary("cut", events[2], "three", "one"), input("after-checkpoint"))

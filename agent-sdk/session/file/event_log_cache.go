@@ -235,16 +235,12 @@ func (s *Store) storeEventLogCache(path string, cache *eventLogCache) {
 	if cache == nil || cache.size < 0 || cache.size > limit {
 		return
 	}
-	for len(s.eventLogCaches) >= maxEventLogCaches || s.eventLogCacheBytes+cache.size > limit {
-		if !s.evictOldestEventLogCache() {
-			return
-		}
-	}
 	s.eventLogCacheClock++
 	cache.lastUsed = s.eventLogCacheClock
 	s.removeEventAppendIndexLocked(path)
 	s.eventLogCaches[path] = cache
 	s.eventLogCacheBytes += cache.size
+	s.trimDecodedLocked()
 }
 
 func (s *Store) eventLogCacheLimitBytes() int64 {
@@ -296,18 +292,37 @@ func (s *Store) demoteEventLogCacheLocked(path string) {
 	}
 }
 
-func (s *Store) evictOldestEventLogCache() bool {
-	var oldestPath string
-	var oldestClock uint64
-	for path, cache := range s.eventLogCaches {
-		if oldestPath == "" || cache.lastUsed < oldestClock {
-			oldestPath = path
-			oldestClock = cache.lastUsed
+// Count window payloads against the same decoded byte budget as full
+// logs. At most one window can belong to each resident compact index.
+// Inspect only sizes and access clocks under cacheMu. Neither eviction
+// nor publication reads a file or decodes a record under this lock.
+func (s *Store) trimDecodedLocked() {
+	for {
+		size := s.eventLogCacheBytes
+		var cold *eventAppendIndex
+		for _, index := range s.eventAppendIndexes {
+			if w := index.window; w != nil {
+				size += w.size
+				if cold == nil || w.lastUsed < cold.window.lastUsed {
+					cold = index
+				}
+			}
+		}
+		if len(s.eventLogCaches) <= maxEventLogCaches && size <= s.eventLogCacheLimitBytes() {
+			return
+		}
+		var oldestPath string
+		var oldestClock uint64
+		for path, cache := range s.eventLogCaches {
+			if oldestPath == "" || cache.lastUsed < oldestClock {
+				oldestPath = path
+				oldestClock = cache.lastUsed
+			}
+		}
+		if cold != nil && len(s.eventLogCaches) <= maxEventLogCaches && (oldestPath == "" || cold.window.lastUsed < oldestClock) {
+			cold.window = nil
+		} else {
+			s.demoteEventLogCacheLocked(oldestPath)
 		}
 	}
-	if oldestPath == "" {
-		return false
-	}
-	s.demoteEventLogCacheLocked(oldestPath)
-	return true
 }

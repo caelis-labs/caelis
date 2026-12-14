@@ -2,7 +2,6 @@ package file
 
 import (
 	"context"
-	"os"
 	"sort"
 	"time"
 
@@ -214,31 +213,17 @@ func (s *Store) LoadInvocationSession(ctx context.Context, ref session.SessionRe
 		if len(locations) == 0 {
 			return nil
 		}
-		var f *os.File
 		if cache == nil {
 			var err error
-			f, err = os.Open(eventLogPath(path))
-			if err != nil {
-				return err
-			}
-			defer f.Close()
+			loaded.Events, err = s.indexedInvocationEvents(ctx, path, index, locations)
+			return err
 		}
-		loaded.Events = make([]*session.Event, 0, len(locations))
-		for _, item := range locations {
+		loaded.Events = make([]*session.Event, len(locations))
+		for i, item := range locations {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			var e *session.Event
-			if cache != nil {
-				e = cache[item.record.position]
-			} else {
-				var err error
-				e, err = readIndexedEvent(f, item.record)
-				if err != nil {
-					return err
-				}
-			}
-			loaded.Events = append(loaded.Events, session.CanonicalizeEvent(e))
+			loaded.Events[i] = session.CanonicalizeEvent(cache[item.record.position])
 		}
 		return nil
 	})

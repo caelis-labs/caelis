@@ -116,6 +116,7 @@ type eventAppendIndex struct {
 	records  storetx.Index[eventAppendRecord]
 	dispatch session.DispatchIndex
 	turn     turnIndex
+	window   *invocationCache // guarded by cacheMu, never part of the identity index budget
 	bytes    int64
 	lastUsed uint64
 }
@@ -576,6 +577,11 @@ func (s *Store) storeEventAppendIndexLocked(path string, index *eventAppendIndex
 	index.lastUsed = s.eventAppendIndexClock
 	s.eventAppendIndexes[path] = index
 	s.eventAppendIndexBytes += index.bytes
+	// A detached index may have come back after other Sessions filled the
+	// decoded budget. Reconcile its immutable payloads on publication.
+	if index.window != nil {
+		s.trimDecodedLocked()
+	}
 }
 
 func (s *Store) touchEventAppendIndex(index *eventAppendIndex) {

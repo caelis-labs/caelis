@@ -88,6 +88,17 @@ func BenchmarkLongSessionPrompt(b *testing.B) {
 // limit. The same summary and live request are kept at each cut. The old
 // tools, nested calls and journal are still durable and must remain auditable.
 func BenchmarkGrowingSessionScript(b *testing.B) {
+	benchmarkGrowingSessionScript(b, 0)
+}
+
+// BenchmarkGrowingSessionActiveWindow keeps 1,200 events after each
+// checkpoint, including model-visible tool output. Repeated requests should
+// not have to decode that source again when the full log outgrows the cache.
+func BenchmarkGrowingSessionActiveWindow(b *testing.B) {
+	benchmarkGrowingSessionScript(b, 240)
+}
+
+func benchmarkGrowingSessionScript(b *testing.B, live int) {
 	ctx := b.Context()
 	root := b.TempDir()
 	files := sessionfile.NewStore(sessionfile.Config{RootDir: root})
@@ -126,7 +137,7 @@ func BenchmarkGrowingSessionScript(b *testing.B) {
 				}); err != nil {
 					b.Fatal(err)
 				}
-				events = append(events, historyToolStep(active.SessionID, seeded, binding)...)
+				events = append(events, historyToolStep(active.SessionID, seeded, binding, "")...)
 			}
 			appended, err := files.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: active.SessionRef, Events: events})
 			if err != nil {
@@ -137,6 +148,19 @@ func BenchmarkGrowingSessionScript(b *testing.B) {
 		checkpoint := &session.Event{ID: fmt.Sprintf("summary-%d", pairs), Type: session.EventTypeCompact, Text: asyncFixtureSummary, Meta: map[string]any{session.CheckpointMetadataKey: session.CheckpointDataValue(session.CheckpointData{ContractVersion: 1, SummarizedThroughSeq: last.Seq, SummarizedThroughID: last.ID})}}
 		if _, err := files.AppendEvent(ctx, session.AppendEventRequest{SessionRef: active.SessionRef, Event: checkpoint}); err != nil {
 			b.Fatal(err)
+		}
+		for start := 0; start < live; start += 60 {
+			var events []*session.Event
+			for i := start; i < min(start+60, live); i++ {
+				id := -(pairs*live + i + 1)
+				output := fmt.Sprintf("event %d: %s", i, strings.Repeat("data and 中文 output\n", 48))
+				events = append(events, historyToolStep(active.SessionID, id, binding, output)...)
+			}
+			appended, err := files.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: active.SessionRef, Events: events})
+			if err != nil {
+				b.Fatal(err)
+			}
+			last = appended[len(appended)-1]
 		}
 		// Worker reports exercise the same durable sampling proof as
 		// foreground mail arriving after a checkpoint.
@@ -203,6 +227,9 @@ func BenchmarkGrowingSessionScript(b *testing.B) {
 				if driver.requests[0].Source == nil || driver.requests[1].Source == nil || driver.requests[1].Source.SourcePrefixHash == "" {
 					b.Fatal("missing sampling proof")
 				}
+				if n := len(driver.requests[0].Messages); n < 2*live {
+					b.Fatalf("only %d messages for %d visible steps", n, live)
+				}
 				proof = driver.requests[1].Source
 				echo += sent
 				modelTime += first
@@ -230,7 +257,7 @@ func BenchmarkGrowingSessionScript(b *testing.B) {
 	}
 }
 
-func historyToolStep(sessionID string, i int, binding tool.Binding) []*session.Event {
+func historyToolStep(sessionID string, i int, binding tool.Binding, output string) []*session.Event {
 	id := fmt.Sprintf("step-%d", i)
 	call := func(nested bool) (*session.Event, *session.Event) {
 		input := strings.Repeat("x", 2000)
@@ -258,7 +285,11 @@ func historyToolStep(sessionID string, i int, binding tool.Binding) []*session.E
 		resp.Tool.Outcome = session.ToolOutcomeSucceeded
 		resp.Tool.Result = &tool.Result{Content: []tool.ContentBlock{tool.Text(strings.Repeat("r", 7000))}}
 		if !nested {
-			resp.Message = ptrMessage(model.NewMessage(model.RoleTool, model.NewToolResultJSONPart(key, name, map[string]any{"ok": true}, false)))
+			data := map[string]any{"ok": true}
+			if output != "" {
+				data["stdout"] = output
+			}
+			resp.Message = ptrMessage(model.NewMessage(model.RoleTool, model.NewToolResultJSONPart(key, name, data, false)))
 		}
 		return req, resp
 	}

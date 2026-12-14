@@ -352,6 +352,11 @@ Client replay can populate the file adapter's in-memory append index while
 reading a contiguous log prefix. Further writes and model requests validate
 the stored file identity and anchor before extending that prefix. A gap or
 invalidated prefix requires reading the missing facts from the canonical log.
+If the full log no longer fits, a validated index can retain recent source
+records needed to build model requests. These records share the decoded log
+byte budget. An active index can borrow free space up to half of that
+budget. Dropping these records keeps the index usable for prompt admission.
+The Store copies events before returning them to a caller.
 
 | Local storage | Contents and recovery owner | Database-backed host |
 | --- | --- | --- |
