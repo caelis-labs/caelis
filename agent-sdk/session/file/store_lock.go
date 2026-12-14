@@ -131,14 +131,22 @@ func (s *Store) lockNamespace(ctx context.Context, shared bool) (*os.File, error
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return nil, err
 	}
+	if shared && err != nil {
+		// A local listing should surrender priority at the next poll
+		// instead of delaying every subsequent point operation.
+		s.rootLock().bypasses.Add(1)
+	}
 	return lockStoreFile(ctx, path, shared)
 }
 
-// Renew the window only while local operations finish. Bound the number
-// of renewals under cross-process pressure and reserve the caller's budget
-// for taking the required lock and doing the work.
+// Several concurrent flushes can occupy a whole polling window before
+// the first one finishes. Let an exclusive request keep its place while
+// draining that burst. Point callers still bypass priority after one
+// window with no completions, even if several writers are stuck. The
+// actual namespace lock is mandatory on both paths.
 func (s *Store) drainPointWriters(ctx context.Context, path string, shared bool) (*os.File, error) {
 	root := s.rootLock()
+	bypasses := root.bypasses.Load()
 	for attempt := 0; attempt < 6; attempt++ {
 		progress := root.completed.Load()
 		budget := 175 * time.Millisecond
@@ -148,8 +156,12 @@ func (s *Store) drainPointWriters(ctx context.Context, path string, shared bool)
 		priority, cancel := context.WithTimeout(ctx, budget)
 		gate, err := lockStoreFile(priority, path, shared)
 		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || root.completed.Load() == progress {
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 			return gate, err
+		}
+		quiet := root.completed.Load() == progress
+		if root.bypasses.Load() != bypasses || quiet && (shared || root.runningPoints.Load() < 2) {
+			return nil, err
 		}
 	}
 	return nil, context.DeadlineExceeded
@@ -180,9 +192,10 @@ func (s *Store) tryPointOperation(ctx context.Context, id string, fn func() erro
 		s.reportOperation("namespace_wait", start, err)
 		return false, err
 	}
+	root := s.rootLock()
 	defer func() {
 		if gate != nil {
-			s.rootLock().completed.Add(1)
+			root.completed.Add(1)
 			_ = unlockSessionStoreRoot(gate)
 		}
 	}()
@@ -232,6 +245,9 @@ func (s *Store) tryPointOperation(ctx context.Context, id string, fn func() erro
 		return false, err
 	}
 	s.reportOperation("point_wait", start, nil)
+	// Count only work holding the shared gate, never a waiter outside it.
+	root.runningPoints.Add(1)
+	defer root.runningPoints.Add(-1)
 	start = time.Now()
 	err = fn()
 	s.reportOperation("point_work", start, err)

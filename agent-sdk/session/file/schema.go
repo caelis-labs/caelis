@@ -27,6 +27,8 @@ type storeRootLock struct {
 	points              sessionLocks
 	marker              contextMutex
 	claims              markerClaims
+	runningPoints       atomic.Int64
+	bypasses            atomic.Uint64
 	completed           atomic.Uint64
 	indexWriter         contextMutex
 }

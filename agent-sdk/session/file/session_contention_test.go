@@ -7,8 +7,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -241,5 +243,81 @@ func TestInterruptedMarkerCannotDisownOtherSession(t *testing.T) {
 	}
 	if marker, err := files.readTransactionRecoveryMarker(); err != nil || !marker.present {
 		t.Fatalf("lost recovery signal: %v %v", marker, err)
+	}
+}
+
+// A burst of overlapping commits can take longer than the first polling
+// window. The listing gets a chance to drain them, but cannot keep charging
+// new requests if the writers have stopped making progress.
+func TestNamespaceDrainUnderContention(t *testing.T) {
+	for _, mode := range []string{"burst", "stalled"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewStore(Config{RootDir: t.TempDir()})
+			synctest.Test(t, func(t *testing.T) {
+				var wg sync.WaitGroup
+				defer wg.Wait()
+				release := make(chan struct{})
+				for range 2 {
+					wg.Go(func() {
+						if err := s.withIndexLock(t.Context(), func() error {
+							<-release
+							return nil
+						}); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				synctest.Wait()
+				ctx, cancel := context.WithCancel(t.Context())
+				order := make(chan string, 2)
+				wg.Go(func() {
+					err := s.withOperationLock(ctx, func(*storeRootLock) error {
+						order <- "list"
+						return nil
+					})
+					var want error
+					if mode == "stalled" {
+						want = context.Canceled
+					}
+					if !errors.Is(err, want) {
+						t.Errorf("listing: %v, want %v", err, want)
+					}
+				})
+				time.Sleep(200 * time.Millisecond)
+				done := make(chan struct{})
+				wg.Go(func() {
+					defer close(done)
+					for i := range 3 {
+						err := s.withIndexLock(t.Context(), func() error {
+							if i == 0 {
+								order <- "peer"
+							}
+							return nil
+						})
+						if err != nil {
+							t.Error(err)
+							return
+						}
+					}
+				})
+				if mode == "burst" {
+					time.Sleep(50 * time.Millisecond)
+					close(release)
+					defer cancel()
+					<-done
+					if first := <-order; first != "list" {
+						t.Fatal("late peer overtook the waiting list")
+					}
+					return
+				}
+				defer close(release)
+				defer cancel()
+				select {
+				case <-done:
+				case <-time.After(400 * time.Millisecond):
+					t.Error("waiting list held up successive point operations")
+				}
+			})
+		})
 	}
 }
