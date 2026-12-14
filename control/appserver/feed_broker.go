@@ -833,6 +833,7 @@ func (s *feedSubscription) followSpool(offset streamspool.Offset) error {
 		}
 	}()
 	current := offset
+	through := s.initialHigh
 	var page []eventstream.Envelope
 	pageBytes := 0
 	flush := func() bool {
@@ -870,6 +871,9 @@ func (s *feedSubscription) followSpool(offset streamspool.Offset) error {
 		case <-s.ctx.Done():
 			return s.ctx.Err()
 		case terminal := <-s.terminals:
+			if s.synced && !flush() {
+				return s.ctx.Err()
+			}
 			if s.broker.reader == nil {
 				if !s.deliverFallbackTerminal(terminal) {
 					return s.ctx.Err()
@@ -884,6 +888,11 @@ func (s *feedSubscription) followSpool(offset streamspool.Offset) error {
 			record, err = result.record, result.err
 		}
 		if err != nil {
+			// Keep the exact prefix already read before the canonical
+			// fallback repairs a failed or expired trace.
+			if s.synced && !flush() {
+				return s.ctx.Err()
+			}
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
@@ -900,20 +909,43 @@ func (s *feedSubscription) followSpool(offset streamspool.Offset) error {
 		if materializeErr != nil {
 			return materializeErr
 		}
-		if hasImage && !flush() {
+		// A live subscription can fall behind after sync too. Drain only
+		// records already accepted by the spool. Keep live targets, approval
+		// and terminal notifications, and materialized attachments separate.
+		single := hasImage || (s.synced && !replayedConversationText(envelope))
+		if single && !flush() {
 			return s.ctx.Err()
 		}
 		current++
+		if s.synced && !single && current > through {
+			if bounds, err := writer.Bounds(s.ctx); err == nil {
+				through = bounds.High
+			}
+		}
 		page = append(page, wireEnvelope)
 		pageBytes += len(record.Payload)
-		// Backfill reads an already captured prefix and needs no per-record
-		// delivery. Once caught up, live records retain immediate delivery.
-		if hasImage || current >= s.initialHigh || len(page) >= 64 || pageBytes >= 64<<10 {
+		if single || current >= through || len(page) >= 64 || pageBytes >= 64<<10 {
 			if !flush() {
 				return s.ctx.Err()
 			}
 		}
 	}
+}
+
+// Only backlog from the canonical reader is eligible after sync. Keep
+// producer targets and control events independent even when the reader lags.
+func replayedConversationText(e eventstream.Envelope) bool {
+	if !isDurableFeedEnvelope(e) || e.HandleID != "" || e.RunID != "" || e.InputOperationID != "" ||
+		e.Kind != eventstream.KindSessionUpdate || e.Lifecycle != nil || e.Permission != nil ||
+		e.ApprovalRequestID != "" || e.ApprovalReview != nil {
+		return false
+	}
+	chunk, ok := e.Update.(eventstream.ContentChunk)
+	if !ok || (chunk.SessionUpdate != eventstream.UpdateUserMessage && chunk.SessionUpdate != eventstream.UpdateAgentMessage) {
+		return false
+	}
+	_, text := chunk.Content.(eventstream.TextContent)
+	return text
 }
 
 func (s *feedSubscription) deliverFallbackTerminal(envelope eventstream.Envelope) bool {
@@ -1035,140 +1067,6 @@ func (s *feedSubscription) setErr(err error) {
 		s.err = err
 	}
 	s.mu.Unlock()
-}
-
-// feedRegistry owns at most one broker for each Session ID.
-type feedRegistry struct {
-	config FeedRegistryConfig
-	mu     sync.Mutex
-	feeds  map[string]*FeedBroker
-	closed bool
-}
-
-type FeedRegistryConfig struct {
-	Reader      session.PagedReader
-	Spool       streamspool.Store
-	CursorCodec *CursorCodec
-	Now         func() time.Time
-}
-
-func NewFeedRegistry(config FeedRegistryConfig) (FeedRegistryLifecycle, error) {
-	if config.CursorCodec == nil {
-		return nil, errors.New("controlclient: feed registry cursor codec is required")
-	}
-	return &feedRegistry{config: config, feeds: map[string]*FeedBroker{}}, nil
-}
-
-func (r *feedRegistry) Session(ref session.SessionRef) (SessionFeed, error) {
-	if r == nil {
-		return nil, errors.New("controlclient: nil feed registry")
-	}
-	ref = session.NormalizeSessionRef(ref)
-	if strings.TrimSpace(ref.SessionID) == "" {
-		return nil, errors.New("controlclient: session id is required")
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.closed {
-		return nil, errors.New("controlclient: feed registry is closed")
-	}
-	if broker := r.feeds[ref.SessionID]; broker != nil {
-		return broker, nil
-	}
-	if stateReader, ok := r.config.Reader.(session.StateReader); ok {
-		closed, err := IsSessionClosed(context.Background(), stateReader, ref)
-		if err != nil {
-			return nil, err
-		}
-		if closed {
-			// Closed Sessions remain canonically readable, but they never allocate
-			// another process-lifetime writer or registry entry.
-			broker, err := NewFeedBroker(FeedBrokerConfig{
-				SessionRef: ref, Reader: r.config.Reader, CursorCodec: r.config.CursorCodec, Now: r.config.Now,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if err := broker.Seal(context.Background()); err != nil {
-				_ = broker.Close()
-				return nil, err
-			}
-			return broker, nil
-		}
-	}
-	broker, err := NewFeedBroker(FeedBrokerConfig{
-		SessionRef: ref, Reader: r.config.Reader, Spool: r.config.Spool,
-		CursorCodec: r.config.CursorCodec, Now: r.config.Now,
-	})
-	if err != nil {
-		return nil, err
-	}
-	r.feeds[ref.SessionID] = broker
-	return broker, nil
-}
-
-// CloseSession removes one permanently closed Session from the live registry.
-// Prime captures the final durable lifecycle fact before Seal lets current
-// readers drain to EOF; a later read of the closed Session is finite and uses
-// canonical replay without allocating a spool writer.
-func (r *feedRegistry) CloseSession(ctx context.Context, ref session.SessionRef) error {
-	if r == nil {
-		return nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ref = session.NormalizeSessionRef(ref)
-	if strings.TrimSpace(ref.SessionID) == "" {
-		return errors.New("controlclient: session id is required")
-	}
-	r.mu.Lock()
-	broker := r.feeds[ref.SessionID]
-	r.mu.Unlock()
-	if broker == nil {
-		return nil
-	}
-	primeErr := broker.Prime(ctx)
-	sealErr := broker.Seal(ctx)
-	if sealErr == nil {
-		r.mu.Lock()
-		if r.feeds[ref.SessionID] == broker {
-			delete(r.feeds, ref.SessionID)
-		}
-		r.mu.Unlock()
-	}
-	return errors.Join(primeErr, sealErr)
-}
-
-// Close stops every live broker before the shared spool Store closes.
-func (r *feedRegistry) Close() error {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	r.closed = true
-	type candidate struct {
-		sessionID string
-		broker    *FeedBroker
-	}
-	brokers := make([]candidate, 0, len(r.feeds))
-	for sessionID, broker := range r.feeds {
-		brokers = append(brokers, candidate{sessionID: sessionID, broker: broker})
-	}
-	r.mu.Unlock()
-	var joined error
-	for _, item := range brokers {
-		err := item.broker.Close()
-		joined = errors.Join(joined, err)
-		if err == nil {
-			r.mu.Lock()
-			if r.feeds[item.sessionID] == item.broker {
-				delete(r.feeds, item.sessionID)
-			}
-			r.mu.Unlock()
-		}
-	}
-	return joined
 }
 
 var _ SessionFeed = (*FeedBroker)(nil)

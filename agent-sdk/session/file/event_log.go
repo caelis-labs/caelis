@@ -259,14 +259,16 @@ func (s *Store) readEventLogPage(ctx context.Context, documentPath string, req s
 	// records the page actually decodes. A finite or sparse lookup must
 	// never expand its read to build another index.
 	var admission *eventAppendIndex
-	if req.Visibility == session.EventPageClientReplay && req.ThroughSeq == 0 && checkpoint.Offset < info.Size() &&
-		!s.preferDecodedAppend(documentPath, info.Size()) {
+	var hidden []hiddenEventRun
+	extend := req.Visibility == session.EventPageClientReplay && req.ThroughSeq == 0 && !s.preferDecodedAppend(documentPath, info.Size())
+	filtered := req.Visibility == session.EventPageClientReplay || req.Visibility == session.EventPageCanonical
+	if checkpoint.Offset < info.Size() && (extend || (filtered && s.hasHiddenRuns(path, checkpoint))) {
 		unlock, err := s.eventAppendIndexMu.lock(ctx, documentPath)
 		if err != nil {
 			return session.EventPage{}, err
 		}
 		defer unlock()
-		admission = s.replayAppendIndex(ctx, file, path, info, checkpoint)
+		admission, hidden = s.replayAppendIndex(ctx, file, path, info, checkpoint, extend)
 	}
 	out := session.EventPage{NextSeq: req.AfterSeq}
 	reader := bufio.NewReaderSize(file, eventLogReadBufferSize)
@@ -277,6 +279,16 @@ func (s *Store) readEventLogPage(ctx context.Context, documentPath string, req s
 	for {
 		if err := ctx.Err(); err != nil {
 			return session.EventPage{}, err
+		}
+		if len(hidden) > 0 && hidden[0].start == offset && (req.ThroughSeq == 0 || hidden[0].through <= req.ThroughSeq) {
+			run := hidden[0]
+			hidden = hidden[1:]
+			if _, err := file.Seek(run.last, io.SeekStart); err != nil {
+				return session.EventPage{}, err
+			}
+			reader.Reset(file)
+			offset = run.last
+			lineNo += run.lines - 1
 		}
 		lineStart := offset
 		line, readErr := readEventLogLine(reader, &overflow)
@@ -425,9 +437,9 @@ func eventLogPath(documentPath string) string {
 	return strings.TrimSuffix(documentPath, ".json") + ".events.jsonl"
 }
 
-// readEventLogCheckpoint reads the durable high-water mark and nearest
-// client-replay event from complete records at the tail.
-func readEventLogCheckpoint(ctx context.Context, path string) (uint64, *session.Event, error) {
+// readEventLogCheckpoint reads the durable high-water mark and, when
+// requested, the nearest client-replay event from complete tail records.
+func readEventLogCheckpoint(ctx context.Context, path string, replay bool) (uint64, *session.Event, error) {
 	var throughSeq uint64
 	var lastReplay *session.Event
 	err := walkEventLogTail(ctx, path, func(raw []byte) (bool, error) {
@@ -437,6 +449,9 @@ func readEventLogCheckpoint(ctx context.Context, path string) (uint64, *session.
 		}
 		if throughSeq == 0 {
 			throughSeq = event.Seq
+		}
+		if !replay {
+			return throughSeq > 0, nil
 		}
 		if lastReplay == nil && session.IsClientReplayEvent(event) {
 			lastReplay = session.CloneEvent(event)

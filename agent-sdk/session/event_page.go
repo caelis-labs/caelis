@@ -72,6 +72,22 @@ type EventCheckpointReader interface {
 	EventCheckpoint(context.Context, SessionRef) (EventCheckpoint, error)
 }
 
+// EventHighWaterReader optionally supplies the resolved Session identity
+// and durable sequence at the same cut, without finding a client projection.
+type EventHighWaterReader interface {
+	EventHighWater(context.Context, SessionRef) (SessionRef, uint64, error)
+}
+
+// ReadEventHighWater reads a forward reader's upper bound. Consumers that
+// need a client replay cursor must still request the full EventCheckpoint.
+func ReadEventHighWater(ctx context.Context, reader EventCheckpointReader, ref SessionRef) (SessionRef, uint64, error) {
+	if r, ok := reader.(EventHighWaterReader); ok {
+		return r.EventHighWater(ctx, ref)
+	}
+	cut, err := reader.EventCheckpoint(ctx, ref)
+	return cut.Session.SessionRef, cut.ThroughSeq, err
+}
+
 // EventMetadata is content-free durable provenance. HasScope distinguishes an
 // explicit empty scope from legacy records; reviewed decisions without a scope
 // must be read by their sequence to resolve their original owner.

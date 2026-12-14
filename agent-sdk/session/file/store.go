@@ -334,6 +334,17 @@ func (s *Store) EventCheckpoint(
 	ctx context.Context,
 	ref session.SessionRef,
 ) (session.EventCheckpoint, error) {
+	return s.eventCheckpoint(ctx, ref, true)
+}
+
+// EventHighWater reads only the last complete durable event. Admission
+// must not walk backwards through an unbounded tail of internal events.
+func (s *Store) EventHighWater(ctx context.Context, ref session.SessionRef) (session.SessionRef, uint64, error) {
+	cut, err := s.eventCheckpoint(ctx, ref, false)
+	return cut.Session.SessionRef, cut.ThroughSeq, err
+}
+
+func (s *Store) eventCheckpoint(ctx context.Context, ref session.SessionRef, replay bool) (session.EventCheckpoint, error) {
 	var out session.EventCheckpoint
 	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
@@ -344,7 +355,7 @@ func (s *Store) EventCheckpoint(
 		if err != nil {
 			return err
 		}
-		throughSeq, lastReplay, err := readEventLogCheckpoint(ctx, eventLogPath(path))
+		throughSeq, lastReplay, err := readEventLogCheckpoint(ctx, eventLogPath(path), replay)
 		if err != nil {
 			return err
 		}

@@ -226,6 +226,15 @@ may be discarded after restart, and never
 participates in execution recovery or model-context reconstruction. Session
 events, Task results, and ACP child Sessions remain authoritative.
 
+Feed initialization reads Session state and opens the writer outside the
+registry lock. Only lookups and cleanup for the same Session wait for that
+initialization. The workbench records a Turn's starting sequence without
+looking up a replay cursor. A main Turn's observer fills durable gaps before
+producer events and the terminal, so prompt and steering receipts can return
+without a second synchronous replay. After sync, a slow reader can group
+already committed conversation text into bounded pages. Live targets,
+approval events, terminal events and attachments retain individual delivery.
+
 Writer registrations count simultaneous live producers, not process-lifetime
 history. Command terminal state closes its writer. A child writer stays open
 across completed activities while its participant remains addressable, then
@@ -352,6 +361,9 @@ Client replay can populate the file adapter's in-memory append index while
 reading a contiguous log prefix. Further writes and model requests validate
 the stored file identity and anchor before extending that prefix. A gap or
 invalidated prefix requires reading the missing facts from the canonical log.
+The same index can identify consecutive internal records invisible to both
+canonical and client readers. Filtered pages can seek across these runs
+within their requested cut. All-durable reads still visit every record.
 If the full log no longer fits, a validated index can retain recent source
 records needed to build model requests. These records share the decoded log
 byte budget. An active index can borrow free space up to half of that

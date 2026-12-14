@@ -430,6 +430,62 @@ func TestControlClientParticipantDetachReleasesSubagentTaskTrace(t *testing.T) {
 	}
 }
 
+func TestControlClientPromptAndSteerDoNotPrimeHistoryForReceipts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sessions := sessionmemory.NewStore(sessionmemory.Config{})
+	active, err := sessions.StartSession(ctx, session.StartSessionRequest{AppName: "caelis", UserID: "owner", PreferredSessionID: "live-receipts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := newControlClientFencedRuntime(active)
+	fenced, err := controlplane.NewFencedRuntime(controlplane.FencedRuntimeConfig{Runtime: inner, Fences: sessions, OwnerID: "host-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel, err := kernelimpl.New(kernelimpl.Config{Sessions: sessions, Runtime: fenced, Resolver: controlClientIngressResolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := &controlClientSessionFeed{primeErr: errors.New("post-commit history must not run on admission")}
+	stack := &Stack{composition: runtimeComposition{
+		authorities: runtimeHostAuthorities{controlFeeds: controlClientFeedRegistry{feed: feed}},
+		sessions:    sessions, gateway: kernel,
+	}}
+	defer stack.Close()
+	defer inner.runner.finish()
+	backend := testControlCommandBackend(stack)
+	principal := appserver.Principal{ID: "owner"}
+	prompt, err := backend.ExecuteControlCommand(ctx, principal, appserver.ActionPrompt, appserver.PromptRequest{
+		WriteBase: appserver.WriteBase{SessionID: active.SessionID, OperationID: "prompt"}, Input: "work",
+	})
+	if err != nil || prompt.Target.HandleID == "" || prompt.Detail != "" {
+		t.Fatalf("prompt = %#v, %v", prompt, err)
+	}
+	select {
+	case <-inner.runner.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime did not start")
+	}
+	steer, err := backend.ExecuteControlCommand(ctx, principal, appserver.ActionSteer, appserver.SteerRequest{
+		WriteBase: appserver.WriteBase{SessionID: active.SessionID, OperationID: "steer"}, Target: prompt.Target, Input: "follow",
+	})
+	if err != nil || steer.InputStatus != "accepted" || steer.Target != prompt.Target || steer.Detail != "" {
+		t.Fatalf("steer = %#v, %v", steer, err)
+	}
+	select {
+	case submission := <-inner.runner.submissions:
+		if submission.Text != "follow" {
+			t.Fatal("wrong runner input")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("steer did not reach the active runner")
+	}
+	if feed.primeCalls.Load() != 0 || feed.publishCalls.Load() == 0 {
+		t.Fatalf("prime=%d publish=%d", feed.primeCalls.Load(), feed.publishCalls.Load())
+	}
+}
+
 func TestControlClientPromptUsesHostLifecycleAfterAdmission(t *testing.T) {
 	t.Parallel()
 

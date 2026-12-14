@@ -116,6 +116,7 @@ type eventAppendIndex struct {
 	records  storetx.Index[eventAppendRecord]
 	dispatch session.DispatchIndex
 	turn     turnIndex
+	hidden   hiddenEventRuns
 	window   *invocationCache // guarded by cacheMu, never part of the identity index budget
 	bytes    int64
 	lastUsed uint64
@@ -131,10 +132,11 @@ func (index *eventAppendIndex) add(e *session.Event, record eventAppendRecord) {
 	index.records.Add(e, record)
 	index.turn.add(e, record)
 	index.dispatch.Append(e)
+	index.hidden.add(e, record)
 }
 
 func (index *eventAppendIndex) accountBytes() {
-	index.bytes = index.records.Bytes(eventAppendRecordBytes) + index.dispatch.Bytes() + index.turn.bytes()
+	index.bytes = index.records.Bytes(eventAppendRecordBytes) + index.dispatch.Bytes() + index.turn.bytes() + index.hidden.bytes()
 }
 
 type eventAppendPreparation struct {
@@ -491,29 +493,36 @@ func (s *Store) publishAppendIndex(path string, index *eventAppendIndex, info os
 	s.storeEventAppendIndex(path, index)
 }
 
-// The caller owns both the Session and the speculative index lock. Never
-// splice a page across a gap, or let a failed page publish a partial update.
-func (s *Store) replayAppendIndex(ctx context.Context, file *os.File, path string, info os.FileInfo, start eventPageCheckpoint) *eventAppendIndex {
+// The caller owns both the Session and the speculative index lock. Finite
+// reads can reuse a validated prefix but never extend it. Never splice a
+// page across a gap or publish a partial update after a failed read.
+func (s *Store) replayAppendIndex(ctx context.Context, file *os.File, path string, info os.FileInfo, start eventPageCheckpoint, extend bool) (*eventAppendIndex, []hiddenEventRun) {
 	s.cacheMu.Lock()
-	s.demoteEventLogCacheLocked(path)
+	if extend {
+		s.demoteEventLogCacheLocked(path)
+	}
 	seed := s.eventAppendIndexes[path]
 	s.cacheMu.Unlock()
-	if seed != nil && (seed.offset >= info.Size() || seed.offset < start.Offset) {
-		return nil
+	if seed != nil && (seed.offset < start.Offset || (seed.offset >= info.Size() && !seed.hidden.after(start.Offset))) {
+		return nil, nil
 	}
 	index, usable, err := s.usableEventAppendIndex(ctx, file, path, info, seed)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	if !usable {
-		if start.Offset != 0 {
-			return nil
+		if !extend || start.Offset != 0 {
+			return nil, nil
 		}
-		return &eventAppendIndex{}
+		return &eventAppendIndex{}, nil
+	}
+	runs := index.hidden.from(start.Offset)
+	if !extend || index.offset >= info.Size() {
+		return nil, runs
 	}
 	s.removeEventAppendIndex(path)
 	index.info = nil
-	return index
+	return index, runs
 }
 
 func (s *Store) usableEventAppendIndex(
