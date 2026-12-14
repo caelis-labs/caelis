@@ -199,7 +199,7 @@ func TestMigrationRollbackOnCorruptionAndFutureVersion(t *testing.T) {
 }
 
 func TestConfigurationFormatFencePreservesRetainedBytes(t *testing.T) {
-	for _, version := range []int{3, 4} {
+	for _, version := range []int{3, 4, 5} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			db, _ := legacy(t)
 			if err := applicationv3.Run(t.Context(), db, importedAt); err != nil {
@@ -221,8 +221,8 @@ func TestConfigurationFormatFencePreservesRetainedBytes(t *testing.T) {
 				t.Fatal(err)
 			}
 			var upgraded int
-			if err := db.QueryRow(`SELECT version FROM app_schema`).Scan(&upgraded); err != nil || upgraded != 5 {
-				t.Fatalf("upgraded Store version = %d, %v, want 5", upgraded, err)
+			if err := db.QueryRow(`SELECT version FROM app_schema`).Scan(&upgraded); err != nil || upgraded != 6 {
+				t.Fatalf("upgraded Store version = %d, %v, want 6", upgraded, err)
 			}
 			if got := snapshot(); got != before {
 				t.Fatal("format fence rewrote retained Profiles or configurations")
@@ -267,7 +267,7 @@ func TestMigrationCancellationAndFreshStore(t *testing.T) {
 		t.Fatal(e)
 	}
 	var version int
-	if e = fresh.QueryRow(`SELECT version FROM app_schema`).Scan(&version); e != nil || version != 5 {
+	if e = fresh.QueryRow(`SELECT version FROM app_schema`).Scan(&version); e != nil || version != 6 {
 		t.Fatalf("new Store version: %d %v", version, e)
 	}
 }

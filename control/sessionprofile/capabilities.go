@@ -13,6 +13,7 @@ const (
 	CapabilityNativePlugins             = "session-native-plugins-v1"
 	CapabilityNativePluginConfiguration = "native-session-plugin-configuration-v1"
 	CapabilityAtomicCapabilities        = "session-atomic-capabilities-v1"
+	CapabilityMCPSourceConsent          = "session-mcp-source-consent-v1"
 	CapabilityToolSets                  = "session-profile-tool-sets-v1"
 	CapabilityComputerUseToolSet        = "session-profile-computer-use-v1"
 )

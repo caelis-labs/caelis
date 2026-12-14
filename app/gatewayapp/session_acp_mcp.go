@@ -24,6 +24,9 @@ func sessionACPDeclarations(servers []sessionprofile.MCPServer, cwd string) ([]a
 	declared := make([]acp.McpServer, 0, len(servers))
 	prefixes := []string{mcp.ServerToolNamePrefix(collaboration.MCPServerName)}
 	for _, server := range servers {
+		if len(server.SourceConsents) != 0 {
+			return nil, errorcode.New(errorcode.Unsupported, "MCP source consent requires a native driver")
+		}
 		prefix := mcp.ServerToolNamePrefix(server.Name)
 		for _, existing := range prefixes {
 			if strings.HasPrefix(prefix, existing) || strings.HasPrefix(existing, prefix) {

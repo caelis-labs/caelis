@@ -51,12 +51,12 @@ Old clients must upgrade; there is no permanent forwarding protocol. Application
 retain identity, Notebook, business tools and scheduling through explicit profiles,
 MCP and Skills. See [Session profiles](session-profiles.md).
 
-Opening the Store upgrades its format to schema 5, which permits explicit
-Profile tool-set selections. Upgrades from schemas 3 and 4 update only the
+Opening the Store upgrades its format to schema 6, which permits pinned MCP
+source consent in explicit profiles. Upgrades from schemas 3 through 5 update only the
 format marker. See [persistence compatibility](session-profiles.md#persistence-compatibility)
 for earlier Store formats.
 
-Older Hosts refuse schema 5. To return to an older Host, restore a protected,
+Older Hosts refuse schema 6. To return to an older Host, restore a protected,
 complete pre-upgrade Store backup. Stop the Host and prevent client
 restarts while taking the backup; include database WAL/SHM files, configuration
 and credentials, and verify restoration in isolation. Reconcile post-upgrade

@@ -40,6 +40,8 @@ type MCPServerInfo struct {
 type MCPToolDetail struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// SourceFingerprint is the opaque version of this exact callable binding.
+	SourceFingerprint string `json:"source_fingerprint,omitempty"`
 }
 
 // ServerFailure describes one failed initialization attempt. Err is private
@@ -525,7 +527,8 @@ func (m *Manager) GetServerInfos(pluginID string) []MCPServerInfo {
 			for _, t := range m.tools {
 				if mcpTool, ok := t.(*MCPTool); ok && mcpTool.server == server {
 					tools = append(tools, mcpTool.origName)
-					details = append(details, MCPToolDetail{Name: mcpTool.origName, Description: mcpTool.def.Description})
+					fingerprint, _ := mcpTool.def.Metadata[MetadataSourceFingerprint].(string)
+					details = append(details, MCPToolDetail{Name: mcpTool.origName, Description: mcpTool.def.Description, SourceFingerprint: fingerprint})
 				}
 			}
 		}

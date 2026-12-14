@@ -86,6 +86,19 @@ func TestAdditiveFieldsDoNotHideForbiddenKnownSettings(t *testing.T) {
 	}
 }
 
+func TestMCPSourceConsentRejectsAmbiguousWireRules(t *testing.T) {
+	for _, rules := range []string{
+		`null`, `[null]`, `[{"scope":"tool","operations":null}]`,
+		`[{"scope":"operations","scope":"tool"}]`,
+		`[{"scope":"tool","only_if":{"type":"read"}}]`,
+	} {
+		raw := []byte(`{"patch":{"mcp_servers":[{"name":"jobs","transport":"stdio","command":"/bin/jobs","source_consents":` + rules + `}]}}`)
+		if err := DecodeRequest(raw, &sessionprofile.UpdateConfigurationRequest{}); err == nil {
+			t.Fatalf("discarded a constraint in %s", raw)
+		}
+	}
+}
+
 func TestAdditiveSchemaKeepsKnownValidation(t *testing.T) {
 	for _, tc := range []struct{ name, raw string }{
 		{"CreateSessionRequest", `{"operation_id":"op","future":true,"execution_config":{"environment":{"inherit":false,"future":true},"shell":{"path":"/bin/sh","future":true},"future":true}}`},
@@ -105,6 +118,8 @@ func TestAdditiveSchemaKeepsKnownValidation(t *testing.T) {
 		{"SessionConfigurationPatch", `{"workspace":{},"future":true}`},
 		{"SessionConfigurationPatch", `{"native_tools":null,"future":true}`},
 		{"SessionMCPServer", `{"name":"m","transport":"stdio","command":"/bin/echo","headers":{},"future":true}`},
+		{"SessionPluginMCPServer", `{"name":"m","transport":"stdio","command":"/bin/echo","work_dir":"/tmp","source_consents":[]}`},
+		{"SessionMCPSourceConsent", `{"tool":"tasks","source_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"operations"}`},
 		{"CommandResult", `{"operation_id":"op","outcome":"invented","future":true}`},
 		{"EnvironmentConfig", `{"set":{"KEY":null},"future":true}`},
 	} {

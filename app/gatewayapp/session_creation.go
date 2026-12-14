@@ -68,12 +68,7 @@ func (b *controlCommandBackend) createSession(ctx context.Context, principal app
 		requested.CWD = profile.Workspace.CWD
 		start.PreferredSessionID, start.Controller = id, controller
 		start.ExecutionConfig = profile.ExecutionConfig
-		// Store schema 5 is still readable by v0.92.1. Keep its profile
-		// activation marker until older schema-5 Hosts can no longer open it.
-		start.Metadata = map[string]any{
-			sessionvisibility.MetadataSystemManagedAgent: "application",
-			sessionprofile.CreationDigestMetadataKey:     intent.Digest,
-		}
+		start.Metadata = map[string]any{sessionprofile.CreationDigestMetadataKey: intent.Digest}
 	} else if principal.HasRole(appserver.RoleACPIngress) {
 		start.Controller = initialKernelControllerBinding("acp_ingress")
 	} else {

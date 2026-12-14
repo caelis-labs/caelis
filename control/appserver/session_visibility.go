@@ -24,8 +24,7 @@ func userVisibleSessionSummaries(summaries []session.SessionSummary) []session.S
 }
 
 // stripStorageOnlySessionMetadata removes the legacy schema-5 activation
-// marker from a projection-owned clone, not from the durable Session. The
-// marker still classifies legacy children and remains readable by older Hosts.
+// marker from a projection-owned clone. Durable markers still classify legacy children.
 func stripStorageOnlySessionMetadata(metadata map[string]any) {
 	if sessionvisibility.HasLegacyApplicationMarker(metadata) && !sessionvisibility.IsSystemManagedMetadata(metadata) {
 		delete(metadata, sessionvisibility.MetadataSystemManagedAgent)

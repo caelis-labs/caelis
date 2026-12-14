@@ -32,7 +32,9 @@ Explicit profiles require `session-profiles-v1`. Optional functions advertise
 `session-resource-transfer-v1`, `session-model-capabilities-v1`,
 `session-media-resources-v1`,
 `session-guardian-review-v1`, `runtime-agent-team-v1`, and
-`session-atomic-capabilities-v1`.
+`session-atomic-capabilities-v1`. Hosts that enforce
+[pinned MCP source consent](#pinned-mcp-source-consent) also advertise
+`session-mcp-source-consent-v1`.
 `session-profile-control-v1` and `session-profile-children-v1` identify the
 implemented profile-aware observation, native control and child paths.
 `session-profile-tool-sets-v1` identifies support for the `tool_sets` selector.
@@ -150,10 +152,9 @@ for native compaction and external ACP commands.
 Existing Sessions retain their stored workspace and controller, including
 profiles created under `<Store>/applications/<sessionID>`. Control recognizes
 legacy managed markers when resolving child visibility and detecting incomplete
-bindings. New explicit profiles still carry the legacy activation marker while
-older Hosts can open the same Store format. The current Host uses the authorized
-profile binding, not this marker, to select the Runtime. Inspect, reconnect and
-listing omit this storage-only marker for ordinary root Sessions.
+bindings. New explicit profiles use the creation digest and authorized profile
+binding to select the Runtime. Inspect, reconnect and listing omit legacy
+activation markers for ordinary root Sessions.
 Reopen and retries keep the original Session ID, creation digest and receipt.
 
 Creation requires `version`, `model`, `tools_version` and `execution`. It may
@@ -285,6 +286,74 @@ and the Desktop World application scope.
 There is no Bot-specific MCP permission owner. Status reads do not activate
 Runtime, start servers or scan new directories. Failed selected roots/servers
 remain visible rather than being silently replaced by ambient capabilities.
+
+## Pinned MCP source consent
+
+A trusted application that controls an explicit service may satisfy the source
+approval for specific calls in one native profile Session. Only the authenticated
+Control owner can write the profile. All clients with that authority share the
+same trust boundary. Core cannot establish ownership of an executable or a
+remote endpoint from the declaration. Pin and protect the installation or
+endpoint independently. The service must enforce caller and resource ownership,
+including which jobs a caller may stop.
+
+1. Require `session-mcp-source-consent-v1` before sending rules. Without it,
+   omit the field and retain normal approval. Existing profiles have no rules.
+2. Declare the service in `profile.mcp_servers`. For stdio use an absolute
+   executable and working directory. To discover pins before the first prompt,
+   subscribe to the Session and add the server with a configuration update.
+   Status reads alone never start a connection.
+3. Verify the server declaration against the application's own trusted source.
+   Read `GET /sessions/{session_id}/mcp-status` at the desired configuration revision.
+   Use a ready, non-stale explicit server without a plugin ID. Verify the remote
+   tools and take their individual `tool_details[].source_fingerprint` values.
+   Never auto-approve a newly observed fingerprint or infer trust from annotations.
+4. Submit the complete `patch.mcp_servers` selection with the expected configuration
+   revision and a fresh operation ID. Verify the committed configuration. A known
+   pin may also be supplied at creation. The following example shows one service
+   with illustrative fingerprints.
+
+```json
+{
+  "name": "jobs",
+  "transport": "streamable_http",
+  "url": "https://service.example.invalid/mcp",
+  "source_consents": [
+    {
+      "tool": "tasks",
+      "source_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "scope": "operations",
+      "operation_path": "request.type",
+      "operations": ["read", "stop"]
+    },
+    {
+      "tool": "models",
+      "source_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "scope": "tool"
+    }
+  ]
+}
+```
+
+Use the exact remote tool name once per server. A `tool` rule covers every valid
+call to that tool. Reserve it for tools whose entire contract the owner accepts.
+For a multiplexed tool use `operations` with a nonempty list and one dot-separated
+path through JSON objects. The final value must be an exact, case-sensitive
+string. Missing, ambiguous, malformed or unlisted operations confer no consent.
+No wildcard, type conversion, array traversal or default operation is available.
+Delegation and scheduling writes retain normal approval unless explicitly covered.
+
+The pin binds the original server name, transport, launch arguments or endpoint,
+effective stdio launch identity, server implementation, negotiated protocol and
+listed tool definition. A changed fingerprint requires fresh owner verification.
+The fingerprint cannot detect an implementation swap that preserves all these
+inputs. Replacing the server list without its rules clears consent, including
+when an older client writes the list. Omitting the list preserves it. A rule-only
+change retires old call handles, and already dispatched calls may finish.
+No rules transfer to inherited servers, plugins, children or external ACP drivers.
+Core rejects rules on plugin proxies and ACP declarations. Independent policy
+checks, approval requests, remembered grants and dispatch guards still apply.
+Matching calls create no reusable approval or configuration-wide policy rule.
 
 ## External ACP main models
 
@@ -493,7 +562,7 @@ deletion and arbitrary outside-workspace publication are not supported.
 
 ## Persistence compatibility
 
-Store schema 5 holds Profiles, desired configurations, historical callback
+Store schema 6 holds Profiles, desired configurations, historical callback
 receipts, resources, grants, and common operation receipts. The isolated importer
 [`control/internal/storemigration/applicationv3`](../control/internal/storemigration/applicationv3/doc.go)
 transactionally imports schema 1/2 data, validates identity/digests, then drops
@@ -502,8 +571,8 @@ bytes, provenance and known/unknown outcomes without replay. Schema-1 desired
 configuration retains its original native tool selection. No current execution
 path reads the retired schema.
 
-Upgrades from schemas 3 and 4 advance only the format marker. Explicit Profiles
-can persist `tool_sets` in schema 5. Ordinary Session plugin selectors remain
+Upgrades from schemas 3 through 5 advance only the format marker. Explicit Profiles
+can persist `source_consents` in schema 6. Ordinary Session plugin selectors remain
 under the same configuration owner, and never enable Profile background grants.
 
 Historical connection-scoped operation IDs map deterministically into the common

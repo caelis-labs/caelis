@@ -20,6 +20,9 @@ func validatePlugins(plugins []Plugin) error {
 		seen[selected.Root] = true
 		servers := map[string]bool{}
 		for _, proxy := range selected.MCPServers {
+			if proxy.SourceConsents != nil {
+				return fmt.Errorf("%w: native plugin proxies cannot grant MCP source consent", ErrInvalid)
+			}
 			if proxy.Name == "" || utf8.RuneCountInString(proxy.Name) > 128 || strings.TrimSpace(proxy.Name) != proxy.Name || servers[proxy.Name] || proxy.Transport != "stdio" || strings.TrimSpace(proxy.Command) == "" || len(proxy.Command) > 4096 || proxy.WorkDir != selected.Root || proxy.URL != "" || len(proxy.Args) > 64 {
 				return fmt.Errorf("%w: native plugin proxy requires a unique declared server, stdio command and package work_dir", ErrInvalid)
 			}

@@ -486,6 +486,10 @@ func (s *applicationChildSessions) CreateSession(ctx context.Context, req appser
 	relation := &sessionprofile.ChildRelation{RootSessionID: root, ParentSessionID: c.binding.SessionID, ParentTaskID: task, Source: s.source}
 	profile := configuration.Profile
 	profile.Tools = nil
+	// A child inherits the services, but has its own approval scope.
+	for i := range profile.MCPServers {
+		profile.MCPServers[i].SourceConsents = nil
+	}
 	profile.Workspace.CWD = c.active.CWD
 	encoded, _ := json.Marshal(struct {
 		Profile   sessionprofile.Profile

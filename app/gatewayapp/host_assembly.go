@@ -139,6 +139,7 @@ func assembleHostControlServices(stack *Stack, cfg Config, storeDir string, curs
 		NativeExecution:        validateApplicationExecutionPlatform("workspace-write") == nil,
 		NativeProfileChildren:  true,
 		NativePlugins:          true,
+		MCPSourceConsent:       true,
 		NativeSessions:         stack.composition.sessions,
 	})
 	if err != nil {

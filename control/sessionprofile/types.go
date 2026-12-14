@@ -249,12 +249,18 @@ type MCPServer struct {
 	Args      []string `json:"args,omitempty"`
 	WorkDir   string   `json:"work_dir,omitempty"`
 	URL       string   `json:"url,omitempty"`
+	// SourceConsents apply only to explicit services in this Session.
+	SourceConsents []MCPSourceConsent `json:"source_consents,omitempty"`
 }
 
 // UnmarshalJSON rejects undeclared launch and connection fields. In particular,
 // applications cannot pass credential headers or environment values through a
 // profile field that Core would persist without a private-secret contract.
 func (s *MCPServer) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || string(fields["source_consents"]) == "null" {
+		return ErrInvalid
+	}
 	type alias MCPServer
 	var value alias
 	decoder := json.NewDecoder(bytes.NewReader(data))

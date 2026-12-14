@@ -735,7 +735,9 @@ Allow/Deny/Ask decision on the effective arguments. An approval resumes the same
 policy. MCP discovery and server annotations only describe available tools.
 
 The product's `control/toolpolicy` mode combines native per-call restrictions
-with source consent into one decision and approval request. Ordinary MCP offers
+with source consent into one decision and approval request. A matching
+[explicit profile rule](session-profiles.md#pinned-mcp-source-consent) satisfies
+only the source requirement and preserves the base decision. Ordinary MCP offers
 Once, Session, Always, and Cancel. Scope uses the authenticated configuration
 owner, workspace, exact tool binding and source revision. Session consent also
 binds Session ID and creation time. Always writes an exact rule to the existing

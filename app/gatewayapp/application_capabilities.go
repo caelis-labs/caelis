@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
@@ -326,6 +327,7 @@ func (r *applicationTurnResolver) reconcileMCPLocked(ctx context.Context, config
 		previous := r.mcpManager
 		r.mcpManager = nil
 		r.declaredMCP = nil
+		r.mcpConsents = nil
 		r.mcpSelection++
 		r.desiredRevision = configuration.Revision
 		r.failedMCPRevision = 0
@@ -356,14 +358,40 @@ func (r *applicationTurnResolver) reconcileMCPLocked(ctx context.Context, config
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(r.declaredMCP, declared) {
+	// A consent-only edit must retire outstanding call leases without changing
+	// the shared connection or its callable fingerprint.
+	var consents map[string][]sessionprofile.MCPSourceConsent
+	for _, server := range configuration.Profile.MCPServers {
+		if len(server.SourceConsents) == 0 {
+			continue
+		}
+		if consents == nil {
+			consents = make(map[string][]sessionprofile.MCPSourceConsent)
+		}
+		rules := slices.Clone(server.SourceConsents)
+		for i := range rules {
+			rules[i].Operations = slices.Clone(rules[i].Operations)
+		}
+		consents[server.Name] = rules
+	}
+	if !reflect.DeepEqual(r.declaredMCP, declared) || !reflect.DeepEqual(r.mcpConsents, consents) {
 		r.mcpSelection++
 	}
 	r.mcpManager = manager
 	r.declaredMCP = declared
+	r.mcpConsents = consents
 	r.desiredRevision = configuration.Revision
 	r.failedMCPRevision = 0
 	return nil
+}
+
+func (r *applicationTurnResolver) sourceConsents(sessionID, server string) []sessionprofile.MCPSourceConsent {
+	r.capabilitiesMu.Lock()
+	defer r.capabilitiesMu.Unlock()
+	if r.capabilitiesClosed || r.failedMCPRevision != 0 || sessionID != r.binding.SessionID {
+		return nil
+	}
+	return r.mcpConsents[server]
 }
 
 func (r *applicationTurnResolver) bindApplicationMCP(capabilities *applicationCapabilities) {

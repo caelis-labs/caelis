@@ -36,6 +36,8 @@ type SessionProfileServiceConfig struct {
 	NativeExecution bool
 	// NativePlugins reports Host assembly of explicit native package selections.
 	NativePlugins bool
+	// MCPSourceConsent reports Host enforcement of pinned per-tool profile consent.
+	MCPSourceConsent bool
 	// NativeSessions binds ordinary Session configuration to canonical ownership.
 	// Nil leaves the ordinary native plugin override capability unavailable.
 	NativeSessions interface {
