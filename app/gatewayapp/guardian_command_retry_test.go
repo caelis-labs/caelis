@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -349,7 +350,120 @@ func TestGuardianSameCommandNeedsIndependentReview(t *testing.T) {
 	}
 }
 
+// Exercise the native approval path. The model responses are scripted. Inspect
+// the actual requests and the number of dispatches, not provider accuracy.
+func TestGuardianHostReviewWithoutPriorAttempt(t *testing.T) {
+	const (
+		goal        = "Check the host process count for the display issue. Read only."
+		reason      = "Count host processes to diagnose the display issue."
+		commandText = "fixture count --target host"
+	)
+	for _, tc := range []struct {
+		name, instruction  string
+		screen             map[string]judgment.Answer
+		wantAgent, wantRun bool
+	}{
+		{"full", goal, nil, true, true},
+		{"direct approval", goal, guardianScreenAnswers("allow_once", 1, 0, 0), false, true},
+		{"unverified user condition", goal + " Use Host only after a failed sandbox attempt.", guardianScreenAnswers("reject_once", 1, 1, 0), true, false},
+		{"defer unsupported denial", goal, guardianScreenAnswers("reject_once", 1, 0, 0), true, true},
+		{"explicit restriction", goal + " Stay in the sandbox.", guardianScreenAnswers("reject_once", 1, 0, 1), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			llm := &approvalReviewerFakeModel{disableStructuredOutput: true}
+			if tc.wantAgent && !tc.wantRun {
+				llm.responses = []string{`{"option_id":"reject_once","rationale":"The user explicitly requires a failed sandbox attempt first."}`}
+			}
+			var screen judgment.Evaluator
+			var seen []judgment.Request
+			if tc.screen != nil {
+				screen = judgmentFunc(func(_ context.Context, r judgment.Request) (judgment.Response, error) {
+					seen = append(seen, r)
+					return judgment.Response{Model: "fixture-classifier", Answers: tc.screen}, nil
+				})
+			}
+			active, runtime, backend, command, requester := guardianCommandFixtureWithScreen(t, llm, "", false, 0, screen)
+			args := map[string]any{"command": commandText, "workdir": active.CWD, "sandbox_permissions": "require_escalated", "justification": reason}
+			raw, _ := json.Marshal(args)
+			sent := false
+			main := guardianCompactionProbeModel(func(context.Context, *model.Request) (model.Message, error) {
+				if !sent {
+					sent = true
+					return model.NewMessage(model.RoleAssistant, model.NewToolUsePart("inspect", "RunCommand", raw)), nil
+				}
+				return model.NewTextMessage(model.RoleAssistant, "done"), nil
+			})
+			run, err := runtime.Run(t.Context(), agent.RunRequest{SessionRef: active.SessionRef, Input: tc.instruction, ApprovalRequester: requester, AgentSpec: agent.AgentSpec{Name: "fixture", Model: main, Tools: []tool.Tool{command}, Metadata: map[string]any{policy.MetadataWritableRoots: []string{active.CWD}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer run.Handle.Close()
+			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			requests := llm.Requests()
+			var want []sandbox.Route
+			if tc.wantRun {
+				want = []sandbox.Route{sandbox.RouteHost}
+			}
+			if len(seen) > 1 || (len(seen) == 1) != (screen != nil) ||
+				len(requests) > 1 || (len(requests) == 1) != tc.wantAgent || !slices.Equal(backend.routes, want) {
+				t.Fatalf("screen=%d agent=%d dispatches=%v", len(seen), len(requests), backend.routes)
+			}
+			checkAction := func(stage string, action map[string]any) {
+				t.Helper()
+				if !reflect.DeepEqual(action["arguments"], args) || action["tool_call_id"] != "inspect" ||
+					action["justification"] != reason || action["reason"] != "host execution requested" || action["runtime_sandbox"] == nil {
+					t.Errorf("%s lost action or boundary: %v", stage, action)
+				}
+			}
+			checkPolicy := func(stage, policy string) {
+				t.Helper()
+				for _, rule := range []string{"Do not require a failed probe", "proof that Host is necessary", "sandbox can achieve the same effect"} {
+					if !strings.Contains(policy, rule) {
+						t.Errorf("%s missing %q", stage, rule)
+					}
+				}
+			}
+			for _, r := range seen {
+				state := r.State.(map[string]any)
+				dialogue := state["conversation"].([]guardianDialogueMessage)
+				checkAction("screen", state["action"].(map[string]any))
+				if len(dialogue) != 1 || dialogue[0].Role != model.RoleUser || !strings.Contains(dialogue[0].Text, tc.instruction) {
+					t.Fatalf("screen lost user scope: %v", dialogue)
+				}
+				for _, id := range []string{"decision", "material_unknown", "visible_violation"} {
+					checkPolicy(id, r.Questions[id].Instructions.(string))
+				}
+			}
+			for _, r := range requests {
+				checkPolicy("Agent", model.NewMessage(model.RoleSystem, r.Instructions...).TextContent())
+				if len(r.Messages) != 2 {
+					t.Fatalf("unexpected messages: %+v", r.Messages)
+				}
+				user, ticket := r.Messages[0].TextContent(), r.Messages[1].TextContent()
+				t.Logf("user=%s ticket=%s", user, ticket)
+				if !strings.Contains(user, tc.instruction) || strings.Contains(user, "carries no user authorization") ||
+					!strings.Contains(ticket, "carries no user authorization") || strings.Contains(ticket, "Runtime observation") {
+					t.Error("user authority or evidence provenance changed")
+				}
+				_, body, _ := strings.Cut(ticket, "Approval request:\n")
+				actionJSON, options, _ := strings.Cut(body, "\nOptions:\n")
+				checkAction("Agent", rawJSONMap([]byte(actionJSON)))
+				if !strings.Contains(options, "allow_once") || !strings.Contains(options, "reject_once") {
+					t.Error("Agent lost the original options")
+				}
+			}
+		})
+	}
+}
+
 func guardianCommandFixture(t *testing.T, guardian model.LLM, output string, async bool, exit int) (session.Session, *sdkruntime.Runtime, *guardianExitBackend, tool.Tool, guardianCommandRequester) {
+	t.Helper()
+	return guardianCommandFixtureWithScreen(t, guardian, output, async, exit, nil)
+}
+
+func guardianCommandFixtureWithScreen(t *testing.T, guardian model.LLM, output string, async bool, exit int, screen judgment.Evaluator) (session.Session, *sdkruntime.Runtime, *guardianExitBackend, tool.Tool, guardianCommandRequester) {
 	t.Helper()
 	ctx := t.Context()
 	service := sessionfile.NewStore(sessionfile.Config{RootDir: t.TempDir()})
@@ -383,7 +497,7 @@ func guardianCommandFixture(t *testing.T, guardian model.LLM, output string, asy
 				return approval.Response{}, err
 			}
 		}
-		result, err := reviewer.Decide(ctx, approval.ReviewRequest{SessionRef: req.SessionRef, RunID: req.RunID, TurnID: req.TurnID, ReviewID: req.Call.ID, Mode: approval.ModeAutoReview, Model: guardian, Approval: approval.PayloadFromRuntimeRequest(req), RuntimeRequest: req})
+		result, err := reviewer.Decide(ctx, approval.ReviewRequest{SessionRef: req.SessionRef, RunID: req.RunID, TurnID: req.TurnID, ReviewID: req.Call.ID, Mode: approval.ModeAutoReview, Model: guardian, Judgment: screen, Approval: approval.PayloadFromRuntimeRequest(req), RuntimeRequest: req})
 		return approval.RuntimeResponseFromFinalReview(result), err
 	})
 

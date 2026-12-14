@@ -118,11 +118,10 @@ func guardianFitHistory(events []*session.Event, llm model.LLM, input string, ou
 	}
 	userTokens, _ := guardianHistoryUsage(users)
 	if fixed.ContextWindowTokens < guardianHistoryMinWindow {
-		assistants = guardianRecentAssistants(assistants, guardianAssistantKeepEntries, min(guardianSmallAssistantTokens, room/4))
-		assistantTokens, _ := guardianHistoryUsage(assistants)
-		users = guardianTrimUserHistory(users, room-assistantTokens, guardianMessageTokens)
+		// Optional prose must not displace the user's authorization or limits.
+		users = guardianTrimUserHistory(users, room, guardianMessageTokens)
 		userTokens, _ = guardianHistoryUsage(users)
-		assistants = guardianRecentAssistants(assistants, guardianAssistantKeepEntries, room-userTokens)
+		assistants = guardianRecentAssistants(assistants, guardianAssistantKeepEntries, min(guardianSmallAssistantTokens, room/4, room-userTokens))
 		return guardianRetainedHistory(events, users, assistants), userTokens <= room
 	}
 	reviewTokens, reviewTurns := guardianHistoryUsage(reviews)
