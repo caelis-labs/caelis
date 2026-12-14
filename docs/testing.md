@@ -144,10 +144,11 @@ The same opt-in application tests run on Linux and macOS with their native backe
 
 `CAELIS_APPLICATION_LIVE_E2E=1` enables `TestApplicationLiveNativeHTTP` with the
 locally configured Codex model `gpt-6-luna`; `CAELIS_APPLICATION_LIVE_MODEL`
-selects another configured Codex model. It snapshots only that model's endpoint
-and OAuth credentials into a disposable Store, then uses the public application
-HTTP protocol for enrollment, configuration, activation and native file/command
-effects in a directory with spaces and Chinese characters. It makes real model
+selects another configured Codex model. The test snapshots the selected model,
+its provider profile, endpoint and OAuth credentials into a disposable Store.
+It uses the public Session HTTP client to create a workspace-bound Session,
+wait for a completed Turn and verify native file and command effects in a
+directory with spaces and Chinese characters. It makes real model
 requests using synthetic work; ordinary platform checks leave it disabled.
 
 ## Dependency update CI
