@@ -15,9 +15,12 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/app/gatewayapp"
 	"github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
+	"github.com/caelis-labs/caelis/surfaces/headless"
 )
 
 // This opt-in sends only synthetic application work to one configured Codex
@@ -73,7 +76,17 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 	if len(modelConfig.ProviderEndpoints) != 1 {
 		t.Fatal("configured model lacks exactly one endpoint")
 	}
-	raw, err := json.Marshal(gatewayapp.AppConfig{SchemaVersion: doc.SchemaVersion, Models: modelConfig})
+	// Runtime activation resolves self through the provider profile, even when
+	// the requested work never starts a child Session.
+	provider, ok := modelprofile.Lookup(doc.ModelProfiles, modelprofile.BuildProviderID(selected.ID))
+	if !ok {
+		t.Fatalf("configured Codex model %q lacks a provider profile", alias)
+	}
+	raw, err := json.Marshal(gatewayapp.AppConfig{
+		SchemaVersion: doc.SchemaVersion,
+		Models:        modelConfig,
+		ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{provider}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,11 +124,17 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 		t.Fatalf("live application creation = %+v, %v", created, err)
 	}
 	instructions := "Use Write to create file.txt containing exactly LIVE_NATIVE_SENTINEL with no newline. Use RunCommand to create command.txt containing exactly the value of the CAELIS_APPLICATION_LIVE_VALUE environment variable, with no newline. Stay inside the workspace. If the command returns a running Task, wait for it using Task. Verify both files using Read before answering."
-	prompted, err := client.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: created.SessionID, OperationID: "live-prompt"}, Input: "## Task constraints\n" + instructions + "\n\n## Request\nCarry out the two synthetic file operations now.", SourceKind: "user"})
+	turns, err := appserver.NewSessionTurnClient(client)
 	if err != nil {
-		t.Fatalf("live application prompt = %+v, %v", prompted, err)
+		t.Fatal(err)
 	}
-	waitApplicationHTTPIdle(t, ctx, client, created.SessionID)
+	result, err := headless.RunSessionOnce(ctx, turns, appserver.SessionTurnStartRequest{
+		SessionID: created.SessionID,
+		Input:     "## Task constraints\n" + instructions + "\n\n## Request\nCarry out the two synthetic file operations now.",
+	}, headless.Options{})
+	if err != nil || result.LifecycleState != eventstream.LifecycleStateCompleted || strings.TrimSpace(result.Output) == "" {
+		t.Fatalf("live application Turn ended with %q, output present=%t, error=%v", result.LifecycleState, strings.TrimSpace(result.Output) != "", err)
+	}
 	for _, name := range []string{"file.txt", "command.txt"} {
 		if data, err := os.ReadFile(filepath.Join(workspace, name)); err != nil || string(data) != "LIVE_NATIVE_SENTINEL" {
 			t.Fatalf("live %s = %q, %v", name, data, err)
