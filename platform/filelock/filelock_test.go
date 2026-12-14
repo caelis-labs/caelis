@@ -65,8 +65,10 @@ func TestContendedFileClosesOnTimeoutAndCanBeReacquired(t *testing.T) {
 	if _, err := AcquireFile(ctx, file); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("second lock error = %v, want deadline exceeded", err)
 	}
-	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("timed-out lock retained its file: %v", err)
+	// Stat on Windows can report GetFileType's invalid handle after Close.
+	// A second Close checks ownership without querying the native handle.
+	if err := file.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Close after timed-out AcquireFile = %v, want os.ErrClosed", err)
 	}
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
