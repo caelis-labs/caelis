@@ -233,10 +233,10 @@ func (b *FeedBroker) publishAccepted(ctx context.Context, envelope eventstream.E
 	if err := ValidateEnvelopeDelivery(envelope); err != nil {
 		return fmt.Errorf("controlclient: feed envelope delivery: %w", err)
 	}
-	b.noteTerminalLocked(envelope)
 	if isDurableFeedEnvelope(envelope) && compareDurablePosition(*envelope.Position.Durable, b.latestDurable) <= 0 {
 		return nil
 	}
+	b.noteTerminalLocked(envelope)
 	if b.writer == nil || b.spoolErr != nil {
 		b.acceptWithoutSpoolLocked(envelope)
 		return nil
@@ -289,6 +289,12 @@ func (b *FeedBroker) acceptWithoutSpoolLocked(envelope eventstream.Envelope) {
 // It is used only when the file trace cannot deliver the terminal record.
 func (b *FeedBroker) noteTerminalLocked(envelope eventstream.Envelope) {
 	if isMainTerminalEnvelope(envelope) {
+		// A committed terminal already follows the canonical reader. Offering
+		// a second, cursorless result would repeat it when the spool is lost.
+		if b.reader != nil && isDurableFeedEnvelope(envelope) {
+			b.lastTerminal = nil
+			return
+		}
 		clone := eventstream.CloneEnvelope(envelope)
 		clone.Cursor = ""
 		clone.Position = nil
