@@ -112,6 +112,13 @@ nonblocking notice and does not fail a Turn. A terminal lifecycle belongs to its
 exact Turn; the Session subscription stays open to observe later user or Bot
 Turns without status polling.
 
+For an admitted main Turn, the Host can persist a producer-confirmed failure
+as a content-free lifecycle mirror in client replay. Match the original
+operation’s Session and target Turn before accepting that result. The mirror
+adds no model input. Older records, a changed head or a denied write can leave
+the terminal absent. In that case keep the outcome unresolved, even if the
+operation committed and the Session is idle.
+
 The Worker samples normal Host configuration at activation: native tools,
 trusted-workspace instructions, MCP, plugins, environment and the native
 permission/approval policy. Bot-private capabilities are scoped to their configured Session. Any application-provided private memory capability remains owned

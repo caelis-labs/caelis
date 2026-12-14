@@ -1126,3 +1126,49 @@ func (w *blockingBoundsWriter) Bounds(ctx context.Context) (streamspool.Bounds, 
 	})
 	return w.Writer.Bounds(ctx)
 }
+
+func TestFeedBrokerDurableFailureHasNoTransientDuplicate(t *testing.T) {
+	reader := &checkpointPageReader{active: session.Session{SessionRef: session.SessionRef{SessionID: "session-1"}}}
+	codec, err := NewCursorCodec(CursorCodecConfig{Secret: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker, err := NewFeedBroker(FeedBrokerConfig{SessionRef: reader.active.SessionRef, Reader: reader, CursorCodec: codec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer broker.Close()
+	result, err := broker.Subscribe(t.Context(), SubscribeRequest{SessionID: "session-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Subscription.Close()
+	ch := result.Subscription.Deliveries()
+	assertFeedDelivery(t, ch, FeedDeliveryReplaceBegin)
+	assertFeedDelivery(t, ch, FeedDeliveryReplaceEnd)
+	assertFeedDelivery(t, ch, FeedDeliverySync)
+	e := &session.Event{ID: "failed", Seq: 1, Type: session.EventTypeLifecycle, Scope: &session.EventScope{TurnID: "A"}, Visibility: session.VisibilityMirror, Lifecycle: &session.EventLifecycle{Status: "failed"}}
+	reader.setEvents(e)
+	terminal := eventstream.TurnFailed("handle", "run", "A", "", time.Now())
+	terminal.SessionID, terminal.EventID = "session-1", e.ID
+	terminal.Position = &eventstream.FeedPosition{Durable: &eventstream.DurableFeedPosition{Seq: e.Seq}}
+	terminal.Delivery = &eventstream.Delivery{Mode: eventstream.DeliveryMirror}
+	if err := broker.Publish(terminal); err != nil {
+		t.Fatal(err)
+	}
+	page := assertFeedDelivery(t, ch, FeedDeliveryAppendPage)
+	if len(page.Events) != 1 || page.Events[0].TurnID != "A" || page.Events[0].EventID != e.ID || !eventstream.IsTurnTerminalLifecycle(page.Events[0]) || page.NextCursor == "" {
+		t.Fatal("missing exact replay terminal")
+	}
+	if err := broker.Seal(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case extra, ok := <-ch:
+		if ok {
+			t.Fatalf("unexpected second terminal delivery: %v", extra.Source)
+		}
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+}
