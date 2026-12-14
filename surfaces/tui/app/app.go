@@ -236,6 +236,7 @@ func (m *Model) appendWelcomeCard() {
 func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	defer func() {
 		if next, ok := model.(*Model); ok {
+			next.checkClipboardTarget()
 			if read := next.scheduleSessionRead(); read != nil {
 				command = tea.Batch(command, read)
 			}
@@ -494,8 +495,10 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 		return m.handleMouse(typed)
 
+	case clipboardPasteResult:
+		return m, m.finishClipboardPaste(typed)
 	case clipboardImageAvailableMsg:
-		m.clipboardProbeInFlight = false
+		m.cancelClipboardProbe = nil
 		m.clipboardImageAvailable = bool(typed)
 		return m, nil
 

@@ -254,10 +254,8 @@ func TestClipboardLargePasteCollapses(t *testing.T) {
 	})
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m := updated.(*Model)
-	ok, err := m.pasteClipboardText()
-	if err != nil || !ok {
-		t.Fatalf("pasteClipboardText() = %v, %v", ok, err)
-	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl | tea.ModShift})
+	runTeaCmds(t, m, cmd)
 	if runes := []rune(m.textarea.Value()); len(runes) != 1 || !isAttachmentSentinel(runes[0]) {
 		t.Fatalf("textarea = %q, want sentinel", m.textarea.Value())
 	}

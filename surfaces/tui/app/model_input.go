@@ -605,6 +605,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleUpdateKey()
 	}
 	if key.Matches(msg, m.keys.Quit) {
+		m.cancelClipboardPaste()
 		return m, m.requestSurfaceQuit()
 	}
 	m.ctrlCArmed = false
@@ -644,6 +645,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.subagentOutputOverlay != nil && (m.workspace.childFocused || !m.workspaceLayout().split) {
 		return m, m.handleSubagentOutputOverlayKey(msg)
+	}
+	if m.paste != nil {
+		if key.Matches(msg, m.keys.Back) {
+			m.cancelClipboardPaste()
+			return m, nil
+		}
+		if key.Matches(msg, m.keys.Send) {
+			return m, nil
+		}
 	}
 	m.refreshCompletionOverlaysBeforeAccept(msg)
 	if handled, cmd := m.handleActiveCompletionKey(msg); handled {
@@ -821,41 +831,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		execLine, displayLine, fileAttachments := m.prepareComposerSubmission()
 		return m.submitInteractiveLine(execLine, displayLine, fileAttachments)
 
-	case key.Matches(msg, m.keys.ImagePaste):
-		pastedImage, err := m.pasteClipboardImage()
-		if err != nil {
-			return m, m.reportClipboardError("paste image", err)
-		}
-		if pastedImage {
-			return m, nil
-		}
-		pasted, err := m.pasteClipboardText()
-		if err != nil {
-			return m, m.reportClipboardError("paste", err)
-		}
-		if pasted {
-			return m, nil
-		}
-		return m, nil
-
-	case key.Matches(msg, m.keys.TextPaste):
-		pasted, textErr := m.pasteClipboardText()
-		if textErr == nil && pasted {
-			return m, nil
-		}
-		if m.shouldFallbackTextPasteToImage(msg) {
-			pastedImage, imageErr := m.pasteClipboardImage()
-			if imageErr == nil && pastedImage {
-				return m, nil
-			}
-		}
-		if textErr != nil {
-			return m, m.reportClipboardError("paste", textErr)
-		}
-		if pasted {
-			return m, nil
-		}
-		return m, nil
+	case key.Matches(msg, m.keys.ImagePaste), key.Matches(msg, m.keys.TextPaste):
+		return m, m.startClipboardPaste(msg, nil)
 
 	default:
 		// Forward to textarea for general text input (and arrow-key navigation).
@@ -867,6 +844,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.textarea, cmd = m.textarea.Update(msg)
 		after := m.textarea.Value()
 		if before != after {
+			if after == "" {
+				m.cancelClipboardPaste()
+			}
 			m.reconcileAttachmentsAfterEdit(before, after)
 			m.syncBackendAttachments()
 		}
@@ -1213,28 +1193,6 @@ func (m *Model) insertComposerText(text string) {
 	m.syncInputFromTextareaAndFollow()
 }
 
-func (m *Model) pasteClipboardImage() (bool, error) {
-	if m == nil || m.cfg.PasteClipboardImage == nil {
-		return false, nil
-	}
-	oldAttachmentCount := len(m.inputAttachments)
-	names, _, err := m.cfg.PasteClipboardImage()
-	if err != nil {
-		return false, err
-	}
-	if len(names) == 0 {
-		return false, nil
-	}
-	added := names
-	if oldAttachmentCount < len(names) {
-		added = names[oldAttachmentCount:]
-	}
-	m.insertAttachmentsAtCursor(added)
-	m.dismissVisibleHint()
-	m.syncTextareaChrome()
-	return len(added) > 0, nil
-}
-
 func (m *Model) shouldFallbackTextPasteToImage(msg tea.KeyMsg) bool {
 	if msg.String() != "ctrl+v" {
 		return false
@@ -1493,6 +1451,7 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 	}
 
 	if !opts.preserveComposer {
+		m.cancelClipboardPaste()
 		m.textarea.SetValue("")
 		m.textarea.CursorStart()
 		m.input = m.input[:0]

@@ -179,14 +179,22 @@ func TestClipboardCommandHelperProcess(t *testing.T) {
 	<-interrupt
 }
 
-func TestClipboardCommandLabelRedactsArguments(t *testing.T) {
-	err := formatClipboardCommandError(clipboardCommand{
-		name:  "powershell.exe",
-		args:  []string{"-Command", "very long script body"},
-		label: "Windows clipboard image reader",
-	}, "", errors.New("timed out after 8s"))
-	if got := err.Error(); got != "Windows clipboard image reader: timed out after 8s" {
-		t.Fatalf("formatted error = %q", got)
+func TestWindowsClipboardImageTimeoutRedactsDiagnostics(t *testing.T) {
+	cmd := windowsClipboardImageCommand()
+	for _, tc := range []struct{ stderr, stage string }{
+		{"private path or script", "start PowerShell"},
+		{"load Windows Forms\r\nopen clipboard\r\nget image\r\nsensitive text", "get image"},
+		{"get image\nencode PNG\n", "encode PNG"},
+		{"transfer PNG\ncollect result\n", "collect result"},
+	} {
+		err := formatClipboardCommandError(cmd, tc.stderr, errors.New("timed out after 8s"))
+		if got := err.Error(); got != "Windows clipboard image reader: "+tc.stage+": timed out after 8s" {
+			t.Errorf("unexpected diagnostic %q", got)
+		}
+	}
+	err := clipboardFileError("write temporary image", &os.PathError{Op: "write", Path: "private path", Err: os.ErrPermission})
+	if strings.Contains(err.Error(), "private path") || !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
 	}
 }
 

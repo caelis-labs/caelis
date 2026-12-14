@@ -66,23 +66,29 @@ func (m *Model) handlePaneEditorKey(msg tea.KeyMsg) tea.Cmd {
 	defer state.reconcileEditorAttachments()
 	switch {
 	case k.Code == tea.KeyUp && state.editor.Value() == "" && len(state.history) > 0:
+		m.cancelClipboardPaste()
 		state.historyIndex = len(state.history) - 1
 		state.editor.SetValue(state.history[state.historyIndex])
 		state.attachments = cloneInputAttachments(state.historyAttachments[state.historyIndex])
 		movePromptTextareaCursor(&state.editor, len([]rune(state.editor.Value())))
 		return nil
 	case k.Code == tea.KeyDown && state.historyIndex >= 0:
+		m.cancelClipboardPaste()
 		state.editor.Reset()
 		state.attachments = nil
 		state.historyIndex = -1
 		return nil
 	case k.Code == tea.KeyEscape:
+		m.cancelClipboardPaste()
 		m.clearSubagentOutputSelection()
 		return nil
 	case key.Matches(msg, m.keys.InsertNewline):
 		state.editor.InsertString("\n")
 		return nil
 	case k.Code == tea.KeyEnter && k.Mod&tea.ModShift == 0 && k.Mod&tea.ModAlt == 0:
+		if m.paste != nil {
+			return nil
+		}
 		return m.submitPanePrompt()
 	case k.Code == tea.KeyEnd && state.editor.Value() == "":
 		state.followTail = true
@@ -99,8 +105,7 @@ func (m *Model) handlePaneEditorKey(msg tea.KeyMsg) tea.Cmd {
 		m.scrollSubagentOutputOverlay(m.subagentOutputOverlayPageSize())
 		return nil
 	case key.Matches(msg, m.keys.ImagePaste), key.Matches(msg, m.keys.TextPaste):
-		m.pastePaneClipboard(state, msg)
-		return nil
+		return m.startClipboardPaste(msg, state)
 	case msg.String() == "ctrl+c":
 		state.inputStatus = m.paneKeyHint(m.keys.PaneToggle) + " · agent keeps running"
 		return nil
@@ -112,7 +117,11 @@ func (m *Model) handlePaneEditorKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	state.historyIndex = -1
 	var cmd tea.Cmd
+	hadDraft := state.editor.Value() != ""
 	state.editor, cmd = state.editor.Update(msg)
+	if hadDraft && state.editor.Value() == "" {
+		m.cancelClipboardPaste()
+	}
 	return cmd
 }
 

@@ -383,19 +383,6 @@ func (m *Model) insertComposerTextOrCollapse(text string) {
 	m.syncTextareaChrome()
 }
 
-func (m *Model) pasteClipboardText() (bool, error) {
-	text, err := m.readClipboardText()
-	if err != nil {
-		return false, err
-	}
-	text = normalizeClipboardText(text)
-	if text == "" {
-		return false, nil
-	}
-	m.insertComposerTextOrCollapse(text)
-	return true, nil
-}
-
 func composeInputDisplay(value string, cursor int, attachments []inputAttachment) (string, int) {
 	display, displayCursor, _ := composeInputDisplayWithMap(value, cursor, attachments)
 	return display, displayCursor
@@ -606,6 +593,7 @@ func adjustAttachmentOffsetsForTextEdit(items []inputAttachment, before string, 
 }
 
 func (m *Model) restoreHistoryEntry(text string, attachments []inputAttachment) {
+	m.cancelClipboardPaste()
 	// History stores expanded paste text (no paste tokens). Image attachments
 	// may still carry offsets into that expanded string — re-insert sentinels.
 	m.textarea.SetValue("")
@@ -667,13 +655,6 @@ func (m *Model) restoreHistoryEntry(text string, attachments []inputAttachment) 
 	m.syncBackendAttachments()
 	m.adjustTextareaHeight()
 	m.followComposerCursor()
-}
-
-func (m *Model) readClipboardText() (string, error) {
-	if m.cfg.ReadClipboardText != nil {
-		return m.cfg.ReadClipboardText()
-	}
-	return defaultReadClipboardText()
 }
 
 func (m *Model) writeClipboardText(text string) error {

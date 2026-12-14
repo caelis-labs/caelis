@@ -959,9 +959,7 @@ func TestImagePasteWhileRunningAddsAttachment(t *testing.T) {
 
 	updated, cmd := model.handleKey(tea.KeyPressMsg(tea.Key{Text: imagePasteKeysForPlatform(runtime.GOOS, isWSL())[0]}))
 	m := updated.(*Model)
-	if cmd != nil {
-		t.Fatal("running image paste command != nil, want attachment inserted without hint")
-	}
+	runTeaCmds(t, m, cmd)
 	if m.hint != "" {
 		t.Fatalf("model hint = %q, want no running-specific image hint", m.hint)
 	}
@@ -1195,8 +1193,9 @@ func TestWindowsCtrlVFallsBackToImageWhenTextClipboardEmpty(t *testing.T) {
 	})
 	model.keys = defaultKeyMapForPlatform("windows", false)
 
-	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
 	m := updated.(*Model)
+	runTeaCmds(t, m, cmd)
 	if runes := []rune(m.textarea.Value()); len(runes) != 1 || !isAttachmentSentinel(runes[0]) {
 		t.Fatalf("textarea value = %q, want image sentinel", m.textarea.Value())
 	}
@@ -1219,8 +1218,9 @@ func TestWindowsCtrlVPrefersTextClipboardOverImageFallback(t *testing.T) {
 	})
 	model.keys = defaultKeyMapForPlatform("windows", false)
 
-	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
 	m := updated.(*Model)
+	runTeaCmds(t, m, cmd)
 	if imageCalled {
 		t.Fatal("PasteClipboardImage should not run when text paste succeeds")
 	}
@@ -1244,8 +1244,9 @@ func TestWindowsCtrlVFallsBackToImageWhenTextClipboardErrors(t *testing.T) {
 	})
 	model.keys = defaultKeyMapForPlatform("windows", false)
 
-	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
 	m := updated.(*Model)
+	runTeaCmds(t, m, cmd)
 	if m.hint != "" {
 		t.Fatalf("model hint = %q, want no text paste error after image fallback", m.hint)
 	}
@@ -1269,8 +1270,9 @@ func TestWindowsCtrlVFallsBackToImageWhileRunning(t *testing.T) {
 	model.liveTurn.Active = true
 	model.keys = defaultKeyMapForPlatform("windows", false)
 
-	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
+	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl}))
 	m := updated.(*Model)
+	runTeaCmds(t, m, cmd)
 	if !imageCalled {
 		t.Fatal("PasteClipboardImage was not called while model is running")
 	}
@@ -1293,8 +1295,9 @@ func TestWindowsCtrlShiftVDoesNotUseImageFallback(t *testing.T) {
 	})
 	model.keys = defaultKeyMapForPlatform("windows", false)
 
-	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl | tea.ModShift}))
+	updated, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: 'v', Mod: tea.ModCtrl | tea.ModShift}))
 	m := updated.(*Model)
+	runTeaCmds(t, m, cmd)
 	if imageCalled {
 		t.Fatal("PasteClipboardImage should not run for Ctrl+Shift+V text paste")
 	}

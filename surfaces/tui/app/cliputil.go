@@ -24,6 +24,7 @@ type clipboardCommand struct {
 	args    []string
 	label   string
 	timeout time.Duration
+	stage   func(string) string
 }
 
 var (
@@ -53,11 +54,12 @@ func isWSL() bool {
 	return false
 }
 
-func defaultReadClipboardText() (string, error) {
+func defaultReadClipboardText(ctx context.Context) (string, error) {
 	if isWSL() {
-		return wslReadText()
+		out, err := runClipboardOutputCommand(ctx, clipboardCommand{name: "powershell.exe", args: []string{"-NoProfile", "-Command", "Get-Clipboard"}, label: "WSL clipboard text reader"})
+		return strings.TrimRight(string(out), "\r\n"), err
 	}
-	return nativeReadText()
+	return nativeReadText(ctx)
 }
 
 func defaultWriteClipboardText(text string) error {
@@ -67,7 +69,7 @@ func defaultWriteClipboardText(text string) error {
 	return nativeWriteText(text)
 }
 
-func nativeReadText() (string, error) {
+func nativeReadText(ctx context.Context) (string, error) {
 	cmds := readClipboardCommands()
 	if len(cmds) == 0 {
 		return "", fmt.Errorf("clipboard read is unsupported on %s", clipboardGOOS)
@@ -75,7 +77,7 @@ func nativeReadText() (string, error) {
 
 	var errs []error
 	for _, spec := range cmds {
-		out, err := runClipboardOutputCommand(spec)
+		out, err := runClipboardOutputCommand(ctx, spec)
 		if err == nil {
 			return strings.TrimRight(string(out), "\r\n"), nil
 		}
@@ -153,7 +155,7 @@ func writeClipboardCommands() []clipboardCommand {
 
 func runClipboardCommand(spec clipboardCommand, input string) error {
 	timeout := clipboardCommandTimeoutFor(spec)
-	ctx, cancel := clipboardCommandContext(timeout)
+	ctx, cancel := clipboardCommandContext(context.Background(), timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, spec.name, spec.args...)
@@ -170,9 +172,9 @@ func runClipboardCommand(spec clipboardCommand, input string) error {
 	return nil
 }
 
-func runClipboardOutputCommand(spec clipboardCommand) ([]byte, error) {
+func runClipboardOutputCommand(parent context.Context, spec clipboardCommand) ([]byte, error) {
 	timeout := clipboardCommandTimeoutFor(spec)
-	ctx, cancel := clipboardCommandContext(timeout)
+	ctx, cancel := clipboardCommandContext(parent, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, spec.name, spec.args...)
@@ -196,15 +198,18 @@ func clipboardCommandTimeoutFor(spec clipboardCommand) time.Duration {
 	return clipboardCommandTimeout
 }
 
-func clipboardCommandContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+func clipboardCommandContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout <= 0 {
-		return context.WithCancel(context.Background())
+		return context.WithCancel(parent)
 	}
-	return context.WithTimeout(context.Background(), timeout)
+	return context.WithTimeout(parent, timeout)
 }
 
 func formatClipboardCommandError(spec clipboardCommand, stderr string, err error) error {
 	detail := strings.TrimSpace(stderr)
+	if spec.stage != nil {
+		detail = spec.stage(stderr)
+	}
 	if detail != "" {
 		return fmt.Errorf("%s: %s: %w", spec.String(), detail, err)
 	}
@@ -255,16 +260,6 @@ func writeOSC52ClipboardText(text string) error {
 		return fmt.Errorf("osc52 clipboard: %w", err)
 	}
 	return nil
-}
-
-func wslReadText() (string, error) {
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-Command", "Get-Clipboard")
-	winproc.ConfigureHiddenConsole(cmd)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(string(out), "\r\n"), nil
 }
 
 func wslWriteText(text string) error {

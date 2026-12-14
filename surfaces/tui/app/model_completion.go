@@ -50,6 +50,7 @@ func (m *Model) handlePaletteKey(msg tea.KeyMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.Accept):
 		item, ok := m.palette.SelectedItem().(commandItem)
 		if ok {
+			m.cancelClipboardPaste()
 			m.textarea.SetValue("/" + item.name)
 			m.textarea.CursorEnd()
 			m.adjustTextareaHeight()
@@ -459,6 +460,7 @@ func completionCandidateStableKey(candidate CompletionCandidate) string {
 }
 
 func (m *Model) setInputText(text string) {
+	m.cancelClipboardPaste()
 	m.input = []rune(text)
 	m.cursor = len(m.input)
 	m.clearInputAttachments()
