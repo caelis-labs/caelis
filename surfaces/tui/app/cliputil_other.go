@@ -9,10 +9,10 @@ import (
 
 func hasWindowsClipboardImage() bool { return false }
 func pasteNativeWindowsImage(context.Context) ([]string, string, error) {
-	return nil, "", fmt.Errorf("Windows clipboard unavailable")
+	return nil, "", fmt.Errorf("cannot read the Windows clipboard on %s", clipboardGOOS)
 }
 func readWindowsClipboardText(context.Context) (string, error) {
-	return "", fmt.Errorf("Windows clipboard unavailable")
+	return "", fmt.Errorf("cannot read the Windows clipboard on %s", clipboardGOOS)
 }
 
 func writeWindowsClipboardText(text string) error {
