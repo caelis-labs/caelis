@@ -97,7 +97,19 @@ func (b applicationResourceBridge) publish(ctx context.Context, inputJSON json.R
 	if err := decodeResourceInput(inputJSON, &input); err != nil {
 		return tool.Result{}, err
 	}
-	if !localArtifactPath(input.Path) || strings.TrimSpace(input.Name) == "" || strings.TrimSpace(input.MediaType) == "" || b.store == nil {
+	// Convert only separators before validation. Cleaning here would hide dot
+	// components and repeated separators from the workspace path check.
+	input.Path = filepath.FromSlash(input.Path)
+	if !localArtifactPath(input.Path) {
+		return tool.Result{}, fmt.Errorf("%w: PublishArtifact path must be workspace-relative without empty, '.' or '..' components", sessionprofile.ErrInvalid)
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		return tool.Result{}, fmt.Errorf("%w: PublishArtifact name must not be blank", sessionprofile.ErrInvalid)
+	}
+	if strings.TrimSpace(input.MediaType) == "" {
+		return tool.Result{}, fmt.Errorf("%w: PublishArtifact media_type must not be blank", sessionprofile.ErrInvalid)
+	}
+	if b.store == nil {
 		return tool.Result{}, sessionprofile.ErrInvalid
 	}
 	root, err := os.OpenRoot(b.workspace)
