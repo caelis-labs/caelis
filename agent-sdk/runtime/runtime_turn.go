@@ -347,21 +347,15 @@ func (r *Runtime) appendRuntimeEventOrLifecycle(
 		defer cancel()
 		return r.sessions.AppendEvent(cleanup, session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event})
 	}
-	appendCtx := ctx
+	req := session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event}
 	if event.Type == session.EventTypeToolResult {
-		cleanup, cancel := toolbinding.ResultSettlementContext(ctx)
-		defer cancel()
-		appendCtx = cleanup
+		return r.appendToolResult(ctx, req)
 	}
-	persisted, err := r.sessions.AppendEvent(appendCtx, session.AppendEventRequest{
-		SessionRef:    ref,
-		MutationGuard: session.RuntimeMutationGuard(ctx),
-		Event:         event,
-	})
+	persisted, err := r.sessions.AppendEvent(ctx, req)
 	if err == nil {
 		return persisted, nil
 	}
-	if event.Type == session.EventTypeToolCall || event.Type == session.EventTypeToolResult || event.Type == session.EventTypeContext && strings.HasPrefix(event.ID, "hook-feedback:") {
+	if event.Type == session.EventTypeToolCall || event.Type == session.EventTypeContext && strings.HasPrefix(event.ID, "hook-feedback:") {
 		confirmed, readErr := r.reconcileEventAppend(ctx, ref, event)
 		if confirmed != nil {
 			return confirmed, nil

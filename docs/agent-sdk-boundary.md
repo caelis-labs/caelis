@@ -431,8 +431,12 @@ Missing results are repaired only under an exclusive Session fence after the
 prior producer has drained or Host ownership has been transferred. Repair appends
 an `execution_interrupted` result expressing an unknown outcome, never dispatches
 a tool, and preserves every existing result. Uncertain appends are reconciled by
-the original event identity and complete payload. A failed reconciliation stops
-the caller. It never creates a new operation identity.
+the original event identity and complete payload. After a successful tool's
+result write times out, Runtime can retry that same receipt once within the
+readback budget. The snapshot must show the exact call still pending. The
+retry checks its revision under the original writer guard. A committed warning,
+failed read or conflicting result never authorizes another write. An unconfirmed
+receipt stops the Turn without repeating the tool.
 
 For a missing or misplaced tool result, start with
 [`session.PairToolFacts`](../agent-sdk/session/tool_pairs.go). Each occurrence
