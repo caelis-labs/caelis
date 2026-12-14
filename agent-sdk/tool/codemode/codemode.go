@@ -278,16 +278,16 @@ const MetadataScriptCompletion = "code_mode_script_completion"
 
 // Guidance supplies usage preferences; Tool.Definition owns the script API.
 // Runtime appends partial catalog hints separately.
-const Guidance = `Call known tools directly, including schemas from Skills. Search for unknown tools or arguments. Await dependent operations; express independent work concurrently. Runtime schedules execution. Submit js_exec scripts sequentially. After yield, observe the original Task to completion before the next script, or use reset:true to abort the old script. Task controls work independently of the VM.`
+const Guidance = `Call available tools directly using names and arguments from Skills or prior context. No initial search needed, even in a new JS VM. Use tools.search for unknown tools or arguments, or to refresh a stale MCP binding. Await dependencies. Run independent work concurrently. Runtime schedules execution. Submit js_exec sequentially. After yield, await original Task completion or abort with reset:true before the next script. Task controls run outside the VM.`
 
-const description = `Top-level await works. Use return to select output (default null), e.g. return (await Read(args)).data.content. Use tools.call(name,args) as a fallback.
-Top-level bindings persist and can be redeclared in later scripts. Scope and const rules apply within a script. runtime.sha256(input) hashes a UTF-8 string, unsigned byte view or integer byte array (up to 1 MiB) to lowercase hex.
+const description = `Top-level await: return await Read(args). return selects output (default null). New JS VM: no search for known tools. Fallback: tools.call(name,args).
+Top-level bindings persist. Later scripts may redeclare them. Scope and const rules apply per script. runtime.sha256(input): UTF-8 string, unsigned byte view or integer byte array (up to 1 MiB) to lowercase hex.
 
-Success returns a Body. result.data is schema-checked structured output (undefined if absent, null if JSON null). result.text joins only text blocks with newlines. Return the original Body to preserve raw JSON, or select fields and original result.media references. Copies cannot attach media. Numbers may round. Omit undefined and stringify BigInt.
+Success Body: result.data is schema-checked structured output (undefined if absent, null if JSON null). result.text joins only text blocks with newlines. Return the original Body for raw JSON. Use original result.media references only. Numbers may round. Omit undefined and stringify BigInt.
 
-await tools.search({query?,after?}) returns {tools,next:string|null}. Browse with tools.search() or query by service and method. Pass next as after with the same query. await tools.search({name}) returns and binds one entry. Read input_schema, call_path and output_format:"body". Optional output_schema describes .data. tools.search({names}) returns {tools:[{name,entry} or {name,error_code}]} in input order (1–16 names).
+Browse tools.search() or await tools.search({query?,after?}) by service/method for {tools,next:string|null}. Pass next as after, same query. The first direct MCP call pins tool identity and version. await tools.search({name}) sets or refreshes that binding and returns one entry: input_schema, call_path, output_format:"body". Optional output_schema describes .data. tools.search({names}) returns {tools:[{name,entry} or {name,error_code}]} in input order (1–16). Search ignores extra options.
 
-Search ignores extra options. Recoverable call errors fulfill with {ok:false,code,message,outcome,call_id?}; check r.ok===false before using the success shape. If present, r.result holds diagnostic text and original media. Select it explicitly to include it. On stale_revision, search again and rebuild args. Never replay unknown outcomes; inspect the original call ID. runtime.state() reports generation/execution.`
+Recoverable errors resolve to {ok:false,code,message,outcome,call_id?}. Check r.ok===false first. Optional r.result holds diagnostic text and original media. Select it explicitly. On stale_revision, use tools.search({name}) and review input_schema to rebuild args. Never auto-retry. Never replay unknown outcomes. Inspect the original call ID. runtime.state() reports generation/execution.`
 
 // Tool is a concrete declaration, retained until Runtime injects its Host.
 // Product assembly uses the fixed ToolName. Runtime binds one environment to each active Session.
@@ -305,7 +305,7 @@ type Tool struct {
 func (t *Tool) Definition() tool.Definition {
 	properties := map[string]any{
 		"code":          map[string]any{"type": "string", "minLength": 1, "description": "Async JavaScript function body."},
-		"reset":         map[string]any{"type": "boolean", "const": true, "description": "Clear bindings and interrupt any active script without undoing its effects."},
+		"reset":         map[string]any{"type": "boolean", "const": true, "description": "Clear JavaScript variables and interrupt any active script without undoing its effects."},
 		"yield_time_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 60000, "default": 10000, "description": "Foreground wait in milliseconds, not an execution timeout. After yield, use Task outside the VM with the original script handle, not a child command handle."},
 	}
 	sources := []any{map[string]any{"required": []string{"code"}}}

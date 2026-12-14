@@ -48,6 +48,40 @@ func TestOriginalNamesWithoutSearch(t *testing.T) {
 	}
 }
 
+func TestKnownToolsWithoutSearchAcrossVMs(t *testing.T) {
+	t.Parallel()
+	h := &namedTestHost{names: []codemode.ToolRoute{
+		{Name: "Read"}, {Name: "docs__read", Server: "docs", Tool: "read"},
+	}}
+	var calls []string
+	h.call = func(_ context.Context, name string, args json.RawMessage) (codemode.Reply, error) {
+		calls = append(calls, name+string(args))
+		return codemode.Reply{Parts: []codemode.Part{{Kind: "text", Text: name}}}, nil
+	}
+	// HostCalls counts both calls and searches, unlike the startup name snapshot.
+	var requests int
+	executor := &Executor{Observe: func(m Metrics) { requests += m.HostCalls }}
+	for vm := range 2 {
+		env := executor.NewEnvironment()
+		calls = nil
+		requests = 0
+		for page := 1; page <= 2; page++ {
+			code := fmt.Sprintf(`return [(await Read({page:%d})).text, (await docs.read({page:%d})).text];`, page, page)
+			out, err := env.Execute(t.Context(), fixed(code), codemode.Limits{}, h)
+			if err != nil || string(out.Value) != `["Read","docs__read"]` {
+				_ = env.Close()
+				t.Fatalf("VM %d page %d: %s %v", vm, page, out.Value, err)
+			}
+		}
+		if err := env.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if requests != 4 || strings.Join(calls, ",") != `Read{"page":1},docs__read{"page":1},Read{"page":2},docs__read{"page":2}` {
+			t.Fatalf("VM %d: host requests=%d calls=%v", vm, requests, calls)
+		}
+	}
+}
+
 func TestNameCollisionsPreserveGlobalsAndQualifiedRoutes(t *testing.T) {
 	t.Parallel()
 	h := &namedTestHost{names: []codemode.ToolRoute{

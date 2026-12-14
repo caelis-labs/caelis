@@ -22,15 +22,12 @@ relative to the working directory. Use tools for filesystem and network I/O, and
 RunCommand remains available both as a native function call and inside JavaScript.
 Both routes use the same command producer, policy, approval, tool facts and Task controls.
 
-Call a known tool directly using the syntax shown by its name and schema. This
-works for tools learned from Skills too; no search is needed when the schema is
-known. Calls may use function or method syntax, for example:
+Call an available tool directly when you know its name and arguments from
+Skills or prior context. No search is needed on the first call, on later calls
+or in a new JS VM. Session availability and permission checks still apply.
 
 ```javascript
-{
-  const response = await Read(args);
-  return response.data.content;
-}
+return await Read({path: "input.json"});
 ```
 
 Method calls follow the same contract:
@@ -53,7 +50,7 @@ establish that a connecting service has no tools.
 
 `await tools.search({name})` returns one plain object with the complete input
 schema, optional `output_schema`, original service metadata and `call_path`.
-Exact lookup records the current tool binding. The entry's `output_format: "body"`
+For MCP, exact lookup sets or refreshes the identity and version binding. The entry's `output_format: "body"`
 describes calls to that tool, not the search result. When declared,
 `output_schema` describes the tool call's `.data`. Unknown names fail without
 falling back to a keyword query. `tools.search({names})` performs up to 16 exact
@@ -61,6 +58,26 @@ lookups and returns `{tools:[{name,entry} or {name,error_code}]}` in input order
 within the call and reply budgets. `call_path` qualifies installed shortcuts
 with `globalThis` so a local variable with the tool or service name cannot
 shadow them. Otherwise it uses `tools.call(name, args)`.
+
+If you know the name but need the arguments, inspect the exact entry first.
+
+```javascript
+return await tools.search({name: "docs__read"});
+```
+
+For a known MCP method, handle `stale_revision` by returning the refreshed
+entry for review. Pass other results through unchanged.
+
+```javascript
+const r = await docs.read({value: 1});
+if (r.ok === false && r.code === "stale_revision") {
+  return await tools.search({name: "docs__read"});
+}
+return r;
+```
+
+Check the new `input_schema` and rebuild the arguments before deciding whether
+to make a new call. Never replay the original call automatically.
 
 Successful tool calls return a Body, through direct functions and `tools.call`
 alike:
@@ -176,9 +193,8 @@ authority. Execution cancellation interrupts and, if necessary, kills the origin
 worker. Cleanup is bounded at the process boundary; pending tool producers keep
 their existing Runtime receipt and quiescence obligations.
 
-Exact misses report `not_found`; ambiguous matches report `too_many_matches`. A `stale_revision`
-error means search again and revise the arguments. Observe unknown outcomes
-without replaying the input.
+Exact misses report `not_found` and ambiguous matches report `too_many_matches`.
+For unknown outcomes, inspect the original call ID without replaying the input.
 
 ## Runtime-owned execution contracts
 
@@ -187,8 +203,7 @@ compaction and file-Store resume. A first direct MCP call without a prior bindin
 pins the current real Tool identity/version. Its arguments and execution still
 pass normal Runtime schema and policy admission. Later calls enforce that binding.
 If the bound MCP source or schema changes, the direct call fails stale before
-executing old arguments. Use `tools.search({name})` to get the complete schema and
-explicitly refresh the binding, then make a later call under the refreshed binding.
+executing old arguments. Resetting the VM preserves this check.
 Each VM snapshots current Session names; a later VM sees newly ready tools, and a
 search result's `call_path` can resolve a name that became ready during the current
 execution. Explicit search can refresh a tool already declared to the model by
