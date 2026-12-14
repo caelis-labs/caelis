@@ -30,29 +30,60 @@ import (
 
 type factResultFault struct {
 	*inmemory.Store
-	kind   string
-	failed atomic.Bool
+	kind     string
+	attempts atomic.Int32
+	first    session.AppendEventRequest
+}
+
+func (s *factResultFault) LoadSession(ctx context.Context, req session.LoadSessionRequest) (session.LoadedSession, error) {
+	if s.kind == "unreadable" && s.attempts.Load() > 0 {
+		return session.LoadedSession{}, context.DeadlineExceeded
+	}
+	return s.Store.LoadSession(ctx, req)
 }
 
 func (s *factResultFault) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
-	if req.Event.Type == session.EventTypeToolResult && req.Event.Tool != nil && req.Event.Tool.ID == "B" && s.failed.CompareAndSwap(false, true) {
-		if s.kind == "absent" {
-			return nil, errors.New("fixture: result write failed before commit")
-		}
-		if s.kind == "different" {
-			req.Event = session.CloneEvent(req.Event)
-			req.Event.Tool.Error = "different full payload"
-		}
-		persisted, err := s.Store.AppendEvent(ctx, req)
-		if err != nil {
-			return persisted, err
-		}
-		if s.kind == "warning" {
-			return persisted, &session.CommittedError{Err: errors.New("fixture: committed report failure")}
-		}
-		return nil, errors.New("fixture: unknown append report")
+	if req.Event.Type != session.EventTypeToolResult || req.Event.Tool == nil || req.Event.Tool.ID != "B" {
+		return s.Store.AppendEvent(ctx, req)
 	}
-	return s.Store.AppendEvent(ctx, req)
+	attempt := s.attempts.Add(1)
+	if attempt == 1 {
+		s.first = req
+		s.first.Event = session.CloneEvent(req.Event)
+	} else if req.ExpectedRevision == nil || req.MutationGuard != s.first.MutationGuard ||
+		req.SessionRef != s.first.SessionRef || !reflect.DeepEqual(req.Event, s.first.Event) {
+		return nil, errors.New("result retry changed the original receipt or lost its guard")
+	}
+	switch s.kind {
+	case "absent":
+		return nil, errors.New("fixture: result write failed before commit")
+	case "unreadable", "persistent timeout":
+		return nil, context.DeadlineExceeded
+	case "timeout", "retry lost reply":
+		if attempt == 1 {
+			return nil, context.DeadlineExceeded
+		}
+	case "already settled":
+		req.Event = session.CloneEvent(req.Event)
+		req.Event.ID, req.Event.IdempotencyKey = "prior", "prior"
+	case "different":
+		req.Event = session.CloneEvent(req.Event)
+		req.Event.Tool.Error = "different full payload"
+	}
+	persisted, err := s.Store.AppendEvent(ctx, req)
+	if err != nil {
+		return persisted, err
+	}
+	switch s.kind {
+	case "warning":
+		return persisted, &session.CommittedError{Err: context.DeadlineExceeded}
+	case "timeout":
+		return persisted, nil
+	case "unknown":
+		return nil, errors.New("fixture: unknown append report")
+	default:
+		return nil, context.DeadlineExceeded
+	}
 }
 
 type factSerialModel struct{ model.LLM }
@@ -65,7 +96,22 @@ func (m factSerialModel) Capabilities() model.Capabilities {
 
 func TestToolFactsResultWriteNeverReplaysEffect(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"absent", "warning", "unknown", "different"} {
+	for _, tc := range []struct {
+		kind     string
+		attempts int32
+		failed   bool
+	}{
+		{"absent", 1, true},
+		{"warning", 1, false},
+		{"unknown", 1, false},
+		{"different", 1, true},
+		{"already settled", 1, true},
+		{"timeout", 2, false},
+		{"retry lost reply", 2, false},
+		{"persistent timeout", 2, true},
+		{"unreadable", 1, true},
+	} {
+		kind := tc.kind
 		t.Run(kind, func(t *testing.T) {
 			base, active := newToolFactTestSession(t, "result-fault-"+kind)
 			store := &factResultFault{Store: base, kind: kind}
@@ -93,12 +139,14 @@ func TestToolFactsResultWriteNeverReplaysEffect(t *testing.T) {
 				t.Fatal(err)
 			}
 			runErr := run.Handle.WaitCompletion(t.Context())
-			failed := kind == "absent" || kind == "different"
-			if failed != (runErr != nil) {
+			if store.attempts.Load() != tc.attempts {
+				t.Fatalf("result writes=%d, want %d, completion=%v", store.attempts.Load(), tc.attempts, runErr)
+			}
+			if tc.failed != (runErr != nil) {
 				t.Fatalf("completion=%v", runErr)
 			}
 			wantC := 1
-			if failed {
+			if tc.failed {
 				wantC = 0
 			}
 			if counts["A"] != 1 || counts["B"] != 1 || counts["C"] != wantC {
@@ -148,6 +196,15 @@ func TestToolFactsResultWriteNeverReplaysEffect(t *testing.T) {
 			for _, pair := range pairs {
 				if pair.Result == nil {
 					t.Fatal("missing result")
+				}
+			}
+			if !tc.failed && (pairs[1].Result.Tool.Outcome != session.ToolOutcomeSucceeded || pairs[1].Result.ID != store.first.Event.ID) {
+				t.Fatal("successful turn did not preserve the original result")
+			}
+			if kind == "persistent timeout" || kind == "unreadable" {
+				if !errors.Is(runErr, context.DeadlineExceeded) || pairs[1].Result.Tool.Outcome != session.ToolOutcomeUnknown ||
+					pairs[1].Result.Tool.ErrorCode != "execution_interrupted" {
+					t.Fatalf("unconfirmed receipt lost its deadline or interruption: %v", runErr)
 				}
 			}
 			if counts["C"] != wantC || counts["A"] != 1 || counts["B"] != 1 {
