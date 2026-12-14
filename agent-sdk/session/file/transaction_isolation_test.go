@@ -62,6 +62,70 @@ func isolationAppend(active session.Session) session.AppendEventRequest {
 	}}
 }
 
+// A successful point recovery has already updated its index row. Do not
+// acquire another SQLite writer while holding the exclusive namespace
+// gate just to remove a clean marker.
+func TestIndexedRecoveryDoesNotRewriteEmptyRetainedIndex(t *testing.T) {
+	store, a, b := interruptedSessionAppend(t)
+	db, err := store.openSessionIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	held := false
+	store.transactionRecoveryScan = func() {
+		if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+			t.Fatal(err)
+		}
+		held = true
+	}
+	loaded, err := store.LoadSession(t.Context(), session.LoadSessionRequest{SessionRef: a.SessionRef})
+	store.transactionRecoveryScan = nil
+	if !held {
+		t.Fatal("did not reach marker cleanup after recovering the WAL", err)
+	}
+	if _, releaseErr := db.Exec("ROLLBACK"); releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if err != nil || len(loaded.Events) != 1 || loaded.Events[0].ID != "event-a" {
+		t.Fatalf("point recovery depended on an unrelated SQLite writer: %v", err)
+	}
+	if _, err := os.Stat(store.transactionRecoveryMarkerPath()); !os.IsNotExist(err) {
+		t.Fatalf("clean recovery marker not retired: %v", err)
+	}
+	if _, err := store.AppendEvent(t.Context(), isolationAppend(b)); err != nil {
+		t.Fatal(err)
+	}
+	checkIsolatedEvent(t, store, a)
+	checkIsolatedEvent(t, store, b)
+}
+
+func TestCleanRecoverySweepDoesNotNeedSQLiteWriter(t *testing.T) {
+	store := NewStore(Config{RootDir: t.TempDir()})
+	if _, err := store.StartSession(t.Context(), session.StartSessionRequest{AppName: "caelis", UserID: "user"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.updateTransactionMarker(t.Context(), "interrupted\n", true); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.openSessionIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = db.Exec("ROLLBACK") }()
+	list, err := store.ListSessions(t.Context(), session.ListSessionsRequest{})
+	if err != nil || len(list.Sessions) != 1 {
+		t.Fatal("clean sweep tried to acquire another writer", err)
+	}
+	if _, err := os.Stat(store.transactionRecoveryMarkerPath()); !os.IsNotExist(err) {
+		t.Fatal("stale marker", err)
+	}
+}
+
 func TestSessionRecoveryDoesNotChargeOtherSessionForPendingWAL(t *testing.T) {
 	t.Parallel()
 	store, a, b := interruptedSessionAppend(t)

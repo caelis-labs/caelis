@@ -71,8 +71,14 @@ func (s *Store) recoveryWork(ctx context.Context, root *storeRootLock, r *transa
 	if r.deferred && len(r.retained) == 0 {
 		return nil, nil
 	}
-	if err := s.indexRetainedTransactions(r.retained, !r.deferred); err != nil || r.deferred {
-		return nil, err
+	// An indexed point recovery already committed its Session row. A clean
+	// scan has no new reservations to publish. Never take the SQLite writer
+	// under the exclusive gate to prune stale rows here. Lookups verify the
+	// WAL still exists, and a full recovery owns that maintenance.
+	if !r.pointHeld || len(r.retained) != 0 {
+		if err := s.indexRetainedTransactions(r.retained, !r.deferred); err != nil || r.deferred {
+			return nil, err
+		}
 	}
 	if err := s.clearTransactionRecoveryMarker(ctx); err != nil {
 		return nil, err
@@ -377,6 +383,14 @@ func (s *Store) indexRetainedTransactions(retained map[string]string, complete b
 		return err
 	}
 	defer db.Close()
+	if len(retained) == 0 {
+		// DELETE takes the SQLite writer even for an empty table.
+		// The namespace gate keeps reservations stable across this read.
+		var stale bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM unreadable_transactions)").Scan(&stale); err != nil || !stale {
+			return err
+		}
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
