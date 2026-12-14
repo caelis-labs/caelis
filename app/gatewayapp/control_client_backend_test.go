@@ -3,6 +3,7 @@ package gatewayapp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -595,31 +596,8 @@ func TestControlClientParticipantPromptUsesHostLifecycleAfterAdmission(t *testin
 	}
 }
 
-func TestControlHTTPClientControlsHostOwnedTurnAcrossRequests(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	sessions := sessionmemory.NewStore(sessionmemory.Config{})
-	active, err := sessions.StartSession(ctx, session.StartSessionRequest{
-		AppName: "caelis", UserID: "owner", PreferredSessionID: "session-remote-host",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	inner := newControlClientFencedRuntime(active)
-	defer inner.runner.finish()
-	fenced, err := controlplane.NewFencedRuntime(controlplane.FencedRuntimeConfig{
-		Runtime: inner, Fences: sessions, OwnerID: "host-epoch-a",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	kernel, err := kernelimpl.New(kernelimpl.Config{
-		Sessions: sessions, Runtime: fenced, Resolver: controlClientIngressResolver{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+func newControlHTTPClients(t *testing.T, sessions *sessionmemory.Store, kernel *kernelimpl.Gateway, diagnostics *slog.Logger) (*Stack, *httpclient.Client, *httpclient.Client) {
+	t.Helper()
 	codec, err := appserver.NewCursorCodec(appserver.CursorCodecConfig{
 		Secret: []byte("0123456789abcdef0123456789abcdef"),
 	})
@@ -635,7 +613,7 @@ func TestControlHTTPClientControlsHostOwnedTurnAcrossRequests(t *testing.T) {
 	hostCtx, cancelHost := context.WithCancel(context.Background())
 	stack := &Stack{
 		composition: runtimeComposition{
-			authorities: runtimeHostAuthorities{controlFeeds: feeds, lifecycleCtx: hostCtx},
+			authorities: runtimeHostAuthorities{controlFeeds: feeds, lifecycleCtx: hostCtx, diagnostics: diagnostics},
 			sessions:    sessions,
 			gateway:     kernel,
 		},
@@ -687,7 +665,6 @@ func TestControlHTTPClientControlsHostOwnedTurnAcrossRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	httpServer := testenv.NewHTTPServer(t, server.Handler())
-	defer httpServer.Close()
 	remoteA, err := httpclient.New(httpclient.Config{
 		BaseURL: httpServer.URL, BearerToken: "0123456789abcdef0123456789abcdef",
 		HTTPClient:    httpServer.Client(),
@@ -704,6 +681,35 @@ func TestControlHTTPClientControlsHostOwnedTurnAcrossRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return stack, remoteA, remoteB
+}
+
+func TestControlHTTPClientControlsHostOwnedTurnAcrossRequests(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	sessions := sessionmemory.NewStore(sessionmemory.Config{})
+	active, err := sessions.StartSession(ctx, session.StartSessionRequest{
+		AppName: "caelis", UserID: "owner", PreferredSessionID: "session-remote-host",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := newControlClientFencedRuntime(active)
+	defer inner.runner.finish()
+	fenced, err := controlplane.NewFencedRuntime(controlplane.FencedRuntimeConfig{
+		Runtime: inner, Fences: sessions, OwnerID: "host-epoch-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel, err := kernelimpl.New(kernelimpl.Config{
+		Sessions: sessions, Runtime: fenced, Resolver: controlClientIngressResolver{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack, remoteA, remoteB := newControlHTTPClients(t, sessions, kernel, nil)
 	observerState, err := remoteB.InspectSession(context.Background(), appserver.StateRequest{SessionID: active.SessionID})
 	if err != nil {
 		t.Fatal(err)

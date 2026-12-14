@@ -8,6 +8,7 @@ import (
 	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
@@ -242,6 +243,9 @@ type Envelope struct {
 	Meta  map[string]any `json:"_meta,omitempty"`
 	Err   error          `json:"-"`
 	Error string         `json:"error,omitempty"`
+	// ErrorCode classifies a Control error or failed Turn across the spool and
+	// HTTP boundary. The process-local cause and retry decisions stay private.
+	ErrorCode errorcode.Code `json:"error_code,omitempty"`
 }
 
 // UnmarshalJSON restores the typed Update union when an Envelope is read from
@@ -332,6 +336,25 @@ const (
 	LifecycleStateTerminated  = "terminated"
 	LifecycleStateUnknown     = "unknown_outcome"
 )
+
+// FailureCode returns a Control v1 category without interpreting display text.
+// Producers can implement errorcode.Coder with private, non-protocol values.
+func (e Envelope) FailureCode() errorcode.Code {
+	code := e.ErrorCode
+	if code == "" {
+		code = errorcode.CodeOf(e.Err)
+	}
+	switch code {
+	case errorcode.InvalidArgument, errorcode.NotFound, errorcode.AlreadyExists,
+		errorcode.Conflict, errorcode.PermissionDenied, errorcode.Unauthenticated,
+		errorcode.FailedPrecondition, errorcode.ResourceExhausted, errorcode.RateLimited,
+		errorcode.Overloaded, errorcode.Timeout, errorcode.Cancelled, errorcode.Interrupted,
+		errorcode.Unavailable, errorcode.Unsupported, errorcode.UnknownOutcome, errorcode.Internal:
+		return code
+	default:
+		return errorcode.Unknown
+	}
+}
 
 func Error(err error) Envelope {
 	text := ""

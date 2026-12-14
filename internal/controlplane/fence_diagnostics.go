@@ -2,8 +2,11 @@ package controlplane
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -11,8 +14,8 @@ import (
 
 const defaultSlowFencePhase = time.Second
 
-// fencePhaseDiagnostics records only fixed classifications and durations. It
-// deliberately excludes Session, workspace, model, prompt, and path values.
+// fencePhaseDiagnostics excludes raw identifiers, workspace, model and prompt
+// values. Only Turn-scoped execution phases have a correlation hash.
 type fencePhaseDiagnostics struct {
 	logger *slog.Logger
 	now    func() time.Time
@@ -24,6 +27,30 @@ func newFencePhaseDiagnostics(logger *slog.Logger) *fencePhaseDiagnostics {
 		return nil
 	}
 	return &fencePhaseDiagnostics{logger: logger, now: time.Now, slow: defaultSlowFencePhase}
+}
+
+// TurnDiagnosticHash correlates fence and Control diagnostics without copying
+// caller-provided identifiers into fence logs. It carries no execution authority.
+func TurnDiagnosticHash(turnID string) string {
+	turnID = strings.TrimSpace(turnID)
+	if turnID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(turnID))
+	return hex.EncodeToString(sum[:12])
+}
+
+func (d *fencePhaseDiagnostics) forTurn(turnID string) *fencePhaseDiagnostics {
+	if d == nil || d.logger == nil {
+		return d
+	}
+	hash := TurnDiagnosticHash(turnID)
+	if hash == "" {
+		return d
+	}
+	scoped := *d
+	scoped.logger = d.logger.With("turn_hash", hash)
+	return &scoped
 }
 
 func (d *fencePhaseDiagnostics) started() time.Time {

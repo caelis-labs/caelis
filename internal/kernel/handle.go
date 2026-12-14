@@ -54,7 +54,7 @@ type turnHandle struct {
 	closed                    bool
 	finishing                 bool
 	finished                  bool
-	failed                    bool
+	failureCode               errorcode.Code
 	cancelled                 bool
 	failureReason             string
 	producerTerminal          *eventstream.Envelope
@@ -275,7 +275,7 @@ func (h *turnHandle) onFinish(fn func()) {
 func (h *turnHandle) didFail() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.failed
+	return h.failureCode != ""
 }
 
 func cloneSubmitRequest(req SubmitRequest) SubmitRequest {
@@ -477,16 +477,21 @@ func (h *turnHandle) nextApprovalReviewID() string {
 	return fmt.Sprintf("%s-approval-review-%d", h.handleID, h.approvalReviewSeq)
 }
 
+func (h *turnHandle) recordFailure(err error) eventstream.Envelope {
+	env := eventstream.Error(err)
+	env.Error = display.UserVisibleError(err)
+	env.ErrorCode = env.FailureCode()
+	h.mu.Lock()
+	h.failureCode, h.failureReason = env.ErrorCode, env.Error
+	h.mu.Unlock()
+	return env
+}
+
 func (h *turnHandle) publishError(err error) {
 	if err == nil {
 		return
 	}
-	h.mu.Lock()
-	h.failed = true
-	h.failureReason = strings.TrimSpace(display.UserVisibleError(err))
-	h.mu.Unlock()
-	env := eventstream.Error(err)
-	env.Error = display.UserVisibleError(err)
+	env := h.recordFailure(err)
 	env.HandleID = h.handleID
 	env.RunID = h.runID
 	env.TurnID = h.turnID
@@ -539,13 +544,9 @@ func (h *turnHandle) publishEnvelopes(events []eventstream.Envelope, bridgeSourc
 			continue
 		}
 		if err := observer.ObserveTurnEvent(ctx, eventstream.CloneEnvelope(env)); err != nil {
-			h.mu.Lock()
-			h.failed = true
-			h.failureReason = strings.TrimSpace(err.Error())
-			cancelFn := h.cancelFn
-			h.mu.Unlock()
-			if cancelFn != nil {
-				cancelFn()
+			h.recordFailure(err)
+			if h.cancelFn != nil {
+				h.cancelFn()
 			}
 		}
 	}
@@ -617,8 +618,9 @@ func (h *turnHandle) publishFinalTerminal() {
 	switch {
 	case h.cancelled:
 		terminal = eventstream.TurnCancelled(h.handleID, h.runID, h.turnID, h.failureReason, time.Now())
-	case h.failed:
+	case h.failureCode != "":
 		terminal = eventstream.TurnFailed(h.handleID, h.runID, h.turnID, h.failureReason, time.Now())
+		terminal.ErrorCode = h.failureCode
 	case h.producerTerminal != nil:
 		terminal = eventstream.CloneEnvelope(*h.producerTerminal)
 	default:

@@ -837,6 +837,7 @@ export interface ErrorEnvelope {
   cursor?: string;
   delivery: Delivery;
   error: string;
+  error_code?: ErrorCode;
   event_id?: string;
   final?: boolean;
   handle_id?: string;
@@ -952,6 +953,7 @@ export interface LifecycleEnvelope {
   actor?: string;
   cursor?: string;
   delivery: Delivery;
+  error_code?: ErrorCode;
   event_id?: string;
   final?: boolean;
   handle_id?: string;

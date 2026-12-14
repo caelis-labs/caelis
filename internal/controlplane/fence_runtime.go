@@ -96,29 +96,30 @@ func (r *FencedRuntime) ExecutePlaced(ctx context.Context, ref session.SessionRe
 }
 
 func (r *FencedRuntime) Run(ctx context.Context, req agent.RunRequest) (agent.RunResult, error) {
-	return r.runWithFence(ctx, req.SessionRef, func(runCtx context.Context) (agent.RunResult, error) {
+	return r.runWithFence(ctx, req.SessionRef, req.TurnID, func(runCtx context.Context) (agent.RunResult, error) {
 		return r.inner.Run(runCtx, req)
 	})
 }
 
-func (r *FencedRuntime) runWithFence(ctx context.Context, ref session.SessionRef, execute func(context.Context) (agent.RunResult, error)) (agent.RunResult, error) {
+func (r *FencedRuntime) runWithFence(ctx context.Context, ref session.SessionRef, turnID string, execute func(context.Context) (agent.RunResult, error)) (agent.RunResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ref = session.NormalizeSessionRef(ref)
-	started := r.diagnostics.started()
+	diagnostics := r.diagnostics.forTurn(turnID)
+	started := diagnostics.started()
 	fence, err := r.acquireSessionFence(ctx, ref)
-	r.diagnostics.observe(ctx, "acquire", started, err)
+	diagnostics.observe(ctx, "acquire", started, err)
 	if err != nil {
 		return agent.RunResult{}, err
 	}
 	runCtx, cancel := context.WithCancel(session.ContextWithRuntimeFence(ctx, fence))
-	guard := startSessionFenceGuard(r.fences, fence, r.lifecycleCtx, cancel, r.diagnostics)
+	guard := startSessionFenceGuard(r.fences, fence, r.lifecycleCtx, cancel, diagnostics)
 	execution := r.registerFencedExecution(ref, fence.FenceID, guard)
 	guard.setOnReleased(func() { r.releaseFencedExecution(execution) })
-	started = r.diagnostics.started()
+	started = diagnostics.started()
 	result, err := execute(runCtx)
-	r.diagnostics.observe(runCtx, "start_producer", started, err)
+	diagnostics.observe(runCtx, "start_producer", started, err)
 	if err != nil {
 		cancel()
 		finishErr := guard.finishAndErr()
@@ -132,7 +133,7 @@ func (r *FencedRuntime) runWithFence(ctx context.Context, ref session.SessionRef
 		return result, finishErr
 	}
 	return r.wrapLiveHandle(result, ref, func(inner agent.Runner, onFinish func()) agent.Runner {
-		wrapped := newFencedRunner(inner, guard, cancel, r.diagnostics, func() {
+		wrapped := newFencedRunner(inner, guard, cancel, diagnostics, func() {
 			onFinish()
 			r.completeFencedExecution(execution)
 		})
@@ -146,7 +147,7 @@ func (r *FencedRuntime) runWithFence(ctx context.Context, ref session.SessionRef
 				defer done()
 				handoff, err := r.prepareIdle(prepareCtx, ref, fence)
 				if err != nil {
-					r.diagnostics.observe(prepareCtx, "prepare_idle", r.diagnostics.started(), err)
+					diagnostics.observe(prepareCtx, "prepare_idle", diagnostics.started(), err)
 					return
 				}
 				guard.idleHandoff = handoff
@@ -227,7 +228,7 @@ func (r *FencedRuntime) PromptParticipant(ctx context.Context, req agent.PromptP
 	if err != nil {
 		return agent.RunResult{}, err
 	}
-	return r.runWithFence(ctx, req.SessionRef, func(runCtx context.Context) (agent.RunResult, error) {
+	return r.runWithFence(ctx, req.SessionRef, req.TurnID, func(runCtx context.Context) (agent.RunResult, error) {
 		return participants.PromptParticipant(runCtx, req)
 	})
 }
@@ -525,9 +526,8 @@ func (r *fencedRunner) waitForProducer(ctx context.Context) (bool, error) {
 		started := r.diagnostics.started()
 		go func() {
 			r.quiesceErr = r.inner.WaitCompletion(context.Background())
-			// A normal Turn lifetime is not a slow wait. Record this phase only
-			// when completion proof fails; otherwise every model Turn would emit
-			// a warning merely for doing useful work.
+			// Elapsed time includes useful work. This background wait has no
+			// deadline of its own and reports only the producer's outcome.
 			if r.quiesceErr != nil {
 				r.diagnostics.observe(context.Background(), "wait_producer", started, r.quiesceErr)
 			}

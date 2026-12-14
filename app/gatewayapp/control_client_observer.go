@@ -3,10 +3,10 @@ package gatewayapp
 import (
 	"context"
 
-	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/internal/controlplane"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
@@ -63,7 +63,8 @@ func (s *runtimeComposition) controlTurnObserver(ref session.SessionRef, operati
 			// Peer reasons and errors can contain private content; classify only.
 			s.authorities.diagnostics.WarnContext(ctx, "Control Turn failed",
 				"session_id", ref.SessionID, "turn_id", envelope.TurnID, "operation_id", operationID,
-				"state", envelope.Lifecycle.State, "code", errorcode.CodeOf(envelope.Err))
+				"turn_hash", controlplane.TurnDiagnosticHash(envelope.TurnID),
+				"state", envelope.Lifecycle.State, "code", envelope.FailureCode())
 		}
 		// Session delivery is a lossy observation aid. Validation, canonical
 		// replay, or spool I/O failure must not cancel the producing Turn; clients
