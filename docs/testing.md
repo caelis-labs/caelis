@@ -151,6 +151,36 @@ wait for a completed Turn and verify native file and command effects in a
 directory with spaces and Chinese characters. It makes real model
 requests using synthetic work; ordinary platform checks leave it disabled.
 
+### Windows workspace rename comparison
+
+Run from a native Windows Host in a fresh PowerShell 7 session. The Windows
+platform gate covers the restricted token. To compare it with ProcessContainer
+on an MXC-capable machine, build once and run both selections. Each run includes
+a direct Host control and uses disposable ordinary and linked Git layouts.
+
+```powershell
+$env:GOWORK = 'off'
+python scripts/prepare_builtin_mxc.py &&
+  go test -c -tags=caelis_mxc -o .tmp/rename.test.exe ./agent-sdk/sandbox/mxc
+if ($LASTEXITCODE) { throw 'Rename probe build failed' }
+$env:CAELIS_WINDOWS_SANDBOX_E2E = '1'
+$env:CAELIS_TEST_MXC_NATIVE = '0'
+& ./.tmp/rename.test.exe '-test.run=^TestWindowsWorkspaceRename$' '-test.v'
+$restricted = $LASTEXITCODE
+$env:CAELIS_TEST_MXC_NATIVE = '1'
+& ./.tmp/rename.test.exe '-test.run=^TestWindowsWorkspaceRename$' '-test.v'
+if ($restricted -or $LASTEXITCODE) { throw 'Windows rename comparison failed' }
+```
+
+Check the resolved backend, command route and first failing operation.
+ProcessContainer can redirect `TMP` and `TEMP`, so the `workspace` subtest also
+uses the shared workspace directory explicitly. `ERROR_INVALID_HANDLE` (6) at
+`Root.Rename` with a passing `os.Rename` control on `windows-mxc` matches the
+[ProcessContainer directory-handle limitation](https://github.com/microsoft/mxc/issues/1768).
+A failure before publication or `ERROR_ACCESS_DENIED` (5) needs separate
+diagnosis. The path-based control cannot verify directory ownership for a
+handle-relative publish and never retries the failed operation.
+
 ## Dependency update CI
 
 Dependabot PRs run the same required checks as other PRs; review does not
