@@ -461,7 +461,7 @@ func TestJSExecH1HintPreservesDescriptionsAndStoredSnapshots(t *testing.T) {
 		!strings.Contains(text, "Read a synthetic lookup") || strings.Contains(text, "input_schema") || strings.Contains(text, "parallel_safe") {
 		t.Fatalf("H1 hint semantics lost or schemas leaked into guidance: %s", text)
 	}
-	if !strings.Contains(text, "Search for unknown tools or arguments") || strings.Contains(text, "tools.search(") || strings.Contains(text, "tools.describe") || strings.Contains(text, "output.") {
+	if !strings.Contains(text, "Use tools.search for unknown tools or arguments") || strings.Contains(text, "tools.search(") || strings.Contains(text, "tools.describe") || strings.Contains(text, "output.") {
 		t.Fatal("guidance should contain preferences without duplicating API details")
 	}
 	for _, contract := range []string{"tools.search(", "{name}", "tools.search()", "{query?,after?}", "input_schema", "output_schema", "call_path", "{ok:false,code,message,outcome,call_id?}", "stale_revision"} {
@@ -1136,14 +1136,15 @@ func TestCodeModeMinimalModelInterface(t *testing.T) {
 	description := definition.Description
 	guidance := codemode.Guidance
 	for _, value := range []string{guidance, description} {
-		for _, removed := range []string{"tools.describe", "output.text", "output.image", "batch_id", "records()", "native", "MCP", "approval", "authorization", "parallel_safe"} {
+		for _, removed := range []string{"tools.describe", "output.text", "output.image", "batch_id", "records()", "native", "approval", "authorization", "parallel_safe"} {
 			if strings.Contains(value, removed) {
 				t.Fatalf("model-facing text contains implementation detail %q", removed)
 			}
 		}
 	}
 	for _, preference := range []string{
-		"Call known tools directly", "schemas from Skills", "Search for unknown tools or arguments",
+		"Call available tools directly", "names and arguments from Skills or prior context",
+		"No initial search is required, even in a new JS VM", "Use tools.search for unknown tools or arguments", "refresh a stale MCP binding",
 		"Await dependent operations", "express independent work concurrently", "Runtime schedules execution",
 		"Submit js_exec scripts sequentially", "observe the original Task to completion before the next script, or use reset:true to abort the old script",
 		"Task controls work independently of the VM",
@@ -1161,15 +1162,16 @@ func TestCodeModeMinimalModelInterface(t *testing.T) {
 		"Top-level await", "Use return to select output (default null)",
 		"Top-level bindings persist", "can be redeclared in later scripts", "Scope and const rules apply within a script",
 		"runtime.sha256(input)", "UTF-8 string", "unsigned byte view or integer byte array (up to 1 MiB) to lowercase hex",
-		"(await Read(args)).data.content", "tools.call(name,args)",
+		"return await Read(args)", "Known available tools need no search, even in a new JS VM", "tools.call(name,args)",
 		"await tools.search({query?,after?})", "next:string|null", "Pass next as after",
-		"await tools.search({name}) returns and binds one entry", "input_schema", `output_format:"body"`, "output_schema describes .data", "call_path",
+		"await tools.search({name}) returns one entry", "first direct MCP call pins the tool identity and version",
+		"Exact search can set or refresh that binding", "input_schema", `output_format:"body"`, "output_schema describes .data", "call_path",
 		"tools.search({names})", "{name,error_code}", "in input order",
 		"result.data is schema-checked structured output", "undefined if absent", "null if JSON null",
 		"result.text joins only text blocks", "Return the original Body to preserve raw JSON", "original result.media references", "Omit undefined",
 		"Search ignores extra options", "{ok:false,code,message,outcome,call_id?}", "r.ok===false",
 		"r.result holds diagnostic text and original media", "Select it explicitly",
-		"runtime.state()", "reset:true", "stale_revision, search again and rebuild args", "Never replay unknown outcomes",
+		"runtime.state()", "reset:true", "stale_revision, use tools.search({name}) and review input_schema", "Do not retry automatically", "Never replay unknown outcomes",
 	} {
 		if !strings.Contains(description, contract) {
 			t.Fatalf("missing js_exec contract %q", contract)
@@ -1196,7 +1198,7 @@ func TestCodeModeMinimalModelInterface(t *testing.T) {
 	}
 	properties := definition.InputSchema["properties"].(map[string]any)
 	for name, contract := range map[string]string{
-		"reset":         "without undoing its effects",
+		"reset":         "Clear JavaScript variables and interrupt any active script without undoing its effects",
 		"yield_time_ms": "not an execution timeout. After yield, use Task outside the VM with the original script handle, not a child command handle.",
 	} {
 		property := properties[name].(map[string]any)
