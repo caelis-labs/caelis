@@ -11,7 +11,30 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/winps"
 )
+
+const renameProbeSelector = "-test.run=^TestGoRenameProbe$"
+const renameProbePassed = "--- PASS: TestGoRenameProbe "
+
+func renameProbeCommand(exe string) string {
+	// PowerShell splits an unquoted -test.v into -test and .v.
+	return "& '" + strings.ReplaceAll(exe, "'", "''") + "' '" + renameProbeSelector + "' '-test.v'; exit $LASTEXITCODE"
+}
+
+// Exercise PowerShell argument parsing even when the sandbox E2E is disabled.
+func TestRenameProbePowerShell(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := winps.CommandContext(t.Context(), renameProbeCommand(exe), winps.Options{})
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), renameProbePassed) {
+		t.Fatalf("PowerShell probe: %v\n%s", err, out)
+	}
+}
 
 // Run the same Go executable in each cell. The platform job uses restricted
 // tokens. A supported MXC host can request ProcessContainer without fallback.
@@ -43,16 +66,14 @@ func TestWindowsWorkspaceRename(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const selector = "-test.run=^TestGoRenameProbe$"
-	const passed = "--- PASS: TestGoRenameProbe "
 	for _, work := range []string{repo, linked} {
 		temp := filepath.Join(work, "tmp")
 		t.Run(filepath.Base(work)+"/host", func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), exe, selector, "-test.v")
+			cmd := exec.CommandContext(t.Context(), exe, renameProbeSelector, "-test.v")
 			cmd.Dir = work
 			cmd.Env = append(cmd.Environ(), "TMP="+temp, "TEMP="+temp)
 			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), passed) {
+			if err != nil || !strings.Contains(string(out), renameProbePassed) {
 				t.Fatalf("host probe: %v\n%s", err, out)
 			}
 		})
@@ -70,13 +91,13 @@ func TestWindowsWorkspaceRename(t *testing.T) {
 				}
 			}()
 			result, err := rt.Run(t.Context(), sandbox.CommandRequest{
-				Command:     "& '" + strings.ReplaceAll(exe, "'", "''") + "' '" + selector + "' -test.v; exit $LASTEXITCODE",
+				Command:     renameProbeCommand(exe),
 				Env:         map[string]string{"TMP": temp, "TEMP": temp},
 				Timeout:     45 * time.Second,
 				Constraints: sandbox.Constraints{Route: sandbox.RouteSandbox, Backend: backend, Permission: sandbox.PermissionWorkspaceWrite},
 			})
 			t.Logf("route=%s backend=%s exit=%d", result.Route, result.Backend, result.ExitCode)
-			if err != nil || result.Route != sandbox.RouteSandbox || result.Backend != backend || result.ExitCode != 0 || !strings.Contains(result.Stdout, passed) {
+			if err != nil || result.Route != sandbox.RouteSandbox || result.Backend != backend || result.ExitCode != 0 || !strings.Contains(result.Stdout, renameProbePassed) {
 				t.Fatalf("probe route=%s backend=%s exit=%d: %v\n%s\n%s", result.Route, result.Backend, result.ExitCode, err, result.Stdout, result.Stderr)
 			}
 		})
