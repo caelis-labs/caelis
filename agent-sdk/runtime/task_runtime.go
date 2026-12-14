@@ -273,6 +273,19 @@ func taskToolMeta(snapshot taskapi.Snapshot) map[string]any {
 	taskMeta["running"] = snapshot.Running
 	taskMeta["task_id"] = strings.TrimSpace(snapshot.Ref.TaskID)
 	taskMeta["handle"] = taskPublicHandle(snapshot)
+	if snapshot.Kind == taskapi.KindCommand {
+		for _, key := range []string{"command_route", "command_backend", "output_signal"} {
+			if value := taskStringValue(snapshot.Metadata[key]); value != "" {
+				taskMeta[key] = value
+			}
+		}
+		if code, ok := taskInt64Value(snapshot.Result["exit_code"]); ok {
+			taskMeta["exit_code"] = code
+		}
+		if code := taskStringValue(snapshot.Result["error_code"]); code != "" {
+			taskMeta["error_code"] = code
+		}
+	}
 	if snapshot.Kind == taskapi.KindCodeMode {
 		if cursor, ok := taskInt64Value(snapshot.Metadata["model_output_cursor"]); ok {
 			taskMeta["model_output_cursor"] = cursor

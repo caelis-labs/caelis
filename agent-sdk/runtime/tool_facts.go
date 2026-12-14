@@ -13,6 +13,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/shell"
+	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
 
@@ -73,6 +74,10 @@ func (r *Runtime) appendToolFact(ctx context.Context, ref session.SessionRef, tu
 		event.Message = &message
 		if ownsNestedCommandPresentation(ctx, call, source) {
 			toolbinding.ApplyResultPresentation(event, full, callErr, "", observation.EventMeta(), toolbinding.TaskResultSourceMeta(true))
+		} else if isCodeModeChild(ctx) && call.Name == tasktool.ToolName && toolbinding.IsTaskResultSource(source) && observation.TaskEvent != nil {
+			// Preserve the producer identity for nested Task observations
+			// without changing the script's reply or command presentation.
+			event.Meta = toolbinding.MergeEventMeta(observation.EventMeta(), toolbinding.TaskResultSourceMeta(true))
 		} else if callErr == nil && processingErr == nil && isCodeModeChild(ctx) && len(observation.BuiltinDisplay) > 0 {
 			toolbinding.ApplyResultPresentation(event, full, nil, "", observation.EventMeta(), toolbinding.TaskResultSourceMeta(false))
 		}

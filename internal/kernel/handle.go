@@ -59,7 +59,7 @@ type turnHandle struct {
 	failureReason             string
 	producerTerminal          *eventstream.Envelope
 	runner                    agent.Runner
-	pendingSubmissions        []SubmitRequest
+	pendingSubmissions        []preparedSubmission
 	allowPendingSubmissions   bool
 	waitForRunnerSubmission   bool
 	runnerReady               chan struct{}
@@ -128,6 +128,11 @@ func (h *turnHandle) WaitCompletion(ctx context.Context) error {
 	}
 }
 
+type preparedSubmission struct {
+	request  SubmitRequest
+	userText string
+}
+
 func (h *turnHandle) Submit(ctx context.Context, req SubmitRequest) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -137,6 +142,11 @@ func (h *turnHandle) Submit(ctx context.Context, req SubmitRequest) error {
 	}
 	if req.Kind == SubmissionKindApproval && req.Approval != nil {
 		return h.submitApproval(ctx, *req.Approval)
+	}
+	var userText string
+	if req.Kind == SubmissionKindConversation {
+		original, _, _ := session.ResolveUserDisplay(req.Text, "", req.ContentParts, nil)
+		userText = original.TextContent()
 	}
 	if h.prepareSubmission != nil {
 		prepared, err := h.prepareSubmission(ctx, req)
@@ -162,16 +172,13 @@ func (h *turnHandle) Submit(ctx context.Context, req SubmitRequest) error {
 			return context.Canceled
 		}
 		if runner == nil && h.allowPendingSubmissions && !waitForRunner && !finished {
-			h.pendingSubmissions = append(h.pendingSubmissions, cloneSubmitRequest(req))
+			h.pendingSubmissions = append(h.pendingSubmissions, preparedSubmission{cloneSubmitRequest(req), userText})
 			h.mu.Unlock()
 			return nil
 		}
 		h.mu.Unlock()
 		if runner != nil {
-			if req.Kind == SubmissionKindConversation {
-				h.approvals.invalidateAutoReviews()
-			}
-			return submitRunnerInput(ctx, runner, req)
+			return h.submitInput(ctx, runner, req, userText)
 		}
 		if waitForRunner {
 			select {
@@ -252,7 +259,7 @@ func (h *turnHandle) setRunner(runner agent.Runner) {
 		return
 	}
 	for _, req := range pending {
-		if err := submitRunnerInput(h.ctx, runner, req); err != nil {
+		if err := h.submitInput(h.ctx, runner, req.request, req.userText); err != nil {
 			h.publishError(err)
 		}
 	}

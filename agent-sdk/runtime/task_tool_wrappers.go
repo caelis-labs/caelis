@@ -996,6 +996,18 @@ func taskBatchToolResultEventMeta(existing map[string]any, action string, yield 
 		toolMeta["actual_wait_time_ms"] = actualWaitMS
 	}
 	taskMeta := toolbinding.RuntimeSection(out, "task")
+	// Bind each wait result to its producer, independent of batch order.
+	var commands []any
+	for _, item := range items {
+		if item.Err == nil && item.Snapshot.Kind == taskapi.KindCommand {
+			receipt := toolbinding.RuntimeSection(taskToolMeta(item.Snapshot), "task")
+			delete(receipt, "output_delta")
+			commands = append(commands, receipt)
+		}
+	}
+	if len(commands) > 0 {
+		taskMeta["commands"] = commands
+	}
 	taskMeta["handles"] = taskBatchVisibleHandles(items)
 	taskMeta["count"] = len(items)
 	if failed := taskBatchErrorCount(items); failed > 0 {

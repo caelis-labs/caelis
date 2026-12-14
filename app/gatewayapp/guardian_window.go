@@ -50,19 +50,36 @@ func guardianWindow(snapshot guardianConversationSnapshot, req kernel.ApprovalRe
 		items.MandatoryInputTooLarge = true
 		return history, items, nil
 	}
-	beforeRetention := history
-	history, fits := guardianFitHistory(history, req.Model, items.Text, output, queryTools)
-	if fits && snapshot.PriorCommandFailure != nil {
-		evidence, err := json.Marshal(snapshot.PriorCommandFailure)
+	// Steering can precede the parent's safe point. Keep this projection
+	// separate from the managed ticket even with compaction disabled.
+	var latest *session.Event
+	if len(req.Steering) > 0 {
+		steering, err := json.Marshal(req.Steering)
 		if err != nil {
 			return nil, items, err
 		}
-		withEvidence := items.Text + "\nRuntime observation of the same command and working directory failing before process launch:\n" + string(evidence)
+		latest = guardianEvidenceEvent("Latest accepted user messages in order (may also appear in history):\n" + string(steering))
+		latest.Actor = session.ActorRef{Kind: session.ActorKindUser}
+		latest.Meta[guardianUserSource] = "pending-steering"
+		history = append(history, latest)
+	}
+	beforeRetention := history
+	history, fits := guardianFitHistory(history, req.Model, items.Text, output, queryTools)
+	// An omitted or folded update could hide a withdrawal.
+	if latest != nil && (len(history) == 0 || history[len(history)-1] != latest) {
+		fits = false
+	}
+	if fits && snapshot.PriorCommandObservation != nil {
+		evidence, err := json.Marshal(snapshot.PriorCommandObservation)
+		if err != nil {
+			return nil, items, err
+		}
+		note := "\nRuntime observation of the same command and working directory:\n" + string(evidence)
 		cfg := guardianCompactionConfig(req.Model, output, queryTools)
-		budget := sdkruntime.EvaluateModelRequestBudget(req.Model, guardianModelRequest(history, withEvidence, output, queryTools), cfg)
+		budget := sdkruntime.EvaluateModelRequestBudget(req.Model, guardianModelRequest(history, items.Text+note, output, queryTools), cfg)
 		// Optional diagnostic evidence cannot displace retained user constraints.
 		if budget.TotalTokens <= budget.EffectiveInputBudget {
-			items.Text = withEvidence
+			items.Text += note
 		}
 	}
 	items.MandatoryInputTooLarge = !fits

@@ -89,6 +89,9 @@ type Payload struct {
 }
 
 type ReviewRequest struct {
+	// Steering is ordered, accepted user input that can precede its canonical
+	// safe point. Reassess this same request under the updated constraints.
+	Steering   []string `json:"-"`
 	SessionRef session.SessionRef
 	RunID      string
 	TurnID     string

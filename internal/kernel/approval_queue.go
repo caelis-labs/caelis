@@ -14,7 +14,9 @@ import (
 // pendingApproval belongs to one Session-scoped Control approval plane. owner
 // supplies origin and live Turn publication only; it does not own the FIFO.
 type pendingApproval struct {
-	reviewCancel      context.CancelFunc
+	reviewCtx         context.Context
+	steering          []string
+	uncertain         bool
 	id                eventstream.ApprovalRequestID
 	decisions         chan ApprovalDecision
 	done              chan struct{}
@@ -37,11 +39,12 @@ type pendingApproval struct {
 type approvalCoordinator struct {
 	sessionRef session.SessionRef
 
-	mu      sync.Mutex
-	pending map[eventstream.ApprovalRequestID]*pendingApproval
-	settled map[eventstream.ApprovalRequestID]string
-	queue   []*pendingApproval
-	active  []*pendingApproval
+	mu         sync.Mutex
+	submitting chan struct{}
+	pending    map[eventstream.ApprovalRequestID]*pendingApproval
+	settled    map[eventstream.ApprovalRequestID]string
+	queue      []*pendingApproval
+	active     []*pendingApproval
 	// activeParallelGroup is non-empty only while one same-model-step
 	// auto-review cohort is active. Manual and ungrouped approvals remain
 	// single-head FIFO entries.
@@ -59,7 +62,7 @@ func newApprovalCoordinator(ref session.SessionRef) *approvalCoordinator {
 	}
 }
 
-func (c *approvalCoordinator) enqueue(owner *turnHandle, req *approval.Request, publishOnActivate bool) (*pendingApproval, error) {
+func (c *approvalCoordinator) enqueue(ctx context.Context, owner *turnHandle, req *approval.Request, publishOnActivate bool) (*pendingApproval, error) {
 	if c == nil {
 		return nil, approvalUnavailableError()
 	}
@@ -102,6 +105,7 @@ func (c *approvalCoordinator) enqueue(owner *turnHandle, req *approval.Request, 
 		publishOnActivate: publishOnActivate,
 	}
 	if !publishOnActivate {
+		pending.reviewCtx = ctx
 		pending.parallelGroup, pending.parallelDone = autoApprovalParallelGroup(req)
 	}
 	c.pending[requestID] = pending
@@ -159,7 +163,7 @@ func (c *approvalCoordinator) submit(ctx context.Context, decision ApprovalDecis
 		return c.approvalNotPendingErrorLocked(requestID)
 	}
 	// Only a published manual permission is caller-resolvable. The Guardian
-	// settles its own auto-review through resolve(pending); a client must not
+	// settles its own auto-review through decidePending. A client must not
 	// race its decision, even if it knows the pending approval request and Turn.
 	if !pending.publishOnActivate {
 		return &Error{
@@ -167,15 +171,6 @@ func (c *approvalCoordinator) submit(ctx context.Context, decision ApprovalDecis
 			Message: "gateway: automatic approval is not caller-resolvable",
 		}
 	}
-	return c.resolveLocked(pending, decision)
-}
-
-func (c *approvalCoordinator) resolve(pending *pendingApproval, decision ApprovalDecision) error {
-	if c == nil || pending == nil {
-		return approvalUnavailableError()
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	return c.resolveLocked(pending, decision)
 }
 
@@ -525,13 +520,6 @@ func (c *approvalCoordinator) target(requestID eventstream.ApprovalRequestID) (A
 	}, true
 }
 
-func (h *turnHandle) enqueueApproval(req *approval.Request, publishOnActivate bool) (*pendingApproval, error) {
-	if h == nil || h.approvals == nil {
-		return nil, approvalUnavailableError()
-	}
-	return h.approvals.enqueue(h, req, publishOnActivate)
-}
-
 func (h *turnHandle) submitApproval(ctx context.Context, decision ApprovalDecision) error {
 	if h == nil || h.approvals == nil {
 		return approvalUnavailableError()
@@ -539,38 +527,8 @@ func (h *turnHandle) submitApproval(ctx context.Context, decision ApprovalDecisi
 	return h.approvals.submit(ctx, decision)
 }
 
-func (h *turnHandle) resolvePendingApproval(pending *pendingApproval, decision ApprovalDecision) error {
-	if h == nil || h.approvals == nil {
-		return approvalUnavailableError()
-	}
-	return h.approvals.resolve(pending, decision)
-}
-
 func (h *turnHandle) releasePendingApproval(pending *pendingApproval, state string) {
 	if h != nil && h.approvals != nil {
 		h.approvals.release(pending, state)
 	}
-}
-
-// invalidateAutoReviews serializes steering with approval settlement. A decision
-// already settled precedes steering; pending automatic reviews cannot authorize
-// execution using the previous user intent, including detached child reviews.
-func (c *approvalCoordinator) invalidateAutoReviews() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, pending := range append([]*pendingApproval(nil), c.queue...) {
-		if pending.publishOnActivate || c.pending[pending.id] != pending {
-			continue
-		}
-		if pending.reviewCancel != nil {
-			pending.reviewCancel()
-		}
-		_ = c.settleLocked(pending, "cancelled")
-		c.removeLocked(pending, "cancelled")
-		close(pending.done)
-	}
-	c.activateNextLocked()
 }

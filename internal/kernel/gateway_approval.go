@@ -55,7 +55,7 @@ func (g *Gateway) resolveApprovalRequest(
 	// Every normalized request enters the same Control-owned queue. Manual
 	// requests publish an ACP permission only when they become the active head;
 	// auto reviews from one model step may share that head as a concurrent cohort.
-	pending, err := handle.enqueueApproval(req, mode == ApprovalModeManual)
+	pending, err := handle.approvals.enqueue(approvalCtx, handle, req, mode == ApprovalModeManual)
 	if err != nil {
 		return approval.Response{}, err
 	}
@@ -66,18 +66,6 @@ func (g *Gateway) resolveApprovalRequest(
 			return approval.Response{}, err
 		}
 	}
-	if mode != ApprovalModeManual {
-		var cancel context.CancelFunc
-		approvalCtx, cancel = context.WithCancel(approvalCtx)
-		defer cancel()
-		handle.approvals.mu.Lock()
-		pending.reviewCancel = cancel
-		if handle.approvals.pending[pending.id] != pending {
-			cancel()
-		}
-		handle.approvals.mu.Unlock()
-	}
-
 	if mode != ApprovalModeManual {
 		select {
 		case <-pending.activated:
@@ -91,17 +79,7 @@ func (g *Gateway) resolveApprovalRequest(
 		case <-lifecycleCtx.Done():
 			return approval.Response{}, lifecycleCtx.Err()
 		}
-		response, err := g.resolveActiveAutoApproval(lifecycleCtx, approvalCtx, handle, req, reviewModel, mode)
-		if err != nil {
-			return approval.Response{}, err
-		}
-		if err := handle.resolvePendingApproval(pending, ApprovalDecision{
-			Outcome:    response.Outcome,
-			OptionID:   response.OptionID,
-			Approved:   response.Approved,
-			Reason:     response.Reason,
-			ReviewText: response.ReviewText,
-		}); err != nil {
+		if _, err := g.resolveActiveAutoApproval(lifecycleCtx, approvalCtx, handle, pending, reviewModel, mode); err != nil {
 			return approval.Response{}, err
 		}
 	}
@@ -135,17 +113,18 @@ func waitForApprovalDecision(turnCtx context.Context, approvalCtx context.Contex
 }
 
 // resolveActiveAutoApproval runs Guardian only after the request reaches the
-// Control queue head or its same-model-step cohort. Its result is returned to
-// the common resolver path instead of bypassing the approval registry.
+// Control queue head or its same-model-step cohort. Automatic decisions
+// settle through the registry before publication.
 func (g *Gateway) resolveActiveAutoApproval(
 	turnCtx context.Context,
 	approvalCtx context.Context,
 	handle *turnHandle,
-	req *approval.Request,
+	pending *pendingApproval,
 	reviewModel model.LLM,
 	mode ApprovalMode,
 ) (approval.Response, error) {
 
+	req := pending.request
 	payload := canonicalApprovalPayload(req)
 	if payload == nil {
 		payload = &ApprovalPayload{
@@ -233,7 +212,7 @@ func (g *Gateway) resolveActiveAutoApproval(
 		reviewReq.Model, err = resolveModel(approvalCtx)
 	}
 	if err == nil {
-		result, err = approver.Decide(approvalCtx, reviewReq)
+		result, err = handle.approvals.decidePending(approvalCtx, pending, approver, reviewReq)
 	}
 	if err == nil && approvalCtx.Err() != nil {
 		err = approvalCtx.Err()
