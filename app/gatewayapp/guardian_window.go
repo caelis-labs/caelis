@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
-	sdkruntime "github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/internal/kernel"
@@ -75,15 +75,20 @@ func guardianWindow(snapshot guardianConversationSnapshot, req kernel.ApprovalRe
 			return nil, items, err
 		}
 		note := "\nRuntime observation of the same command and working directory:\n" + string(evidence)
-		cfg := guardianCompactionConfig(req.Model, output, queryTools)
-		budget := sdkruntime.EvaluateModelRequestBudget(req.Model, guardianModelRequest(history, items.Text+note, output, queryTools), cfg)
-		// Optional diagnostic evidence cannot displace retained user constraints.
-		if budget.TotalTokens <= budget.EffectiveInputBudget {
+		// Prefer this occurrence over optional history. A fold or omission
+		// replaces a user event, so require the same retained user pointers.
+		withNote, noteFits := guardianFitHistory(history, req.Model, items.Text+note, output, queryTools)
+		users, _, _ := guardianSplitHistory(history)
+		retained, _, _ := guardianSplitHistory(withNote)
+		if noteFits && slices.Equal(users, retained) {
+			history = withNote
 			items.Text += note
+		} else {
+			items.ContextTrimmed = true
 		}
 	}
 	items.MandatoryInputTooLarge = !fits
-	items.ContextTrimmed = !reflect.DeepEqual(beforeRetention, history)
+	items.ContextTrimmed = items.ContextTrimmed || !reflect.DeepEqual(beforeRetention, history)
 	return history, items, nil
 }
 

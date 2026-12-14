@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	sdkruntime "github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
@@ -309,6 +310,46 @@ func TestGuardianSmallWindowUsesOnlyBudgetedUsersAndCurrentTicket(t *testing.T) 
 		!strings.Contains(text, "Inspect only.") || !strings.Contains(text, "Never delete.") ||
 		!strings.Contains(text, "folded") || !strings.Contains(items.Text, "exact current") {
 		t.Fatalf("small window did not preserve action and user boundaries: events=%d, items=%+v, error=%v", len(history), items, err)
+	}
+}
+
+func TestGuardianSmallWindowPrioritizesUserScopeAndCurrentObservation(t *testing.T) {
+	req := guardianWindowRequest(t, "tight")
+	llm := &approvalReviewerFakeModel{contextWindowTokens: 16384}
+	req.Model = llm
+	events := []*session.Event{guardianSource(1, session.EventTypeUser, "Diagnose the issue.")}
+	for seq := uint64(2); seq <= 6; seq++ {
+		events = append(events, guardianSource(seq, session.EventTypeUser, fmt.Sprintf("Preserve fixture %d. ", seq)+strings.Repeat("detail ", 440)))
+	}
+	events = append(events, guardianSource(7, session.EventTypeAssistant, strings.Repeat("context ", 260)),
+		guardianSource(8, session.EventTypeUser, "Only inspect the process count."))
+	projected, _ := guardianWindowProjection(events...)
+	users, _, _ := guardianSplitHistory(projected)
+	_, ticket, err := guardianWindow(guardianConversationSnapshot{}, req, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := guardianConversationSnapshot{ParentEvents: projected, PriorCommandObservation: &guardianCommandObservation{State: "running", CallID: "live-call"}}
+	for _, tc := range []struct {
+		name            string
+		fits            []*session.Event
+		wantObservation bool
+	}{
+		{"user constraints fit alone", users, false},
+		{"observation fits instead of assistant prose", projected, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Leave exactly enough room for the chosen dialogue and the ticket.
+			llm.contextWindowTokens = 16384
+			budget := sdkruntime.EvaluateModelRequestBudget(llm, guardianModelRequest(tc.fits, ticket.Text, nil, true), guardianCompactionConfig(llm, nil, true))
+			llm.contextWindowTokens -= budget.EffectiveInputBudget - budget.TotalTokens
+			history, items, err := guardianWindow(snapshot, req, nil, true)
+			gotUsers, _, _ := guardianSplitHistory(history)
+			if err != nil || items.MandatoryInputTooLarge || !items.ContextTrimmed || !reflect.DeepEqual(gotUsers, users) ||
+				strings.Contains(items.Text, "live-call") != tc.wantObservation || items.RetainedText != ticket.Text {
+				t.Fatalf("window=%d users intact=%t trimmed=%t observation=%t oversized=%t err=%v", llm.contextWindowTokens, reflect.DeepEqual(gotUsers, users), items.ContextTrimmed, strings.Contains(items.Text, "live-call"), items.MandatoryInputTooLarge, err)
+			}
+		})
 	}
 }
 

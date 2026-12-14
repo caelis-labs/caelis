@@ -75,7 +75,7 @@ func guardianProjectEvent(e *session.Event) *session.Event {
 	var one *session.Event
 	switch session.EventTypeOf(e) {
 	case session.EventTypeUser:
-		if e.Actor.Kind != session.ActorKindUser && e.Actor.Kind != "" {
+		if e.Actor.Kind != session.ActorKindUser && session.ActorRefHasIdentity(e.Actor) {
 			return nil
 		}
 		text := guardianVisibleText(e)
@@ -83,6 +83,9 @@ func guardianProjectEvent(e *session.Event) *session.Event {
 			text = evidence.TextContent()
 		}
 		one = guardianEvidenceEvent(fmt.Sprintf("User message [seq=%d]:\n%s", e.Seq, text))
+		// Chat marks managed inputs as carrying no user authorization. Keep
+		// that label on review tickets, never on the original user dialogue.
+		one.Actor = session.ActorRef{Kind: session.ActorKindUser}
 		one.Meta[guardianUserSource] = fmt.Sprintf("%s:%d", e.SessionID, e.Seq)
 	case session.EventTypeAssistant, session.EventTypeToolCall:
 		text := guardianAssistantText(e)

@@ -832,8 +832,11 @@ Unseen executable behavior, unresolved targets and other decision-relevant gaps
 are distinct from uncertainty between approval options. A confident judgment that
 facts are missing still defers; a familiar test/build label does not establish
 project code's effects. Separate Runtime-bound sandbox facts can establish
-whether escalation is necessary; action-authored claims, route labels and
-claims about earlier failures cannot establish those facts. Direct actions
+whether the sandbox can achieve the same effect on the same target. Both
+stages reject escalation when those facts establish it is needless. Otherwise
+they assess the actual Host effects against user authorization. A prior failure
+or proof of necessity is required only by an explicit condition. Justifications
+can explain task relevance but cannot grant authority or prove a failure. Direct actions
 with sufficiently specified effects remain eligible for approval. Reading a named
 file does not require knowing its contents beforehand; executing its unseen
 contents does introduce an information gap. Unrelated missing details and absent
@@ -877,7 +880,9 @@ cancellation; invalid claims never gain that authority. No late decision can
 authorize execution.
 
 The Harness projects original user messages and public main-Assistant prose from
-the root Session in source order. The disposable source cache advances
+the root Session in source order. Original user instructions retain user
+authorship in Agent review. The managed approval request carries no user
+authorization. The disposable source cache advances
 independently of completed reviews and never deletes canonical originals.
 The dialogue excludes tool payloads, tool results, reasoning, summaries, mirrors
 and journal records. When a canonical output contains both assistant prose and
@@ -912,10 +917,10 @@ the user region toward 32,000 tokens, folding very long messages before omitting
 older ones. Assistant prose uses a separate watermark of 40 messages or 10,000
 estimated tokens, retaining at most 20 and 5,000 tokens after rotation. A message
 over 900 tokens is marked unavailable rather than turned into a partial proposal.
-Smaller windows keep no prior reviews and budget user messages plus a recent
-assistant slice against the space left by the fixed prefix and exact ticket.
-Physical input capacity
-also takes precedence over optional history. The original task and latest
+Smaller windows keep no prior reviews. After the fixed prefix and exact ticket,
+user messages take priority over optional history. A current Runtime observation
+can displace prior reviews or assistant prose only while preserving the retained
+user messages. The original task and latest
 steering are retained; folded or omitted user text is explicitly unavailable.
 If the required request still does not fit, the review is unavailable rather than
 running on a truncated action. Control serializes automatic settlement with
