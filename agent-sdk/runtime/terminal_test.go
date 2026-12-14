@@ -223,6 +223,10 @@ func TestTerminalReadObservesExitWithoutConsumingTaskResult(t *testing.T) {
 		tm := newTaskRuntime(&Runtime{clock: time.Now}, nil)
 		task := &commandTask{ref: taskapi.Ref{TaskID: "native-command", SessionID: "session", TerminalID: process.Terminal().TerminalID}, sessionRef: session.SessionRef{SessionID: "session"}, session: process, state: taskapi.StateRunning, running: true, metadata: map[string]any{"command_phase": commandPhaseRunning}, result: map[string]any{}, output: "retained output", outputState: commandOutputState{callback: true}}
 		tm.installCommandTask(task)
+		tm.runtime.tasks = tm
+		if tm.runtime.HasLiveTasks(t.Context(), task.sessionRef) {
+			t.Fatalf("exit=%d still counted as live", code)
+		}
 		out, err := (&terminalService{tasks: tm}).Read(t.Context(), taskapi.TerminalRef{SessionID: "session", TaskID: "native-command"})
 		if err != nil || out.Running || out.ExitCode == nil || *out.ExitCode != code {
 			t.Fatalf("exit=%d snapshot=%+v err=%v", code, out, err)
