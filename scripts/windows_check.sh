@@ -26,6 +26,9 @@ go test -count=1 -p=2 -timeout "${GO_TEST_TIMEOUT:-5m}" \
 CAELIS_WINDOWS_SANDBOX_E2E=1 bash ./scripts/go_test_nonempty.sh \
   ./agent-sdk/sandbox/windows '^(TestRestrictedTokenExecutionConfigE2E|TestRestrictedTokenPowerShellSelectionE2E|TestRestrictedTokenPythonEnvironmentE2E|TestRuntimeStartRestrictedConPTYE2E|TestNonTTYTimeoutTerminatesContainedDescendant)$' windows-execution-config -count=1
 
+CAELIS_WINDOWS_SANDBOX_E2E=1 bash ./scripts/go_test_nonempty.sh \
+  ./agent-sdk/sandbox/mxc '^TestWindowsWorkspaceRename$' windows-workspace-rename -count=1 -v
+
 CAELIS_TEST_APPLICATION_NATIVE=1 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
   '^Test(Application(Native|DirectoryBindings|ResourceBridge|PublishArtifact|ReadResource|ArtifactChanged|ReviewerNative|ExecutionEnvironmentAfterHostApproval)|SessionRuntimeClosurePreventsDelayedNativeEffects|SessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool|ExternalExecutionClientHTTP|SharedWorker(NativeHTTP|HTTP))' windows-application-native -count=1
 
@@ -45,6 +48,7 @@ bash ./scripts/go_test_nonempty.sh ./agent-sdk/runtime \
   '^Test(Runtime(CommandTTYDefaultTaskWriteSubmitsWindowsLine|SpawnToolIsParallelSafeAndConcurrentAttachmentsConverge)|HostCommandTask|CommandApproval|CommandExecutionSpec|TaskContinuation)' windows-runtime -count=1
 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
   '^Test(WindowsCustomReconnectPreservesReasoningLevels|HostModelConnectUsesCanonicalDocumentAndDoesNotPersistSecretInLedger|ACPPrepareCommandRecoversIntentOnlyReceiptWithoutRepeatingProcess|NewLocalStackProductionBootstrapDoesNotPersistSandboxNetworkDefault|SessionListIncludesRecentCWDSpellings)$' windows-host-persistence -count=1
+bash ./scripts/go_test_nonempty.sh ./internal/kernel 'Guardian' windows-kernel-guardian -count=1
 CAELIS_TEST_GUARDIAN_NATIVE=1 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
   '^TestGuardian(Native|Environment|Harness|ActiveOverflow|BoundedResult)' windows-guardian -count=1
 bash ./scripts/go_test_nonempty.sh ./internal/cli \
