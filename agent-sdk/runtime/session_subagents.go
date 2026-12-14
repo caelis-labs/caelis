@@ -37,15 +37,18 @@ func (r *Runtime) CancelSessionSubagents(ctx context.Context, ref session.Sessio
 	ref = session.NormalizeSessionRef(ref)
 	ctx = session.ContextWithControlMutation(ctx, session.ControlMutationPurposeSubagentCancellation)
 
-	r.participantMu.Lock()
-	entries, err := r.tasks.store.ListSession(ctx, ref)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
 	if err != nil {
-		r.participantMu.Unlock()
+		return nil, err
+	}
+	entries, err := r.tasks.recoveryEntries(ctx, ref)
+	if err != nil {
+		releaseTopology()
 		return nil, err
 	}
 	active, err := r.sessions.Session(ctx, ref)
 	if err != nil {
-		r.participantMu.Unlock()
+		releaseTopology()
 		return nil, err
 	}
 	ids := map[string]struct{}{}
@@ -59,9 +62,9 @@ func (r *Runtime) CancelSessionSubagents(ctx context.Context, ref session.Sessio
 		initialIDs[id] = struct{}{}
 	}
 	var reservations []*participantInputReservation
+	r.participantMu.Lock()
 	for reservation := range r.participantInputs {
 		if reservation.ref.SessionID == ref.SessionID {
-			reservation.cancel()
 			r.releaseParticipantInputPinsLocked(reservation)
 			reservations = append(reservations, reservation)
 			if reservation.taskID != "" {
@@ -71,6 +74,10 @@ func (r *Runtime) CancelSessionSubagents(ctx context.Context, ref session.Sessio
 				delete(initialIDs, reservation.taskID)
 			}
 		}
+	}
+	r.participantMu.Unlock()
+	for _, reservation := range reservations {
+		reservation.cancel()
 	}
 	knownEndpoints := map[string]agent.ChildEndpointRef{}
 	var cancelErr error
@@ -85,7 +92,7 @@ func (r *Runtime) CancelSessionSubagents(ctx context.Context, ref session.Sessio
 		})
 		cancelErr = errors.Join(cancelErr, r.removeCancelledSubagentBindingLocked(ctx, ref, binding))
 	}
-	r.participantMu.Unlock()
+	releaseTopology()
 
 	// Start cancellation before joining input receipts: an accepted receipt may
 	// itself be waiting for the child producer to acknowledge cancellation.
@@ -115,7 +122,7 @@ func (r *Runtime) CancelSessionSubagents(ctx context.Context, ref session.Sessio
 	}
 	// A Spawn may have had no anchor when the first cancellation pass ran.
 	// Reconcile only Spawns joined above, never unrelated newly admitted work.
-	joinedEntries, listErr := r.tasks.store.ListSession(ctx, ref)
+	joinedEntries, listErr := r.tasks.recoveryEntries(ctx, ref)
 	cancelErr = errors.Join(cancelErr, listErr)
 	for _, entry := range joinedEntries {
 		for _, reservation := range reservations {
@@ -160,7 +167,7 @@ func (r *Runtime) removeCancelledSubagentBindingLocked(ctx context.Context, ref 
 }
 
 func (r *Runtime) sessionSubagentEndpoints(ctx context.Context, ref session.SessionRef, ids map[string]struct{}, known map[string]agent.ChildEndpointRef) ([]agent.ChildEndpointRef, error) {
-	entries, loadErr := r.tasks.store.ListSession(ctx, ref)
+	entries, loadErr := r.tasks.recoveryEntries(ctx, ref)
 	for _, entry := range entries {
 		if entry == nil || entry.Kind != taskapi.KindSubagent || entry.Session.SessionID != ref.SessionID {
 			continue

@@ -11,23 +11,62 @@ import (
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 )
 
+// lockSubagentSlot protects an atomic registry change that also depends on
+// a child revision or readiness. Wait for that child outside the registry,
+// then recheck identity under both locks. Operation releases only need the
+// child when there is a queued completion to inherit the operation slot.
+func (tm *taskRuntime) lockSubagentSlot(taskID string, pendingOnly bool) func() {
+	lookup := func() *subagentTask {
+		task := tm.subagents[taskID]
+		if pendingOnly {
+			pending := tm.completions[taskID]
+			if pending == nil {
+				return nil
+			}
+			if task == nil {
+				return pending.task
+			}
+		}
+		return task
+	}
+	tm.mu.Lock()
+	for {
+		task := lookup()
+		if task == nil {
+			return tm.mu.Unlock
+		}
+		tm.mu.Unlock()
+		task.mu.Lock()
+		tm.mu.Lock()
+		if lookup() == task {
+			return func() {
+				tm.mu.Unlock()
+				task.mu.Unlock()
+			}
+		}
+		task.mu.Unlock()
+	}
+}
+
 // adoptCanonicalSubagentEntry publishes a loaded Task under the operation claim.
 // Usage writers reuse this revision check without invoking history backfill.
 func (tm *taskRuntime) adoptCanonicalSubagentEntry(entry *taskapi.Entry) *subagentTask {
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
-	if installed := tm.subagents[entry.TaskID]; installed != nil {
-		installed.mu.Lock()
-		revision := installed.revision
-		installed.mu.Unlock()
-		if revision >= entry.Revision {
+	var fresh *subagentTask
+	for {
+		unlock := tm.lockSubagentSlot(entry.TaskID, false)
+		if installed := tm.subagents[entry.TaskID]; installed != nil && installed.revision >= entry.Revision {
+			unlock()
 			return installed
 		}
+		if fresh != nil {
+			tm.subagents[entry.TaskID] = fresh
+			tm.rememberTaskHandleLocked(fresh.sessionRef.SessionID, fresh.handle)
+			unlock()
+			return fresh
+		}
+		unlock()
+		fresh = tm.rehydrateSubagentTask(entry)
 	}
-	fresh := tm.rehydrateSubagentTask(entry)
-	tm.subagents[entry.TaskID] = fresh
-	tm.rememberTaskHandleLocked(fresh.sessionRef.SessionID, fresh.handle)
-	return fresh
 }
 
 // rebaseObservedSubagentTask keeps completion persistence revision-safe. It
@@ -39,22 +78,7 @@ func (tm *taskRuntime) rebaseObservedSubagentTask(task *subagentTask, current *t
 	}
 	task.activityApplyMu.Lock()
 	task.mu.Lock()
-	liveMetadata := session.CloneState(task.metadata)
-	mergedMetadata := session.CloneState(current.Metadata)
-	if mergedMetadata == nil {
-		mergedMetadata = map[string]any{}
-	}
-	for key, value := range liveMetadata {
-		mergedMetadata[key] = value
-	}
-	for _, key := range []string{
-		"final_event_persisted", subagentCancelPhaseKey, subagentCancelTurnSeqKey,
-	} {
-		if _, kept := liveMetadata[key]; !kept {
-			delete(mergedMetadata, key)
-		}
-	}
-	task.metadata = mergedMetadata
+	task.metadata = task.rebasedMetadataLocked(current)
 	task.revision = current.Revision
 	rebased := task.entrySnapshot(tm.runtime.now())
 	task.mu.Unlock()
@@ -74,6 +98,25 @@ func (tm *taskRuntime) rebaseObservedSubagentTask(task *subagentTask, current *t
 	}
 	rebased.Spec = mergedSpec
 	return rebased
+}
+
+func (task *subagentTask) rebasedMetadataLocked(current *taskapi.Entry) map[string]any {
+	liveMetadata := session.CloneState(task.metadata)
+	mergedMetadata := session.CloneState(current.Metadata)
+	if mergedMetadata == nil {
+		mergedMetadata = map[string]any{}
+	}
+	for key, value := range liveMetadata {
+		mergedMetadata[key] = value
+	}
+	for _, key := range []string{
+		"final_event_persisted", subagentCancelPhaseKey, subagentCancelTurnSeqKey,
+	} {
+		if _, kept := liveMetadata[key]; !kept {
+			delete(mergedMetadata, key)
+		}
+	}
+	return mergedMetadata
 }
 
 func validateTaskActivityTarget(task *subagentTask, target agent.ChildEndpointRef) error {

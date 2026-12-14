@@ -18,16 +18,18 @@ type participantInputReservation struct {
 	retainProducerContext bool
 }
 
-// reserveParticipantInputLocked gives each admission a revocable context under
-// the same lock that validates its bindings. participantMu must be held.
-func (r *Runtime) reserveParticipantInputLocked(ctx context.Context, ref session.SessionRef, bindings []session.ParticipantBinding) (context.Context, *participantInputReservation) {
+// reserveParticipantInput creates a revocable admission while the caller owns
+// this Session's participant queue and its validated bindings are still current.
+func (r *Runtime) reserveParticipantInput(ctx context.Context, ref session.SessionRef, bindings []session.ParticipantBinding, taskID string) (context.Context, *participantInputReservation) {
 	ctx, cancel := context.WithCancel(ctx)
-	reservation := &participantInputReservation{ref: ref, keys: map[participantPromptKey]struct{}{}, cancel: cancel, done: make(chan struct{})}
+	reservation := &participantInputReservation{ref: ref, taskID: taskID, keys: map[participantPromptKey]struct{}{}, cancel: cancel, done: make(chan struct{})}
 	for _, binding := range bindings {
 		if binding.ID != "" {
 			reservation.keys[participantPromptKey{sessionID: ref.SessionID, participantID: binding.ID}] = struct{}{}
 		}
 	}
+	r.participantMu.Lock()
+	defer r.participantMu.Unlock()
 	if r.participantInputPins == nil {
 		r.participantInputPins = map[participantPromptKey]int{}
 	}
@@ -51,27 +53,23 @@ func (r *Runtime) releaseParticipantInputPinsLocked(reservation *participantInpu
 	reservation.keys = nil
 }
 
-func (r *Runtime) finishParticipantInputLocked(reservation *participantInputReservation) {
+func (r *Runtime) finishParticipantInput(reservation *participantInputReservation) {
+	r.participantMu.Lock()
 	r.releaseParticipantInputPinsLocked(reservation)
 	delete(r.participantInputs, reservation)
+	r.participantMu.Unlock()
 	if !reservation.retainProducerContext {
 		reservation.cancel()
 	}
 	close(reservation.done)
 }
 
-// awaitParticipantInputLocked pins validated bindings while waiting without the
-// topology lock. Session cancellation revokes the callback context and its pins;
-// ordinary detach still rejects pinned bindings. participantMu is held on entry
-// and again on return.
-func (r *Runtime) awaitParticipantInputLocked(ctx context.Context, ref session.SessionRef, bindings []session.ParticipantBinding, taskID string, submit func(context.Context) error) error {
-	ctx, reservation := r.reserveParticipantInputLocked(ctx, ref, bindings)
-	reservation.taskID = taskID
-	r.participantMu.Unlock()
-	defer func() {
-		r.participantMu.Lock()
-		r.finishParticipantInputLocked(reservation)
-	}()
+// Pins outlive the queue ticket. The ticket release is idempotent, so the
+// caller can defer it for validation failures and hand it off on success.
+func (r *Runtime) awaitParticipantInput(ctx context.Context, ref session.SessionRef, releaseTopology func(), bindings []session.ParticipantBinding, taskID string, submit func(context.Context) error) error {
+	ctx, reservation := r.reserveParticipantInput(ctx, ref, bindings, taskID)
+	releaseTopology()
+	defer r.finishParticipantInput(reservation)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -81,6 +79,8 @@ func (r *Runtime) awaitParticipantInputLocked(ctx context.Context, ref session.S
 // participantInputMutationErrorLocked fences removal/replacement for the whole
 // admission wait, including its uncertain outcome, without blocking topology.
 func (r *Runtime) participantInputMutationErrorLocked(ref session.SessionRef, id string) error {
+	r.participantMu.Lock()
+	defer r.participantMu.Unlock()
 	if r.participantInputPins[participantPromptKey{sessionID: ref.SessionID, participantID: id}] > 0 {
 		return errorcode.New(errorcode.Conflict, "Participant has an input admission in progress")
 	}

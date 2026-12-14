@@ -558,20 +558,12 @@ func (tm *taskRuntime) installCommandTask(task *commandTask) {
 	if tm == nil || task == nil {
 		return
 	}
+	task.mu.Lock()
+	id, handle := task.ref.TaskID, task.handle
+	task.mu.Unlock()
 	tm.mu.Lock()
-	tm.tasks[task.ref.TaskID] = task
-	tm.rememberTaskHandleLocked(task.sessionRef.SessionID, task.handle)
-	sessionID := strings.TrimSpace(task.sessionRef.SessionID)
-	found := false
-	for _, id := range tm.order[sessionID] {
-		if id == task.ref.TaskID {
-			found = true
-			break
-		}
-	}
-	if !found {
-		tm.order[sessionID] = append(tm.order[sessionID], task.ref.TaskID)
-	}
+	tm.tasks[id] = task
+	tm.rememberTaskHandleLocked(task.sessionRef.SessionID, handle)
 	tm.mu.Unlock()
 }
 

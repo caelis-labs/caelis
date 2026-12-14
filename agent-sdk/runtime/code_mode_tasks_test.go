@@ -312,11 +312,8 @@ func TestIndependentJSExecReadWhileRunningKeepsTerminalCAS(t *testing.T) {
 	rt.tasks.mu.RLock()
 	task := rt.tasks.codeTasks[entries[0].TaskID]
 	rt.tasks.mu.RUnlock()
-	task.mu.Lock()
-	state, terminalErr := task.entry.State, task.err
-	task.mu.Unlock()
-	t.Logf("memory=%s durable=%s/%v revision=%d terminalErr=%v", state, entries[0].State, entries[0].Running, entries[0].Revision, terminalErr)
-	if entries[0].Running || entries[0].State != taskapi.StateCompleted || terminalErr != nil {
+	if task != nil || !scriptOutputDelivered(entries[0]) || entries[0].State != taskapi.StateCompleted {
+		t.Logf("live=%v durable=%s/%v revision=%d", task != nil, entries[0].State, entries[0].Running, entries[0].Revision)
 		t.Fatal("ordinary Task.read while script was running invalidated its final CAS; no storage fault was injected")
 	}
 }
@@ -546,13 +543,20 @@ func TestJSExecCanonicalCursorCommitsOnlyAdvancement(t *testing.T) {
 	rt.tasks.mu.RLock()
 	live := rt.tasks.codeTasks[entries[0].TaskID]
 	rt.tasks.mu.RUnlock()
-	live.mu.Lock()
-	memory := taskapi.CloneEntry(live.entry)
-	live.mu.Unlock()
-	memoryCursor, _ := taskInt64Value(memory.Metadata["model_output_cursor"])
-	durableCursor, _ := taskInt64Value(entries[0].Metadata["model_output_cursor"])
-	if effects.Load() != 1 || memory.Revision != entries[0].Revision || memoryCursor != durableCursor {
-		t.Fatalf("effect/revision/frontier mismatch: effects=%d memory=%+v durable=%+v", effects.Load(), memory, entries[0])
+	if effects.Load() != 1 || live != nil || !scriptOutputDelivered(entries[0]) || entries[0].Revision != revision {
+		t.Fatalf("effect/revision/frontier mismatch: effects=%d retained=%v revision=%d durable=%+v", effects.Load(), live != nil, revision, entries[0])
+	}
+	target, err := rt.tasks.codeModeTarget(t.Context(), active.SessionRef, entries[0].TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := target.Read(t.Context(), taskapi.ControlRequest{Source: "agent_tool", Principal: session.ActorKindTool})
+	if err != nil || again.Revision != revision || again.Result["tool_result_json"] != nil {
+		t.Fatalf("rehydrated model observation = %+v, %v", again, err)
+	}
+	user, err := target.Read(t.Context(), taskapi.ControlRequest{})
+	if err != nil || user.Result["tool_result_json"] != entries[0].Result["tool_result_json"] {
+		t.Fatalf("lost durable result on non-model read: %+v, %v", user, err)
 	}
 	assertSubagentSagaModelRoundTrip(t, store, active.SessionRef)
 }

@@ -34,9 +34,12 @@ func (r *Runtime) SubmitChildInput(
 	if command.Target == "" || !session.ActorRefHasIdentity(command.Source) {
 		return agent.ChildInputResult{}, errorcode.New(errorcode.InvalidArgument, "Target Agent and Source Agent identities are required")
 	}
-	r.participantMu.Lock()
-	defer r.participantMu.Unlock()
 	ref = session.NormalizeSessionRef(ref)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return agent.ChildInputResult{}, err
+	}
+	defer releaseTopology()
 	active, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return agent.ChildInputResult{}, err
@@ -45,12 +48,12 @@ func (r *Runtime) SubmitChildInput(
 	if err != nil {
 		return agent.ChildInputResult{}, err
 	}
-	return r.submitChildInputLocked(ctx, ref, active, command, source, sourceBinding, nil)
+	return r.submitChildInputLocked(ctx, ref, releaseTopology, active, command, source, sourceBinding, nil)
 }
 
 // SubmitParticipantInput admits one child-originated input against the exact
 // durable participant binding that created its source-bound sender. Participant
-// attach, detach, compensation, and input reservations share participantMu.
+// attach, detach, compensation, and input reservations share a Session queue.
 // Validated bindings stay pinned through admission, but remote receipt waits
 // release the topology lock so unrelated participants can proceed.
 //
@@ -78,9 +81,12 @@ func (r *Runtime) SubmitParticipantInput(
 		return errorcode.New(errorcode.InvalidArgument, "Source Agent binding is incomplete")
 	}
 
-	r.participantMu.Lock()
-	defer r.participantMu.Unlock()
 	ref = session.NormalizeSessionRef(ref)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer releaseTopology()
 	active, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return err
@@ -93,12 +99,12 @@ func (r *Runtime) SubmitParticipantInput(
 		if submitParent == nil {
 			return errorcode.New(errorcode.FailedPrecondition, "Main Agent messaging is unavailable")
 		}
-		return r.awaitParticipantInputLocked(ctx, ref, []session.ParticipantBinding{*sourceBinding}, "", func(ctx context.Context) error { return submitParent(ctx, active, source, input) })
+		return r.awaitParticipantInput(ctx, ref, releaseTopology, []session.ParticipantBinding{*sourceBinding}, "", func(ctx context.Context) error { return submitParent(ctx, active, source, input) })
 	}
 	if r.tasks == nil {
 		return errorcode.New(errorcode.FailedPrecondition, "Target Agent messaging is unavailable")
 	}
-	_, err = r.submitChildInputLocked(ctx, ref, active, agent.ChildInputCommand{
+	_, err = r.submitChildInputLocked(ctx, ref, releaseTopology, active, agent.ChildInputCommand{
 		Target: input.Target, Source: source, Input: input.Input,
 		DisplayInput: input.DisplayInput, ContentParts: input.ContentParts,
 	}, source, sourceBinding, nil)
@@ -108,6 +114,7 @@ func (r *Runtime) SubmitParticipantInput(
 func (r *Runtime) submitChildInputLocked(
 	ctx context.Context,
 	ref session.SessionRef,
+	releaseTopology func(),
 	active session.Session,
 	command agent.ChildInputCommand,
 	source session.ActorRef,
@@ -150,7 +157,7 @@ func (r *Runtime) submitChildInputLocked(
 		}
 	}
 	var result agent.ChildInputResult
-	err = r.awaitParticipantInputLocked(ctx, ref, pins, task.ref.TaskID, func(ctx context.Context) error {
+	err = r.awaitParticipantInput(ctx, ref, releaseTopology, pins, task.ref.TaskID, func(ctx context.Context) error {
 		release, err := task.inputAdmissions.acquire(ctx, ref)
 		if err != nil {
 			return err

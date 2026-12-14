@@ -1083,6 +1083,14 @@ func TestTaskAdmissionSkipsCompletedPayloads(t *testing.T) {
 	if err != nil || !slices.Equal(handles, []string{"agent", "command", "early", "script-1"}) {
 		t.Fatalf("handles=%v err=%v", handles, err)
 	}
+	handles, err = tasks.ListTaskHandles(t.Context(), ref, "@Early", "SCRIPT-1", "missing", "foreign")
+	slices.Sort(handles)
+	if err != nil || !slices.Equal(handles, []string{"early", "script-1"}) {
+		t.Fatalf("occupied candidates=%v err=%v", handles, err)
+	}
+	if got, err := tasks.ListTaskHandles(t.Context(), ref, "script", "script-2"); err != nil || len(got) != 0 {
+		t.Fatalf("free candidates=%v err=%v", got, err)
+	}
 	entries, err := tasks.ListRecoveryTasks(t.Context(), ref)
 	if err != nil || len(entries) != 2 || entries[0].TaskID != "child" || entries[1].TaskID != "command" {
 		t.Fatalf("unexpected recovery set %v %v", entries, err)

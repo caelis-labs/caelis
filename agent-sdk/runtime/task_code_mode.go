@@ -208,6 +208,13 @@ func (tm *taskRuntime) finishCodeModeTask(ctx context.Context, task *codeModeTas
 	task.cancel()
 	execution.release()
 	close(task.done)
+	// The cursor may have been checkpointed while the observer closed.
+	if persistErr == nil && tm.store != nil {
+		task.mu.Lock()
+		committed := task.entry
+		task.mu.Unlock()
+		tm.releaseDeliveredScript(committed)
+	}
 }
 
 func codeModeSnapshot(entry *taskapi.Entry) taskapi.Snapshot {
@@ -280,6 +287,19 @@ func (tm *taskRuntime) codeModeTarget(ctx context.Context, ref session.SessionRe
 	if tm.store == nil {
 		return nil, fmt.Errorf("script Task is unavailable")
 	}
+	// A cache miss may race another observer's cursor commit and removal.
+	// Serialize only the reload, never a wait for a running producer.
+	release, err := tm.waitForTaskOperationClaim(ctx, ref, id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	tm.mu.RLock()
+	task = tm.codeTasks[id]
+	tm.mu.RUnlock()
+	if task != nil && task.sessionRef.SessionID == ref.SessionID {
+		return task, nil
+	}
 	entry, err := tm.store.Get(ctx, id)
 	if err != nil {
 		return nil, err
@@ -295,6 +315,9 @@ func (tm *taskRuntime) codeModeTarget(ctx context.Context, ref session.SessionRe
 	close(done)
 	task = &codeModeTask{entry: entry, sessionRef: ref, handle: entry.Handle, done: done, cancel: func() {}, observer: taskapi.NopOutputObserver()}
 	task.modelOutputCursor, _ = taskInt64Value(entry.Metadata["model_output_cursor"])
+	if scriptOutputDelivered(entry) {
+		return task, nil
+	}
 	tm.mu.Lock()
 	if tm.codeTasks == nil {
 		tm.codeTasks = map[string]*codeModeTask{}
@@ -333,12 +356,43 @@ func (tm *taskRuntime) syncCodeModeCursor(ctx context.Context, ref session.Sessi
 		return nil
 	}
 	previous, _ := taskInt64Value(entry.Metadata["model_output_cursor"])
-	if cursor <= previous {
-		return nil
+	if cursor > previous {
+		if entry.Metadata == nil {
+			entry.Metadata = map[string]any{}
+		}
+		entry.Metadata["model_output_cursor"] = cursor
+		if err := tm.persistTaskEntry(ctx, entry); err != nil {
+			return err
+		}
 	}
-	if entry.Metadata == nil {
-		entry.Metadata = map[string]any{}
+	tm.releaseDeliveredScript(entry)
+	return nil
+}
+
+func scriptOutputDelivered(entry *taskapi.Entry) bool {
+	if entry == nil || entry.Running || !taskapi.IsTerminalState(entry.State) {
+		return false
 	}
-	entry.Metadata["model_output_cursor"] = cursor
-	return tm.persistTaskEntry(ctx, entry)
+	cursor, _ := taskInt64Value(entry.Metadata["model_output_cursor"])
+	size := len(taskStringValue(entry.Result["tool_result_json"]))
+	return size > 0 && cursor >= int64(size)
+}
+
+// A closed producer and its committed observation frontier are both required.
+// Existing waiters keep their pointer. Future reads use the durable receipt
+// without retaining the producer context or returning its result twice.
+func (tm *taskRuntime) releaseDeliveredScript(entry *taskapi.Entry) {
+	if !scriptOutputDelivered(entry) {
+		return
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	task := tm.codeTasks[entry.TaskID]
+	if task != nil && task.sessionRef.SessionID == entry.Session.SessionID {
+		select {
+		case <-task.done:
+			delete(tm.codeTasks, entry.TaskID)
+		default:
+		}
+	}
 }

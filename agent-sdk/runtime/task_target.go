@@ -42,7 +42,7 @@ func (tm *taskRuntime) control(ctx context.Context, ref session.SessionRef, req 
 	}
 	// Script cancellation joins its producer; only that producer and cursor
 	// checkpoints mutate the entry. Never hold the mutation claim during a join.
-	if identity.kind == taskapi.KindCodeMode && access != taskControlExclusive {
+	if identity.kind == taskapi.KindCodeMode {
 		target, err := tm.codeModeTarget(ctx, ref, identity.taskID)
 		if err != nil {
 			return taskapi.Snapshot{}, err
@@ -137,16 +137,12 @@ func (tm *taskRuntime) resolveTaskHandle(ctx context.Context, ref session.Sessio
 	if handle == "" {
 		return taskControlIdentity{}, fmt.Errorf("task handle is required")
 	}
-	tm.mu.RLock()
+	active := tm.sessionTasks(ref.SessionID)
 	var matched taskControlIdentity
-	for taskID, command := range tm.tasks {
-		if command == nil {
-			continue
-		}
-		// Directory locking protects membership; approval refresh mutates the
-		// command's public identity under the command lock.
+	for taskID, command := range active.commands {
+		// Approval refresh can change the public handle.
 		command.mu.Lock()
-		matches := strings.TrimSpace(command.sessionRef.SessionID) == strings.TrimSpace(ref.SessionID) && taskapi.NormalizeHandle(command.handle) == handle
+		matches := taskapi.NormalizeHandle(command.handle) == handle
 		command.mu.Unlock()
 		if !matches {
 			continue
@@ -154,10 +150,7 @@ func (tm *taskRuntime) resolveTaskHandle(ctx context.Context, ref session.Sessio
 		matched = taskControlIdentity{taskID: taskID, kind: taskapi.KindCommand}
 		break
 	}
-	for taskID, subagent := range tm.subagents {
-		if subagent == nil || strings.TrimSpace(subagent.sessionRef.SessionID) != strings.TrimSpace(ref.SessionID) {
-			continue
-		}
+	for taskID, subagent := range active.children {
 		subagent.mu.Lock()
 		matches := taskapi.NormalizeHandle(subagent.handle) == handle
 		subagent.mu.Unlock()
@@ -165,18 +158,16 @@ func (tm *taskRuntime) resolveTaskHandle(ctx context.Context, ref session.Sessio
 			continue
 		}
 		if matched.taskID != "" && matched.taskID != taskID {
-			tm.mu.RUnlock()
 			return taskControlIdentity{}, fmt.Errorf("task handle %q is ambiguous", handle)
 		}
 		matched = taskControlIdentity{taskID: taskID, kind: taskapi.KindSubagent}
 	}
-	for taskID, script := range tm.codeTasks {
-		if script != nil && script.sessionRef.SessionID == ref.SessionID && taskapi.NormalizeHandle(script.handle) == handle {
+	for taskID, script := range active.scripts {
+		if taskapi.NormalizeHandle(script.handle) == handle {
 			matched = taskControlIdentity{taskID: taskID, kind: taskapi.KindCodeMode}
 			break
 		}
 	}
-	tm.mu.RUnlock()
 	if matched.taskID != "" {
 		return matched, nil
 	}
@@ -192,8 +183,6 @@ func (tm *taskRuntime) resolveTaskHandle(ctx context.Context, ref session.Sessio
 
 func (tm *taskRuntime) lookupControlTargetClaimed(ctx context.Context, ref session.SessionRef, identity taskControlIdentity) (taskControlTarget, error) {
 	switch identity.kind {
-	case taskapi.KindCodeMode:
-		return tm.codeModeTarget(ctx, ref, identity.taskID)
 	case taskapi.KindCommand:
 		task, err := tm.lookupCommandCanonical(ctx, ref, identity.taskID)
 		if err != nil {

@@ -147,9 +147,11 @@ func (tm *taskRuntime) activeSubagentSessionEntries(ctx context.Context, ref ses
 	}
 	if tm != nil {
 		tm.mu.RLock()
-		subagents := make([]*subagentTask, 0, len(tm.subagents))
+		var subagents []*subagentTask
 		for _, subagent := range tm.subagents {
-			subagents = append(subagents, subagent)
+			if subagent != nil && compactionSessionRefMatches(subagent.sessionRef, ref) {
+				subagents = append(subagents, subagent)
+			}
 		}
 		tm.mu.RUnlock()
 		for _, subagent := range subagents {

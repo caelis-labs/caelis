@@ -173,17 +173,18 @@ func (tm *taskRuntime) registerSandboxRuntime(runtime sandbox.Runtime) {
 	if tm == nil || runtime == nil {
 		return
 	}
+	var backends []sandbox.Backend
+	if provider, ok := runtime.(sandboxRuntimeBackends); ok && provider != nil {
+		backends = provider.SupportedBackends()
+	}
+	desc := runtime.Describe()
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
-	if provider, ok := runtime.(sandboxRuntimeBackends); ok && provider != nil {
-		for _, backend := range provider.SupportedBackends() {
-			if backend == "" {
-				continue
-			}
+	for _, backend := range backends {
+		if backend != "" {
 			tm.backends[backend] = runtime
 		}
 	}
-	desc := runtime.Describe()
 	backend := desc.Backend
 	if backend == "" {
 		backend = sandbox.BackendHost

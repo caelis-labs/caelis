@@ -270,10 +270,12 @@ another message. Pull and automatic delivery share the same atomic removal.
 Automatic delivery is serial per recipient and independent across recipients,
 with admission waits bound to Host service cancellation rather than a short
 polling deadline. No mailbox read lock is held while waiting for a remote input
-boundary. Runtime validates exact attachment generations and pins only the
-involved bindings before releasing its topology lock. Removal or replacement of
-those bindings reports a conflict while admission is pending; other participants
-can attach or receive input. Child input preparation remains serial per endpoint
+boundary. Runtime orders participant changes and input validation by parent
+Session. A slow lookup in one Session leaves other Sessions free to admit input.
+Runtime checks exact attachment generations and pins the involved bindings
+before releasing the Session queue. Removal or replacement of those bindings
+reports a conflict while admission is pending. Other participants can attach
+or receive input. Child input preparation remains serial per endpoint
 with cancellable queue waits.
 Each attempt atomically claims the pending messages that fit the encoded batch budget and submits them as one
 input admission, preserving their order and individual source identities. The

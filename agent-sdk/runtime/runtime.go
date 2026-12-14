@@ -101,9 +101,10 @@ type Runtime struct {
 	controllerEventForwarder agent.ControllerEventForwarder
 	subagents                task.SubagentRunner
 	sessionWrites            sessionWriteQueue
-	// participantMu linearizes durable participant topology mutations with
-	// source/target input reservations; remote receipt waits never hold it.
-	participantMu        sync.Mutex
+	// Participant topology changes and input reservations serialize by
+	// Session. Keep external calls and receipt waits outside the pin registry.
+	participantOrder     sessionWriteQueue
+	participantMu        sync.Mutex // pins and reservations only
 	participantInputPins map[participantPromptKey]int
 	participantInputs    map[*participantInputReservation]struct{}
 	mu                   sync.RWMutex

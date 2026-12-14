@@ -108,7 +108,7 @@ func (tm *taskRuntime) enqueueSubagentCompletion(completion *subagentCompletion)
 		completion.acknowledgeDurable()
 		return completion.done
 	}
-	tm.mu.Lock()
+	unlock := tm.lockSubagentSlot(taskID, false)
 	task := tm.subagents[taskID]
 	current, exists := tm.completions[taskID]
 	switch {
@@ -123,24 +123,22 @@ func (tm *taskRuntime) enqueueSubagentCompletion(completion *subagentCompletion)
 		completion = current
 	default:
 		completion.acknowledgeDurable()
-		tm.mu.Unlock()
+		unlock()
 		return completion.done
 	}
 	ready := false
 	discard := false
 	if task != nil {
-		task.mu.Lock()
 		ready = task.completionReady
 		discard = spawnPhaseOfTask(task) == spawnPhaseCompensated
-		task.mu.Unlock()
 	}
 	if discard {
 		delete(tm.completions, taskID)
-		tm.mu.Unlock()
+		unlock()
 		completion.acknowledgeDurable()
 		return completion.done
 	}
-	tm.mu.Unlock()
+	unlock()
 	if ready {
 		tm.kickSubagentCompletion(taskID)
 	}
@@ -172,16 +170,16 @@ func (tm *taskRuntime) kickSubagentCompletion(taskID string) {
 		return
 	}
 	taskID = strings.TrimSpace(taskID)
-	tm.mu.Lock()
+	unlock := tm.lockSubagentSlot(taskID, true)
 	completion, operationKey := tm.startSubagentCompletionLocked(taskID)
-	tm.mu.Unlock()
+	unlock()
 	if completion != nil {
 		go tm.applySubagentCompletion(completion, operationKey)
 	}
 }
 
 // startSubagentCompletionLocked atomically transfers the Task operation slot
-// to an already-enqueued producer completion. Callers must hold tm.mu.
+// to an already-enqueued producer completion. Callers hold lockSubagentSlot.
 func (tm *taskRuntime) startSubagentCompletionLocked(taskID string) (*subagentCompletion, string) {
 	completion := tm.completions[taskID]
 	if completion == nil {
@@ -201,11 +199,9 @@ func (tm *taskRuntime) startSubagentCompletionLocked(taskID string) (*subagentCo
 	if _, active := tm.operations[operationKey]; active {
 		return nil, ""
 	}
-	task.mu.Lock()
 	ready := task.completionReady
 	turnSeq := task.turnSeq
 	wrongActivity := completion.activity != nil && turnSeq == completion.turnSeq && task.activityID != completion.activity.activityID
-	task.mu.Unlock()
 	if turnSeq > completion.turnSeq || wrongActivity {
 		delete(tm.completions, taskID)
 		completion.acknowledgeDurable()
@@ -230,14 +226,14 @@ func (tm *taskRuntime) applySubagentCompletion(completion *subagentCompletion, o
 	}
 
 	taskID := strings.TrimSpace(completion.result.TaskID)
-	tm.mu.Lock()
+	unlock := tm.lockSubagentSlot(taskID, true)
 	current := tm.completions[taskID]
 	if err != nil && current == completion {
 		// Retain the Task operation claim across persistence retries. Releasing
 		// it while the endpoint terminal waits for this acknowledgement would
 		// let a new Task control operation enter the runner and form a lock
 		// cycle with the pending completion.
-		tm.mu.Unlock()
+		unlock()
 		time.AfterFunc(50*time.Millisecond, func() {
 			tm.applySubagentCompletion(completion, operationKey)
 		})
@@ -249,7 +245,7 @@ func (tm *taskRuntime) applySubagentCompletion(completion *subagentCompletion, o
 		delete(tm.completions, taskID)
 	}
 	next, nextOperationKey := tm.startSubagentCompletionLocked(taskID)
-	tm.mu.Unlock()
+	unlock()
 
 	if err == nil {
 		completion.acknowledgeDurable()
@@ -341,8 +337,11 @@ func (tm *taskRuntime) publishSubagentCompletionNoticeAsync(completion *subagent
 	go func() {
 		defer cancel()
 		r := tm.runtime
-		r.participantMu.Lock()
-		defer r.participantMu.Unlock()
+		release, err := r.participantOrder.acquire(ctx, ref)
+		if err != nil {
+			return
+		}
+		defer release()
 		current, err := r.sessions.Session(ctx, ref)
 		if err != nil {
 			return
@@ -351,7 +350,7 @@ func (tm *taskRuntime) publishSubagentCompletionNoticeAsync(completion *subagent
 		if !attached || binding.DelegationID != completion.result.TaskID {
 			return
 		}
-		_ = r.awaitParticipantInputLocked(ctx, ref, []session.ParticipantBinding{binding}, "", func(ctx context.Context) error {
+		_ = r.awaitParticipantInput(ctx, ref, release, []session.ParticipantBinding{binding}, "", func(ctx context.Context) error {
 			return active.handle.submitRuntimeModelContext(ctx, submission)
 		})
 	}()
@@ -402,39 +401,39 @@ func (tm *taskRuntime) refreshSubagentCompletionTask(completion *subagentComplet
 	if durable == nil {
 		return
 	}
-	durable.mu.Lock()
 	turnSeq := durable.turnSeq
-	running := durable.running
 	wrongActivity := completion.activity != nil && turnSeq == completion.turnSeq && durable.activityID != completion.activity.activityID
-	durable.mu.Unlock()
-
+	task := completion.task
+	rebase := task != nil && !wrongActivity && (turnSeq < completion.turnSeq || turnSeq == completion.turnSeq && completion.observedTerminal)
+	// The operation claim fences this writer. A newer completion can still
+	// supersede it. Prepare the merge privately and publish only after the
+	// registry confirms that the original completion is still current.
+	var metadata map[string]any
+	if rebase {
+		task.activityApplyMu.Lock()
+		defer task.activityApplyMu.Unlock()
+		task.mu.Lock()
+		defer task.mu.Unlock()
+		metadata = task.rebasedMetadataLocked(entry)
+	}
 	tm.mu.Lock()
+	defer tm.mu.Unlock()
 	if tm.completions[taskID] != completion {
-		tm.mu.Unlock()
 		return
 	}
-	if turnSeq > completion.turnSeq || wrongActivity {
+	switch {
+	case turnSeq > completion.turnSeq || wrongActivity:
 		tm.subagents[taskID] = durable
 		delete(tm.completions, taskID)
-		tm.mu.Unlock()
 		completion.acknowledgeDurable()
-		return
-	}
-	if turnSeq < completion.turnSeq && completion.task != nil {
-		rebased := tm.rebaseObservedSubagentTask(completion.task, entry)
-		if rebased != nil {
-			completion.taskPersisted = false
-			tm.subagents[taskID] = completion.task
-		}
-	} else if turnSeq == completion.turnSeq && completion.observedTerminal && completion.task != nil {
-		if tm.rebaseObservedSubagentTask(completion.task, entry) != nil {
-			completion.taskPersisted = false
-			tm.subagents[taskID] = completion.task
-		}
-	} else if turnSeq == completion.turnSeq {
+	case rebase:
+		task.metadata = metadata
+		task.revision = entry.Revision
+		completion.taskPersisted = false
+		tm.subagents[taskID] = task
+	case turnSeq == completion.turnSeq:
 		completion.task = durable
-		completion.taskPersisted = !running && !completion.observedTerminal
+		completion.taskPersisted = !durable.running && !completion.observedTerminal
 		tm.subagents[taskID] = durable
 	}
-	tm.mu.Unlock()
 }

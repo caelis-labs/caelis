@@ -19,7 +19,7 @@ func (s *TaskStore) ListRecoveryTasks(ctx context.Context, ref session.SessionRe
 
 // ListTaskHandles uses the same Session scope and handle normalization as
 // ListSession. The final Task write still checks handle ownership atomically.
-func (s *TaskStore) ListTaskHandles(ctx context.Context, ref session.SessionRef) ([]string, error) {
+func (s *TaskStore) ListTaskHandles(ctx context.Context, ref session.SessionRef, candidates ...string) ([]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -30,14 +30,34 @@ func (s *TaskStore) ListTaskHandles(ctx context.Context, ref session.SessionRef)
 	if ref.SessionID == "" {
 		return nil, nil
 	}
+	// Bound parameters even for callers that submit an arbitrary number of
+	// candidates. Ordinary reservations use the covering Session/handle index.
+	query := "SELECT handle FROM tasks" + taskIndexSessionScope
+	args := []any{ref.SessionID, ref.AppName, ref.UserID, ref.WorkspaceKey}
+	wanted := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		wanted[task.NormalizeHandle(candidate)] = true
+	}
+	if len(wanted) > 0 && len(wanted) <= 64 {
+		query += " AND handle IN (''" + strings.Repeat(",?", len(wanted)) + ")"
+		for name := range wanted {
+			args = append(args, name)
+		}
+	}
 	var handles []string
+	add := func(value string) {
+		name := task.NormalizeHandle(value)
+		if name != "" && (len(wanted) == 0 || wanted[name]) {
+			handles = append(handles, name)
+		}
+	}
 	err := s.store.withIndexLock(ctx, func() error {
 		db, err := s.store.openTaskIndex()
 		if err != nil {
 			return err
 		}
 		defer db.Close()
-		rows, err := db.QueryContext(ctx, "SELECT handle FROM tasks"+taskIndexSessionScope, ref.SessionID, ref.AppName, ref.UserID, ref.WorkspaceKey)
+		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -52,7 +72,7 @@ func (s *TaskStore) ListTaskHandles(ctx context.Context, ref session.SessionRef)
 				legacy = true
 				continue
 			}
-			handles = append(handles, task.NormalizeHandle(name))
+			add(name)
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -65,9 +85,7 @@ func (s *TaskStore) ListTaskHandles(ctx context.Context, ref session.SessionRef)
 				return err
 			}
 			for _, entry := range entries {
-				if entry.Handle != "" {
-					handles = append(handles, entry.Handle)
-				}
+				add(entry.Handle)
 			}
 		}
 		return nil

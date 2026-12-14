@@ -40,7 +40,7 @@ type taskRuntime struct {
 	tasks      map[string]*commandTask
 	codeTasks  map[string]*codeModeTask
 	subagents  map[string]*subagentTask
-	order      map[string][]string
+	nextHandle map[taskHandleSeries]int
 	backends   map[sandbox.Backend]sandbox.Runtime
 	handles    map[string]map[string]struct{}
 	operations map[string]struct{}
@@ -152,7 +152,7 @@ type commandOutputState struct {
 type commandTask struct {
 	ref           taskapi.Ref
 	handle        string
-	sessionRef    session.SessionRef
+	sessionRef    session.SessionRef // Immutable after publication. Session filtering precedes Task locks.
 	session       sandbox.Session
 	command       string
 	workdir       string
@@ -246,7 +246,6 @@ func newTaskRuntime(
 		activityChanged:    activityChanged,
 		tasks:              map[string]*commandTask{},
 		subagents:          map[string]*subagentTask{},
-		order:              map[string][]string{},
 		backends:           map[sandbox.Backend]sandbox.Runtime{},
 		handles:            map[string]map[string]struct{}{},
 		operations:         map[string]struct{}{},
@@ -272,10 +271,11 @@ func (tm *taskRuntime) tryClaimSubagentOperation(ref session.SessionRef, taskID 
 	tm.operations[operationKey] = struct{}{}
 	tm.mu.Unlock()
 	return func() {
-		tm.mu.Lock()
+		id := strings.TrimSpace(taskID)
+		unlock := tm.lockSubagentSlot(id, true)
 		tm.releaseTaskOperationLocked(operationKey)
-		completion, completionOperationKey := tm.startSubagentCompletionLocked(strings.TrimSpace(taskID))
-		tm.mu.Unlock()
+		completion, completionOperationKey := tm.startSubagentCompletionLocked(id)
+		unlock()
 		if completion != nil {
 			go tm.applySubagentCompletion(completion, completionOperationKey)
 		}

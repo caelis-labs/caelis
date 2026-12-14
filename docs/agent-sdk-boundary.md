@@ -422,8 +422,12 @@ An index error stops admission. Omitted capabilities use the full history.
 The file Store retains compact offsets and admission facts separately from
 decoded event payloads. Cold reads rebuild these bounded caches from JSONL.
 An optional `task.AdmissionReader` returns running Tasks and all subagent
-lifecycles for recovery, and reserved handles for allocation. The final Task
-write still verifies ownership.
+lifecycles for recovery. Handle allocation can request just the occupied names
+in a candidate set. Runtime treats the next script or command suffix as a hint.
+It rechecks candidates against durable names and concurrent local claims. The
+final Task write still verifies ownership. A closed script can leave the live
+registry after the model's result cursor is durable. Later observations read
+the same Task receipt and respect that cursor.
 
 On an ambiguous write, `session.AppendMatchReader` may supply the matching
 IDs and keys at a single Session revision. Runtime compares the original
