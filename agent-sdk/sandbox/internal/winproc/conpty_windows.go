@@ -244,6 +244,14 @@ func (p *ConPTYProcess) Terminate() error {
 	return nil
 }
 
+// TerminateRoot stops only the root. Its waiter must then capture and
+// drain the remaining Job members before releasing the Job.
+func (p *ConPTYProcess) TerminateRoot(code uint32) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return terminateRoot(p.process, code)
+}
+
 // TerminateRunningRoot requests termination if the terminal root is still live.
 func (p *ConPTYProcess) TerminateRunningRoot() (bool, error) {
 	p.mu.Lock()
@@ -298,6 +306,7 @@ func (p *ConPTYProcess) CloseAfterExit() {
 		return
 	}
 	p.terminalClose.Do(func() {
+		p.closeProcess() // Wait can fail before it reads the exit code.
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		_ = p.closeJob()

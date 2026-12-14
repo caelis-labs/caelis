@@ -442,6 +442,9 @@ func (tm *taskRuntime) snapshotExistingCommand(ctx context.Context, task *comman
 		task.mu.Lock()
 		snapshot := task.snapshotLocked(status)
 		task.mu.Unlock()
+		if _, completed := task.session.(completedTaskSession); completed {
+			tm.removeCommandTask(task)
+		}
 		return snapshot, nil
 	}
 	return tm.waitCommandCompletion(ctx, task, yield)

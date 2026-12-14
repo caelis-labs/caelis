@@ -220,6 +220,14 @@ func (p *JobProcess) Terminate() error {
 	return p.job.Terminate(1)
 }
 
+// TerminateRoot stops only the root. Its waiter must then capture and
+// drain the remaining Job members before releasing the Job.
+func (p *JobProcess) TerminateRoot(code uint32) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return terminateRoot(p.process, code)
+}
+
 // TerminateRunningRoot requests termination if the command root is still live.
 func (p *JobProcess) TerminateRunningRoot() (bool, error) {
 	p.mu.Lock()

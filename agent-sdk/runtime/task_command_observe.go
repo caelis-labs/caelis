@@ -455,6 +455,7 @@ func (tm *taskRuntime) observeRunningCommand(
 	}
 	task.state = state
 	task.running = true
+	task.yielded = true
 	task.metadata = map[string]any{
 		"task_id":     task.ref.TaskID,
 		"task_kind":   string(taskapi.KindCommand),
@@ -481,11 +482,14 @@ func (tm *taskRuntime) observeRunningCommand(
 	task.metadata["output_checkpoint_available"] = task.outputState.checkpoint.available
 	task.metadata["output_checkpoint_coherent"] = task.outputState.checkpoint.coherent
 	task.metadata["output_recovery_gap"] = task.outputState.checkpoint.gap
+	cancelDiagnostic := taskStringValue(task.result["error"])
 	task.result = map[string]any{
 		"task_id": task.ref.TaskID,
 		"state":   string(state),
 	}
-	if commandCancelPhase(phase) {
+	if phase == commandPhaseCancelUnknown && cancelDiagnostic != "" {
+		task.result["error"] = cancelDiagnostic
+	} else if commandCancelPhase(phase) {
 		task.result["error"] = "command cancellation is awaiting confirmed process exit"
 	} else if state == taskapi.StateUnknownOutcome {
 		task.result["error"] = "command effect outcome is not yet confirmed"

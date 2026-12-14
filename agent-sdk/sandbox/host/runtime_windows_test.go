@@ -3,11 +3,16 @@
 package host
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 )
@@ -143,5 +148,79 @@ func TestHostSessionOutputCallbackCanTerminateWithoutDeadlock(t *testing.T) {
 	}
 	if status.Running {
 		t.Fatalf("Status() after callback termination = %+v, want terminal", status)
+	}
+}
+
+// The child inherits the shell's output handles. Killing only the shell
+// leaves the reader blocked even though the root wait has returned.
+func TestHostSessionCancelDrainsWindowsPipeWriters(t *testing.T) {
+	rt, err := New(Config{CWD: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rt.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	session, err := rt.Start(ctx, sandbox.CommandRequest{Command: `
+ $ErrorActionPreference = 'Stop'
+ $child = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60' -NoNewWindow -PassThru
+ [Console]::WriteLine("started $PID $($child.Id)")
+ $child.WaitForExit()
+ `})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	var cursor sandbox.OutputCursor
+	for !bytes.Contains(out, []byte("\n")) {
+		observed, err := session.AwaitOutput(ctx, cursor)
+		if err != nil || !observed.Status.Running {
+			result, cause := session.Result(ctx)
+			t.Fatalf("awaiting child = %+v, %v, result=%+v, %v", observed, err, result, cause)
+		}
+		cursor = observed.Cursor
+		out, _, _, _, err = session.ReadOutput(ctx, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var root, child uint32
+	if _, err := fmt.Sscanf(string(out), "started %d %d", &root, &child); err != nil || root == 0 || child == 0 || root == child {
+		t.Fatalf("process marker %q: %v", out, err)
+	}
+	handles := make([]windows.Handle, 0, 2)
+	for _, pid := range []uint32{root, child} {
+		h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = windows.CloseHandle(h) }()
+		if event, err := windows.WaitForSingleObject(h, 0); err != nil || event != uint32(windows.WAIT_TIMEOUT) {
+			t.Fatalf("process %d before cancel: %#x, %v", pid, event, err)
+		}
+		handles = append(handles, h)
+	}
+	if err := session.Terminate(ctx); err != nil && !errors.Is(err, sandbox.ErrSessionExitPending) {
+		t.Fatal(err)
+	}
+	status, err := session.Wait(ctx, 10*time.Second)
+	if err != nil || status.Running || status.Outcome != sandbox.SessionOutcomeCancelled || status.ExitCode != -1 {
+		t.Fatalf("wait = %+v, %v", status, err)
+	}
+	for _, h := range handles {
+		if event, err := windows.WaitForSingleObject(h, 0); err != nil || event != windows.WAIT_OBJECT_0 {
+			t.Fatalf("terminal before process exit: %#x, %v", event, err)
+		}
+	}
+	reopened, err := rt.OpenSessionRef(session.Ref())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Terminate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result, err := reopened.Result(ctx)
+	if !errors.Is(err, context.Canceled) || result.ExitCode != -1 || result.Stdout != string(out) {
+		t.Fatalf("original result=%+v, %v", result, err)
 	}
 }

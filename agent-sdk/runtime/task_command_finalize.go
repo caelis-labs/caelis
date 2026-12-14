@@ -34,6 +34,7 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	task.mu.Lock()
 	outputText := task.output
 	command := task.command
+	cancelling := commandCancelPhase(taskStringValue(task.metadata["command_phase"]))
 	state := stateFromStatus(status)
 	task.state = state
 	task.running = false
@@ -56,6 +57,10 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	stderrText := result.Stderr
 	finalText := terminalFinalText(outputText, stdoutText, stderrText, resultErr)
 	finalOutputText := terminalOutputText(outputText, stdoutText, stderrText)
+	if state == taskapi.StateUnknownOutcome || state == taskapi.StateCancelled {
+		// A missing receipt or cancellation error is not command output.
+		finalText = finalOutputText
+	}
 	hint := commanddiag.Hint(commanddiag.Input{
 		Command:  command,
 		Stdout:   result.Stdout,
@@ -93,10 +98,11 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	if commandExitCodeAvailable(state, result.ExitCode, resultErr) {
 		task.result["exit_code"] = result.ExitCode
 	}
+	noOutputError := strings.TrimSpace(finalText) == noOutputPlaceholder && !sandbox.IsCommandExit(resultErr)
 	if detail, ok := sandbox.SandboxPermissionDetail(result, resultErr); ok {
 		task.result["error"] = detail
 		task.result["error_code"] = string(tool.ErrorCodeSandboxDenied)
-	} else if resultErr != nil && strings.TrimSpace(finalText) == noOutputPlaceholder && !sandbox.IsCommandExit(resultErr) {
+	} else if resultErr != nil && (state == taskapi.StateUnknownOutcome || noOutputError) {
 		task.result["error"] = strings.TrimSpace(resultErr.Error())
 		if code, _ := tool.ErrorPayload(resultErr)["error_code"].(string); code != "" {
 			task.result["error_code"] = code
@@ -108,6 +114,12 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	task.emitOutputTerminalLocked(state, status, commandExitCodeAvailable(state, result.ExitCode, resultErr))
 	snapshot := commandObservationSnapshot(task.snapshotLocked(status), exactStartCursor, exactOutputDelta)
 	entry := task.entrySnapshot(tm.runtime.now())
+	// A peer wait can reopen the yielded handle before this batch commits
+	// its tool events. Cancel may never emit a result. Keep the bounded
+	// terminal receipt in both cases, without replaying observation deltas.
+	if text, ok := task.result["result"].(string); (task.yielded || cancelling) && ok {
+		entry.Result["result"], _ = tool.TruncateText(text, tool.DefaultTruncationPolicy())
+	}
 	task.mu.Unlock()
 	if err := tm.persistTaskEntry(ctx, entry); err != nil {
 		return snapshot, err

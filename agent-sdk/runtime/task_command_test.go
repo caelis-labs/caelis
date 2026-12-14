@@ -1222,12 +1222,22 @@ func TestCommandCancelClaimSurvivesTerminateErrorWithoutRepeatingEffect(t *testi
 			t.Fatalf("retry Cancel(%d) error = %v", attempt, err)
 		}
 	}
+	taskTool := runtimeTaskTool{base: tasktool.New(), sessionRef: activeSession.SessionRef, tasks: runtime.tasks}
+	waited := testToolResultPayload(t, callRuntimeTaskTool(t, taskTool, map[string]any{
+		"action": "wait", "handle": started.Handle, "yield_time_ms": 0,
+	}))
+	if waited["state"] != "in_progress" || waited["error"] != terminateErr.Error() || waited["exit_code"] != nil {
+		t.Errorf("original handle lost unconfirmed termination: %#v", waited)
+	}
 	if handle.terminateCalls() != 1 {
 		t.Fatalf("Terminate calls = %d, want one claimed external effect", handle.terminateCalls())
 	}
 	entry, err := store.Get(context.Background(), started.Ref.TaskID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if entry.Result["error"] != terminateErr.Error() {
+		t.Errorf("durable cancel diagnostic = %#v", entry.Result)
 	}
 	if !entry.Running || entry.State != taskapi.StateRunning || taskStringValue(entry.Metadata["command_phase"]) != commandPhaseCancelUnknown {
 		t.Fatalf("durable command phase = %#v, want uncertain cancel effect retained", entry.Metadata["command_phase"])

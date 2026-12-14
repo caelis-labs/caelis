@@ -176,6 +176,7 @@ type commandTask struct {
 	startCleanupErr    error
 	stopCancelObserver context.CancelFunc
 	cancelDispatched   bool
+	yielded            bool
 	output             string
 	outputState        commandOutputState
 	result             map[string]any

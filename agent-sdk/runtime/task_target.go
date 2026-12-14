@@ -287,6 +287,11 @@ func (t commandControlTarget) Read(ctx context.Context, req taskapi.ControlReque
 	if t.task.commandOutcomeUnattached() || t.task.approvalWithoutSession() {
 		return t.task.snapshotWithoutSession(t.runtime.runtime.now()), nil
 	}
+	// A zero-yield wait is a Read. A rehydrated terminal is already final:
+	// its synthetic process status cannot reconstruct an unknown exit.
+	if _, completed := t.task.session.(completedTaskSession); completed {
+		return t.runtime.snapshotExistingCommand(ctx, t.task, 0)
+	}
 	_, err := t.runtime.syncCommandStream(ctx, t.task)
 	if err != nil {
 		return taskapi.Snapshot{}, err

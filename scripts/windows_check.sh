@@ -42,7 +42,7 @@ bash ./scripts/go_test_nonempty.sh ./agent-sdk/tool/mcp \
 bash ./scripts/go_test_nonempty.sh ./agent-sdk/session/file \
   '^Test(Windows|StoreListCWD|SessionRecovery)' windows-session-storage -count=1
 bash ./scripts/go_test_nonempty.sh ./agent-sdk/runtime \
-  '^Test(Runtime(CommandTTYDefaultTaskWriteSubmitsWindowsLine|SpawnToolIsParallelSafeAndConcurrentAttachmentsConverge)|CommandApproval|CommandExecutionSpec|TaskContinuation)' windows-runtime -count=1
+  '^Test(Runtime(CommandTTYDefaultTaskWriteSubmitsWindowsLine|SpawnToolIsParallelSafeAndConcurrentAttachmentsConverge)|HostCommandTask|CommandApproval|CommandExecutionSpec|TaskContinuation)' windows-runtime -count=1
 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
   '^Test(WindowsCustomReconnectPreservesReasoningLevels|HostModelConnectUsesCanonicalDocumentAndDoesNotPersistSecretInLedger|ACPPrepareCommandRecoversIntentOnlyReceiptWithoutRepeatingProcess|NewLocalStackProductionBootstrapDoesNotPersistSandboxNetworkDefault|SessionListIncludesRecentCWDSpellings)$' windows-host-persistence -count=1
 CAELIS_TEST_GUARDIAN_NATIVE=1 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
