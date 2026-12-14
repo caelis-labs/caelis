@@ -84,3 +84,26 @@ func TestCallerCanStillResolveManualApproval(t *testing.T) {
 		t.Fatalf("manual decision = %+v", got)
 	}
 }
+
+func (c *approvalCoordinator) resolve(pending *pendingApproval, decision ApprovalDecision) error {
+	if c == nil || pending == nil {
+		return approvalUnavailableError()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.resolveLocked(pending, decision)
+}
+
+func (h *turnHandle) enqueueApproval(req *approval.Request, publishOnActivate bool) (*pendingApproval, error) {
+	if h == nil || h.approvals == nil {
+		return nil, approvalUnavailableError()
+	}
+	return h.approvals.enqueue(context.Background(), h, req, publishOnActivate)
+}
+
+func (h *turnHandle) resolvePendingApproval(pending *pendingApproval, decision ApprovalDecision) error {
+	if h == nil || h.approvals == nil {
+		return approvalUnavailableError()
+	}
+	return h.approvals.resolve(pending, decision)
+}

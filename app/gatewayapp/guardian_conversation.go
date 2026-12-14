@@ -58,9 +58,9 @@ type guardianParentCanonicalCursor struct {
 }
 
 type guardianConversationSnapshot struct {
-	Events              []*session.Event
-	ParentEvents        []*session.Event
-	PriorCommandFailure *guardianCommandFailure
+	Events                  []*session.Event
+	ParentEvents            []*session.Event
+	PriorCommandObservation *guardianCommandObservation
 
 	ParentCursor guardianParentCanonicalCursor
 	SourceCursor guardianParentCanonicalCursor

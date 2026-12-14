@@ -13,7 +13,7 @@ import (
 func (r *guardianApprovalReviewer) runGuardianReview(
 	ctx context.Context,
 	req kernel.ApprovalReviewRequest,
-	priorFailure *guardianCommandFailure,
+	priorObservation *guardianCommandObservation,
 ) (items guardianPromptItems, prompt *session.Event, assistant *session.Event, assessment guardianReviewModelOutput, reviewErr error) {
 	started := kernel.AutoReviewStarted(ctx)
 	ctx, cancel := kernel.WithAutoReviewBudget(ctx)
@@ -84,9 +84,14 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 		return guardianPromptItems{}, nil, nil, guardianReviewModelOutput{}, err
 	}
 	forkRef := guardianConversationForkFromApproval(req)
-	conversation, err := r.conversations.fork(req.SessionRef.SessionID, forkRef, parentEvents, sourceCursor)
-	if err != nil {
-		return guardianPromptItems{}, nil, nil, guardianReviewModelOutput{}, err
+	// A steering recheck must use the current source instead of the
+	// model-step fork's pinned cut, and cannot retain the stale answer.
+	conversation := guardianConversationSnapshot{ParentEvents: parentEvents, SourceCursor: sourceCursor}
+	if len(req.Steering) == 0 {
+		conversation, err = r.conversations.fork(req.SessionRef.SessionID, forkRef, parentEvents, sourceCursor)
+		if err != nil {
+			return guardianPromptItems{}, nil, nil, guardianReviewModelOutput{}, err
+		}
 	}
 	metrics.SourceThrough = conversation.SourceCursor.EventSeq
 	outputSpec, err := guardianOutputSpecForModel(req.Model, req.Approval)
@@ -97,7 +102,7 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 	windowReq := req
 	windowReq.ReviewID = turnKey
 	compactionCfg := guardianCompactionConfig(req.Model, outputSpec, r.queryTools)
-	conversation.PriorCommandFailure = priorFailure
+	conversation.PriorCommandObservation = priorObservation
 	historyEvents, promptItems, err := guardianWindow(conversation, windowReq, outputSpec, r.queryTools)
 	metrics.ContextTrimmed = promptItems.ContextTrimmed
 	if err != nil {
@@ -134,6 +139,9 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 		}
 		if err := ctx.Err(); err != nil {
 			return promptItems, promptEvent, runResult.AssistantEvent, guardianReviewModelOutput{}, err
+		}
+		if len(req.Steering) > 0 {
+			return promptItems, promptEvent, runResult.AssistantEvent, parsed, nil
 		}
 		// Commit only validated assessments to the process-local conversation;
 		// malformed attempts and staging compact artifacts are discarded together.

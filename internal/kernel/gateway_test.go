@@ -3152,22 +3152,22 @@ func TestResolveActiveAutoApprovalPropagatesApprovalDeadlineWithoutSyntheticDeci
 		context.Background(),
 		approvalCtx,
 		handle,
-		&approval.Request{
+		&pendingApproval{request: &approval.Request{
 			SessionRef: activeSession.SessionRef,
 			Session:    activeSession,
 			RunID:      "run-1",
 			TurnID:     "turn-1",
 			Tool:       tool.Definition{Name: "RunCommand"},
 			Call:       tool.Call{ID: "call-deadline", Name: "RunCommand"},
-		},
+		}},
 		nil,
 		ApprovalModeAutoReview,
 	)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("resolveActiveAutoApproval() error = %v, want approval deadline", err)
 	}
-	if got := reviewer.callCount(); got != 1 {
-		t.Fatalf("Guardian review calls = %d, want 1", got)
+	if got := reviewer.callCount(); got != 0 {
+		t.Fatalf("Guardian review calls = %d, want 0", got)
 	}
 }
 func TestBindSessionExpiresBinding(t *testing.T) {

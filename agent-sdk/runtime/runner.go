@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
@@ -98,13 +99,18 @@ func (r *runner) submitContext(ctx context.Context, sub agent.Submission) error 
 		r.mu.Unlock()
 		return agent.ErrRunInputClosed
 	}
-	if sub.Kind == agent.SubmissionKindConversation {
-		taskScopeFromContext(r.ctx).revoke(errTaskAuthorizationChanged, false)
-	}
 	dispatcher := r.dispatcher
 	if dispatcher != nil {
 		r.mu.Unlock()
-		return dispatcher.submit(ctx, sub)
+		err := dispatcher.submit(ctx, sub)
+		if sub.Kind == agent.SubmissionKindConversation && (err == nil || errorcode.Is(err, errorcode.UnknownOutcome)) {
+			taskScopeFromContext(r.ctx).revoke(errTaskAuthorizationChanged, false)
+		}
+		return err
+	}
+	if sub.Kind == agent.SubmissionKindConversation {
+		keep, _ := ctx.Value(reviewRecheckKey{}).(rechecks)
+		taskScopeFromContext(r.ctx).revokeExcept(errTaskAuthorizationChanged, false, keep)
 	}
 	r.submissions = append(r.submissions, agent.CloneSubmission(sub))
 	if len(r.submissions) == 1 {

@@ -250,9 +250,12 @@ later conflicting answer cannot change the tool outcome.
 
 Task-owned approval does not pause the whole Run. Runtime retains at most 32
 pending submission/start continuations per Run; excess submissions fail before
-approval or execution. Cancellation and accepted user steering revoke unclaimed
-continuations. Durable effect claim serializes with revocation; a claimed
-operation follows the command producer's cancellation contract. The Run keeps
+approval or execution. Cancellation revokes unclaimed continuations. Accepted
+steering also revokes them unless Control has isolated the exact live approval
+for re-evaluation via `runtime.WithPendingApprovalRecheck`. No sibling or later
+invocation inherits this exception. Durable effect claim serializes with
+revocation. A claimed operation follows the command producer's cancellation
+contract. The Run keeps
 input open at its final safe point and joins these continuations before releasing
 execution authority. A returned tool-call observer does not own their lifetime.
 Recoverable command failures settle on the original Task and are available to
@@ -878,13 +881,21 @@ a tool call, only the prose is included. User documents and quotations remain
 evidence rather than new instructions.
 
 For a built-in main Agent's Host retry of `RunCommand`, the Harness can attach
-one matching Windows ACL setup failure from the bounded durable tail of the
-same turn. Runtime provenance, command, working directory, terminal mode and
-occurrence order bind the observation to the action. The observation can
-establish that the earlier command failed before launch. Current user authority,
-policy and the supplied options still govern the retry. This review goes directly
-to the Agent because the classifier receives only dialogue and the current
-action. The Harness attaches the diagnostic only to the active review request.
+one earlier observation from the bounded durable tail of the same turn.
+The newest matching command invocation before the request controls the
+observation. Its command, working directory and terminal mode must match.
+Runtime occurrence identity binds the result, including a nested command.
+A later Task observation must match the original Task ID, handle and parent
+call. A checkpoint summary, a justification or a different occurrence cannot
+supply a failure. Only recognized Windows ACL setup failures establish failure
+before launch. Terminal receipts carry execution route, state and exit code.
+Output symptoms such as HTTP 401 convey no authority or assurance about
+side effects. Live and uncertain results remain distinct from terminal failures.
+
+The review Agent receives these observations only for the current request.
+It assesses each rerun independently under the current user constraints,
+policy and offered options. Identical command text neither rules out a useful
+retest nor authorizes repeating an external effect.
 
 Instructions, tool definitions and output schema are stable. Newly observed
 dialogue appends after the existing prefix, without moving it ahead of retained
@@ -903,8 +914,14 @@ Physical input capacity
 also takes precedence over optional history. The original task and latest
 steering are retained; folded or omitted user text is explicitly unavailable.
 If the required request still does not fit, the review is unavailable rather than
-running on a truncated action. Steering invalidates pending automatic approvals
-before settlement.
+running on a truncated action. Control serializes automatic settlement with
+steering admission. Definite rejection leaves pending reviews alone. Accepted
+user messages reach the review Agent in order even before the parent input
+safe point. A stale decision is discarded and the same request is reconsidered
+within its original deadline. Unrelated updates preserve the task. Withdrawals
+and changes apply to the affected action. Uncertain delivery prevents approval.
+The dialogue-only classifier cannot decide a request with pending steering or
+an attached Runtime observation.
 
 Short user instructions can authorize ordinary task-related actions without
 restating their tool arguments. Assistant proposals can explain what a later

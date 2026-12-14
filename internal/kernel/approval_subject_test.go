@@ -120,7 +120,11 @@ func TestGuardianReceivesExactMarkedActionWhileLiveReviewIsSafe(t *testing.T) {
 	gateway := &Gateway{approvalReviewer: reviewer}
 	handle := newTestTurnHandle()
 	handle.sessionRef = req.SessionRef
-	response, err := gateway.resolveActiveAutoApproval(t.Context(), t.Context(), handle, req, nil, ApprovalModeAutoReview)
+	pending, err := handle.enqueueApproval(req, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := gateway.resolveActiveAutoApproval(t.Context(), t.Context(), handle, pending, nil, ApprovalModeAutoReview)
 	if err != nil || !response.Approved || response.OptionID != "native-allow" {
 		t.Fatalf("Guardian decision = %+v, %v", response, err)
 	}

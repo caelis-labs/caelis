@@ -110,6 +110,9 @@ func (t policyAdmission) beforeTool(ctx context.Context, call tool.Call, dispatc
 	}
 	ctx = context.WithValue(ctx, taskInvocationStartKey{}, started)
 	defer dispatch.Step.MarkAdmissionComplete()
+	if !continuationDispatchAllowed(ctx) {
+		return tool.Result{}, errTaskAuthorizationChanged
+	}
 	if mcp.IsDefinition(t.tool.Definition()) {
 		if err := tool.ValidateMCPArguments(t.tool.Definition(), call.Input); err != nil {
 			return tool.Result{}, err

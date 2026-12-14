@@ -164,6 +164,9 @@ func (r *Runtime) requestApprovalWithGuard(ctx context.Context, req approval.Req
 		// Keep it on the normalized request rather than hiding it in metadata or
 		// adding a field to the ACP request_permission wire payload.
 		req.ApprovalRequestID = token.RequestID
+		if work, _ := ctx.Value(continuationKey{}).(*taskContinuation); work != nil {
+			requestCtx = context.WithValue(requestCtx, pendingReviewKey{}, pendingReview{work, req.Execution})
+		}
 		decision, err := requester.RequestApproval(requestCtx, req)
 		if err == nil {
 			err = r.ResolveApproval(ctx, approval.ResolveRequest{SessionRef: req.SessionRef, RequestID: token.RequestID, Decision: decision})

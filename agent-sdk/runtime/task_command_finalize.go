@@ -111,6 +111,20 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	if hint != "" {
 		task.result["system_hint"] = hint
 	}
+	// Preserve the actual execution boundary and bounded output symptoms
+	// before any projection, truncation or incremental Task observation.
+	task.metadata["command_route"] = string(result.Route)
+	task.metadata["command_backend"] = string(result.Backend)
+	if state == taskapi.StateFailed && result.ExitCode != 0 {
+		switch {
+		case strings.Contains(finalOutputText, "HTTP 401"), strings.Contains(finalOutputText, "401 Unauthorized"):
+			task.metadata["output_signal"] = "HTTP 401"
+		case strings.Contains(finalOutputText, "Access to a CIM resource was not available"):
+			task.metadata["output_signal"] = "CIM resource unavailable"
+		case (strings.Contains(finalOutputText, "crashpad") || strings.Contains(finalOutputText, "Crashpad")) && strings.Contains(finalOutputText, "pipe"):
+			task.metadata["output_signal"] = "Crashpad pipe diagnostic"
+		}
+	}
 	task.emitOutputTerminalLocked(state, status, commandExitCodeAvailable(state, result.ExitCode, resultErr))
 	snapshot := commandObservationSnapshot(task.snapshotLocked(status), exactStartCursor, exactOutputDelta)
 	entry := task.entrySnapshot(tm.runtime.now())

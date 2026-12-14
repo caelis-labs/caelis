@@ -39,6 +39,9 @@ func (t dispatchTool) RuntimeCall(_ toolbinding.Token, ctx context.Context, call
 }
 
 func (t dispatchTool) invoke(ctx context.Context, call tool.Call, attachment toolbinding.Dispatch) (tool.Result, error) {
+	if !continuationDispatchAllowed(ctx) {
+		return tool.Result{}, errTaskAuthorizationChanged
+	}
 	admission, err := codeModeAdmissionFor(ctx, call)
 	if err != nil {
 		return tool.Result{}, err

@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
 // Continuations own the gap between durable submission and producer startup.
@@ -28,14 +29,15 @@ type taskContinuationScope struct {
 }
 
 type taskContinuation struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	claimed  bool
-	kind     taskContinuationKind
-	admitted chan struct{}
-	admit    sync.Once
-	done     chan struct{}
+	mu                   sync.Mutex
+	ctx                  context.Context
+	cancel               context.CancelCauseFunc
+	claimed              bool
+	allowedAfterSteering map[tool.InvocationContext]bool
+	kind                 taskContinuationKind
+	admitted             chan struct{}
+	admit                sync.Once
+	done                 chan struct{}
 }
 
 type taskContinuationKind uint8
@@ -80,6 +82,7 @@ func (s *taskContinuationScope) register(ctx context.Context, id string, generat
 	}
 	workCtx, cancel := context.WithCancelCause(ctx)
 	work := &taskContinuation{ctx: workCtx, cancel: cancel, kind: kind, admitted: make(chan struct{}), done: make(chan struct{})}
+	work.ctx = context.WithValue(work.ctx, continuationKey{}, work)
 	s.active[id] = work
 	return work, nil
 }
@@ -101,6 +104,10 @@ func (s *taskContinuationScope) complete(id string, work *taskContinuation, err 
 // revoke and claim serialize cancellation with the durable effect claim. A
 // claimed operation has crossed into the producer's existing cancel contract.
 func (s *taskContinuationScope) revoke(cause error, closeAdmission bool) {
+	s.revokeExcept(cause, closeAdmission, nil)
+}
+
+func (s *taskContinuationScope) revokeExcept(cause error, closeAdmission bool, keep rechecks) {
 	if s == nil {
 		return
 	}
@@ -109,6 +116,9 @@ func (s *taskContinuationScope) revoke(cause error, closeAdmission bool) {
 	s.closed = s.closed || closeAdmission
 	s.generation++
 	for _, work := range s.active {
+		if calls := keep[work]; len(calls) > 0 && work.keepPending(calls) {
+			continue
+		}
 		work.revoke(cause)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/toolbinding"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
@@ -645,6 +646,20 @@ func TestTaskContinuationScopeBoundsAdmissionAndSerializesClaim(t *testing.T) {
 
 func TestCommandApprovalFinalSafePointJoinsAndAcceptsSteering(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, text    string
+		review, allow bool
+		starts        int
+	}{
+		{"standalone", "Cancel that command and finish", false, true, 0},
+		{"rechecked", "That screenshot was from yesterday", true, true, 1},
+		{"withdrawn", "Do not run the command", true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) { exerciseCommandSteering(t, tc.text, tc.review, tc.allow, tc.starts) })
+	}
+}
+
+func exerciseCommandSteering(t *testing.T, text string, review, allow bool, starts int) {
 	synctest.Test(t, func(t *testing.T) {
 		sessions, active, r := newRuntimeRunCommandToolTestHarness(t)
 		r.tasks.store = newSagaTaskStore()
@@ -669,7 +684,10 @@ func TestCommandApprovalFinalSafePointJoinsAndAcceptsSteering(t *testing.T) {
 			}
 			entered <- ctx
 			<-release // A resolver may need cleanup after its cancellation signal.
-			return approval.Response{Approved: true}, nil
+			if !allow {
+				return approval.Response{OptionID: "reject_once", Outcome: "selected"}, nil
+			}
+			return approval.Response{Approved: true, OptionID: "allow_once", Outcome: "selected"}, nil
 		})
 		run, err := r.Run(t.Context(), agent.RunRequest{SessionRef: active.SessionRef, Input: "run command", ApprovalRequester: requester, AgentSpec: agent.AgentSpec{Name: "chat", Model: m, Tools: []tool.Tool{mustRuntimeRunCommandTool(t, backend)}}})
 		if err != nil {
@@ -684,11 +702,15 @@ func TestCommandApprovalFinalSafePointJoinsAndAcceptsSteering(t *testing.T) {
 			t.Fatal("Run ended with a live approval continuation")
 		default:
 		}
-		if err := run.Handle.Submit(agent.Submission{Kind: agent.SubmissionKindConversation, Text: "Cancel that command and finish"}); err != nil {
+		submitCtx := t.Context()
+		if review {
+			submitCtx = WithPendingApprovalRecheck(submitCtx, approvalCtx)
+		}
+		if err := handle.SubmitContext(submitCtx, agent.Submission{Kind: agent.SubmissionKindConversation, Text: text}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if !errors.Is(context.Cause(approvalCtx), errTaskAuthorizationChanged) {
+		if review && approvalCtx.Err() != nil || !review && !errors.Is(context.Cause(approvalCtx), errTaskAuthorizationChanged) {
 			t.Fatalf("approval cancellation = %v", context.Cause(approvalCtx))
 		}
 		select {
@@ -700,7 +722,7 @@ func TestCommandApprovalFinalSafePointJoinsAndAcceptsSteering(t *testing.T) {
 		if _, err := drainRunnerEvents(t, run.Handle); err != nil {
 			t.Fatal(err)
 		}
-		if backend.startCalls() != 0 || calls < 3 {
+		if backend.startCalls() != starts || calls < 3 {
 			t.Fatalf("starts=%d model calls=%d", backend.startCalls(), calls)
 		}
 		events, err := sessions.Events(t.Context(), session.EventsRequest{SessionRef: active.SessionRef, IncludeTransient: true})
@@ -825,4 +847,36 @@ func TestTaskContinuationJoinClosesAdmissionBeforeWaiting(t *testing.T) {
 			t.Fatalf("late registration error = %v, want closed admission", lateErr)
 		}
 	})
+}
+
+func TestTaskContinuationRecheckIsBoundToPendingOccurrence(t *testing.T) {
+	scope := newTaskContinuationScope()
+	script, err := scope.register(t.Context(), "script", 0, taskContinuationCodeModeScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := scope.register(t.Context(), "other", 0, taskContinuationOrdinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scope.complete("script", script, nil)
+	defer scope.complete("other", sibling, nil)
+	original := tool.InvocationContext{SessionID: "parent", TurnID: "turn", ItemID: "one"}
+	pending, finish := context.WithCancel(context.WithValue(script.ctx, pendingReviewKey{}, pendingReview{script, original}))
+	defer finish()
+	marked := WithPendingApprovalRecheck(t.Context(), pending)
+	runner := newRunner(context.WithValue(t.Context(), taskScopeKey{}, scope), "run", nil, nil)
+	sub := agent.Submission{Kind: agent.SubmissionKindConversation, Text: "A new observation"}
+	if err := runner.SubmitContext(marked, sub); err != nil {
+		t.Fatal(err)
+	}
+	later := original
+	later.ItemID = "two"
+	if script.ctx.Err() != nil || sibling.ctx.Err() == nil || !continuationDispatchAllowed(toolbinding.WithOccurrence(script.ctx, original, nil, nil)) || continuationDispatchAllowed(toolbinding.WithOccurrence(script.ctx, later, nil, nil)) {
+		t.Fatal("steering preserved an unrelated invocation or lost the pending one")
+	}
+	finish()
+	if err := runner.SubmitContext(marked, sub); err != nil || script.ctx.Err() == nil {
+		t.Fatalf("closed review exempted a later submission: %v", err)
+	}
 }
