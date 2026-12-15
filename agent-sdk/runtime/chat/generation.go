@@ -32,7 +32,7 @@ func generateForeground(ctx context.Context, gate runtimeinput.GenerationGate, r
 				return err
 			}
 		}
-		return gate.BeginGeneration(func() { cancel(runtimeinput.ErrSteered) })
+		return gate.BeginGeneration(func() { cancel(sdkctx.ErrGenerationSteered) })
 	}
 	child = context.WithValue(child, sdkctx.DispatchGateKey{}, dispatch)
 	// Keep the synchronous iterator on this goroutine. Even a provider slow to
@@ -43,7 +43,7 @@ func generateForeground(ctx context.Context, gate runtimeinput.GenerationGate, r
 	if ctx.Err() != nil {
 		return collected, ctx.Err()
 	}
-	if errors.Is(context.Cause(child), runtimeinput.ErrSteered) && (err == nil || errorcode.Is(err, errorcode.Cancelled)) {
+	if errors.Is(context.Cause(child), sdkctx.ErrGenerationSteered) && (err == nil || errorcode.Is(err, errorcode.Cancelled)) {
 		err = runtimeinput.ErrSteered
 	}
 	return collected, err

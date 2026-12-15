@@ -140,7 +140,7 @@ func TestSteerToolBatchRelease(t *testing.T) {
 }
 
 func TestSteerOnlyCancelsGeneration(t *testing.T) {
-	for _, mode := range []string{"continue", "stop", "provider effect", "provider failure", "unknown cancellation"} {
+	for _, mode := range []string{"continue", "stop", "provider effect", "provider failure", "unknown cancellation", "unknown cause"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -154,6 +154,7 @@ func TestSteerOnlyCancelsGeneration(t *testing.T) {
 			defer release()
 			var requests []*model.Request
 			failure := errors.New("independent provider failure")
+			var unknown error
 			llm := &steerGenerationModel{remote: mode == "provider effect", generate: func(call context.Context, req *model.Request, yield func(*model.StreamEvent, error) bool) {
 				requests = append(requests, model.CloneRequest(req))
 				if len(requests) > 1 {
@@ -171,8 +172,13 @@ func TestSteerOnlyCancelsGeneration(t *testing.T) {
 				}
 				started <- call
 				<-finish
-				if mode == "unknown cancellation" {
-					yield(nil, errorcode.Wrap(errorcode.UnknownOutcome, "outcome unconfirmed", context.Canceled))
+				if mode == "unknown cancellation" || mode == "unknown cause" {
+					cause := context.Canceled
+					if mode == "unknown cause" {
+						cause = context.Cause(call)
+					}
+					unknown = errorcode.Wrap(errorcode.UnknownOutcome, "outcome unconfirmed", cause)
+					yield(nil, unknown)
 					return
 				}
 				if mode == "provider failure" {
@@ -185,7 +191,13 @@ func TestSteerOnlyCancelsGeneration(t *testing.T) {
 			}}
 			capture := &testSourceCapture{}
 			stream := true
-			run, err := rt.Run(ctx, agent.RunRequest{SessionRef: active.SessionRef, Input: "original", AgentSpec: agent.AgentSpec{Model: llm, Request: agent.ModelRequestOptions{Stream: &stream}}, SourceObserver: capture})
+			run, err := rt.Run(ctx, agent.RunRequest{
+				SessionRef: active.SessionRef, Input: "original", SourceObserver: capture,
+				AgentSpec: agent.AgentSpec{
+					Model:   model.WithRetry(llm, model.RetryConfig{}),
+					Request: agent.ModelRequestOptions{Stream: &stream},
+				},
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -217,13 +229,17 @@ func TestSteerOnlyCancelsGeneration(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("stop: %v", err)
 				}
-			case "provider effect", "unknown cancellation":
+			case "provider effect":
 				if !errorcode.Is(err, errorcode.UnknownOutcome) {
 					t.Fatalf("provider effect: %v", err)
 				}
+			case "unknown cancellation", "unknown cause":
+				if !errorcode.Is(err, errorcode.UnknownOutcome) || !errors.Is(err, unknown) {
+					t.Errorf("lost original unknown outcome: %v", err)
+				}
 			case "provider failure":
 				if !errors.Is(err, failure) {
-					t.Fatalf("provider failure: %v", err)
+					t.Errorf("provider failure: %v", err)
 				}
 			default:
 				if err != nil {
@@ -237,7 +253,7 @@ func TestSteerOnlyCancelsGeneration(t *testing.T) {
 				}
 			}
 			if mode != "continue" && len(requests) != 1 {
-				t.Fatal("unsafe restart")
+				t.Errorf("unsafe restart: requests=%d, want 1", len(requests))
 			}
 			var ids []string
 			var partialID, resetID string
@@ -277,7 +293,22 @@ func TestSteerOnlyCancelsGeneration(t *testing.T) {
 				t.Fatalf("reset=%q partial=%q input IDs=%q", resetID, partialID, ids)
 			}
 			if mode != "continue" && len(ids) > 0 {
-				t.Fatalf("unapplied inputs published: %q", ids)
+				t.Errorf("unapplied inputs published: %q", ids)
+			}
+			loaded, loadErr := sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: active.SessionRef})
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			var committed []string
+			for _, event := range loaded.Events {
+				if event.Type == session.EventTypeUser {
+					if id, ok := event.Meta["steering_operation_id"].(string); ok {
+						committed = append(committed, id)
+					}
+				}
+			}
+			if !slices.Equal(committed, ids) {
+				t.Errorf("durable steering IDs %q differ from published IDs %q", committed, ids)
 			}
 		})
 	}

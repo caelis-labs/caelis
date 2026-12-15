@@ -447,6 +447,27 @@ func TestWithRetryRetriesProviderDeadlineExceededButStopsWhenCallerContextDone(t
 	}
 }
 
+func TestWithRetryCallerCancellationWinsOverAttemptError(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	inner := &retryTestLLM{
+		events: [][]*StreamEvent{{{Type: StreamEventPartDelta}}},
+		errs:   []error{testOverloadedError()},
+	}
+	var got error
+	for event, err := range WithRetry(inner, RetryConfig{}).Generate(ctx, &Request{}) {
+		if event != nil {
+			cancel(errors.New("caller stopped"))
+		}
+		if err != nil {
+			got = err
+		}
+	}
+	if !errors.Is(got, context.Canceled) || inner.calls != 1 {
+		t.Fatalf("error=%v calls=%d, want caller cancellation after one attempt", got, inner.calls)
+	}
+}
+
 func TestIsRetryableLLMErrorRejectsBadRequestAndOverflow(t *testing.T) {
 	t.Parallel()
 
