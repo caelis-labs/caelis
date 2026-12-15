@@ -58,6 +58,12 @@ not repeat unchanged passing checks just to commit or push. Lint includes
 `govet`, so `make test` disables Go's implicit vet pass and belongs with lint in
 the full gate.
 
+`make test` gives each package test binary ten minutes, matching the Go
+default. Compilation and linking precede that timer. To change it for a run,
+use `make test GO_TEST_TIMEOUT=15m`. The Make targets for focused regressions,
+SDK race tests and Windows checks default to five minutes per package. Individual
+test deadlines and CI job limits apply independently.
+
 Local and sandboxed Make targets use the stable repository-local `.tmp/cache`
 tree by default. CI uses standard cache paths for runner cache integration.
 Set `CACHE_ROOT=/path/to/cache` to select another persistent location, or set it
