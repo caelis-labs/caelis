@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestCJKInlineCodeDiffSourceKeepsLettersAdjacent(t *testing.T) {
@@ -113,7 +113,7 @@ func assertPhysicalInlineCodeRun(t *testing.T, raw string, width int, want strin
 		styled[i] = row.Styled
 	}
 	frame, _ := normalizeFullscreenFrameWithTopTrim(strings.Join(styled, "\n"), width, height)
-	terminal := vt.NewSafeEmulator(width, height)
+	terminal := cvt.NewSafeEmulator(width, height)
 	t.Cleanup(func() { _ = terminal.Close() })
 	if _, err := terminal.Write([]byte(renderFullscreenFramesForTest(t, width, height, frame)[0])); err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func assertPhysicalInlineCodeRun(t *testing.T, raw string, width int, want strin
 	t.Fatalf("raw=%q width=%d physical screen missing %q cells: %q", raw, width, want, screen)
 }
 
-func physicalRunMatches(terminal *vt.SafeEmulator, x, y int, want []rune) bool {
+func physicalRunMatches(terminal *cvt.SafeEmulator, x, y int, want []rune) bool {
 	for i, r := range want {
 		cell := terminal.CellAt(x+i, y)
 		if cell == nil || cell.Content != string(r) {

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestSplitStyledPhysicalLinesPreservesTerminalState(t *testing.T) {
@@ -29,7 +29,7 @@ func TestSplitStyledPhysicalLinesPreservesTerminalState(t *testing.T) {
 			if len(lines) != len(plain) {
 				t.Fatalf("got %d rows, want %d", len(lines), len(plain))
 			}
-			continuous := vt.NewSafeEmulator(80, len(lines)+1)
+			continuous := cvt.NewSafeEmulator(80, len(lines)+1)
 			defer continuous.Close()
 			if _, err := continuous.Write([]byte(strings.ReplaceAll(styled, "\n", "\r\n"))); err != nil {
 				t.Fatal(err)
@@ -40,7 +40,7 @@ func TestSplitStyledPhysicalLinesPreservesTerminalState(t *testing.T) {
 				}
 				// Paint each row from a fresh terminal state, then an unstyled
 				// sentinel to detect style or hyperlink leakage into the gutter.
-				isolated := vt.NewSafeEmulator(80, 1)
+				isolated := cvt.NewSafeEmulator(80, 1)
 				defer isolated.Close()
 				if _, err := isolated.Write([]byte(line + "!")); err != nil {
 					t.Fatal(err)

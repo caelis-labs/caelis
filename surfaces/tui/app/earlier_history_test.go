@@ -11,8 +11,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestEarlierHistoryPrependKeepsLiveBlocksAndPhysicalViewport(t *testing.T) {
@@ -45,7 +45,7 @@ func TestEarlierHistoryPrependKeepsLiveBlocksAndPhysicalViewport(t *testing.T) {
 				t.Fatalf("anchor moved: %v -> %v", anchor, got)
 			}
 			frames := []string{before, m.View().Content}
-			terminal := vt.NewSafeEmulator(size[0], size[1])
+			terminal := cvt.NewSafeEmulator(size[0], size[1])
 			defer terminal.Close()
 			for n, output := range renderFullscreenFramesForTest(t, size[0], size[1], frames...) {
 				if _, err := terminal.Write([]byte(output)); err != nil {

@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestThemeSwitchKeepsComposerSurfaceAndTextBackground(t *testing.T) {
@@ -25,7 +25,7 @@ func TestThemeSwitchKeepsComposerSurfaceAndTextBackground(t *testing.T) {
 			t.Fatalf("%s composer has no visible surface", name)
 		}
 	}
-	screen := vt.NewSafeEmulator(80, 24)
+	screen := cvt.NewSafeEmulator(80, 24)
 	defer screen.Close()
 	for i, update := range renderFullscreenFramesForTest(t, 80, 24, frames...) {
 		if _, err := screen.Write([]byte(update)); err != nil {

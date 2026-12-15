@@ -9,11 +9,11 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/control/uipreferences"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestUIPreferencesStartupTheme(t *testing.T) {
@@ -98,7 +98,7 @@ func TestThemePreferencesConfirmationAndRestart(t *testing.T) {
 	after := reopened.View().Content
 	updates := renderFullscreenFramesForTest(t, 100, 30, before, after)
 	assertPhysicalFullscreenFrame(t, 100, 30, after, updates)
-	screen := vt.NewSafeEmulator(100, 30)
+	screen := cvt.NewSafeEmulator(100, 30)
 	defer screen.Close()
 	for _, update := range updates {
 		if _, err := screen.Write([]byte(update)); err != nil {

@@ -9,10 +9,10 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestThemeCommandStaysLocalDuringRunningTurn(t *testing.T) {
@@ -100,7 +100,7 @@ func TestThemePickerConfirmationAndProfileDowngrade(t *testing.T) {
 func TestThemeSwitchPaintsWholePhysicalFrame(t *testing.T) {
 	m := NewModel(Config{ColorProfile: colorprofile.TrueColor})
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	terminal := vt.NewSafeEmulator(80, 24)
+	terminal := cvt.NewSafeEmulator(80, 24)
 	defer terminal.Close()
 	for _, name := range []string{"nord", "catppuccin-latte", "dracula"} {
 		m.submitThemeCommand("/theme " + name)

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/cvt"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
@@ -57,7 +57,7 @@ func TestUnicodeNarrativePhysicalFrames(t *testing.T) {
 			for offset := 0; offset+height <= len(rows); offset++ {
 				appendFrame(rows, offset)
 			}
-			terminal := vt.NewSafeEmulator(width, height)
+			terminal := cvt.NewSafeEmulator(width, height)
 			t.Cleanup(func() { _ = terminal.Close() })
 			for i, output := range renderFullscreenFramesForTest(t, width, height, frames...) {
 				if _, err := terminal.Write([]byte(output)); err != nil {
@@ -111,7 +111,7 @@ func TestLongRichDiffPhysicalFrames(t *testing.T) {
 				frames = append(frames, frame)
 				wants = append(wants, trimPhysicalFramePadding(strings.Join(plain, "\n")))
 			}
-			terminal := vt.NewSafeEmulator(width, height)
+			terminal := cvt.NewSafeEmulator(width, height)
 			t.Cleanup(func() { _ = terminal.Close() })
 			for i, output := range renderFullscreenFramesForTest(t, width, height, frames...) {
 				if _, err := terminal.Write([]byte(output)); err != nil {

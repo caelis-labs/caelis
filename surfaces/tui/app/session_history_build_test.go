@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -16,7 +17,6 @@ import (
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestSessionHistoryReusesActiveTheme(t *testing.T) {
@@ -273,7 +273,7 @@ func TestResumeAtomicPhysicalFrames(t *testing.T) {
 			if strings.Contains(ansi.Strip(frames[2]), "previous session") || m.hint == sessionHistoryLoadingHint {
 				t.Fatal("old history retained at commit")
 			}
-			terminal := vt.NewSafeEmulator(size[0], size[1])
+			terminal := cvt.NewSafeEmulator(size[0], size[1])
 			t.Cleanup(func() { _ = terminal.Close() })
 			for i, output := range renderFullscreenFramesForTest(t, size[0], size[1], frames...) {
 				if _, err := terminal.Write([]byte(output)); err != nil {

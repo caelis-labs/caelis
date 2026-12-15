@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func connectMouse(m *Model, msg tea.MouseMsg) {
@@ -63,7 +63,7 @@ func TestWizardHoverAndButtonsAcrossConnectSteps(t *testing.T) {
 				if (target.name == "close" && !m.wizardOverlay.closeButton.hovered || target.name != "close" && m.wizardOverlay.hovered != target.name) || hovered == baseline.Content {
 					t.Fatalf("%s has no hover feedback", target.name)
 				}
-				terminal := vt.NewSafeEmulator(m.width, m.height)
+				terminal := cvt.NewSafeEmulator(m.width, m.height)
 				for _, output := range renderFullscreenFramesForTest(t, m.width, m.height, baseline.Content, hovered) {
 					if _, err := terminal.Write([]byte(output)); err != nil {
 						t.Fatal(err)

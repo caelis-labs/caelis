@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestThemePickerMouseHoverClickAndKeyboard(t *testing.T) {
@@ -174,7 +174,7 @@ func themePickerNamedPoint(t testing.TB, m *Model, label string) tea.Mouse {
 
 func assertThemePickerHoverFrame(t *testing.T, m *Model, point tea.Mouse, frames ...string) {
 	t.Helper()
-	terminal := vt.NewSafeEmulator(m.width, m.height)
+	terminal := cvt.NewSafeEmulator(m.width, m.height)
 	defer terminal.Close()
 	for _, output := range renderFullscreenFramesForTest(t, m.width, m.height, frames...) {
 		if _, err := terminal.Write([]byte(output)); err != nil {
