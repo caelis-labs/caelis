@@ -192,8 +192,8 @@ func UsageEnvelopeReplacesContext(env Envelope) bool {
 }
 
 type Envelope struct {
-	// InputOperationID correlates a canonical safe-point input with its command.
-	// InputStatus=applied proves incorporation into the current Turn's context.
+	// InputOperationID correlates a canonical initial or safe-point input with its command.
+	// InputStatus=applied proves durable input, not model consumption.
 	InputOperationID string        `json:"input_operation_id,omitempty"`
 	InputStatus      string        `json:"input_status,omitempty"`
 	Kind             Kind          `json:"kind"`

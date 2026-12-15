@@ -73,6 +73,7 @@ func (m *Model) revokeSubmissionDispatchesForTurn(turnGeneration uint64) {
 		}
 		delete(m.submissionDispatches, localID)
 		m.pendingQueue.removeLocalID(localID)
+		m.markViewportStructureDirty()
 	}
 }
 
@@ -121,12 +122,15 @@ func (m *Model) handleSubmissionDispatch(msg submissionDispatchMsg) (tea.Model, 
 		// recovery must never retarget it to a new Host or active Turn.
 		m.pendingQueue.removeLocalID(submission.localID)
 		m.pendingQueue.enqueue(pendingPromptEnqueueOptions{
-			localID: submission.localID, execLine: submission.Text, displayLine: submission.DisplayText,
+			operationID: submission.OperationID, localID: submission.localID, execLine: submission.Text, displayLine: submission.DisplayText,
 			attachments: submission.Attachments, deferUntilIdle: true,
 		})
 		return m, nil
 	}
 	if submission.Mode != SubmissionModeActiveTurn {
+		if submission.OperationID != "" && !m.pendingQueue.markDispatched(submission.localID) {
+			return m, nil
+		}
 		return m, m.executeLineCmd(submission)
 	}
 	if m.turnRunning() && m.liveTurn.generation == msg.turnGeneration {

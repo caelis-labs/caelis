@@ -273,12 +273,12 @@ func (r *clientSessionReconnect) Cancel() {
 	_ = r.cancel(context.Background(), "reconnected surface interrupt")
 }
 
-func (r *clientSessionReconnect) steer(ctx context.Context, input, displayInput string, contentParts []model.ContentPart) error {
+func (r *clientSessionReconnect) steer(ctx context.Context, operation appserver.InputOperation, input, displayInput string, contentParts []model.ContentPart) error {
 	if r == nil || r.client == nil {
 		return appserver.NewOutcomeError(appserver.OutcomeRejected, noActiveTurnSubmissionError())
 	}
 	state := r.State()
-	if !state.Run.Active {
+	if !state.Run.Active || (operation.ExpectedTarget != (appserver.TurnTarget{}) && operation.ExpectedTarget != reconnectTarget(state)) {
 		return appserver.NewOutcomeError(appserver.OutcomeRejected, noActiveTurnSubmissionError())
 	}
 	base, err := r.writeBase(ctx, "reconnect-steer", state)
@@ -288,10 +288,14 @@ func (r *clientSessionReconnect) steer(ctx context.Context, input, displayInput 
 	// The exact Turn and controller epoch fence this input. Session revisions
 	// also advance for tool and model events within that same Turn.
 	base.ExpectedRevision = nil
+	if operation.ID != "" {
+		base.OperationID = operation.ID
+	}
 	result, err := r.client.Steer(ctx, appserver.SteerRequest{
 		WriteBase: base, Target: reconnectTarget(state), Input: input, DisplayInput: displayInput,
 		ContentParts: append([]model.ContentPart(nil), contentParts...),
 	})
+	operation.Observe(result, err)
 	return appserver.CommandMutationError(result, err)
 }
 

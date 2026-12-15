@@ -60,7 +60,7 @@ bash ./scripts/go_test_nonempty.sh ./internal/acpagentbridge/subagent \
 bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
   '^Test.*(Clipboard|NativeWrite|OSC52)' windows-clipboard -count=1
 bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
-  '^Test(SessionObservationRecovery|SessionObservationRetry|ProductSessionObservationAutomaticallyRecoversAfterHostReplacement)' windows-host-reconnect -count=1
+  '^Test(SessionObservationRecovery|SessionObservationRetry|ProductSessionObservationAutomaticallyRecoversAfterHostReplacement|InputPreview|ViewportUserEcho)' windows-host-reconnect -count=1
 
 # Discovery readers and mutation share the original cross-process lock.
 # Includes a deterministic legacy held-handle failure control, no random reruns.

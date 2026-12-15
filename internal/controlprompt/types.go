@@ -31,6 +31,7 @@ type Attachment struct {
 }
 
 type Submission struct {
+	Operation               appserver.InputOperation
 	ExpectedSessionID       string
 	ExpectedControllerEpoch string
 	Text                    string

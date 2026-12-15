@@ -7,7 +7,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/display"
 )
@@ -610,20 +609,17 @@ func (m *Model) handleTaskResultMsg(msg TaskResultMsg) (tea.Model, tea.Cmd) {
 	if m.turnRunning() && m.liveTurn.observed {
 		msg.ContinueRunning = true
 	}
+	if msg.FailedSubmission != nil {
+		m.handleFailedSubmission(*msg.FailedSubmission, msg.SubmissionOutcome)
+	}
 	if msg.ContinueRunning {
 		if msg.Err != nil {
-			if msg.FailedSubmission != nil {
-				m.handleFailedActiveSubmission(*msg.FailedSubmission, msg.SubmissionOutcome)
-			} else if !msg.sessionSelection {
-				m.pendingQueue = nil
-			}
 			errLine := terminalErrorLine(msg.Err)
 			m.commitLine(errLine)
 			m.ensureViewportLayout()
 			m.syncViewportContent()
 		}
-		// Mid-turn user lines are inserted into model context after the current
-		// LLM step. Wait for the gateway user echo instead of rendering here.
+		// Only a durable echo promotes the local preview to a transcript block.
 		return m, nil
 	}
 	if msg.SuppressTurnDivider {
@@ -639,40 +635,6 @@ func (m *Model) handleTaskResultMsg(msg TaskResultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, tea.Quit)
 	}
 	return m, cmd
-}
-
-func (m *Model) handleFailedActiveSubmission(submission Submission, outcome appserver.Outcome) {
-	if m == nil {
-		return
-	}
-	pending, matched := m.pendingQueue.removeSubmission(submission)
-	if outcome != appserver.OutcomeRejected && outcome != appserver.OutcomeConflicted {
-		return
-	}
-	if !matched {
-		if submission.localID != 0 {
-			// A same-text gateway echo may have raced ahead and consumed this
-			// rejected entry. Because this outcome proves no effect, that echo
-			// belongs to another equivalent pending submission; consume its
-			// remaining dispatched entry before restoring the exact failed draft.
-			_, _ = m.pendingQueue.matchGatewayEcho(submission.Text, submission.DisplayText)
-		}
-		pending = pendingPrompt{
-			localID:     submission.localID,
-			execLine:    submission.Text,
-			displayLine: submission.DisplayText,
-			attachments: cloneAttachments(submission.Attachments),
-		}
-	}
-	// Never overwrite text or attachments the user entered while the
-	// asynchronous active-turn submission was in flight. The rejected entry is
-	// still available through history in that case.
-	if strings.TrimSpace(m.textarea.Value()) != "" || len(m.inputAttachments) != 0 {
-		return
-	}
-	m.restoreHistoryEntry(pending.execLine, attachmentsToInputAttachments(pending.attachments))
-	m.syncTextareaChrome()
-	m.clearInputOverlays()
 }
 
 func terminalErrorLine(err error) string {

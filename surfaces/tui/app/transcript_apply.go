@@ -354,10 +354,9 @@ func (m *Model) handleDirectedParticipantUserMessage(event TranscriptEvent) tea.
 	// Participant echoes are directed side-agent prompts; they must not close
 	// or finalize any active main ACP turn.
 	return m.applyGatewayUserEcho(gatewayUserEchoOptions{
-		displayLine:    text,
-		appendLine:     event.Text,
-		dequeueNeedles: []string{directedParticipantUserDequeueText(event)},
-		event:          event,
+		displayLine: text,
+		appendLine:  event.Text,
+		event:       event,
 	})
 }
 

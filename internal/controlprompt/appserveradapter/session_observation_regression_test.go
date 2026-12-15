@@ -109,7 +109,11 @@ func TestSessionObservationRefreshesEpochForLaterTurn(t *testing.T) {
 	if err := r.SubmitApproval(context.Background(), controlprompt.ApprovalDecision{RequestID: "approval-2", Approved: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.steer(context.Background(), "later input", "", nil); err != nil {
+	stale := appserver.InputOperation{ID: "stale", ExpectedTarget: appserver.TurnTarget{HandleID: "h1", RunID: "r1", TurnID: "t1"}}
+	if err := r.steer(t.Context(), stale, "stale input", "", nil); err == nil || client.steer.OperationID != "" {
+		t.Fatal("delayed input steered a different Turn")
+	}
+	if err := r.steer(context.Background(), appserver.InputOperation{ID: "later-id", ExpectedTarget: adapter.RunningPromptTarget()}, "later input", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := adapter.InterruptSession(context.Background(), "s"); err != nil {
@@ -121,7 +125,7 @@ func TestSessionObservationRefreshesEpochForLaterTurn(t *testing.T) {
 	if base := client.interrupt.WriteBase; base.ExpectedControllerEpoch != "e2" || base.ExpectedRevision == nil || *base.ExpectedRevision != 20 {
 		t.Errorf("interrupt wrote stale controller state: %#v", base)
 	}
-	if steer := client.steer; steer.ExpectedControllerEpoch != "e2" || steer.ExpectedRevision != nil ||
+	if steer := client.steer; steer.OperationID != "later-id" || steer.ExpectedControllerEpoch != "e2" || steer.ExpectedRevision != nil ||
 		steer.Target != (appserver.TurnTarget{HandleID: "h2", RunID: "r2", TurnID: "t2"}) {
 		t.Errorf("steer did not use the new Turn and controller fence: %#v", steer)
 	}
@@ -152,7 +156,7 @@ func TestSessionObservationRejectsUnmatchedControllerSnapshot(t *testing.T) {
 			case "observation":
 				client.inspectHook = func() { env.TurnID = "t3"; r.ObserveEvent(env) }
 			}
-			if err := r.steer(context.Background(), "stale input", "", nil); err == nil {
+			if err := r.steer(context.Background(), appserver.InputOperation{}, "stale input", "", nil); err == nil {
 				t.Fatal("unmatched snapshot authorized input")
 			}
 			if client.steer.Target != (appserver.TurnTarget{}) {
@@ -170,7 +174,7 @@ func TestSessionObservationKeepsPinnedEpochAfterHandoff(t *testing.T) {
 	client := &sessionClientAdapterTestClient{state: state}
 	r := &clientSessionReconnect{state: state, client: client}
 	client.state.Controller.EpochID = "e2"
-	if err := r.steer(context.Background(), "captured input", "", nil); err != nil {
+	if err := r.steer(context.Background(), appserver.InputOperation{}, "captured input", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if client.steer.ExpectedControllerEpoch != "e1" || client.steer.Target != reconnectTarget(state) {

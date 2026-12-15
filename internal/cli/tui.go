@@ -77,6 +77,7 @@ func runTUI(
 	tuiCfg := tuiapp.ConfigFromControlService(typedDriver, sender, tuiapp.Config{
 		Context:             programCtx,
 		InitialSessionID:    strings.TrimSpace(sessionID),
+		InputReceipts:       clients.Operations,
 		AppName:             "CAELIS",
 		Version:             version.String(),
 		Workspace:           workspaceDir,

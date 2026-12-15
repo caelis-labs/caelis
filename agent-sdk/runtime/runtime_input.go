@@ -53,6 +53,12 @@ func buildRunInputEvents(
 		}
 		scope := defaultScope(activeSession, turnID)
 		event.Scope = &scope
+		if id := strings.TrimSpace(req.InputOperationID); id != "" && normalizeInputKind(req.InputKind) == agent.SubmissionKindConversation && len(req.Inputs) == 0 {
+			if event.Meta == nil {
+				event.Meta = make(map[string]any)
+			}
+			event.Meta["input_operation_id"] = id
+		}
 		event.IdempotencyKey = "turn-input:" + strings.TrimSpace(turnID)
 		if req.InputCompaction != nil {
 			cloned := *req.InputCompaction

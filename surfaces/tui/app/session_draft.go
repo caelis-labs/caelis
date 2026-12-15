@@ -30,10 +30,9 @@ func (m *Model) saveSessionDraft() {
 		draft.children[id] = child
 	}
 	for _, pending := range m.pendingQueue {
-		if pending.state != pendingPromptQueued && pending.state != pendingPromptDispatchScheduled {
-			continue
+		if pending.dispatchScheduled() {
+			pending.state = pendingPromptQueued
 		}
-		pending.state = pendingPromptQueued
 		pending.attachments = cloneAttachments(pending.attachments)
 		draft.pending = append(draft.pending, pending)
 	}

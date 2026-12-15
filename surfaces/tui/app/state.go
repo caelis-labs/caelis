@@ -128,6 +128,7 @@ type Config struct {
 	Experimental           appserver.ExperimentalClient
 	ExperimentalInitialize func(context.Context) (appserver.ServerInfo, error)
 	SubagentInputs         appserver.SubagentInputClient
+	InputReceipts          appserver.OperationClient
 	UIPreferences          appserver.UIPreferencesClient
 	Context                context.Context
 	AppName                string

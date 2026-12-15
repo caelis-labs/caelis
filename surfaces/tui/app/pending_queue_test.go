@@ -35,13 +35,13 @@ func TestPendingImageRendersAsOrdinaryUserMessageOnGatewayEcho(t *testing.T) {
 	const display = "inspect this [image #1]"
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
-		execLine:    "inspect this",
+		operationID: "photo", execLine: "inspect this",
 		displayLine: display,
 		attachments: []Attachment{{Name: "shot.png", Offset: len([]rune("inspect this"))}},
 		state:       pendingPromptDispatched,
 	})
 
-	model = model.handleUserMessageMsg(UserMessageMsg{Text: display}).(*Model)
+	model = applyACPEnvelopeForTest(t, model, appliedInputForTest("photo", display))
 	if got := countUserNarrativeBlocksForTest(model, display); got != 1 {
 		t.Fatalf("image user prompt blocks = %d, want one ordinary user message", got)
 	}
@@ -162,11 +162,11 @@ func TestCanonicalUserEventConsumesOnlyDispatchedPrompt(t *testing.T) {
 	model.pendingQueue = pendingPromptQueue{
 		{localID: 1, execLine: text, state: pendingPromptQueued},
 		{localID: 2, execLine: text, state: pendingPromptDispatchScheduled},
-		{localID: 3, execLine: text, state: pendingPromptDispatched},
-		{localID: 4, execLine: text, state: pendingPromptDispatched},
+		{operationID: "op3", localID: 3, execLine: text, state: pendingPromptDispatched},
+		{operationID: "op4", localID: 4, execLine: text, state: pendingPromptDispatched},
 	}
 	event := TranscriptEvent{Kind: TranscriptEventNarrative, Scope: ACPProjectionMain,
-		ScopeID: "session-1", TurnID: "turn-1", SourceEventID: "user-1",
+		ScopeID: "session-1", TurnID: "turn-1", SourceEventID: "user-1", InputStatus: "applied", InputOperationID: "op3",
 		NarrativeKind: TranscriptNarrativeUser, Text: text, Final: true}
 	model.Update(TranscriptEventsMsg{Events: []TranscriptEvent{event}})
 	if len(model.pendingQueue) != 3 || model.pendingQueue[0].localID != 1 || model.pendingQueue[1].localID != 2 || model.pendingQueue[2].localID != 4 {
@@ -180,6 +180,7 @@ func TestCanonicalUserEventConsumesOnlyDispatchedPrompt(t *testing.T) {
 		t.Fatalf("user blocks after retransmission = %d, want one", got)
 	}
 	event.SourceEventID = "user-2"
+	event.InputOperationID = "op4"
 	model.Update(TranscriptEventsMsg{Events: []TranscriptEvent{event}})
 	if len(model.pendingQueue) != 2 || model.pendingQueue[0].localID != 1 || model.pendingQueue[1].localID != 2 {
 		t.Fatalf("pending after distinct event = %#v, want undispatched entries preserved", model.pendingQueue)
@@ -200,7 +201,7 @@ func TestRejectedEchoRacePreservesUnsentIdenticalInputs(t *testing.T) {
 				{localID: 3, execLine: text, state: pendingPromptDispatched},
 			}
 			m.Update(UserMessageMsg{Text: text})
-			m.handleFailedActiveSubmission(Submission{localID: 3, Text: text}, outcome)
+			m.handleFailedSubmission(Submission{localID: 3, Text: text}, outcome)
 			if len(m.pendingQueue) != 2 || m.pendingQueue[0].localID != 1 || m.pendingQueue[1].localID != 2 {
 				t.Fatalf("failed submission consumed unsent input: %#v", m.pendingQueue)
 			}
