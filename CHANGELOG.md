@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.95.0](https://github.com/caelis-labs/caelis/compare/v0.94.1...v0.95.0) (2026-12-15)
+
+
+### Features
+
+* **control:** pin MCP source consent to explicit profile tools and operations ([#412](https://github.com/caelis-labs/caelis/issues/412)) ([f2453f8](https://github.com/caelis-labs/caelis/commit/f2453f8f1744d07d892d3fcbc1080558b27a8f07))
+
+
+### Bug Fixes
+
+* isolate session admission and streamline Windows prompt and tool persistence ([#413](https://github.com/caelis-labs/caelis/issues/413)) ([8e846e2](https://github.com/caelis-labs/caelis/commit/8e846e218d1c6b8fe3628ee4a7650e300a4ee45c))
+
 ## [0.94.1](https://github.com/caelis-labs/caelis/compare/v0.94.0...v0.94.1) (2026-12-14)
 
 
