@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.95.1](https://github.com/caelis-labs/caelis/compare/v0.95.0...v0.95.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **runtime:** guard assembled requests and refresh checkpoint context estimates ([#417](https://github.com/caelis-labs/caelis/issues/417)) ([bd28138](https://github.com/caelis-labs/caelis/commit/bd28138ce9f70bda9be140bb5d4007245cce7ca5))
+* **tui:** show submitted input immediately and reconcile by operation ([#418](https://github.com/caelis-labs/caelis/issues/418)) ([3cf0e04](https://github.com/caelis-labs/caelis/commit/3cf0e04ae2b60da07ed9d92ebdf7d9c6e7e3d84d))
+* verify R2 before publishing npm in a separate job ([#419](https://github.com/caelis-labs/caelis/issues/419)) ([cf6e3c5](https://github.com/caelis-labs/caelis/commit/cf6e3c5f500a2d5ba709321c97fa830271642adb))
+
 ## [0.95.0](https://github.com/caelis-labs/caelis/compare/v0.94.1...v0.95.0) (2026-12-15)
 
 
