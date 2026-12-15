@@ -23,7 +23,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/host"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/shell"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
@@ -129,7 +128,7 @@ func TestGuardianRunCommandRetryUsesRuntimePrelaunchEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			workspace := t.TempDir()
-			service := sessionfile.NewStore(sessionfile.Config{RootDir: t.TempDir()})
+			service, tasks := guardianCommandStores(t, tc.nested)
 			active, err := service.StartSession(t.Context(), session.StartSessionRequest{AppName: "guardian", UserID: "test", Workspace: session.WorkspaceRef{Key: "fixture", CWD: workspace}})
 			if err != nil {
 				t.Fatal(err)
@@ -149,7 +148,7 @@ func TestGuardianRunCommandRetryUsesRuntimePrelaunchEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			runtime, err := sdkruntime.New(sdkruntime.Config{
-				Hooks: hook.Set{ToolPolicy: policies}, Sessions: service, TaskStore: sessionfile.NewTaskStore(service), AgentFactory: chat.Factory{},
+				Hooks: hook.Set{ToolPolicy: policies}, Sessions: service, TaskStore: tasks, AgentFactory: chat.Factory{},
 				SandboxPolicy: sandbox.PolicySnapshot{Route: sandbox.RouteSandbox, Backend: sandbox.BackendWindows, Permission: sandbox.PermissionWorkspaceWrite, WritableRoots: []string{workspace}},
 			})
 			if err != nil {

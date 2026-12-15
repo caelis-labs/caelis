@@ -821,6 +821,8 @@ func TestGatewayACPOnboardingHelperProcess(t *testing.T) {
 		authMethod = string(data)
 	}
 	authenticated := false
+	promptCancelled := make(chan struct{})
+	cancelPrompt := sync.OnceFunc(func() { close(promptCancelled) })
 	connection := jsonrpc.New(os.Stdin, os.Stdout)
 	err = connection.Serve(context.Background(), func(requestCtx context.Context, message jsonrpc.Message) (any, *jsonrpc.RPCError) {
 		switch message.Method {
@@ -870,10 +872,26 @@ func TestGatewayACPOnboardingHelperProcess(t *testing.T) {
 			return nil, &jsonrpc.RPCError{Code: -32602, Message: "unexpected model configuration"}
 		case acpclient.MethodSessionPrompt:
 			if mode == "controller-blocking" {
-				<-requestCtx.Done()
-				return nil, &jsonrpc.RPCError{Code: -32800, Message: requestCtx.Err().Error()}
+				if err := os.WriteFile(marker+".prompt", []byte("started\n"), 0600); err != nil {
+					return nil, &jsonrpc.RPCError{Code: -32603, Message: err.Error()}
+				}
+				select {
+				case <-promptCancelled:
+					if err := os.WriteFile(marker+".prompt", []byte("cancelled\n"), 0600); err != nil {
+						return nil, &jsonrpc.RPCError{Code: -32603, Message: err.Error()}
+					}
+					return acpclient.PromptResponse{StopReason: "cancelled"}, nil
+				case <-requestCtx.Done():
+					return nil, &jsonrpc.RPCError{Code: -32800, Message: requestCtx.Err().Error()}
+				}
 			}
 			return acpclient.PromptResponse{StopReason: "end_turn"}, nil
+		case acpclient.MethodSessionCancel:
+			var req acpclient.CancelRequest
+			if mode == "controller-blocking" && json.Unmarshal(message.Params, &req) == nil && req.SessionId == "onboarding-session" {
+				cancelPrompt()
+			}
+			return nil, nil
 		case acpclient.MethodSessionClose:
 			return acpclient.CloseSessionResponse{}, nil
 		default:

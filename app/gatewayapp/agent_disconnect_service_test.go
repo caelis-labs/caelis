@@ -653,7 +653,9 @@ func TestDisconnectACPInterruptsActiveControllerTurnBeforeFallback(t *testing.T)
 	}
 	defer releaseRuntime()
 
-	agents, profiles := disconnectTestCatalog(testACPControllerBlockingConnection(t, stack, "alpha"), "alpha", "remote-model")
+	marker := filepath.Join(t.TempDir(), "alpha-started")
+	connection := testACPControllerConnectionMode(stack, "alpha", "controller-blocking", marker)
+	agents, profiles := disconnectTestCatalog(connection, "alpha", "remote-model")
 	doc, err := stack.composition.authorities.store.LoadContext(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -688,6 +690,8 @@ func TestDisconnectACPInterruptsActiveControllerTurnBeforeFallback(t *testing.T)
 	if err != nil || prompted.Outcome != appserver.OutcomeCommitted {
 		t.Fatalf("Prompt(alpha) = %#v, %v", prompted, err)
 	}
+	// Prove the remote prompt is in flight before disconnecting the controller.
+	waitForOnboardingHelperStart(t, marker+".prompt")
 	if _, ok := activated.instance.currentGateway().ActiveTurn(active.SessionID); !ok {
 		t.Fatal("ACP controller Turn was not active before disconnect")
 	}
@@ -698,6 +702,9 @@ func TestDisconnectACPInterruptsActiveControllerTurnBeforeFallback(t *testing.T)
 	}
 	if _, ok := activated.instance.currentGateway().ActiveTurn(active.SessionID); ok {
 		t.Fatal("ACP controller Turn remained active after disconnect")
+	}
+	if got, err := os.ReadFile(marker + ".prompt"); err != nil || string(got) != "cancelled\n" {
+		t.Fatalf("remote prompt cancellation = %q, %v", got, err)
 	}
 	rebound := mustCurrentSession(t, stack, active.SessionID)
 	if rebound.Controller.Kind != session.ControllerKindKernel {
@@ -861,15 +868,11 @@ func persistDisconnectTestAgent(t *testing.T, stack *Stack, agentID string) {
 }
 
 func testACPControllerConnection(t *testing.T, stack *Stack, agentID string) controlagents.Connection {
-	return testACPControllerConnectionMode(t, stack, agentID, "controller")
-}
-
-func testACPControllerBlockingConnection(t *testing.T, stack *Stack, agentID string) controlagents.Connection {
-	return testACPControllerConnectionMode(t, stack, agentID, "controller-blocking")
-}
-
-func testACPControllerConnectionMode(t *testing.T, stack *Stack, agentID, mode string) controlagents.Connection {
 	t.Helper()
+	return testACPControllerConnectionMode(stack, agentID, "controller", filepath.Join(t.TempDir(), agentID+"-started"))
+}
+
+func testACPControllerConnectionMode(stack *Stack, agentID, mode, marker string) controlagents.Connection {
 	return controlagents.Connection{
 		ID:   agentID,
 		Name: agentID,
@@ -881,7 +884,7 @@ func testACPControllerConnectionMode(t *testing.T, stack *Stack, agentID, mode s
 				"--",
 				"caelis-onboarding-helper",
 				mode,
-				filepath.Join(t.TempDir(), agentID+"-started"),
+				marker,
 			},
 			WorkDir: stack.composition.workspace.CWD,
 		},

@@ -174,38 +174,22 @@ func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response,
 		}
 	}
 	var payload struct {
-		Stream bool `json:"stream"`
-		Tools  []struct {
-			Function struct {
-				Name string `json:"name"`
-			} `json:"function"`
-		} `json:"tools"`
 		Messages []struct {
-			Role      string `json:"role"`
-			Content   any    `json:"content"`
-			ToolCalls []struct {
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
+			Role      string            `json:"role"`
+			Content   any               `json:"content"`
+			ToolCalls []json.RawMessage `json:"tool_calls"`
 		} `json:"messages"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
-	latestUser, latestTool := "", ""
+	latestUser, called := "", false
 	for _, message := range payload.Messages {
 		if message.Role == "user" {
-			latestUser = fmt.Sprint(message.Content)
-			latestTool = ""
+			latestUser, called = fmt.Sprint(message.Content), false
 		}
 		if message.Role == "assistant" && len(message.ToolCalls) != 0 {
-			call := message.ToolCalls[len(message.ToolCalls)-1].Function
-			latestTool = call.Name
-			if call.Name == "js_exec" && strings.Contains(call.Arguments, "return await tools.search(") {
-				latestTool = "tool_search"
-			}
+			called = true
 		}
 	}
 	name, args, fixtureScript := "", "", ""
@@ -223,15 +207,7 @@ func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response,
 		}
 	}
 	switch {
-	case latestTool == "tool_search" && strings.Contains(latestUser, "CALLFAIL"):
-		name, args = "callfail__lookup", `{}`
-	case latestTool == "tool_search" && strings.Contains(latestUser, "BLOCK"):
-		name, args = "blocking__lookup", `{}`
-	case latestTool == "tool_search" && strings.Contains(latestUser, "DOC"):
-		name, args = "documents__lookup", `{}`
-	case latestTool == "tool_search" && strings.Contains(latestUser, "UTIL"):
-		name, args = "utilities__lookup", `{}`
-	case latestTool != "":
+	case called:
 	case fixtureCall.name != "":
 		name, args = fixtureCall.name, fixtureCall.args
 	case fixtureScript != "":
@@ -245,20 +221,13 @@ func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response,
 	case strings.Contains(latestUser, "SKILL"):
 		name, args = "Skill", `{"name":"atomic-skill"}`
 	case strings.Contains(latestUser, "CALLFAIL"):
-		name, args = "tool_search", `{"query":"callfail lookup"}`
+		name, args = "js_exec", atomicLookupArgs("callfail")
 	case strings.Contains(latestUser, "BLOCK"):
-		name, args = "tool_search", `{"query":"blocking lookup"}`
+		name, args = "js_exec", atomicLookupArgs("blocking")
 	case strings.Contains(latestUser, "DOC"):
-		name, args = "tool_search", `{"query":"documents lookup"}`
+		name, args = "js_exec", atomicLookupArgs("documents")
 	case strings.Contains(latestUser, "UTIL"):
-		name, args = "tool_search", `{"query":"utilities lookup"}`
-	}
-	if name == "tool_search" {
-		args = gatewayapp.CodeModeFixtureArgs("return await tools.search(" + args + ");")
-		name = "js_exec"
-	} else if strings.HasSuffix(name, "__lookup") {
-		args = gatewayapp.CodeModeFixtureArgs(fmt.Sprintf("await tools.search({name:%q});return await tools.call(%q,%s);", name, name, args))
-		name = "js_exec"
+		name, args = "js_exec", atomicLookupArgs("utilities")
 	}
 	message := map[string]any{"role": "assistant", "content": "ATOMIC_DIALOGUE_OK"}
 	finish := "stop"
@@ -275,6 +244,16 @@ func (p *atomicCapabilityProvider) RoundTrip(req *http.Request) (*http.Response,
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
 		Body: io.NopCloser(strings.NewReader("data: " + string(encoded) + "\n\ndata: [DONE]\n\n")), Request: req}, nil
+}
+
+// These fixtures already know the target. Keep both discovery paths and the
+// approved MCP call in one script so each lookup needs only one model tool step.
+func atomicLookupArgs(service string) string {
+	name := service + "__lookup"
+	return gatewayapp.CodeModeFixtureArgs(fmt.Sprintf(`
+await tools.search({query:%q});
+await tools.search({name:%q});
+return await tools.call(%q, {});`, service+" lookup", name, name))
 }
 
 func (p *atomicCapabilityProvider) snapshot() string {

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/host"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
+	"github.com/caelis-labs/caelis/agent-sdk/session/memory"
+	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/shell"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
@@ -44,13 +47,18 @@ func (b *guardianExitBackend) Start(_ context.Context, req sandbox.CommandReques
 	defer b.mu.Unlock()
 	b.routes = append(b.routes, req.Constraints.Route)
 	id := fmt.Sprintf("fixture-%d", len(b.routes))
-	return &guardianExitSession{ref: sandbox.SessionRef{Backend: sandbox.BackendWindows, SessionID: id}, running: b.async, result: sandbox.CommandResult{Stderr: b.output, ExitCode: b.exit, Route: req.Constraints.Route, Backend: sandbox.BackendWindows}}, nil
+	s := &guardianExitSession{
+		ref:    sandbox.SessionRef{Backend: sandbox.BackendWindows, SessionID: id},
+		result: sandbox.CommandResult{Stderr: b.output, ExitCode: b.exit, Route: req.Constraints.Route, Backend: sandbox.BackendWindows},
+	}
+	s.running.Store(b.async)
+	return s, nil
 }
 
 type guardianExitSession struct {
 	sandbox.Session
 	ref     sandbox.SessionRef
-	running bool
+	running atomic.Bool
 	result  sandbox.CommandResult
 }
 
@@ -59,11 +67,11 @@ func (s *guardianExitSession) Terminal() sandbox.TerminalRef {
 	return sandbox.TerminalRef{SessionID: s.ref.SessionID, Backend: s.ref.Backend, TerminalID: "terminal-" + s.ref.SessionID}
 }
 func (s *guardianExitSession) Status(context.Context) (sandbox.SessionStatus, error) {
-	return sandbox.SessionStatus{SessionRef: s.ref, Terminal: s.Terminal(), Running: s.running, ExitCode: s.result.ExitCode}, nil
+	return sandbox.SessionStatus{SessionRef: s.ref, Terminal: s.Terminal(), Running: s.running.Load(), ExitCode: s.result.ExitCode}, nil
 }
 func (s *guardianExitSession) Wait(ctx context.Context, d time.Duration) (sandbox.SessionStatus, error) {
 	if d > 0 {
-		s.running = false
+		s.running.Store(false)
 	}
 	return s.Status(ctx)
 }
@@ -458,6 +466,17 @@ func TestGuardianHostReviewWithoutPriorAttempt(t *testing.T) {
 	}
 }
 
+// Keep file-backed Session and Task receipts for yielded commands and nested
+// execution. Synchronous policy cases only read the current Run's evidence.
+func guardianCommandStores(t *testing.T, durable bool) (session.ManagedService, task.Store) {
+	t.Helper()
+	if durable {
+		files := sessionfile.NewStore(sessionfile.Config{RootDir: t.TempDir()})
+		return files, sessionfile.NewTaskStore(files)
+	}
+	return inmemory.NewStore(inmemory.Config{}), nil
+}
+
 func guardianCommandFixture(t *testing.T, guardian model.LLM, output string, async bool, exit int) (session.Session, *sdkruntime.Runtime, *guardianExitBackend, tool.Tool, guardianCommandRequester) {
 	t.Helper()
 	return guardianCommandFixtureWithScreen(t, guardian, output, async, exit, nil)
@@ -466,7 +485,7 @@ func guardianCommandFixture(t *testing.T, guardian model.LLM, output string, asy
 func guardianCommandFixtureWithScreen(t *testing.T, guardian model.LLM, output string, async bool, exit int, screen judgment.Evaluator) (session.Session, *sdkruntime.Runtime, *guardianExitBackend, tool.Tool, guardianCommandRequester) {
 	t.Helper()
 	ctx := t.Context()
-	service := sessionfile.NewStore(sessionfile.Config{RootDir: t.TempDir()})
+	service, tasks := guardianCommandStores(t, async)
 	active, err := service.StartSession(ctx, session.StartSessionRequest{AppName: "guardian", UserID: "fixture", Workspace: session.WorkspaceRef{Key: "fixture", CWD: t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +504,7 @@ func guardianCommandFixtureWithScreen(t *testing.T, guardian model.LLM, output s
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := sdkruntime.New(sdkruntime.Config{Hooks: hook.Set{ToolPolicy: policies}, Sessions: service, TaskStore: sessionfile.NewTaskStore(service), AgentFactory: chat.Factory{}, SandboxPolicy: sandbox.PolicySnapshot{Route: sandbox.RouteSandbox, Backend: sandbox.BackendWindows, Permission: sandbox.PermissionWorkspaceWrite, WritableRoots: []string{active.CWD}}})
+	runtime, err := sdkruntime.New(sdkruntime.Config{Hooks: hook.Set{ToolPolicy: policies}, Sessions: service, TaskStore: tasks, AgentFactory: chat.Factory{}, SandboxPolicy: sandbox.PolicySnapshot{Route: sandbox.RouteSandbox, Backend: sandbox.BackendWindows, Permission: sandbox.PermissionWorkspaceWrite, WritableRoots: []string{active.CWD}}})
 	if err != nil {
 		t.Fatal(err)
 	}
