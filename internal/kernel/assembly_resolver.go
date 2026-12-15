@@ -43,6 +43,8 @@ type ModelResolution struct {
 	ProfileID              string
 	ReasoningEffort        string
 	DefaultReasoningEffort string
+	// MinimumReasoningEffort is empty when the model declares no ranked selector.
+	MinimumReasoningEffort string
 	FastMode               bool
 }
 
@@ -64,6 +66,9 @@ type AssemblyResolverConfig struct {
 	// the Control-managed approval reviewer. handled=false preserves the current
 	// Session model behavior.
 	ApprovalModelResolver func(context.Context, session.SessionRef) (resolved model.LLM, handled bool, err error)
+	// SessionApprovalModel prepares a private reviewer using the current
+	// Session selection when no independent reviewer was resolved.
+	SessionApprovalModel func(ModelResolution) model.LLM
 	// ApprovalConfigurationSnapshot freezes Control selection inputs for a review.
 	ApprovalConfigurationSnapshot func(context.Context) (context.Context, error)
 	// ApprovalJudgmentResolver selects an optional classifier.
@@ -190,6 +195,10 @@ func (r *AssemblyResolver) ResolveApprovalModel(ctx context.Context, ref session
 	model, err := snap.ModelLookup.ResolveModel(ctx, resolveModelAliasWith(snap.ModelLookup, snap.DefaultModelAlias, state, ""), snap.ContextWindow)
 	if err != nil {
 		return nil, err
+	}
+	if snap.SessionApprovalModel != nil {
+		model.ReasoningEffort = effectiveReasoningEffort(state, snap.BaseMetadata, model)
+		return snap.SessionApprovalModel(model), nil
 	}
 	return model.Model, nil
 }
@@ -319,15 +328,15 @@ func resolveMetadataWith(baseMetadata map[string]any, resolved assembly.Resolved
 		metadata[policyapi.MetadataPolicyProfile] = profile
 	}
 	delete(metadata, policyapi.MetadataLegacyPolicyMode)
-	if reasoning := firstNonEmptyString(
-		CurrentReasoningEffort(state),
-		stringMetadata(metadata, "reasoning_effort"),
-		modelResolution.ReasoningEffort,
-		modelResolution.DefaultReasoningEffort,
-	); reasoning != "" {
+	if reasoning := effectiveReasoningEffort(state, metadata, modelResolution); reasoning != "" {
 		metadata["reasoning_effort"] = reasoning
 	}
 	return metadata, nil
+}
+
+func effectiveReasoningEffort(state, metadata map[string]any, resolved ModelResolution) string {
+	return firstNonEmptyString(CurrentReasoningEffort(state), stringMetadata(metadata, "reasoning_effort"),
+		resolved.ReasoningEffort, resolved.DefaultReasoningEffort)
 }
 
 // CurrentModelAlias returns the selected per-session model reference from one

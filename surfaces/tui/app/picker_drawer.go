@@ -25,6 +25,7 @@ type pickerEffortHit struct {
 }
 
 type pickerModelRowSpec struct {
+	hint        string
 	name        string
 	source      string
 	efforts     []string
@@ -273,6 +274,10 @@ func (m *Model) renderPickerModelRow(
 	}
 
 	used := 2 + layout.identityWidth + layout.colGap + layout.effortColWidth
+	if spec.hint != "" && used+2+displayColumns(spec.hint) <= layout.innerWidth {
+		b.WriteString(mutedStyle.Render("  " + spec.hint))
+		used += 2 + displayColumns(spec.hint)
+	}
 	if pad := max(0, layout.innerWidth-used); pad > 0 {
 		b.WriteString(baseStyle.Render(strings.Repeat(" ", pad)))
 	}

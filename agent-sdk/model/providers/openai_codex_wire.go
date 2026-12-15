@@ -510,9 +510,10 @@ func (u openAICodexUsage) toKernelUsage() model.Usage {
 }
 
 type openAICodexErrorPayload struct {
-	Type    string `json:"type"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Param   json.RawMessage `json:"param,omitempty"`
+	Type    string          `json:"type"`
+	Code    string          `json:"code"`
+	Message string          `json:"message"`
 }
 
 type openAICodexIncompleteDetails struct {
@@ -556,6 +557,7 @@ type openAICodexResponseWire struct {
 }
 
 type openAICodexStreamWire struct {
+	Param        json.RawMessage          `json:"param,omitempty"`
 	Type         string                   `json:"type"`
 	Delta        string                   `json:"delta"`
 	ItemID       string                   `json:"item_id"`

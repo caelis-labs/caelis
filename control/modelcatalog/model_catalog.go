@@ -140,6 +140,28 @@ func CompareReasoningEffort(left, right string) int {
 	}
 }
 
+// LowestReasoningEffort returns the least intensive declared level with a
+// known rank. Provider-specific labels have no implied intensity.
+func LowestReasoningEffort(levels []string) string {
+	lowest := ""
+	var rank int
+	for _, raw := range levels {
+		level := NormalizeReasoningEffort(raw)
+		if r, ok := reasoningEffortRank(level); ok && (lowest == "" || r < rank) {
+			lowest, rank = level, r
+		}
+	}
+	return lowest
+}
+
+// AboveMinimumReasoningEffort compares declared intensities only. Unknown
+// labels have a stable display order but no known relative cost.
+func AboveMinimumReasoningEffort(effort string, levels []string) bool {
+	rank, known := reasoningEffortRank(NormalizeReasoningEffort(effort))
+	lowest, ranked := reasoningEffortRank(LowestReasoningEffort(levels))
+	return known && ranked && rank > lowest
+}
+
 // PreferredReasoningEffort selects the canonical default for one supported
 // effort set. A reasoning-bearing choice wins over none, and medium wins when
 // available. Otherwise it returns the lower middle reasoning-bearing choice

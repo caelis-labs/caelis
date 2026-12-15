@@ -406,6 +406,7 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		Tools:                         tools,
 		BaseMetadata:                  metadata,
 		ApprovalConfigurationSnapshot: s.captureTeamSnapshot,
+		SessionApprovalModel:          guardianSessionModel,
 		ApprovalJudgmentResolver: func(ctx context.Context, _ session.SessionRef) (judgment.Evaluator, error) {
 			return s.boundJudgment(ctx, agentbinding.HandleGuardianScreen)
 		},

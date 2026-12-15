@@ -37,7 +37,7 @@ func (r *applicationTurnResolver) ResolveApprovalModel(ctx context.Context, ref 
 	if err != nil {
 		return nil, err
 	}
-	return withSystemAgentReasoningEffort(main), nil
+	return guardianSessionModel(main), nil
 }
 
 func (s *runtimeComposition) applicationReviewerState(ctx context.Context, profile sessionprofile.Profile) (sessionprofile.ReviewerState, error) {

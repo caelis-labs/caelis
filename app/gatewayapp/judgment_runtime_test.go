@@ -14,10 +14,10 @@ import (
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
-type guardianModelState struct{ alias string }
+type guardianModelState struct{ alias, effort string }
 
 func (s guardianModelState) SnapshotState(context.Context, session.SessionRef) (map[string]any, error) {
-	return map[string]any{kernel.StateCurrentModelAlias: s.alias}, nil
+	return map[string]any{kernel.StateCurrentModelAlias: s.alias, kernel.StateCurrentReasoningEffort: s.effort}, nil
 }
 
 func TestGuardianPrimaryAndScreeningBindingsComposeAndResetIndependently(t *testing.T) {

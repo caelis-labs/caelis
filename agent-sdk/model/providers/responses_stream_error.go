@@ -11,9 +11,10 @@ import (
 )
 
 type responsesStreamErrorDetails struct {
-	errorType string
-	code      string
-	message   string
+	errorType         string
+	code              string
+	message           string
+	unsupportedEffort bool
 }
 
 type responsesErrorClassification struct {
@@ -27,6 +28,10 @@ type responsesProviderError struct {
 	details  responsesStreamErrorDetails
 	class    responsesErrorClassification
 	after    time.Duration
+}
+
+func (e *responsesProviderError) Is(target error) bool {
+	return target == model.ErrUnsupportedReasoningEffort && e.class.errorCode == errorcode.InvalidArgument && e.details.unsupportedEffort
 }
 
 var responsesTerminalErrorTypes = map[string]responsesErrorClassification{
@@ -156,8 +161,9 @@ func responsesStreamError(
 
 func extractResponsesStreamError(event openAICodexStreamWire) responsesStreamErrorDetails {
 	details := responsesStreamErrorDetails{
-		code:    strings.TrimSpace(event.Code),
-		message: strings.TrimSpace(event.Message),
+		code:              strings.TrimSpace(event.Code),
+		unsupportedEffort: isEffortRejection(event.Code, event.Param),
+		message:           strings.TrimSpace(event.Message),
 	}
 	if event.Response != nil {
 		details.merge(event.Response.Error)
@@ -175,6 +181,7 @@ func (d *responsesStreamErrorDetails) merge(payload *openAICodexErrorPayload) {
 	}
 	if d.code == "" {
 		d.code = strings.TrimSpace(payload.Code)
+		d.unsupportedEffort = isEffortRejection(d.code, payload.Param)
 	}
 	if d.message == "" {
 		d.message = strings.TrimSpace(payload.Message)

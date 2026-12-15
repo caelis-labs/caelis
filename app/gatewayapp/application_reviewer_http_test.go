@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	sessionapi "github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agentbinding"
@@ -25,11 +27,14 @@ import (
 // reviewer requests use a distinct configured model and emit only a decision.
 // toolName and args select the native tool or Code Mode invocation.
 type reviewerHTTPProvider struct {
-	mu        sync.Mutex
-	requests  []map[string]any
-	toolName  string
-	args      string
-	decision  string
+	mu       sync.Mutex
+	requests []map[string]any
+	toolName string
+	args     string
+	decision string
+	// With an unbound Guardian, the tools-only main and the private reviewer
+	// share a model. Only the reviewer has no tools.
+	unbound   bool
 	entered   chan struct{}
 	release   chan struct{}
 	once      sync.Once
@@ -46,6 +51,13 @@ func (p *reviewerHTTPProvider) RoundTrip(req *http.Request) (*http.Response, err
 	p.requests = append(p.requests, body)
 	args := p.args
 	p.mu.Unlock()
+	if p.unbound && body["tools"] == nil {
+		if body["reasoning_effort"] == "none" {
+			const rejection = `{"error":{"param":"reasoning_effort","code":"unsupported_value"}}`
+			return &http.Response{StatusCode: 400, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(rejection)), Request: req}, nil
+		}
+		return reviewerHTTPStream(req, map[string]any{"role": "assistant", "content": p.decision}, "stop")
+	}
 	if body["model"] == "reviewer-model" || body["model"] == "reviewer-next" {
 		if p.entered != nil {
 			p.once.Do(func() { close(p.entered) })
@@ -261,4 +273,82 @@ func reviewerHTTPApprovalItem(t *testing.T, ctx context.Context, host *applicati
 		t.Fatalf("no %s approval token for Session %s Turn %s tool %s", status, sessionID, turnID, toolName)
 	}
 	return item
+}
+
+func TestApplicationGuardianMinimumFallbackSettlesOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	root := t.TempDir()
+	audit := filepath.Join(root, "mcp-audit")
+	t.Setenv("CAELIS_ATOMIC_MCP_HELPER", "1")
+	t.Setenv("CAELIS_ATOMIC_MCP_AUDIT", audit)
+	ready := make(chan struct{})
+	provider := &reviewerHTTPProvider{unbound: true, toolName: "js_exec", args: reviewerMCPArgs, decision: `{"option_id":"allow_once"}`, toolReady: ready}
+	host := startApplicationHTTPHost(t, filepath.Join(root, "store"), root, provider)
+	defer host.close(t)
+	status, err := host.host.SessionStatus(ctx, appserver.StatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := host.host.ConnectModel(ctx, appserver.ConnectModelRequest{
+		WriteBase: appserver.WriteBase{OperationID: "connect", ExpectedRevision: &status.Configuration.Revision},
+		Config: appserver.ConnectConfig{Provider: "custom-chat", Model: "gpt-4.1", BaseURL: "https://provider.invalid/v1", APIKey: "SYNTHETIC_ONLY",
+			ReasoningLevels: []string{"high", "none", "medium"}, ReasoningEffort: "medium"},
+	})
+	if err != nil || result.Outcome != appserver.OutcomeCommitted {
+		t.Fatal(result, err)
+	}
+	client, _ := connectSessionOwnerHTTP(t, ctx, host, "owner", filepath.Join(root, "application.credential"))
+	profile := applicationHTTPProfile()
+	profile.ReasoningEffort = "high"
+	profile.Permissions.ApprovalMode = "auto-review"
+	profile.MCPServers = []sessionprofile.MCPServer{reviewerFixtureMCP(root)}
+	created, err := client.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "create"}, Profile: profilePointer(profile)})
+	if err != nil || created.Outcome != appserver.OutcomeCommitted {
+		t.Fatal(created, err)
+	}
+	sid := created.SessionID
+	turn := promptReviewerHTTP(t, ctx, client, sid, "review")
+	waitAtomicApplicationMCPRunning(t, ctx, client, sid, "documents")
+	close(ready)
+	waitApplicationHTTPIdle(t, ctx, client, sid)
+	var efforts []string
+	for _, body := range provider.snapshot() {
+		if body["model"] != "gpt-4.1" {
+			t.Fatalf("wrong model %v", body["model"])
+		}
+		reasoning, _ := body["reasoning"].(map[string]any)
+		effort, _ := body["reasoning_effort"].(string)
+		if reasoning["effort"] != effort {
+			t.Fatalf("inconsistent effort %v and %q", reasoning, effort)
+		}
+		efforts = append(efforts, effort)
+	}
+	var pending, resolved int
+	var requestID string
+	for _, event := range reviewerHTTPFacts(t, ctx, host, sid) {
+		a := event.Approval
+		if a == nil || a.TurnID != turn.Target.TurnID {
+			continue
+		}
+		if a.RequestID == "" || requestID != "" && a.RequestID != requestID || a.ToolName != "documents__lookup" {
+			t.Fatalf("approval identity changed: %+v", a)
+		}
+		requestID = a.RequestID
+		if a.Status == sessionapi.ApprovalRecordPending {
+			pending++
+		}
+		if a.Status == sessionapi.ApprovalRecordResolved {
+			resolved++
+			if !a.Approved || a.OptionID != "allow_once" {
+				t.Fatalf("unexpected authority: %+v", a)
+			}
+		}
+	}
+	reviews := reviewerHTTPReviewEvents(t, applicationHTTPHistory(t, ctx, client, sid), "approved")
+	calls := strings.Count(atomicAudit(audit), "documents:call:")
+	t.Logf("wire efforts=%q pending=%d resolved=%d approved mirrors=%d MCP calls=%d", efforts, pending, resolved, len(reviews), calls)
+	if !slices.Equal(efforts, []string{"high", "none", "high", "high"}) || pending != 1 || resolved != 1 || len(reviews) != 1 || reviews[0].TurnID != turn.Target.TurnID || calls != 1 {
+		t.Fatal("fallback changed the main effort, decision count or tool dispatch")
+	}
 }

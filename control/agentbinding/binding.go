@@ -212,7 +212,7 @@ func ValidateConfiguration(in Configuration, profiles modelprofile.Configuration
 	}
 	seen := make(map[Handle]struct{}, len(in.Bindings))
 	for _, raw := range in.Bindings {
-		binding := Normalize(raw)
+		binding := WithGuardianDefault(Normalize(raw), profiles)
 		if IsRetired(binding.Handle) {
 			continue
 		}
@@ -251,11 +251,37 @@ func ValidateConfiguration(in Configuration, profiles modelprofile.Configuration
 	return nil
 }
 
+// DefaultEffort selects a new binding's effort. Only Guardian prioritizes
+// review latency over the profile default.
+func DefaultEffort(handle Handle, profile modelprofile.ModelProfile) string {
+	if handle == HandleGuardian {
+		levels := make([]string, 0, len(profile.Effort.Choices))
+		for _, choice := range profile.Effort.Choices {
+			levels = append(levels, choice.Canonical)
+		}
+		if lowest := modelcatalog.LowestReasoningEffort(levels); lowest != "" {
+			return lowest
+		}
+	}
+	return profile.Effort.DefaultEffort
+}
+
+// WithGuardianDefault materializes an omitted Guardian effort without changing
+// existing selections or the explicit-effort requirement for other handles.
+func WithGuardianDefault(binding Binding, profiles modelprofile.Configuration) Binding {
+	if binding.Handle == HandleGuardian && binding.ProfileID != "" && binding.Effort == "" {
+		if profile, ok := modelprofile.Lookup(profiles, binding.ProfileID); ok {
+			binding.Effort = DefaultEffort(binding.Handle, profile)
+		}
+	}
+	return binding
+}
+
 // Bind validates and replaces one persisted handle binding. Failure returns no
 // candidate configuration, preventing callers from accidentally saving a
 // partially normalized mutation.
 func Bind(current Configuration, raw Binding, profiles modelprofile.Configuration) (Configuration, error) {
-	binding := Normalize(raw)
+	binding := WithGuardianDefault(Normalize(raw), profiles)
 	if IsRetired(binding.Handle) {
 		return Configuration{}, retiredHandleError(binding.Handle)
 	}
@@ -323,7 +349,7 @@ func BindGuardian(current Configuration, changes []Binding, profiles modelprofil
 			next.Bindings = append(next.Bindings, binding)
 		}
 	}
-	for _, binding := range []Binding{first, second} {
+	for _, binding := range []Binding{WithGuardianDefault(first, profiles), second} {
 		if binding.ProfileID != "" || binding.Effort != "" || binding.Speed != "" {
 			next.Bindings = append(next.Bindings, binding)
 		}
