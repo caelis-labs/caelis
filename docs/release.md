@@ -171,24 +171,42 @@ archives and checksums while preserving the bot's release notes. The GitHub
 Release may be visible before all distribution steps have finished; complete
 the acceptance checks below before announcing availability.
 
-After verified GitHub assets are uploaded, the workflow publishes the six
-platform npm packages concurrently in the same OIDC-enabled job. All six must
-settle and pass registry integrity verification before the separate main-package
-step runs. A failed platform does not cancel its siblings, but blocks the main
-package and R2. R2 mirrors the archives under `releases/vX.Y.Z/` and updates
-`latest.txt` last. GitHub Releases remains the complete versioned archive.
+The publication jobs run in order. Each requires its predecessor to succeed.
 
-Publication can resume after a partial failure. The GitHub step compares each
-existing asset's SHA256 digest with the verified archive before skipping it; a
-different digest stops the job without replacing the asset. Each npm package is
-packed once per attempt, and an existing version is skipped only when its
-registry SHA512 integrity matches the staged package. A different package at
-the same version stops publication. Upload acceptance is not registry readiness:
-each package gets up to 20 minutes of readback with exponential backoff (5 to
-30 seconds, with jitter). Preflight reads retry transient failures for up to two
-minutes; only an explicit 404 permits an upload. Incomplete metadata, timeouts,
-network errors, HTTP 429 and 5xx are retried; authentication/read-policy errors
-and conflicting SHA512 values are not treated as absence. Each read is bounded
+1. `release` checks the six archives, checksums and embedded packages, then
+   uploads missing GitHub assets. It checks every existing asset before upload
+   and verifies all seven final SHA256 digests and upload states. Conflicting
+   assets stop publication without replacement.
+2. `publish-r2` mirrors GitHub's latest release under `releases/vX.Y.Z/`. It
+   verifies the GitHub downloads and compares every R2 object byte for byte
+   before updating and reading back `latest.txt`. If GitHub latest differs
+   from the tag, R2 stays unchanged. A stable tag then fails `publish-r2`
+   and blocks npm. A prerelease can skip R2 and proceed to npm under
+   `bootstrap`.
+3. `publish-npm` owns Node setup and OIDC trusted publishing. It verifies the
+   original archives again and stages packages at the tag version. All six
+   concurrent platform uploads must settle and pass registry verification
+   before the main package runs. A failed platform blocks the main package
+   and leaves its siblings running to completion. An npm failure or timeout
+   fails the run while GitHub and R2 remain published.
+
+Versioned R2 objects are retained. Existing objects are skipped only when
+their bytes match the verified archive. Only an explicit missing-key response
+permits a conditional create-only upload. A failed or uncertain object upload
+stops publication before updating `latest.txt` and can be reconciled by the
+same byte comparison on retry. Removing historical objects requires separate
+approval.
+
+### npm verification
+
+Each npm package is packed once per attempt. An existing version is skipped
+only when the registry version and SHA512 integrity match the staged package.
+A conflict stops publication. Readback lasts up to 20 minutes per package
+with exponential backoff (5 to 30 seconds, with jitter). Preflight reads
+retry transient failures for up to two minutes. Only an explicit 404 for
+the target version permits an upload. Incomplete metadata, timeouts, network
+errors, HTTP 429 and 5xx are retried. Authentication and read-policy errors
+stop publication. Each read is bounded
 by 20 seconds and the remaining deadline, with npm's nested fetch retries off.
 
 A failed or timed-out upload can still have reached npm. Except for explicit
@@ -197,15 +215,7 @@ against its packed SHA512 without issuing another upload. Expired readback
 leaves publication unconfirmed and blocks downstream steps; inspect the npm
 registry (and staged publishing settings if relevant) before recovery. The
 65-minute job budget accommodates concurrent platform verification followed by
-main-package verification. R2 reads the verified GitHub assets back and checks
-their bytes before updating `latest.txt`. Versioned R2 objects are retained;
-publication never cleans up prior releases. Existing objects are skipped only
-when their bytes match the verified archive, otherwise publication stops.
-Only an explicit missing-key response permits a conditional create-only upload;
-read errors do not establish absence, and a concurrent write cannot be overwritten.
-A failed or uncertain upload stops publication before updating `latest.txt` and
-can be reconciled by the same byte-checking path on retry. Separate approval is
-required to remove historical objects.
+main-package verification.
 
 This separates immutable upload from eventually visible metadata, following
 [npm's immutable version and integrity contract](https://docs.npmjs.com/cli/v11/commands/npm-publish/)
@@ -216,15 +226,43 @@ also wait after `npm publish`. Caelis requires matching integrity before
 continuing, including when that wait expires. OIDC/provenance and the original
 signed archive gates remain unchanged.
 
-Rerun a failed publication job within the same workflow run so it downloads the
-successful notarization job's `verified-release-archives` artifact. A full
-workflow rerun may produce different timestamped signatures; if any published
-asset differs, publication stops for investigation. Do not overwrite published
-assets or re-sign the Darwin binaries to resume a partially published version.
+### Retry R2 before npm
 
-A failed tag run keeps using the script from that immutable tag. A publishing or signing fix
-merged later to `main` cannot take effect through **Rerun failed jobs** on the
-old run. There is no general manual dispatch for recovering an older release.
+If GitHub latest has not caught up to the stable tag, wait until it matches.
+Rerun **publish-r2** in the original tag run to resume R2 and its dependent
+npm job. A later match in npm's own latest check cannot replace successful
+R2 publication and readback. If a newer release has superseded the tag,
+leave both latest pointers unchanged.
+
+### Retry npm only
+
+If only `publish-npm` failed, inspect the registry for any unconfirmed uploads.
+Open the original tag run in Actions and rerun **publish-npm** alone. With the
+GitHub CLI, identify the job's `databaseId` in that run and use it as `JOB_ID`.
+
+```bash
+gh run view "$RUN_ID" --json jobs --jq '.jobs[] | {name, databaseId, conclusion}'
+gh run rerun "$RUN_ID" --job "$JOB_ID"
+```
+
+The npm job checks out the original event SHA and downloads that run's
+`verified-release-archives` from successful notarization (retained for seven
+days). It repeats archive and npm checks without rebuilding, signing, or
+publishing GitHub or R2 assets. Missing, expired, wrong-version or corrupt
+artifacts stop the retry. Do not rerun the whole workflow, move the tag,
+replace assets or re-sign Darwin binaries to recover a partial release.
+
+Stable publication requires the tag to still be GitHub's latest release. Before
+uploading a missing package, the publisher also requires its npm `latest` to
+be an earlier stable version. A newer or unreadable pointer blocks the upload.
+If `latest` already names the target but its version is unreadable, wait for
+registry propagation and reconcile the original upload. Prereleases keep the
+`bootstrap` tag.
+
+A failed tag run keeps using the script from that immutable tag. A publishing
+or signing fix merged later to `main` cannot take effect through **Rerun failed
+jobs** on the old run. There is no general manual dispatch for recovering an
+older release.
 If the immutable tag's workflow needs a fix, design and review a version-specific
 recovery from the saved receipt and exact signed bytes, or publish a new version.
 Never change an existing tag or replace published assets to resume publication.

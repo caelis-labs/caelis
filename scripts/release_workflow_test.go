@@ -4,12 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestReleasePleaseFeedsProtectedMainPublication(t *testing.T) {
@@ -190,6 +193,43 @@ func TestReleasePublishesProtectedMainTagsWithoutRepeatingPRQuality(t *testing.T
 	}
 }
 
+func TestReleasePublicationJobs(t *testing.T) {
+	t.Parallel()
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs, If, Environment string
+			Permissions            map[string]string
+			Steps                  []struct{ Run, Uses string }
+		}
+	}
+	if err := yaml.Unmarshal([]byte(readWorkflow(t, "../.github/workflows/release.yml")), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	for job, needs := range map[string]string{"release": "notarize-darwin", "publish-r2": "release", "publish-npm": "publish-r2"} {
+		j := workflow.Jobs[job]
+		if j.Needs != needs || j.If != "${{ !cancelled() && needs."+needs+".result == 'success' }}" {
+			t.Errorf("%s must require successful %s", job, needs)
+		}
+	}
+	for name, job := range workflow.Jobs {
+		if job.Needs == "publish-npm" {
+			t.Errorf("npm failure must not block %s", name)
+		}
+		if (job.Permissions["id-token"] == "write") != (name == "publish-npm") {
+			t.Errorf("unexpected OIDC scope on %s", name)
+		}
+		for _, step := range job.Steps {
+			if name != "publish-npm" && (strings.Contains(step.Run, "npm") || strings.Contains(step.Uses, "setup-node")) {
+				t.Errorf("npm work outside publish-npm in %s", name)
+			}
+		}
+	}
+	npm := workflow.Jobs["publish-npm"]
+	if npm.Environment != "default" || !maps.Equal(npm.Permissions, map[string]string{"actions": "read", "contents": "read", "id-token": "write"}) {
+		t.Fatal("npm needs trusted publishing and read-only access to the original source and artifacts")
+	}
+}
+
 func TestNpmPlatformsCompleteBeforeMainPublication(t *testing.T) {
 	t.Parallel()
 	quality := readWorkflow(t, "../.github/workflows/quality.yml")
@@ -197,11 +237,28 @@ func TestNpmPlatformsCompleteBeforeMainPublication(t *testing.T) {
 		t.Fatal("PR checks must exercise the npm publisher before release")
 	}
 	release := readWorkflow(t, "../.github/workflows/release.yml")
-	_, job, ok := strings.Cut(release, "\n  release:\n")
+	_, job, ok := strings.Cut(release, "\n  publish-npm:\n")
 	if !ok {
-		t.Fatal("release job missing")
+		t.Fatal("publish-npm job missing")
 	}
-	job, _, _ = strings.Cut(job, "\n  publish-r2:")
+	job = regexp.MustCompile(`(?m)^  \S`).Split(job, 2)[0]
+	for _, forbidden := range []string{"continue-on-error", "secrets.", "goreleaser", "sign_notarize_cli", "publish_release_assets", "publish_latest_to_r2"} {
+		if strings.Contains(job, forbidden) {
+			t.Errorf("unexpected npm retry behavior: %s", forbidden)
+		}
+	}
+	remaining := job
+	for _, step := range []string{
+		"ref: ${{ github.sha }}", "persist-credentials: false", "actions/download-artifact@",
+		"name: verified-release-archives", `verify_release_archives.sh "${RELEASE_TAG#v}" dist`,
+		"actions/setup-node@", "npm i -g npm@^11.10.0", `set-version.mjs "${RELEASE_TAG#v}"`,
+		`stage-release.mjs "${RELEASE_TAG#v}" ./dist`, "Reject superseded stable releases", "Publish platform packages",
+	} {
+		_, remaining, ok = strings.Cut(remaining, step)
+		if !ok {
+			t.Fatalf("missing or out-of-order npm step %q", step)
+		}
+	}
 	_, platforms, ok := strings.Cut(job, "      - name: Publish platform packages\n")
 	if !ok {
 		t.Fatal("platform publish step missing")
@@ -231,6 +288,35 @@ func TestNpmPlatformsCompleteBeforeMainPublication(t *testing.T) {
 	}
 }
 
+func checkNpmLatest(t *testing.T, tag, latest string) ([]byte, error) {
+	t.Helper()
+	workflow := readWorkflow(t, "../.github/workflows/release.yml")
+	_, step, _ := strings.Cut(workflow, "      - name: Reject superseded stable releases")
+	step, _, _ = strings.Cut(step, "\n      - ")
+	_, script, ok := strings.Cut(step, "run: |\n")
+	if !ok {
+		t.Fatal("latest check missing")
+	}
+	cmd := exec.Command(testBash(t), "-e", "-c", `
+gh() {
+  [[ "$*" == "api /repos/caelis-labs/caelis/releases/latest --jq .tag_name" ]] || exit 2
+  [[ "$LATEST" != unavailable ]] || return 1
+  echo "$LATEST"
+}
+`+script)
+	cmd.Env = []string{"GITHUB_REPOSITORY=caelis-labs/caelis", "RELEASE_TAG=" + tag, "LATEST=" + latest}
+	return cmd.CombinedOutput()
+}
+
+func TestNpmRetryChecksCurrentRelease(t *testing.T) {
+	t.Parallel()
+	for _, latest := range []string{"v1.2.3", "v1.2.4", "", "unavailable"} {
+		if output, err := checkNpmLatest(t, "v1.2.3", latest); (err == nil) != (latest == "v1.2.3") {
+			t.Fatalf("latest=%q: %v: %s", latest, err, output)
+		}
+	}
+}
+
 func TestReleaseArchiveVerificationRejectsMissingOrTamperedAsset(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -256,6 +342,9 @@ func TestReleaseArchiveVerificationRejectsMissingOrTamperedAsset(t *testing.T) {
 	writeReleaseTestChecksums(t, dir)
 	if err := verify(); err != nil {
 		t.Fatalf("valid final archives: %v", err)
+	}
+	if err := exec.Command(testBash(t), "./verify_release_archives.sh", "1.2.4", dir).Run(); err == nil {
+		t.Fatal("archives from a different release passed verification")
 	}
 	if err := os.WriteFile(dir+"/caelis_"+version+"_darwin_arm64.tar.gz", []byte("changed after signing"), 0600); err != nil {
 		t.Fatal(err)

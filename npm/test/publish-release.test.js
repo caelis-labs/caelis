@@ -9,6 +9,7 @@ const test = require('node:test');
 const publisher = import('../scripts/publish-release.mjs');
 const hash = (bytes) => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
 const expected = hash('signed archive');
+const metadata = (version, integrity) => JSON.stringify({ version, 'dist.integrity': integrity });
 const npmError = (code) => Object.assign(new Error(code), {
   stdout: JSON.stringify({ error: { code } }), stderr: `npm error code ${code}\n`,
 });
@@ -30,7 +31,7 @@ function fixture(t) {
     fs.writeFileSync(path.join(dir, 'payload'), `signed archive ${i}`);
     return dir;
   });
-  const state = { published: new Map(), attempts: [], packed: [], views: [], fail: null, afterUpload: null };
+  const state = { latest: '1.2.2', published: new Map(), attempts: [], packed: [], views: [], fail: null, afterUpload: null };
   async function run(command, args, options) {
     assert.equal(command, 'npm');
     if (args[0] === 'pack') {
@@ -48,9 +49,15 @@ function fixture(t) {
       assert.ok(options.timeout > 0 && options.timeout <= 20_000);
       state.views.push(args[1]);
       if (state.readError) throw state.readError;
+      if (args[1].endsWith('@latest')) {
+        assert.equal(args[2], 'version');
+        if (state.latest === null) throw npmError('E404');
+        return { stdout: JSON.stringify(state.latest) };
+      }
+      assert.deepEqual(args.slice(2, 4), ['version', 'dist.integrity']);
       const integrity = state.published.get(args[1]);
       if (!integrity) throw npmError('E404');
-      return { stdout: JSON.stringify(integrity) };
+      return { stdout: metadata(state.returnedVersion ?? args[1].split('@').at(-1), integrity) };
     }
     assert.equal(args[0], 'publish');
     assert.ok(args.includes('--fetch-retries=0'));
@@ -60,6 +67,7 @@ function fixture(t) {
     const manifest = JSON.parse(bytes);
     const spec = `${manifest.name}@${manifest.version}`;
     state.attempts.push(spec);
+    state.publishArgs = args;
     if (state.fail === spec) throw npmError('E401');
     state.published.set(spec, hash(bytes));
     if (state.afterUpload) throw state.afterUpload;
@@ -90,6 +98,50 @@ test('partial six-platform publication resumes only with identical bytes', async
   assert.equal(state.attempts.length, 7); // An outage cannot mean absent.
 });
 
+test('release tag and registry version must match the staged package', async (t) => {
+  const { publishPackage } = await publisher;
+  const { packages, state, run } = fixture(t);
+  const opts = { run, waitOptions: clock(), log: () => {}, releaseTag: 'v1.2.3' };
+  await assert.rejects(publishPackage(packages[0], { ...opts, releaseTag: 'v1.2.4' }), /does not match release tag/);
+  assert.equal(state.packed.length, 0);
+  await publishPackage(packages[0], opts);
+  state.returnedVersion = '1.2.4';
+  await assert.rejects(publishPackage(packages[0], opts), /registry version mismatch/);
+  assert.equal(state.attempts.length, 1);
+});
+
+test('a missing stable package cannot roll back latest or publish on ambiguous reads', async (t) => {
+  const { publishPackage } = await publisher;
+  const { packages, state, run } = fixture(t);
+  const publish = () => publishPackage(packages[0], { run, waitOptions: clock(), log: () => {} });
+  for (const latest of ['1.10.0', '2.0.0', '1.2.12']) {
+    state.latest = latest;
+    await assert.rejects(publish(), /refusing to roll back/);
+  }
+  for (const latest of [null, 'unknown']) {
+    state.latest = latest;
+    await assert.rejects(publish(), /cannot establish npm latest/);
+  }
+  state.latest = '1.2.3';
+  await assert.rejects(publish(), /timed out.*not visible yet/);
+  assert.equal(state.attempts.length, 0);
+  state.latest = '1.1.10';
+  await publish();
+  assert.equal(state.attempts.length, 1);
+});
+
+test('prereleases still use bootstrap without moving latest', async (t) => {
+  const { publishPackage } = await publisher;
+  const { packages, state, run } = fixture(t);
+  const file = path.join(packages[0], 'package.json');
+  const manifest = JSON.parse(fs.readFileSync(file));
+  manifest.version = '1.2.3-rc.1';
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  state.latest = '2.0.0';
+  await publishPackage(packages[0], { run, waitOptions: clock(), log: () => {} });
+  assert.deepEqual(state.publishArgs.slice(-2), ['--tag', 'bootstrap']);
+});
+
 test('uncertain publish is reconciled without a second upload', async (t) => {
   const { publishPackage } = await publisher;
   const { packages, state, run } = fixture(t);
@@ -118,7 +170,7 @@ test('propagation beyond old two-minute window survives 404, rate limit and netw
   let calls = 0;
   const run = async () => {
     calls++;
-    if (time.now() > 9 * 60_000) return { stdout: JSON.stringify(expected) };
+    if (time.now() > 9 * 60_000) return { stdout: metadata('1', expected) };
     throw npmError(['E404', 'E429', 'E503', 'ECONNRESET'][calls % 4]);
   };
   await waitForIntegrity('p@1', expected, { ...time, read: (timeoutMs) => publishedIntegrity('p', '1', { run, timeoutMs }) });
@@ -129,13 +181,13 @@ test('propagation beyond old two-minute window survives 404, rate limit and netw
 test('preflight retries incomplete metadata without treating it as absent', async () => {
   const { publishedIntegrity, waitForIntegrity } = await publisher;
   let calls = 0;
-  const run = async () => ({ stdout: [undefined, '{bad json', JSON.stringify(expected)][Math.min(calls++, 2)] });
+  const run = async () => ({ stdout: [undefined, '{bad json', '"1"', metadata('1', expected)][Math.min(calls++, 3)] });
   const actual = await waitForIntegrity('p@1', expected, {
     ...clock(), allowAbsent: true,
     read: (timeoutMs) => publishedIntegrity('p', '1', { run, timeoutMs }),
   });
   assert.equal(actual, expected);
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
 });
 
 test('read classification retries only transient failures and validates metadata', async () => {
@@ -149,7 +201,7 @@ test('read classification retries only transient failures and validates metadata
   await assert.rejects(publishedIntegrity('p', '1', { run: async () => { throw { killed: true }; } }), (err) => err.retryable === true);
   assert.equal(await publishedIntegrity('p', '1', { run: async () => { throw npmError('E404'); } }), null);
   for (const bad of ['sha512-bad', {}, ['sha512-bad']]) {
-    await assert.rejects(publishedIntegrity('p', '1', { run: async () => ({ stdout: JSON.stringify(bad) }) }), /invalid SHA512/);
+    await assert.rejects(publishedIntegrity('p', '1', { run: async () => ({ stdout: metadata('1', bad) }) }), /invalid SHA512/);
   }
 });
 
