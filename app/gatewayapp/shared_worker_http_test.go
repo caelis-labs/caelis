@@ -26,6 +26,7 @@ type sharedWorkerProvider struct {
 	blockAt int
 	blocked chan context.Context
 	release chan struct{}
+	done    <-chan struct{}
 }
 
 func (p *sharedWorkerProvider) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -42,7 +43,10 @@ func (p *sharedWorkerProvider) RoundTrip(req *http.Request) (*http.Response, err
 	response, err := p.nativeModelScript.RoundTrip(req)
 	if err == nil && n == blockAt {
 		p.blocked <- req.Context()
-		<-p.release
+		select {
+		case <-p.release:
+		case <-p.done:
+		}
 		if err := req.Context().Err(); err != nil {
 			_ = response.Body.Close()
 			return nil, err
@@ -55,11 +59,9 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	root := t.TempDir()
-	p := &sharedWorkerProvider{blockAt: 1, blocked: make(chan context.Context, 1), release: make(chan struct{})}
+	p := &sharedWorkerProvider{blockAt: 1, blocked: make(chan context.Context, 1), release: make(chan struct{}), done: ctx.Done()}
 	h := startApplicationHTTPHost(t, filepath.Join(root, "store"), root, p)
 	defer h.close(t)
-	release := sync.OnceFunc(func() { close(p.release) })
-	defer release()
 	defer cancel()
 	status, err := h.host.SessionStatus(ctx, appserver.StatusRequest{})
 	if err != nil {
@@ -96,7 +98,7 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("steering did not interrupt transport")
 	}
-	release()
+	close(p.release)
 	applied := 0
 	for done := false; !done; {
 		select {
@@ -137,12 +139,10 @@ func TestSharedWorkerHTTPAttachSteerDetachAndReconnect(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "input.txt"), []byte("COMPLETED_TOOL_SENTINEL"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := &sharedWorkerProvider{blocked: make(chan context.Context, 1), release: make(chan struct{})}
+	p := &sharedWorkerProvider{blocked: make(chan context.Context, 1), release: make(chan struct{}), done: ctx.Done()}
 	p.set(nativeModelTool{"Read", `{"path":"input.txt"}`})
 	h := startApplicationHTTPHost(t, filepath.Join(root, "store"), workspace, p)
 	defer h.close(t)
-	release := sync.OnceFunc(func() { close(p.release) })
-	defer release()
 	defer cancel()
 	status, err := h.host.SessionStatus(ctx, appserver.StatusRequest{})
 	if err != nil {
@@ -246,7 +246,7 @@ func TestSharedWorkerHTTPAttachSteerDetachAndReconnect(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("steering did not interrupt transport")
 	}
-	release()
+	close(p.release)
 	var cursor string
 	var applied int
 	for done := false; !done; {
