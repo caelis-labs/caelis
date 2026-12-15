@@ -11,7 +11,7 @@ import (
 )
 
 func TestR2PublisherImmutableObjects(t *testing.T) {
-	for _, scenario := range []string{"fresh", "prefixed-404", "no-such-key", "prefixed-no-such-key", "identical", "conflict", "denied", "prefixed-403", "race", "readback"} {
+	for _, scenario := range []string{"fresh", "prefixed-404", "no-such-key", "prefixed-no-such-key", "identical", "conflict", "denied", "prefixed-403", "race", "readback", "latest-readback"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := filepath.Join(dir, "bin")
@@ -68,7 +68,7 @@ if [[ "$kind" == s3 ]]; then
  src="$1"; dst="$2"
  if [[ "$src" == s3://* ]]; then
   cp "${REMOTE}/${src##*/}" "$dst"
-  if [[ "$SCENARIO" == readback ]]; then echo bad >> "$dst"; fi
+  if [[ "$SCENARIO" == readback || ( "$SCENARIO" == latest-readback && "$src" == */latest.txt ) ]]; then echo bad >> "$dst"; fi
  else
   [[ "$dst" == s3://bucket/latest.txt ]] || exit 98
   cp "$src" "${REMOTE}/latest.txt"
@@ -113,8 +113,8 @@ fi
 				t.Fatalf("success=%v want %v: %v\n%s", err == nil, wantSuccess, err, output)
 			}
 			_, latestErr := os.Stat(filepath.Join(remote, "latest.txt"))
-			if (latestErr == nil) != wantSuccess {
-				t.Fatalf("latest pointer existence does not match success: %v", latestErr)
+			if (latestErr == nil) != (wantSuccess || scenario == "latest-readback") {
+				t.Fatalf("unexpected latest pointer state: %v", latestErr)
 			}
 			old, err := os.ReadFile(filepath.Join(remote, "old-release"))
 			if err != nil || string(old) != "preserve" {

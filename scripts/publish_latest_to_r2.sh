@@ -112,5 +112,8 @@ r2 s3 cp "${work_dir}/latest.txt" "s3://${R2_BUCKET}/latest.txt" \
   --content-type 'text/plain; charset=utf-8' \
   --cache-control 'public, max-age=60, must-revalidate'
 
+r2 s3 cp "s3://${R2_BUCKET}/latest.txt" "${work_dir}/r2-readback/latest.txt" --no-progress
+cmp "${work_dir}/latest.txt" "${work_dir}/r2-readback/latest.txt"
+
 # Retain prior releases. Removing immutable artifacts requires separate approval.
 echo "Published ${tag} to R2 and updated latest.txt"

@@ -115,12 +115,10 @@ jobs:
     permissions:
       contents: write
       actions: read
-      id-token: write
     steps:
       - uses: actions/checkout@v7
         with:
-          # npm package metadata and provenance come from the original tag.
-          ref: ${{ env.RELEASE_TAG }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -132,34 +130,10 @@ jobs:
         run: python3 scripts/prepare_builtin_dtw.py --all --verify-archives dist --core-version "${RELEASE_TAG#v}"
       - name: Verify embedded MXC in the final Windows archives
         run: python3 scripts/prepare_builtin_mxc.py --verify-archives dist
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22.14.0"
-          registry-url: "https://registry.npmjs.org"
-          package-manager-cache: false
-      - name: Upgrade npm for trusted publishing
-        run: |
-          npm i -g npm@^11.10.0
-          npm -v
-      - name: Set package version from git tag
-        run: node ./npm/scripts/set-version.mjs "${RELEASE_TAG#v}"
-      - name: Stage platform packages from final archives
-        run: node ./npm/scripts/stage-release.mjs "${RELEASE_TAG#v}" ./dist
       - name: Publish verified GitHub assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish_release_assets.sh "${RELEASE_TAG}" dist
-      - name: Publish platform packages
-        run: >
-          node ./npm/scripts/publish-release.mjs --concurrency 6
-          ./npm/packages/caelis-darwin-arm64
-          ./npm/packages/caelis-darwin-x64
-          ./npm/packages/caelis-linux-arm64
-          ./npm/packages/caelis-linux-x64
-          ./npm/packages/caelis-windows-arm64
-          ./npm/packages/caelis-windows-x64
-      - name: Publish main package
-        run: node ./npm/scripts/publish-release.mjs ./npm
 
   publish-r2:
     needs: release
@@ -180,3 +154,60 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/publish_latest_to_r2.sh "${RELEASE_TAG}"
+
+  publish-npm:
+    needs: publish-r2
+    if: ${{ !cancelled() && needs.publish-r2.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    environment: default
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-release-archives
+          path: dist
+      - name: Verify original archives before npm publication
+        run: bash scripts/verify_release_archives.sh "${RELEASE_TAG#v}" dist
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.14.0"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - name: Upgrade npm for trusted publishing
+        run: |
+          npm i -g npm@^11.10.0
+          npm -v
+      - name: Set package version from git tag
+        run: node ./npm/scripts/set-version.mjs "${RELEASE_TAG#v}"
+      - name: Stage platform packages from final archives
+        run: node ./npm/scripts/stage-release.mjs "${RELEASE_TAG#v}" ./dist
+      - name: Reject superseded stable releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${RELEASE_TAG}" != *-* ]]; then
+            latest="$(gh api "/repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+            if [[ "${latest}" != "${RELEASE_TAG}" ]]; then
+              echo "::error::Refusing npm publication for ${RELEASE_TAG}, GitHub latest is ${latest}"
+              exit 1
+            fi
+          fi
+      - name: Publish platform packages
+        run: >
+          node ./npm/scripts/publish-release.mjs --concurrency 6
+          ./npm/packages/caelis-darwin-arm64
+          ./npm/packages/caelis-darwin-x64
+          ./npm/packages/caelis-linux-arm64
+          ./npm/packages/caelis-linux-x64
+          ./npm/packages/caelis-windows-arm64
+          ./npm/packages/caelis-windows-x64
+      - name: Publish main package
+        run: node ./npm/scripts/publish-release.mjs ./npm
