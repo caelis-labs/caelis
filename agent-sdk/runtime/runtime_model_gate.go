@@ -121,16 +121,24 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 			return
 		}
 		decision, err := l.runtime.autoCompactDecisionBeforeModelRequest(ctx, l.sessionRef, l.inner, req)
-		if err != nil {
+		// A local budget rejection applies to this assembly. An existing
+		// candidate may already cover large tool results before a correction.
+		// Only durable adoption can supersede that rejection and force a rebuild.
+		var local *compactionFailureError
+		if err != nil && (!errors.As(err, &local) || !model.IsContextOverflow(err)) {
 			yield(nil, err)
 			return
 		}
-		hard := strings.TrimSpace(decision.Reason) != ""
+		hard := err != nil || strings.TrimSpace(decision.Reason) != ""
 		if adopted, asyncErr := l.asyncCompactionBoundary(ctx, req, hard, false); asyncErr != nil {
 			yield(nil, asyncErr)
 			return
 		} else if adopted != nil {
 			yield(nil, &asyncCompactAdoptedError{checkpoint: adopted})
+			return
+		}
+		if err != nil {
+			yield(nil, err)
 			return
 		}
 		if hard {

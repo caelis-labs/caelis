@@ -627,7 +627,10 @@ cancellation, but never owns or drains the parent candidate, including when
 speculation is disabled in the nested Turn. Stop, Turn completion and
 synchronous recovery drain the owning Turn's candidate before Runner completion.
 At a pre-dispatch hard watermark, a matching in-flight candidate gets up to one
-second to finish.
+second to finish. This also applies before a local overflow rejection when a
+correction follows large tool results. Only a validated, committed checkpoint
+causes a rebuild. The assembled request must still fit the effective input
+budget before dispatch.
 An unsuccessful or expired candidate is cancelled and drained before fallback.
 The Host retains its work reference and fence through completion. Dynamic
 model snapshot leases are retained until drain. A provider that ignores

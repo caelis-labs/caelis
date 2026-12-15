@@ -120,6 +120,9 @@ func (r *Runtime) runWithOverflowRecovery(
 		var adopted *asyncCompactAdoptedError
 		if errors.As(err, &adopted) {
 			r.publishCompactCompletion(sink, adopted.checkpoint)
+			// The raw tail can include unsampled corrections. Even a static
+			// model must reassemble before considering another compaction.
+			ctx = context.WithValue(ctx, compactionReplayKey{}, compactionReplay{kind: compactionRecoveryKindWatermark})
 			continue
 		}
 		var compactFailure *compactionFailureError
