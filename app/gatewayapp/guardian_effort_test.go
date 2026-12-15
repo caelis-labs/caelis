@@ -14,31 +14,37 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
+	"github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
 const effortRejected = `{"error":{"code":"unsupported_value","param":"reasoning.effort"}}`
 
 type guardianEffortTransport struct {
-	efforts  []string
-	models   []string
-	thinking string
-	status   int
-	failure  string
+	efforts      []string
+	models       []string
+	thinking     string
+	outputEffort string
+	status       int
+	failure      string
 }
 
 func (p *guardianEffortTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer req.Body.Close()
 	var body struct {
-		Model     string
-		Reasoning struct{ Effort string }
-		Thinking  struct{ Type string }
+		Model        string
+		Reasoning    struct{ Effort string }
+		Thinking     struct{ Type string }
+		OutputConfig struct{ Effort string } `json:"output_config"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		return nil, err
 	}
 	p.thinking = body.Thinking.Type
+	p.outputEffort = body.OutputConfig.Effort
 	p.models = append(p.models, body.Model)
 	p.efforts = append(p.efforts, body.Reasoning.Effort)
 	status, content := 200, `{"id":"fixture","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`
@@ -49,6 +55,21 @@ func (p *guardianEffortTransport) RoundTrip(req *http.Request) (*http.Response, 
 		}
 	}
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(content)), Request: req}, nil
+}
+
+func guardianNativeResolver(t *testing.T, s *runtimeComposition, alias string) *kernel.AssemblyResolver {
+	t.Helper()
+	resolver, err := kernel.NewAssemblyResolver(kernel.AssemblyResolverConfig{
+		Sessions:    guardianModelState{alias: alias, effort: "high"},
+		ModelLookup: s.lookup, SessionApprovalModel: guardianSessionModel,
+		ApprovalModelResolver: func(ctx context.Context, _ session.SessionRef) (model.LLM, bool, error) {
+			return s.resolveGuardianAgentModel(ctx, 0)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolver
 }
 
 func TestGuardianSessionAndBindingWireEfforts(t *testing.T) {
@@ -63,16 +84,7 @@ func TestGuardianSessionAndBindingWireEfforts(t *testing.T) {
 	probe := &guardianEffortTransport{}
 	s := &stack.composition
 	s.lookup.resolveTransportHTTPClient = func(context.Context, ModelConfig) (*http.Client, error) { return &http.Client{Transport: probe}, nil }
-	resolver, err := kernel.NewAssemblyResolver(kernel.AssemblyResolverConfig{
-		Sessions:    guardianModelState{alias: profiles[0].Backend.Provider.ModelConfigID, effort: "high"},
-		ModelLookup: s.lookup, SessionApprovalModel: guardianSessionModel,
-		ApprovalModelResolver: func(ctx context.Context, _ session.SessionRef) (model.LLM, bool, error) {
-			return s.resolveGuardianAgentModel(ctx, 0)
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	resolver := guardianNativeResolver(t, s, profiles[0].Backend.Provider.ModelConfigID)
 	ctx := t.Context()
 	ref := session.SessionRef{SessionID: "native"}
 	generate := func(name string, status int, want ...string) {
@@ -209,6 +221,103 @@ func TestGuardianStreamFallbackBeforeOutputOnly(t *testing.T) {
 			if (err == nil) != (tc.name == "denied") || !slices.Equal(probe.efforts, tc.want) {
 				t.Fatalf("efforts=%q err=%v", probe.efforts, err)
 			}
+		})
+	}
+}
+
+func TestGuardianDeepSeekConnectionEfforts(t *testing.T) {
+	const alias = "deepseek/deepseek-flash"
+	for _, tc := range []struct {
+		name             string
+		levels           []string
+		thinking, effort string
+	}{
+		{"restricted", []string{"low", "high"}, "enabled", "low"},
+		{"catalog", nil, "disabled", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			probe := &guardianEffortTransport{}
+			stack, err := newGatewayAppTestStack(t, Config{
+				StoreDir: t.TempDir(), WorkspaceCWD: t.TempDir(), UserID: "owner",
+				ResolveProviderHTTPClient: func(context.Context, ModelConfig) (*http.Client, error) {
+					return &http.Client{Transport: probe}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &stack.composition
+			owner := appserver.Principal{ID: stack.UserID()}
+			revision, err := stack.ControlStatus().ConfigurationRevision(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connected, err := stack.ConfigurationCommands().ConnectModel(ctx, owner, appserver.ConnectModelRequest{
+				WriteBase: appserver.WriteBase{OperationID: "connect", ExpectedRevision: &revision},
+				Config: appserver.ConnectConfig{
+					Provider: "deepseek", Model: "deepseek-flash", APIKey: "SYNTHETIC_ONLY",
+					ReasoningLevels: tc.levels, ReasoningEffort: "high",
+				},
+			})
+			if err != nil || connected.Outcome != appserver.OutcomeCommitted {
+				t.Fatal(connected, err)
+			}
+			cfg, err := s.lookup.ResolveConfig(alias)
+			if err != nil || cfg.ReasoningMode != modelcatalog.ReasoningModeToggle || cfg.ReasoningEffort != "high" || tc.levels != nil && !slices.Equal(cfg.ReasoningLevels, tc.levels) {
+				t.Fatalf("mode=%q levels=%v effort=%q err=%v", cfg.ReasoningMode, cfg.ReasoningLevels, cfg.ReasoningEffort, err)
+			}
+			created, err := stack.ControlClient().CreateSession(ctx, owner, appserver.CreateSessionRequest{
+				WriteBase: appserver.WriteBase{OperationID: "create"},
+				Profile: &sessionprofile.Profile{
+					Version: "v1", ToolsVersion: "v1", Execution: "tools-only", Model: alias,
+					Permissions: sessionprofile.Permissions{ApprovalMode: "auto-review"}, ReasoningEffort: "high",
+				},
+			})
+			if err != nil || created.Outcome != appserver.OutcomeCommitted {
+				t.Fatal(created, err)
+			}
+			app := activateSessionRuntime(t, stack, created.SessionID).instance.applicationResolver
+			check := func(path string, llm model.LLM, thinking, effort string) {
+				t.Helper()
+				// Stop at the serialized request with a terminal synthetic response.
+				*probe = guardianEffortTransport{status: http.StatusForbidden}
+				req := &model.Request{Stream: true, Reasoning: model.ReasoningConfig{Effort: cfg.ReasoningEffort}}
+				var requestErr error
+				for _, requestErr = range model.Generate(ctx, llm, req) {
+				}
+				if len(probe.models) == 0 {
+					t.Fatalf("%s no request: %v", path, requestErr)
+				}
+				t.Logf("%s thinking.type=%q output_config.effort=%q", path, probe.thinking, probe.outputEffort)
+				if !slices.Equal(probe.models, []string{"deepseek-flash"}) || probe.thinking != thinking || probe.outputEffort != effort || req.Reasoning.Effort != "high" {
+					t.Errorf("%s models=%v thinking=%q output effort=%q main=%q", path, probe.models, probe.thinking, probe.outputEffort, req.Reasoning.Effort)
+				}
+			}
+			native, err := guardianNativeResolver(t, s, alias).ResolveApprovalModel(ctx, session.SessionRef{SessionID: "native"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("Session", native, tc.thinking, tc.effort)
+			review, err := app.ResolveApprovalModel(ctx, session.SessionRef{SessionID: created.SessionID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("Application", review, tc.thinking, tc.effort)
+			main, err := s.lookup.ResolveModel(ctx, alias, 0)
+			if err != nil || main.ReasoningEffort != "high" {
+				t.Fatalf("main effort=%q err=%v", main.ReasoningEffort, err)
+			}
+			check("Session main", main.Model, "enabled", "high")
+			current, err := s.authorities.sessionProfiles.Configuration(ctx, app.binding.Scope, created.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appMain, err := app.resolveProfileModel(ctx, current.Profile)
+			if err != nil || appMain.ReasoningEffort != "high" {
+				t.Fatalf("Application main effort=%q err=%v", appMain.ReasoningEffort, err)
+			}
+			check("Application main", appMain.Model, "enabled", "high")
 		})
 	}
 }

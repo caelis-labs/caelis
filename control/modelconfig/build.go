@@ -61,9 +61,8 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 	}
 	var minimum string
 	switch modelcatalog.NormalizeReasoningMode(cfg.ReasoningMode) {
-	case modelcatalog.ReasoningModeToggle:
-		minimum = "none"
-	case modelcatalog.ReasoningModeEffort, modelcatalog.ReasoningModeFixed:
+	case modelcatalog.ReasoningModeToggle, modelcatalog.ReasoningModeEffort, modelcatalog.ReasoningModeFixed:
+		// A connection may narrow a toggle model's choices to exclude "none".
 		minimum = modelcatalog.LowestReasoningEffort(ReasoningLevelsForConfig(cfg))
 	}
 	return ModelResolution{
