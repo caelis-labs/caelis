@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 )
 
 const (
@@ -310,6 +311,11 @@ func (l *retryingLLM) retryUntilOK(
 			return nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
+			// Steering stops retries, but the attempt may have reported an
+			// independent failure or an unknown effect. Preserve that result.
+			if errors.Is(context.Cause(ctx), sdkctx.ErrGenerationSteered) {
+				return err
+			}
 			return ctxErr
 		}
 		if !shouldRetry(err) {

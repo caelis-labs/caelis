@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -28,6 +30,7 @@ type runner struct {
 	finished      bool
 	completionErr error
 	submissions   []agent.Submission
+	interrupt     context.CancelFunc // Current foreground request only, under mu.
 	inputReady    chan struct{}
 	cancelHook    func() error
 	dispatcher    *runnerSubmissionDispatcher
@@ -116,8 +119,58 @@ func (r *runner) submitContext(ctx context.Context, sub agent.Submission) error 
 	if len(r.submissions) == 1 {
 		close(r.inputReady)
 	}
+	var interrupt context.CancelFunc
+	if isUserSteer(sub) {
+		interrupt = r.interrupt
+	}
 	r.mu.Unlock()
+	if interrupt != nil {
+		interrupt()
+	}
 	return nil
+}
+
+func isUserSteer(sub agent.Submission) bool {
+	return sub.Kind == agent.SubmissionKindConversation &&
+		(sub.Actor.Kind == "" || sub.Actor.Kind == session.ActorKindUser) &&
+		(strings.TrimSpace(sub.Text) != "" || len(sub.ContentParts) > 0)
+}
+
+// The queue remains authoritative even when mail closed inputReady first or
+// a steer arrived during assembly, before a provider could be interrupted.
+func (r *runner) checkGenerationLocked() error {
+	if r.cancelled {
+		return context.Canceled
+	}
+	if slices.ContainsFunc(r.submissions, isUserSteer) {
+		return runtimeinput.ErrSteered
+	}
+	return r.ctx.Err()
+}
+
+func (c *localInputContext) BeginGeneration(interrupt context.CancelFunc) error {
+	r := c.runner
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.checkGenerationLocked(); err != nil {
+		return err
+	}
+	r.interrupt = interrupt
+	return nil
+}
+
+func (c *localInputContext) EndGeneration() {
+	c.runner.mu.Lock()
+	c.runner.interrupt = nil
+	c.runner.mu.Unlock()
+}
+
+// A successful check releases the entire batch. Later input still revokes
+// pending authorizations but cannot discard committed calls or their results.
+func (c *localInputContext) ReleaseToolBatch() error {
+	c.runner.mu.Lock()
+	defer c.runner.mu.Unlock()
+	return c.runner.checkGenerationLocked()
 }
 
 func (r *runner) setSubmissionHandler(ctx context.Context, handler func(context.Context, agent.Submission) error) error {

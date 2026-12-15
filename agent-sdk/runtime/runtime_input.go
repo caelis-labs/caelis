@@ -140,6 +140,10 @@ func (r *Runtime) commitSteering(ctx context.Context, active session.Session, tu
 	messages := make([]model.Message, 0, len(events))
 	for _, event := range events {
 		sink.publishEvent(event)
+		// An interrupted reply is a client mirror, never provider history.
+		if session.IsMirror(event) {
+			continue
+		}
 		if message, ok := chat.InputMessage(ctx, event); ok {
 			messages = append(messages, message)
 		}

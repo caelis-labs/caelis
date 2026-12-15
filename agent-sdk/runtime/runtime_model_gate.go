@@ -105,6 +105,11 @@ func (l *autoCompactGatedLLM) WebSearchUnavailableReason() string {
 
 func (*autoCompactGatedLLM) TracksInvocations() {}
 
+// UsesProviderExecutedTools preserves the actual provider's replay restriction.
+func (l *autoCompactGatedLLM) UsesProviderExecutedTools(req *model.Request) bool {
+	return model.UsesProviderExecutedTools(l.inner, req)
+}
+
 func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) iter.Seq2[*model.StreamEvent, error] {
 	return func(yield func(*model.StreamEvent, error) bool) {
 		if l == nil || l.inner == nil {
