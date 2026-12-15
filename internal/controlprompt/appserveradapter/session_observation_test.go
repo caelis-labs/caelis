@@ -91,11 +91,11 @@ func TestSessionObservationNeverRetargetsInputWhileRefreshingRevision(t *testing
 	r.ObserveEvent(running("old"))
 	client.state = appserver.SessionState{SessionID: "session-1", Controller: session.ControllerBinding{EpochID: "old-epoch"},
 		Run: appserver.RunState{Active: true, HandleID: "h", RunID: "r-old", TurnID: "old"}}
-	if err := r.steer(context.Background(), "pin old controller", "", nil); err != nil {
+	if err := r.steer(context.Background(), appserver.InputOperation{}, "pin old controller", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	client.inspectHook = func() { r.ObserveEvent(running("new")) }
-	if err := r.steer(context.Background(), "old turn input", "", nil); err != nil {
+	if err := r.steer(context.Background(), appserver.InputOperation{}, "old turn input", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if client.steer.Target.TurnID != "old" {

@@ -41,6 +41,9 @@ type RunRequest struct {
 	// TurnID is the trusted caller's semantic Turn identity. When omitted,
 	// Runtime allocates it. Live observation and durable replay share this ID.
 	TurnID string `json:"turn_id,omitempty"`
+	// InputOperationID correlates one caller-admitted conversation input with
+	// its durable event. It grants no authority and is never model content.
+	InputOperationID string `json:"-"`
 	// InputKind distinguishes a real user turn from trusted Agent-to-Agent
 	// communication. Empty retains ordinary conversation behavior.
 	InputKind    SubmissionKind      `json:"input_kind,omitempty"`

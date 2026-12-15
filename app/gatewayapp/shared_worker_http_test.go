@@ -70,7 +70,7 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer feed.Subscription.Close()
-	started, err := bot.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "main-start", SessionID: sid}, Input: "MAIN_INPUT_SENTINEL", SourceKind: "user"})
+	started, err := bot.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "main-start", SessionID: sid}, Input: "MAIN_INPUT_SENTINEL", DisplayInput: "original question", SourceKind: "user"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,7 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 		}
 	}
 	close(p.release)
+	var live []eventstream.Envelope
 	applied := 0
 	for done := false; !done; {
 		select {
@@ -93,6 +94,7 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 			if !ok {
 				t.Fatal("main subscription closed")
 			}
+			live = append(live, delivery.Events...)
 			for _, e := range delivery.Events {
 				if e.InputOperationID == steer.OperationID && e.InputStatus == "applied" {
 					applied++
@@ -106,6 +108,30 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
+		}
+	}
+	var ids [2]string
+	for view, events := range [][]eventstream.Envelope{live, applicationHTTPHistory(t, ctx, bot, sid)} {
+		n := 0
+		for _, e := range events {
+			if eventstream.UpdateType(e.Update) != eventstream.UpdateUserMessage {
+				continue
+			}
+			if n >= len(ids) || e.InputOperationID != []string{"main-start", steer.OperationID}[n] || e.InputStatus != "applied" || e.EventID == "" || e.TurnID != started.Target.TurnID {
+				t.Fatalf("view %d, input %d correlation: %+v", view, n, e)
+			}
+			if view == 0 {
+				ids[n] = e.EventID
+			} else if e.EventID != ids[n] {
+				t.Fatal("replay changed user identity")
+			}
+			if n == 0 && e.Update.(eventstream.ContentChunk).Content.(eventstream.TextContent).Text != "original question" {
+				t.Fatal("execution input leaked into display")
+			}
+			n++
+		}
+		if n != len(ids) {
+			t.Fatalf("view %d has %d inputs", view, n)
 		}
 	}
 	p.nativeModelScript.mu.Lock()

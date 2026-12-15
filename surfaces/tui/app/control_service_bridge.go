@@ -579,8 +579,13 @@ func executeLineViaControlServiceWithContextResult(ctx context.Context, service 
 		return executeLineResult{completion: TaskResultMsg{Err: fmt.Errorf("control prompt router factory returned nil")}}
 	}
 	displayText := strings.TrimSpace(firstNonEmpty(sub.DisplayText, sub.Text))
+	op := appserver.InputOperation{ID: sub.OperationID, ExpectedTarget: sub.expectedTarget}
+	if sender != nil && op.ID != "" {
+		op.OnReceipt = func(r appserver.CommandResult) { sender.SendMsg(inputReceiptMsg{result: r}) }
+	}
 	promptResult, err := router.Route(ctx, controlprompt.Request{
 		Submission: controlprompt.Submission{
+			Operation:   op,
 			Text:        sub.Text,
 			DisplayText: displayText,
 			Mode:        sub.Mode,
@@ -588,6 +593,9 @@ func executeLineViaControlServiceWithContextResult(ctx context.Context, service 
 		},
 		NewSessionWorkspace: sub.newSessionWorkspace,
 		BeforeCommand: func(context.Context) error {
+			if sender != nil && op.ID != "" {
+				sender.SendMsg(localCommandRoutedMsg(op.ID))
+			}
 			if sender != nil && sub.controlCommandEcho != "" {
 				sender.sessionSend(sub.viewGeneration)(localSlashEchoMsg(sub.controlCommandEcho))
 			}
@@ -629,6 +637,7 @@ func executeLineViaControlServiceWithContextResult(ctx context.Context, service 
 	// Router-declined slash input falls back to a normal prompt submission.
 	submitText := strings.TrimSpace(sub.Text)
 	turn, err := service.Submit(ctx, controlprompt.Submission{
+		Operation:   op,
 		Text:        submitText,
 		DisplayText: displayText,
 		Mode:        sub.Mode,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"strings"
 	"sync"
 
@@ -12,14 +11,48 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 )
+
+// InputOperation binds a caller's stable identity and receipt observer to
+// one input. A zero value asks Control to allocate the identity.
+type InputOperation struct {
+	ID string
+	// ExpectedTarget fences a delayed steer against a Turn change.
+	ExpectedTarget TurnTarget
+	OnReceipt      func(CommandResult)
+}
+
+func (op InputOperation) id(kind string) string {
+	if op.ID != "" {
+		return op.ID
+	}
+	return newSessionTurnOperationID(kind)
+}
+
+// Observe reports admission separately from observation and durable echo.
+func (op InputOperation) Observe(result CommandResult, err error) {
+	if op.OnReceipt == nil {
+		return
+	}
+	if result.OperationID != "" && result.OperationID != op.ID {
+		return
+	}
+	result.OperationID = op.ID
+	result.Outcome = commandReceiptOutcome(result, err)
+	if commandOutcomeUnknown(result, err) || !result.Outcome.Valid() {
+		result.Outcome = OutcomeUnknown
+	}
+	op.OnReceipt(result)
+}
 
 // SessionTurnStartRequest starts one main Turn after atomically attaching to
 // the addressed Session feed. ContentParts carries provider-neutral prompt
 // text and inline images; filesystem attachment resolution remains a Surface
 // concern.
 type SessionTurnStartRequest struct {
+	Operation InputOperation
 	// ExpectedControllerEpoch keeps a command on the controller that announced it.
 	ExpectedControllerEpoch string
 	SessionID               string
@@ -133,7 +166,7 @@ func (c *SessionTurnClient) Start(
 	revision := reconnected.State.Revision
 	result, err := c.client.Prompt(ctx, PromptRequest{
 		WriteBase: WriteBase{
-			OperationID:             newSessionTurnOperationID("prompt"),
+			OperationID:             request.Operation.id("prompt"),
 			SessionID:               sessionID,
 			ExpectedRevision:        &revision,
 			ExpectedControllerEpoch: strings.TrimSpace(reconnected.State.Controller.EpochID),
@@ -143,11 +176,12 @@ func (c *SessionTurnClient) Start(
 		DisplayInput:            displayInput,
 		ContentParts:            append([]model.ContentPart(nil), request.ContentParts...),
 	})
+	request.Operation.Observe(result, err)
 	turn, err := admitObservedTurn(c.client, sessionID, reconnected, feedCtx, stopFeed, result, err, func(turn *sessionTurn) {
-		turn.steerFn = func(steerCtx context.Context, input, displayInput string, contentParts []model.ContentPart) error {
+		turn.steerFn = func(steerCtx context.Context, operation InputOperation, input, displayInput string, contentParts []model.ContentPart) error {
 			steerResult, steerErr := c.client.Steer(steerCtx, SteerRequest{
 				WriteBase: WriteBase{
-					OperationID: newSessionTurnOperationID("steer"),
+					OperationID: operation.id("steer"),
 					SessionID:   sessionID,
 				},
 				Target:       turn.target,
@@ -155,6 +189,7 @@ func (c *SessionTurnClient) Start(
 				DisplayInput: displayInput,
 				ContentParts: append([]model.ContentPart(nil), contentParts...),
 			})
+			operation.Observe(steerResult, steerErr)
 			return CommandMutationError(steerResult, steerErr)
 		}
 		cancelWrite := &turnCancelWrite{
@@ -318,7 +353,7 @@ type sessionTurn struct {
 	target    TurnTarget
 	feedCtx   context.Context
 	stopFeed  context.CancelFunc
-	steerFn   func(context.Context, string, string, []model.ContentPart) error
+	steerFn   func(context.Context, InputOperation, string, string, []model.ContentPart) error
 	cancelFn  func(context.Context, string) error
 
 	mu           sync.RWMutex
@@ -389,8 +424,14 @@ func (t *sessionTurn) ResolveApproval(
 // Steer submits additional prompt content to this exact active Turn.
 // The target and controller epoch captured at admission fence the write
 // without asking a Surface to reconstruct live identity.
-func (t *sessionTurn) Steer(
+func (t *sessionTurn) Steer(ctx context.Context, input, displayInput string, contentParts []model.ContentPart) error {
+	return t.SteerWithOperation(ctx, InputOperation{}, input, displayInput, contentParts)
+}
+
+// SteerWithOperation binds an issued input identity to this exact live target.
+func (t *sessionTurn) SteerWithOperation(
 	ctx context.Context,
+	operation InputOperation,
 	input string,
 	displayInput string,
 	contentParts []model.ContentPart,
@@ -409,10 +450,13 @@ func (t *sessionTurn) Steer(
 	if displayInput == input {
 		displayInput = ""
 	}
+	if operation.ExpectedTarget != (TurnTarget{}) && operation.ExpectedTarget != t.target {
+		return NewOutcomeError(OutcomeRejected, errors.New("the selected Turn changed before steering"))
+	}
 	if t.steerFn == nil {
 		return errors.New("controlclient: target Turn does not accept conversation steer input")
 	}
-	return t.steerFn(ctx, input, displayInput, contentParts)
+	return t.steerFn(ctx, operation, input, displayInput, contentParts)
 }
 
 func (t *sessionTurn) Cancel(ctx context.Context, reason string) error {

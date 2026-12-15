@@ -232,10 +232,14 @@ func (c *ParticipantTurnClient) startObserved(
 		return nil, errors.New("controlclient: participant operation returned no addressable participant")
 	}
 	turn, err := admitObservedTurn(c.sessions, sessionID, reconnected, feedCtx, stopFeed, result, err, func(turn *sessionTurn) {
-		turn.steerFn = func(steerCtx context.Context, input, displayInput string, contentParts []model.ContentPart) error {
+		turn.steerFn = func(steerCtx context.Context, operation InputOperation, input, displayInput string, contentParts []model.ContentPart) error {
+			id := operation.ID
+			if id == "" {
+				id = newParticipantOperationID("steer")
+			}
 			steerResult, steerErr := c.sessions.Steer(steerCtx, SteerRequest{
 				WriteBase: WriteBase{
-					OperationID: newParticipantOperationID("steer"),
+					OperationID: id,
 					SessionID:   sessionID,
 				},
 				Target:       turn.target,
@@ -243,6 +247,7 @@ func (c *ParticipantTurnClient) startObserved(
 				DisplayInput: displayInput,
 				ContentParts: append([]model.ContentPart(nil), contentParts...),
 			})
+			operation.Observe(steerResult, steerErr)
 			return CommandMutationError(steerResult, steerErr)
 		}
 		cancelWrite := &turnCancelWrite{

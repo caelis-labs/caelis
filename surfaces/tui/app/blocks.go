@@ -50,10 +50,11 @@ func NewSpacerBlock() *TranscriptBlock {
 // ---------------------------------------------------------------------------
 
 type UserNarrativeBlock struct {
-	observedMessage     string
-	observedReplacement bool
-	id                  string
-	Raw                 string // user's display text (without the "> " prefix)
+	operationID, inputTurnID string
+	observedMessage          string
+	observedReplacement      bool
+	id                       string
+	Raw                      string // user's display text (without the "> " prefix)
 }
 
 func NewUserNarrativeBlock(text string) *UserNarrativeBlock {

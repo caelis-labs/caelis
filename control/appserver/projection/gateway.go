@@ -119,7 +119,11 @@ func EnvelopeBaseFromSessionEvent(ref session.SessionRef, event *session.Event, 
 	base.Delivery = sessionEventDelivery(event)
 	base.Meta = cloneAnyMap(event.Meta)
 	if event.Visibility == session.VisibilityCanonical && event.Seq > 0 && event.Type == session.EventTypeUser {
-		if id, ok := event.Meta["steering_operation_id"].(string); ok && id != "" {
+		id, _ := event.Meta["input_operation_id"].(string)
+		if id == "" {
+			id, _ = event.Meta["steering_operation_id"].(string)
+		}
+		if id != "" {
 			base.InputOperationID, base.InputStatus = id, "applied"
 		}
 	}

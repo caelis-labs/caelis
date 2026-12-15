@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -25,6 +26,8 @@ type Attachment struct {
 
 // Submission is the structured payload emitted by the composer.
 type Submission struct {
+	OperationID         string
+	expectedTarget      appserver.TurnTarget
 	Text                string
 	DisplayText         string
 	Attachments         []Attachment

@@ -165,6 +165,9 @@ func ProjectACPEventToEvents(env eventstream.Envelope, surface SurfaceProjector)
 	}
 	for i := range out {
 		out[i].SourceEventID = strings.TrimSpace(env.EventID)
+		out[i].SessionID = env.SessionID
+		out[i].InputOperationID = env.InputOperationID
+		out[i].InputStatus = env.InputStatus
 		out[i].SourceProjectionID = strings.TrimSpace(env.ProjectionID)
 		if env.Delivery != nil {
 			out[i].DeliveryMode = env.Delivery.Mode

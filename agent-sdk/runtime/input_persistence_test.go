@@ -83,7 +83,7 @@ func TestActiveInputBatchPersistenceFailureAndRoundTrip(t *testing.T) {
 						{Type: model.ContentPartImage, MimeType: "image/png", FileName: "input", Data: "aGk="},
 					}
 				}
-				result, err := rt.Run(ctx, agent.RunRequest{SessionRef: active.SessionRef, Input: "initial", ContentParts: initialParts, SourceObserver: capture, AgentSpec: agent.AgentSpec{Name: "chat", Model: probe}})
+				result, err := rt.Run(ctx, agent.RunRequest{SessionRef: active.SessionRef, Input: "initial", InputOperationID: "initial-id", ContentParts: initialParts, SourceObserver: capture, AgentSpec: agent.AgentSpec{Name: "chat", Model: probe}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -119,6 +119,19 @@ func TestActiveInputBatchPersistenceFailureAndRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				var initial *session.Event
+				for _, event := range loaded.Events {
+					if event.Meta["input_operation_id"] == nil {
+						continue
+					}
+					if initial != nil || event.Type != session.EventTypeUser || event.Meta["input_operation_id"] != "initial-id" {
+						t.Fatalf("misattributed input: %+v", event)
+					}
+					initial = event
+				}
+				if initial == nil {
+					t.Fatal("reopen lost initial operation")
+				}
 				events := contextEvents(loaded.Events)
 				if fail {
 					if len(events) != 0 || len(contextEvents(capture.Events())) != 0 {
@@ -152,7 +165,8 @@ func TestActiveInputBatchPersistenceFailureAndRoundTrip(t *testing.T) {
 						t.Fatalf("model calls = %d", len(requests))
 					}
 					messages := userMessages(requests[1].Messages)
-					if len(messages) != 3 || !reflect.DeepEqual(messages[1:], rebuilt) {
+					original, _ := chat.InputMessage(runtimeinput.WithManagedProvenance(ctx), initial)
+					if len(messages) != 3 || !reflect.DeepEqual(messages[0], original) || !reflect.DeepEqual(messages[1:], rebuilt) {
 						t.Fatal("reopened context differs from live model input")
 					}
 				} else if remoteCalls != 1 || !reflect.DeepEqual(parts, remoteParts) {
@@ -358,7 +372,8 @@ func TestBuildRunInputEventsCarriesSuppliedAgentCorrelationOnly(t *testing.T) {
 	}
 	actor := session.ActorRef{Kind: session.ActorKindParticipant, ID: "orbit", Name: "orbit"}
 	batch, err := buildRunInputEvents(active, "turn-batch", agent.RunRequest{
-		InputKind: agent.SubmissionKindAgentCommunication,
+		InputOperationID: "not-a-user",
+		InputKind:        agent.SubmissionKindAgentCommunication,
 		Inputs: []agent.AgentCommunicationInput{
 			{Source: actor, Input: "first", MessageID: "mail-1"},
 			{Source: actor, Input: "second"},
@@ -371,7 +386,7 @@ func TestBuildRunInputEventsCarriesSuppliedAgentCorrelationOnly(t *testing.T) {
 		t.Fatalf("agent correlations = %#v", batch)
 	}
 	for _, event := range batch {
-		if strings.Contains(event.IdempotencyKey, "mail-1") {
+		if event.Meta["input_operation_id"] != nil || strings.Contains(event.IdempotencyKey, "mail-1") {
 			t.Fatalf("correlation leaked into Turn identity: %q", event.IdempotencyKey)
 		}
 	}

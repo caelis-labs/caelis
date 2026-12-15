@@ -3110,8 +3110,8 @@ func TestHandleACPEventEnvelopeRendersQueuedRepeatedParticipantUserMessage(t *te
 	if userBlocks != 2 {
 		t.Fatalf("userBlocks = %d, want queued repeated participant prompt rendered", userBlocks)
 	}
-	if len(model.pendingQueue) != 0 {
-		t.Fatalf("pendingQueue = %#v, want queued participant prompt dequeued after echo", model.pendingQueue)
+	if len(model.pendingQueue) != 1 {
+		t.Fatalf("participant echo consumed unrelated main input: %#v", model.pendingQueue)
 	}
 }
 
@@ -3160,7 +3160,7 @@ func TestHandleACPEventEnvelopeRendersRepeatedParticipantUserMessageAcrossEmptyT
 	}
 }
 
-func TestDequeuePendingUserMessageAnyIgnoresEmptyNeedles(t *testing.T) {
+func TestInputCorrelationRequiresOperationID(t *testing.T) {
 	t.Parallel()
 
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
@@ -3169,7 +3169,7 @@ func TestDequeuePendingUserMessageAnyIgnoresEmptyNeedles(t *testing.T) {
 		displayLine: "@bela hello",
 		state:       pendingPromptDispatched,
 	})
-	if _, matched := model.pendingQueue.matchGatewayEcho("", "   "); matched {
+	if model.pendingQueue.matchGatewayEcho("", "   ") {
 		t.Fatal("pendingQueue.matchGatewayEcho(empty) = true, want false")
 	}
 	if len(model.pendingQueue) != 1 {
@@ -3177,7 +3177,7 @@ func TestDequeuePendingUserMessageAnyIgnoresEmptyNeedles(t *testing.T) {
 	}
 }
 
-func TestDequeuePendingUserMessageAnyPreservesQueueOnMismatch(t *testing.T) {
+func TestInputCorrelationPreservesQueueOnMismatch(t *testing.T) {
 	t.Parallel()
 
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
@@ -3185,7 +3185,7 @@ func TestDequeuePendingUserMessageAnyPreservesQueueOnMismatch(t *testing.T) {
 		pendingPrompt{execLine: "first pending", displayLine: "first pending", state: pendingPromptDispatched},
 		pendingPrompt{execLine: "second pending", displayLine: "second pending", state: pendingPromptDispatched},
 	)
-	if _, matched := model.pendingQueue.matchGatewayEcho("unrelated echo"); matched {
+	if model.pendingQueue.matchGatewayEcho("unrelated echo", "t") {
 		t.Fatal("pendingQueue.matchGatewayEcho(unrelated) = true, want false")
 	}
 	if len(model.pendingQueue) != 2 {
@@ -3202,6 +3202,7 @@ func TestHandleACPEventEnvelopeRendersQueuedRepeatedUserMessage(t *testing.T) {
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
 	model.commitUserDisplayLine("继续")
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
+		operationID: "guidance",
 		execLine:    "继续",
 		displayLine: "继续",
 		state:       pendingPromptDispatched,
@@ -3214,10 +3215,11 @@ func TestHandleACPEventEnvelopeRendersQueuedRepeatedUserMessage(t *testing.T) {
 		Lifecycle: &eventstream.Lifecycle{State: "running"},
 	})
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
-		Kind:      eventstream.KindSessionUpdate,
-		SessionID: "session-1",
-		ScopeID:   "session-1",
-		TurnID:    "turn-1",
+		Kind:             eventstream.KindSessionUpdate,
+		SessionID:        "session-1",
+		ScopeID:          "session-1",
+		TurnID:           "turn-1",
+		InputOperationID: "guidance", InputStatus: "applied",
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateUserMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: "继续"},
@@ -3256,6 +3258,7 @@ func TestAcceptedActiveTurnPromptDisplaysBeforeFollowupMainOutput(t *testing.T) 
 		},
 	})
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
+		operationID: "guidance",
 		execLine:    prompt,
 		displayLine: prompt,
 		state:       pendingPromptDispatched,
@@ -3270,10 +3273,11 @@ func TestAcceptedActiveTurnPromptDisplaysBeforeFollowupMainOutput(t *testing.T) 
 		t.Fatalf("visible pending prompts = %d, want 1 until insertion echo", got)
 	}
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
-		Kind:      eventstream.KindSessionUpdate,
-		SessionID: "session-1",
-		ScopeID:   "session-1",
-		TurnID:    "turn-1",
+		Kind:             eventstream.KindSessionUpdate,
+		SessionID:        "session-1",
+		ScopeID:          "session-1",
+		TurnID:           "turn-1",
+		InputOperationID: "guidance", InputStatus: "applied",
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateUserMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: prompt},
@@ -3318,16 +3322,18 @@ func TestActiveTurnPromptEchoBeforeContinueRunningDisplaysBeforeFollowupMainOutp
 		},
 	})
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
+		operationID: "guidance",
 		execLine:    prompt,
 		displayLine: prompt,
 		state:       pendingPromptDispatched,
 	})
 
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
-		Kind:      eventstream.KindSessionUpdate,
-		SessionID: "session-1",
-		ScopeID:   "session-1",
-		TurnID:    "turn-1",
+		Kind:             eventstream.KindSessionUpdate,
+		SessionID:        "session-1",
+		ScopeID:          "session-1",
+		TurnID:           "turn-1",
+		InputOperationID: "guidance", InputStatus: "applied",
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateUserMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: prompt},
@@ -3373,6 +3379,7 @@ func TestActiveTurnPromptSurvivesTerminalBeforeContinueRunning(t *testing.T) {
 		},
 	})
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
+		operationID: "guidance",
 		execLine:    prompt,
 		displayLine: prompt,
 		state:       pendingPromptDispatched,
@@ -3394,10 +3401,11 @@ func TestActiveTurnPromptSurvivesTerminalBeforeContinueRunning(t *testing.T) {
 	}
 
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
-		Kind:      eventstream.KindSessionUpdate,
-		SessionID: "session-1",
-		ScopeID:   "session-1",
-		TurnID:    "turn-1",
+		Kind:             eventstream.KindSessionUpdate,
+		SessionID:        "session-1",
+		ScopeID:          "session-1",
+		TurnID:           "turn-1",
+		InputOperationID: "guidance", InputStatus: "applied",
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateUserMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: prompt},
@@ -3416,8 +3424,8 @@ func TestAcceptedActiveTurnPendingPromptsRenderOnlyOnEvents(t *testing.T) {
 
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
 	model.pendingQueue = append(model.pendingQueue,
-		pendingPrompt{execLine: "first guidance", displayLine: "first guidance", state: pendingPromptDispatched},
-		pendingPrompt{execLine: "second guidance", displayLine: "second guidance", state: pendingPromptDispatched},
+		pendingPrompt{operationID: "first", execLine: "first guidance", displayLine: "first guidance", state: pendingPromptDispatched},
+		pendingPrompt{operationID: "second", execLine: "second guidance", displayLine: "second guidance", state: pendingPromptDispatched},
 	)
 	if len(model.pendingQueue) == 0 || model.pendingQueue[0].displayLine != "first guidance" {
 		t.Fatalf("next visible pending = %#v, want first guidance", model.pendingQueue)
@@ -3426,7 +3434,7 @@ func TestAcceptedActiveTurnPendingPromptsRenderOnlyOnEvents(t *testing.T) {
 	if got := countUserNarrativeBlocksForTest(model, "first guidance"); got != 0 {
 		t.Fatalf("user blocks before events = %d, want none", got)
 	}
-	model.Update(UserMessageMsg{Text: "first guidance"})
+	model = applyACPEnvelopeForTest(t, model, appliedInputForTest("first", "first guidance"))
 	if got := countUserNarrativeBlocksForTest(model, "first guidance"); got != 1 {
 		t.Fatalf("first guidance blocks = %d, want one", got)
 	}
@@ -3434,7 +3442,7 @@ func TestAcceptedActiveTurnPendingPromptsRenderOnlyOnEvents(t *testing.T) {
 		t.Fatalf("next visible pending after first render = %#v, want second guidance", model.pendingQueue)
 	}
 
-	model.Update(UserMessageMsg{Text: "second guidance"})
+	model = applyACPEnvelopeForTest(t, model, appliedInputForTest("second", "second guidance"))
 	if got := countUserNarrativeBlocksForTest(model, "second guidance"); got != 1 {
 		t.Fatalf("second guidance blocks = %d, want one", got)
 	}
@@ -3450,6 +3458,7 @@ func TestActiveTurnPromptRendersAtLLMStepInsertionEcho(t *testing.T) {
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
 	model.beginLiveTurn(SubmissionModeDefault, false, time.Unix(130, 0))
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
+		operationID: "guidance",
 		execLine:    prompt,
 		displayLine: prompt,
 		state:       pendingPromptDispatched,
@@ -3505,10 +3514,11 @@ func TestActiveTurnPromptRendersAtLLMStepInsertionEcho(t *testing.T) {
 		},
 	})
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
-		Kind:      eventstream.KindSessionUpdate,
-		SessionID: "session-1",
-		ScopeID:   "session-1",
-		TurnID:    "turn-1",
+		Kind:             eventstream.KindSessionUpdate,
+		SessionID:        "session-1",
+		ScopeID:          "session-1",
+		TurnID:           "turn-1",
+		InputOperationID: "guidance", InputStatus: "applied",
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateUserMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: prompt},
@@ -3558,13 +3568,15 @@ func TestHandleACPEventEnvelopeRendersCanonicalImageUserEcho(t *testing.T) {
 
 	model := NewModel(Config{NoColor: true, NoAnimation: true})
 	model.pendingQueue = append(model.pendingQueue, pendingPrompt{
-		execLine: "hello", displayLine: "[image #1] hello", state: pendingPromptDispatched,
+		operationID: "guidance",
+		execLine:    "hello", displayLine: "[image #1] hello", state: pendingPromptDispatched,
 	})
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
-		Kind:      eventstream.KindSessionUpdate,
-		SessionID: "session-1",
-		ScopeID:   "session-1",
-		TurnID:    "turn-1",
+		Kind:             eventstream.KindSessionUpdate,
+		SessionID:        "session-1",
+		ScopeID:          "session-1",
+		TurnID:           "turn-1",
+		InputOperationID: "guidance", InputStatus: "applied",
 		Update: eventstream.ContentChunk{
 			SessionUpdate: eventstream.UpdateUserMessage,
 			Content:       eventstream.TextContent{Type: "text", Text: "[image #1] hello"},
