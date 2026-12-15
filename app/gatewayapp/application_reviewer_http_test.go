@@ -286,6 +286,11 @@ func TestApplicationGuardianMinimumFallbackSettlesOnce(t *testing.T) {
 	provider := &reviewerHTTPProvider{unbound: true, toolName: "js_exec", args: reviewerMCPArgs, decision: `{"option_id":"allow_once"}`, toolReady: ready}
 	host := startApplicationHTTPHost(t, filepath.Join(root, "store"), root, provider)
 	defer host.close(t)
+	// Exercise a ready Host. Startup recovery has its own concurrent Session
+	// scan and is independent of the review being measured here.
+	if err := host.stack.WaitApprovalRecovery(ctx); err != nil {
+		t.Fatal(err)
+	}
 	status, err := host.host.SessionStatus(ctx, appserver.StatusRequest{})
 	if err != nil {
 		t.Fatal(err)
