@@ -224,13 +224,7 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 	}
 	compactEvent := buildCompactEvent(req.Session, compactText, data)
 	promptEvents := compact.PromptEventsFromLatestCompact(append(append(retained, compactEvent), delta[len(covered):]...))
-	usage := c.snapshotUsage(req, promptEventsWithPending(promptEvents, req.PendingEvents))
-	data.TotalTokens = usage.TotalTokens
-	data.ContextWindowTokens = usage.ContextWindowTokens
-	if compactEvent.Meta == nil {
-		compactEvent.Meta = map[string]any{}
-	}
-	compactEvent.Meta[session.CheckpointMetadataKey] = session.CheckpointDataValue(data)
+	usage := checkpointBudget(compactEvent, data, req.Model, req.InContextRequest, promptEventsWithPending(promptEvents, req.PendingEvents), c.cfg)
 	return compact.Result{
 		Compacted:    true,
 		CompactText:  compactText,

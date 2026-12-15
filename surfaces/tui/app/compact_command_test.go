@@ -136,6 +136,9 @@ func TestManualCompactCommandAndFeedRenderOneCheckpoint(t *testing.T) {
 			}
 			m.flushPendingViewportSync()
 			frame := m.View().Content
+			if strings.HasPrefix(m.statusContext, "≈") != (len(test.events) > 1) {
+				t.Fatalf("checkpoint budget after command and feed = %q", m.statusContext)
+			}
 			if rows := strings.Count(frame, transcript.CompactNoticeLabel); rows != 1 {
 				t.Fatalf("got %d success rows for checkpoint %s:\n%s", rows, checkpoint.EventID, frame)
 			}

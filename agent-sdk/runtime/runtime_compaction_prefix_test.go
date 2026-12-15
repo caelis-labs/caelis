@@ -19,18 +19,20 @@ import (
 )
 
 type overflowPrefixModel struct {
-	requests []*model.Request
-	summary  string
+	requests  []*model.Request
+	summary   string
+	proactive bool
 }
 
-func (*overflowPrefixModel) Name() string { return "overflow-prefix-fixture" }
+func (*overflowPrefixModel) ProviderName() string { return "fixture" }
+func (*overflowPrefixModel) Name() string         { return "overflow-prefix-fixture" }
 
 func (m *overflowPrefixModel) Generate(_ context.Context, req *model.Request) iter.Seq2[*model.StreamEvent, error] {
 	m.requests = append(m.requests, model.CloneRequest(req))
 	return func(yield func(*model.StreamEvent, error) bool) {
 		text := "resumed"
 		switch {
-		case len(m.requests) == 1:
+		case !m.proactive && len(m.requests) == 1:
 			yield(nil, &model.ContextOverflowError{Cause: errors.New("provider rejected original context")})
 			return
 		case isRuntimeCompactionRequest(req):
@@ -43,6 +45,11 @@ func (m *overflowPrefixModel) Generate(_ context.Context, req *model.Request) it
 }
 
 func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
+	t.Run("provider rejection", func(t *testing.T) { testMultiplePrefixes(t, false) })
+	t.Run("assembled over budget", func(t *testing.T) { testMultiplePrefixes(t, true) })
+}
+
+func testMultiplePrefixes(t *testing.T, proactive bool) {
 	store, active := newTestSessionService(t, "multi-prefix")
 	var history []string
 	// Keep the replayed tail above the foreground budget after the first
@@ -57,10 +64,16 @@ func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 			event.Message.Parts = append(event.Message.Parts, model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: runtimeViewImagePNG}, "image/png", "pixel.png"))
 			input += "\n[Historical image omitted: the current model does not support image input.]"
 		}
+		if tag == "e" && !proactive {
+			// Only a provider-calibrated estimate permits the initial dispatch.
+			event = assistantEvent(input)
+			event.Invocation = &session.EventInvocation{Provider: "fixture", Model: "overflow-prefix-fixture"}
+			event.Meta = map[string]any{"caelis": map[string]any{"sdk": map[string]any{"usage": map[string]any{"prompt_tokens": 100}}}}
+		}
 		history = append(history, input)
 		appendTestEvent(t, store, active.SessionRef, event)
 	}
-	llm := &overflowPrefixModel{summary: "Keep the approved task, original receipts, and pending verification."}
+	llm := &overflowPrefixModel{proactive: proactive, summary: "Keep the approved task, original receipts, and pending verification."}
 	size := estimateMessageTokens(model.NewTextMessage(model.RoleUser, history[0]))
 	budget := estimateTextTokens(syncCompactionPrompt) + 5*size/2
 	rt, err := New(Config{Sessions: store, AgentFactory: chat.Factory{}, Compaction: CompactionConfig{
@@ -84,13 +97,17 @@ func TestOverflowReassemblesAndCompactsAgainBeforeDispatch(t *testing.T) {
 	if err := run.Handle.WaitCompletion(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(llm.requests) != 4 {
-		t.Fatalf("requests = %d, want rejected request, two summaries and one resumed dispatch", len(llm.requests))
+	requests := llm.requests
+	if !proactive {
+		if len(requests) != 4 || requests[0].Messages[0].TextContent() != history[0] || isRuntimeCompactionRequest(requests[0]) {
+			t.Fatal("expected provider rejection after historical media projection")
+		}
+		requests = requests[1:]
 	}
-	if llm.requests[0].Messages[0].TextContent() != history[0] {
-		t.Fatal("initial dispatch did not project the historical user image")
+	if len(requests) != 3 {
+		t.Fatalf("requests after admission = %d, want two summaries and one resumed dispatch", len(requests))
 	}
-	first, second, resumed := llm.requests[1], llm.requests[2], llm.requests[3]
+	first, second, resumed := requests[0], requests[1], requests[2]
 	if want := []string{history[0], history[1], syncCompactionPrompt}; !reflect.DeepEqual(requestMessageTexts(first), want) {
 		t.Fatalf("first prefix message lengths = %v, want the maximum two complete original messages", messageLengths(first))
 	}
@@ -131,7 +148,7 @@ func TestOverflowKeepsIndivisibleHistoryWithoutWritingCheckpoint(t *testing.T) {
 		summary   string
 		wantCalls int
 	}{
-		{"oversized_first_message", strings.Repeat("one indivisible message ", 1000), "", 1},
+		{"oversized_first_message", strings.Repeat("one indivisible message ", 1000), "", 0},
 		{"no_token_progress", strings.Repeat("older ", 50), strings.Repeat("a larger checkpoint output ", 200), 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -120,6 +120,9 @@ func (r *Runtime) runWithOverflowRecovery(
 		var adopted *asyncCompactAdoptedError
 		if errors.As(err, &adopted) {
 			r.publishCompactCompletion(sink, adopted.checkpoint)
+			// The raw tail can include unsampled corrections. Even a static
+			// model must reassemble before considering another compaction.
+			ctx = context.WithValue(ctx, compactionReplayKey{}, compactionReplay{kind: compactionRecoveryKindWatermark})
 			continue
 		}
 		var compactFailure *compactionFailureError
@@ -154,8 +157,8 @@ func (r *Runtime) runWithOverflowRecovery(
 			if !progress.madeDurableProgress() {
 				return recovery.noProgressError(err)
 			}
-			if recovery.kind == compactionRecoveryKindOverflow {
-				ctx = context.WithValue(ctx, overflowReplayKey{}, currentTurnInputs)
+			if recovery.kind == compactionRecoveryKindOverflow || recovery.decision.historyCount > 0 {
+				ctx = context.WithValue(ctx, compactionReplayKey{}, compactionReplay{kind: recovery.kind, inputs: currentTurnInputs})
 			}
 			continue
 		}

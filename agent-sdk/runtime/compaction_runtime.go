@@ -40,8 +40,8 @@ func (r *Runtime) prepareInvocationContext(
 	builtin, ok := r.compactor.(*codexStyleCompactor)
 	allowWindow := ok && len(r.hooks.ModelPrepare) == 0
 	window, err := r.loadInvocationSession(ctx, ref, allowWindow)
-	_, rebuildingOverflow := ctx.Value(overflowReplayKey{}).([]*session.Event)
-	if err == nil && window.Prefix != nil && req.AgentSpec.ResolveModelRequest == nil && !rebuildingOverflow {
+	_, rebuilding := ctx.Value(compactionReplayKey{}).(compactionReplay)
+	if err == nil && window.Prefix != nil && req.AgentSpec.ResolveModelRequest == nil && !rebuilding {
 		// A static model also estimates only the prompt. Reload the
 		// complete source before generation, including its retention and
 		// conflict checks. The full cut gets its own watermark decision.
@@ -62,8 +62,8 @@ func (r *Runtime) prepareInvocationContext(
 	if state == nil {
 		state = map[string]any{}
 	}
-	if window.Prefix != nil || req.AgentSpec.ResolveModelRequest != nil || rebuildingOverflow {
-		// Resolve dynamic configuration and measure rebuilt overflow context at
+	if window.Prefix != nil || req.AgentSpec.ResolveModelRequest != nil || rebuilding {
+		// Resolve dynamic configuration and measure rebuilt context at
 		// the request boundary, with the protected current input already present.
 		return invocationContext{
 			PromptEvents: compact.PromptEventsFromLatestCompact(events),
@@ -326,9 +326,19 @@ func (r *Runtime) compactAfterModelRequestWatermark(
 		if inContext != nil {
 			serviceTier = inContext.ServiceTier
 		}
+		var pending []*session.Event
+		if cut := decision.historyCount; cut > 0 {
+			delta := compact.EventsAfterLatestCompact(events)
+			if cut >= len(delta) || session.LastEventSeq(events) != decision.SourceThroughSeq {
+				return compact.Result{}, errors.New("agent-sdk/runtime: history changed before model-request compaction")
+			}
+			pending = delta[cut:]
+			events = append(compact.LatestCompactBase(events), delta[:cut]...)
+		}
 		return forceCompactor.Force(compactCtx, compact.Request{
 			Session:          current,
 			Events:           events,
+			PendingEvents:    pending,
 			Model:            decision.Model,
 			ServiceTier:      serviceTier,
 			InContextRequest: inContext,

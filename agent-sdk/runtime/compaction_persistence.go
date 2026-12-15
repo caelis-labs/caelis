@@ -12,7 +12,7 @@ import (
 )
 
 func (r *Runtime) persistCompactionArtifacts(ctx context.Context, active *session.Session, source session.LoadedSession, turnID string, result compact.Result) (*session.Event, error) {
-	return r.persistContextArtifactUsing(ctx, active, turnID, result.CompactEvent, func(current session.LoadedSession) bool {
+	return r.persistContextArtifactUsing(ctx, active, turnID, result.CompactEvent, func(current session.LoadedSession, _ *session.Event) bool {
 		return reflect.DeepEqual(mainInvocationEvents(source.Events), mainInvocationEvents(current.Events)) &&
 			reflect.DeepEqual(source.State, current.State)
 	}, nil)
@@ -21,7 +21,7 @@ func (r *Runtime) persistCompactionArtifacts(ctx context.Context, active *sessio
 type checkpointAppender func(context.Context, session.AppendEventRequest) (*session.Event, error)
 
 // Synchronous, asynchronous and idle compaction commit through this sole owner.
-func (r *Runtime) persistContextArtifactUsing(ctx context.Context, active *session.Session, turnID string, artifact *session.Event, valid func(session.LoadedSession) bool, appendCheckpoint checkpointAppender) (*session.Event, error) {
+func (r *Runtime) persistContextArtifactUsing(ctx context.Context, active *session.Session, turnID string, artifact *session.Event, rebase func(session.LoadedSession, *session.Event) bool, appendCheckpoint checkpointAppender) (*session.Event, error) {
 	if appendCheckpoint == nil {
 		appendCheckpoint = r.sessions.AppendEvent
 	}
@@ -75,7 +75,7 @@ func (r *Runtime) persistContextArtifactUsing(ctx context.Context, active *sessi
 		// Task journals can advance the Store while the model compacts. Rebase
 		// only an unchanged context and state; never bless a stale checkpoint by
 		// merely reading the latest revision, or drop the original fence.
-		if !valid(current) {
+		if !rebase(current, event) {
 			return nil, err
 		}
 		*active = current.Session

@@ -97,7 +97,7 @@ func RunContextCompaction(ctx context.Context, outcome ContextCompactionOutcome)
 			Enabled:                    true,
 			WatermarkRatio:             0.7,
 			ForceWatermarkRatio:        0.85,
-			DefaultContextWindowTokens: 64,
+			DefaultContextWindowTokens: 1024,
 			ReserveOutputTokens:        16,
 			SafetyMarginTokens:         8,
 		},
@@ -161,7 +161,7 @@ func contextCompactionHistory() []*session.Event {
 		text string
 	}{
 		{role: model.RoleUser, text: "Project objective: verify Runtime to TUI context compaction."},
-		{role: model.RoleAssistant, text: "Acknowledged objective."},
+		{role: model.RoleAssistant, text: strings.Repeat("Earlier result. ", 166)},
 		{role: model.RoleUser, text: "Constraint: preserve typed lifecycle and notice semantics."},
 		{role: model.RoleAssistant, text: "Acknowledged constraint."},
 		{role: model.RoleUser, text: "Next action: run deterministic product acceptance."},
