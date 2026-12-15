@@ -124,7 +124,7 @@ func TestDraftCancelPendingAssemblyFencesOnlyThatAdmission(t *testing.T) {
 	agent.inner.promptRouterFactory = func(ctx context.Context, native session.Session) (controlprompt.Router, error) {
 		close(started)
 		<-release
-		return draftNativeRouter{fixture: f, id: native.SessionID}, nil
+		return f.promptRouter(ctx, native)
 	}
 	result := make(chan error, 1)
 	go func() {
@@ -150,9 +150,7 @@ func TestDraftCancelPendingAssemblyFencesOnlyThatAdmission(t *testing.T) {
 		t.Fatalf("cancelled admission started: %#v", input)
 	default:
 	}
-	agent.inner.promptRouterFactory = func(ctx context.Context, native session.Session) (controlprompt.Router, error) {
-		return draftNativeRouter{fixture: f, id: native.SessionID}, nil
-	}
+	agent.inner.promptRouterFactory = f.promptRouter
 	go func() {
 		_, err := peer.Prompt(t.Context(), draftNativePrompt(string(created.SessionId), "fresh input"))
 		result <- err
@@ -172,9 +170,7 @@ func TestDraftProductionOutboundKeepsApprovalTerminalReasonAndNextPrompt(t *test
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			inner := &RuntimeAgent{sessionClient: f, presentationClient: draftNativePresentation{}, appName: "draft-fixture", userID: "owner", agentInfo: &acp.Implementation{Name: "fixture", Version: "test"}, managedSessions: make(map[string]struct{})}
-			inner.promptRouterFactory = func(_ context.Context, native session.Session) (controlprompt.Router, error) {
-				return draftNativeRouter{fixture: f, id: native.SessionID}, nil
-			}
+			inner.promptRouterFactory = f.promptRouter
 			agent := &DraftAgent{inner: inner, ctx: ctx, cancel: cancel, ready: make(chan struct{}), sessions: make(map[string]*draftSession)}
 			serverPipe, clientPipe := net.Pipe()
 			server, err := v2.NewAgentSideConnection(agent, serverPipe, serverPipe)
@@ -296,9 +292,7 @@ func connectDraftProductionOutbound(t *testing.T, ctx context.Context, f *draftN
 	t.Helper()
 	agentCtx, cancel := context.WithCancel(ctx)
 	inner := &RuntimeAgent{sessionClient: f, presentationClient: draftNativePresentation{}, appName: "draft-fixture", userID: "owner", agentInfo: &acp.Implementation{Name: "fixture", Version: "test"}, managedSessions: make(map[string]struct{})}
-	inner.promptRouterFactory = func(_ context.Context, native session.Session) (controlprompt.Router, error) {
-		return draftNativeRouter{fixture: f, id: native.SessionID}, nil
-	}
+	inner.promptRouterFactory = f.promptRouter
 	if configure != nil {
 		configure(inner)
 	}
@@ -327,10 +321,10 @@ func TestDraftProductionOutboundBindsReceiptAfterAnotherCallersCompleteActivity(
 	defer cancel()
 	started, release := make(chan struct{}), make(chan struct{})
 	outbound, _ := connectDraftProductionOutbound(t, ctx, f, client.Config{}, func(inner *RuntimeAgent) {
-		inner.promptRouterFactory = func(_ context.Context, native session.Session) (controlprompt.Router, error) {
+		inner.promptRouterFactory = func(ctx context.Context, native session.Session) (controlprompt.Router, error) {
 			close(started)
 			<-release
-			return draftNativeRouter{fixture: f, id: native.SessionID}, nil
+			return f.promptRouter(ctx, native)
 		}
 	})
 	created, err := outbound.NewSession(ctx, t.TempDir(), nil)

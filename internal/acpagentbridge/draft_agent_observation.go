@@ -51,7 +51,7 @@ func (a *DraftAgent) observe(ctx context.Context, sessionID string, replay bool)
 		cancel()
 		return nil, errors.New("ACP draft reconnect returned no subscription")
 	}
-	s := &draftSession{agent: a, id: sessionID, ctx: feedCtx, cancel: cancel, sub: connected.Subscription, done: make(chan struct{}), state: connected.State, users: make(map[string]eventstream.Envelope), childTerminal: newACPChildTerminalProjector(), terminalResets: make(map[string]string), childReplacements: make(map[string]string)}
+	s := &draftSession{agent: a, id: sessionID, ctx: feedCtx, cancel: cancel, sub: connected.Subscription, done: make(chan struct{}), state: connected.State, childTerminal: newACPChildTerminalProjector(), terminalResets: make(map[string]string), childReplacements: make(map[string]string)}
 	s.lastForeground = previousForeground
 	if previousForeground != nil && connected.State.Run.TurnID == previousForeground.activityID {
 		// A passive read cannot supersede this connection's known lifecycle.
@@ -320,12 +320,7 @@ func (s *draftSession) emitEnvelope(env eventstream.Envelope, replay, task bool,
 		}
 		if !replay && !task && draftCanonicalUser(env) {
 			s.mu.Lock()
-			if s.waiter != nil {
-				// Only the current admission's candidates are retained. Transcript
-				// replay is owned by Control, not this receipt fence.
-				s.users[env.EventID] = eventstream.Envelope{EventID: env.EventID, SessionID: env.SessionID, TurnID: env.TurnID, InputOperationID: env.InputOperationID, InputStatus: env.InputStatus, Final: env.Final, Scope: env.Scope, Delivery: env.Delivery}
-				s.settleReceiptLocked(env)
-			}
+			s.settleReceiptLocked(env)
 			s.mu.Unlock()
 		}
 	}
@@ -489,23 +484,26 @@ func draftCanonicalUser(env eventstream.Envelope) bool {
 
 func (s *draftSession) settleReceiptLocked(env eventstream.Envelope) {
 	w := s.waiter
-	if w == nil || w.commandID != "" || w.target.TurnID == "" || env.TurnID != w.target.TurnID || env.SessionID != s.id {
+	if w == nil || w.commandID != "" || env.SessionID != s.id || env.TurnID == "" ||
+		env.InputOperationID == "" || env.InputOperationID != w.operationID || env.InputStatus != "applied" {
 		return
 	}
-	if env.Delivery == nil || env.Delivery.Mode != eventstream.DeliveryCanonical {
+	// The feed can publish the canonical echo before Route returns its Turn.
+	// Only retain candidates for this operation until the target is known.
+	if w.target.TurnID == "" {
+		if w.early == nil {
+			w.early = make(map[string]string)
+		}
+		w.early[env.TurnID] = env.EventID
 		return
 	}
-	if w.steer && (env.InputOperationID != w.operationID || env.InputStatus != "applied") {
-		return
-	}
-	if !w.steer && env.InputOperationID != "" {
+	if env.TurnID != w.target.TurnID {
 		return
 	}
 	select {
 	case w.message <- env.EventID:
 	default:
 	}
-	clear(s.users)
 }
 
 func (s *draftSession) failUninsertedReceiptLocked(turnID string) {

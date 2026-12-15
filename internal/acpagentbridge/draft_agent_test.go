@@ -39,6 +39,7 @@ type draftNativeFixture struct {
 	inserts      chan draftNativeInput
 	resolved     chan appserver.ResolveApprovalRequest
 	beforePrompt func()
+	returnPrompt <-chan struct{}
 	legacyHost   bool
 	// The terminal hooks model native state becoming inactive before its
 	// notification is accepted by the broker. They are protected by mu.
@@ -49,6 +50,7 @@ type draftNativeFixture struct {
 type draftNativeInput struct {
 	sessionID, text, operationID string
 	target                       appserver.TurnTarget
+	steer                        bool
 }
 
 func newDraftNativeFixture(t *testing.T) *draftNativeFixture {
@@ -121,7 +123,7 @@ func (f *draftNativeFixture) Reconnect(ctx context.Context, request appserver.Re
 	return appserver.ReconnectResult{State: state, Subscription: sub.Subscription}, err
 }
 
-func (f *draftNativeFixture) Prompt(_ context.Context, request appserver.PromptRequest) (appserver.CommandResult, error) {
+func (f *draftNativeFixture) Prompt(ctx context.Context, request appserver.PromptRequest) (appserver.CommandResult, error) {
 	if f.beforePrompt != nil {
 		f.beforePrompt()
 	}
@@ -143,7 +145,14 @@ func (f *draftNativeFixture) Prompt(_ context.Context, request appserver.PromptR
 	if err := feed.Publish(env); err != nil {
 		return appserver.CommandResult{}, err
 	}
-	f.inserts <- draftNativeInput{sessionID: request.SessionID, text: request.Input, target: target}
+	f.inserts <- draftNativeInput{sessionID: request.SessionID, text: request.Input, target: target, operationID: request.OperationID}
+	if f.returnPrompt != nil {
+		select {
+		case <-f.returnPrompt:
+		case <-ctx.Done():
+			return appserver.CommandResult{}, ctx.Err()
+		}
+	}
 	return appserver.CommandResult{Outcome: appserver.OutcomeCommitted, OperationID: request.OperationID, SessionID: request.SessionID, Target: target}, nil
 }
 
@@ -154,7 +163,7 @@ func (f *draftNativeFixture) Steer(_ context.Context, request appserver.SteerReq
 	if !state.Run.Active || draftRunTarget(state.Run) != request.Target {
 		return appserver.CommandResult{Outcome: appserver.OutcomeConflicted}, fmt.Errorf("stale Turn")
 	}
-	f.inserts <- draftNativeInput{sessionID: request.SessionID, text: request.Input, target: request.Target, operationID: request.OperationID}
+	f.inserts <- draftNativeInput{sessionID: request.SessionID, text: request.Input, target: request.Target, operationID: request.OperationID, steer: true}
 	return appserver.CommandResult{Outcome: appserver.OutcomeCommitted, OperationID: request.OperationID, SessionID: request.SessionID, Target: request.Target, InputStatus: "accepted"}, nil
 }
 
@@ -167,7 +176,11 @@ func (f *draftNativeFixture) insert(input draftNativeInput) string {
 	message := model.NewTextMessage(model.RoleUser, input.text)
 	event := &session.Event{Type: session.EventTypeUser, Visibility: session.VisibilityCanonical, Message: &message, Text: input.text, Scope: &session.EventScope{TurnID: input.target.TurnID}}
 	if input.operationID != "" {
-		event.Meta = map[string]any{"steering_operation_id": input.operationID}
+		key := "input_operation_id"
+		if input.steer {
+			key = "steering_operation_id"
+		}
+		event.Meta = map[string]any{key: input.operationID}
 	}
 	stored, err := f.store.AppendEvent(f.t.Context(), session.AppendEventRequest{SessionRef: ref, Event: event})
 	if err != nil {
@@ -241,30 +254,20 @@ func (draftNativePresentation) PresentationCapabilities(context.Context) (appser
 	return appserver.PresentationCapabilities{Image: true}, nil
 }
 
-type draftNativeRouter struct {
-	fixture *draftNativeFixture
-	id      string
+// Use the production router, adapter and Turn admission for ordinary prompts.
+// Unused command services must never be called by these fixtures.
+func (f *draftNativeFixture) promptRouter(ctx context.Context, active session.Session) (controlprompt.Router, error) {
+	factory := newGatewayPromptRouterFactory(appserver.AppServerClients{
+		Sessions:      f,
+		Participants:  struct{ appserver.ParticipantClient }{},
+		Status:        struct{ appserver.StatusClient }{},
+		Configuration: struct{ appserver.ConfigurationClient }{},
+		Agents:        struct{ appserver.AgentClient }{},
+		Completion:    struct{ appserver.CompletionClient }{},
+		Plugins:       struct{ appserver.PluginClient }{},
+	}, f)
+	return factory(ctx, active)
 }
-
-func (r draftNativeRouter) Route(ctx context.Context, request controlprompt.Request) (controlprompt.Result, error) {
-	result, err := r.fixture.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{SessionID: r.id, OperationID: "router-owned"}, Input: request.Submission.Text})
-	if err != nil {
-		return controlprompt.Result{}, &appserver.CommandReceiptError{Receipt: result, Err: err}
-	}
-	return controlprompt.Result{Handled: true, Turn: draftNativeTurn{target: result.Target}}, nil
-}
-
-type draftNativeTurn struct{ target appserver.TurnTarget }
-
-func (t draftNativeTurn) HandleID() string                  { return t.target.HandleID }
-func (t draftNativeTurn) RunID() string                     { return t.target.RunID }
-func (t draftNativeTurn) TurnID() string                    { return t.target.TurnID }
-func (draftNativeTurn) Events() <-chan eventstream.Envelope { return nil }
-func (draftNativeTurn) SubmitApproval(context.Context, controlprompt.ApprovalDecision) error {
-	return nil
-}
-func (draftNativeTurn) Cancel()      {}
-func (draftNativeTurn) Close() error { return nil }
 
 type draftNativePeer struct {
 	mu                 sync.Mutex
@@ -303,9 +306,7 @@ func connectDraftNative(t *testing.T, f *draftNativeFixture, wrapClient ...func(
 	ctx, cancel := context.WithCancel(t.Context())
 	inner := &RuntimeAgent{sessionClient: f, presentationClient: draftNativePresentation{}, appName: "draft-fixture", userID: "owner", agentInfo: &acp.Implementation{Name: "fixture", Version: "test"}, managedSessions: make(map[string]struct{})}
 	inner.slashResultFormatter = func(controlprompt.SlashCommandResult) string { return "command result" }
-	inner.promptRouterFactory = func(_ context.Context, s session.Session) (controlprompt.Router, error) {
-		return draftNativeRouter{fixture: f, id: s.SessionID}, nil
-	}
+	inner.promptRouterFactory = f.promptRouter
 	agent := &DraftAgent{inner: inner, ctx: ctx, cancel: cancel, ready: make(chan struct{}), sessions: make(map[string]*draftSession)}
 	serverPipe, clientPipe := net.Pipe()
 	if len(wrapClient) != 0 {
@@ -483,20 +484,28 @@ func TestDraftNativeSteeringReceiptRequiresAppliedInputAndPermissionKeepsNativeI
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
-	request := draftNativePrompt(string(created.SessionId), "steer")
-	go func() { _, e := client.Prompt(t.Context(), request); result <- e }()
+	request := draftNativePrompt(string(created.SessionId), first.text)
+	var receipt v2.PromptResponse
+	go func() {
+		response, e := client.Prompt(t.Context(), request)
+		receipt = response
+		result <- e
+	}()
 	steered := <-f.inserts
 	select {
 	case err := <-result:
 		t.Fatalf("queued steer became insertion: %v", err)
 	case <-time.After(30 * time.Millisecond):
 	}
-	if steered.operationID == "" || steered.target != first.target {
+	if steered.operationID == "" || steered.operationID == first.operationID || steered.target != first.target {
 		t.Fatalf("steering target %#v", steered)
 	}
-	f.insert(steered)
-	if err := <-result; err != nil {
-		t.Fatal(err)
+	other := steered
+	other.operationID = "another-steer"
+	f.insert(other)
+	id := f.insert(steered)
+	if err := <-result; err != nil || string(receipt.MessageId) != id {
+		t.Fatalf("same-text steer receipt=%q, want %q, err=%v", receipt.MessageId, id, err)
 	}
 	permission := &session.ProtocolApproval{ToolCall: session.ProtocolToolCall{ID: "tool-1", Title: "Write file", Kind: "edit"}, Options: []session.ProtocolApprovalOption{{ID: "native-option-7", Name: "Allow once", Kind: "allow_once"}}}
 	f.mu.Lock()
@@ -715,5 +724,104 @@ func TestDraftNativeRepeatInitializeBeforeSessionWork(t *testing.T) {
 	var rpc *acp.RequestError
 	if !errors.As(err, &rpc) || rpc.Code != -32600 {
 		t.Fatalf("initialize after work: %v", err)
+	}
+}
+
+func TestDraftNativePromptProjectedBeforeAdmissionReturns(t *testing.T) {
+	f := newDraftNativeFixture(t)
+	release := make(chan struct{})
+	f.returnPrompt = release
+	client, _, peer := connectDraftNative(t, f)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	created, err := client.NewSession(ctx, v2.NewSessionRequest{Cwd: v2.AbsolutePath(t.TempDir())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type receipt struct {
+		response v2.PromptResponse
+		err      error
+	}
+	done := make(chan receipt, 1)
+	go func() {
+		response, err := client.Prompt(ctx, draftNativePrompt(string(created.SessionId), "same"))
+		done <- receipt{response, err}
+	}()
+	var input draftNativeInput
+	select {
+	case input = <-f.inserts:
+	case result := <-done:
+		t.Fatalf("early receipt %+v", result)
+	case <-ctx.Done():
+		t.Fatal("no native prompt")
+	}
+	id := f.insert(input)
+	other := input
+	other.operationID, other.steer = "another-steer", true
+	f.insert(other)
+	f.finish(input.sessionID, false)
+	// The Session feed can publish both the echo and idle before Prompt returns its target.
+	var echo, idle bool
+	seen := 0
+	for !idle {
+		select {
+		case <-peer.changed:
+			peer.mu.Lock()
+			for _, n := range peer.updates[seen:] {
+				seen++
+				if user := n.Update.UserMessage; user != nil && string(user.MessageId) == id {
+					echo = true
+				}
+				if echo && n.Update.StateUpdate != nil && n.Update.StateUpdate.StateUpdate.Idle != nil {
+					idle = true
+				}
+			}
+			peer.mu.Unlock()
+		case <-ctx.Done():
+			t.Fatal("no canonical echo and terminal before admission")
+		}
+	}
+	close(release)
+	result := <-done
+	if result.err != nil || string(result.response.MessageId) != id {
+		t.Fatalf("confirmed echo %q operation %q followed by idle, receipt=%q error=%v", id, input.operationID, result.response.MessageId, result.err)
+	}
+}
+
+func TestDraftNativePromptRejectsUnrelatedCanonicalEchoes(t *testing.T) {
+	f := newDraftNativeFixture(t)
+	client, _, _ := connectDraftNative(t, f)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	created, err := client.NewSession(ctx, v2.NewSessionRequest{Cwd: v2.AbsolutePath(t.TempDir())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		response, err := client.Prompt(ctx, draftNativePrompt(string(created.SessionId), "same"))
+		if response.MessageId != "" {
+			err = fmt.Errorf("foreign receipt %q", response.MessageId)
+		}
+		done <- err
+	}()
+	select {
+	case input := <-f.inserts:
+		other := input
+		other.operationID = "wrong-operation"
+		f.insert(other)
+		other.operationID = ""
+		f.insert(other)
+		other = input
+		other.target.TurnID = "wrong-turn"
+		f.insert(other)
+		f.finish(input.sessionID, false)
+	case err := <-done:
+		t.Fatalf("early receipt %v", err)
+	case <-ctx.Done():
+		t.Fatal("no native prompt")
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "settled before this user input was inserted") {
+		t.Fatalf("expected terminal without matching insertion, got %v", err)
 	}
 }
