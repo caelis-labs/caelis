@@ -63,15 +63,14 @@ func guardianPriorCommandObservation(ctx context.Context, service session.Servic
 	if !paged || !checkpointed {
 		return nil
 	}
-	cut, err := checkpoints.EventCheckpoint(ctx, req.SessionRef)
-	if err != nil || cut.ThroughSeq == 0 {
+	_, through, err := session.ReadEventHighWater(ctx, checkpoints, req.SessionRef)
+	if err != nil || through == 0 {
 		return nil
 	}
 	// Walk backwards in bounded windows. Stop at the newest matching
 	// invocation, even if it has no result or an older Task finished later.
 	var results []*session.Event
 	foundCurrent := false
-	through := cut.ThroughSeq
 	for range guardianCommandEvidencePages {
 		start := max(through, guardianCommandEvidencePage) - guardianCommandEvidencePage
 		page, err := reader.EventsPage(ctx, session.EventPageRequest{

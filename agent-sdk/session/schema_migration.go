@@ -56,7 +56,8 @@ func MigrateEvent(in Event) (Event, error) {
 		}
 	}
 	var out Event
-	if err := json.Unmarshal(raw, &out); err != nil {
+	// Both Marshal and migration already produced a validated envelope.
+	if err := out.UnmarshalJSON(raw); err != nil {
 		return Event{}, err
 	}
 	// Text is an in-memory display override and intentionally excluded from the
@@ -73,7 +74,9 @@ func UnmarshalEventJSON(raw []byte) (*Event, error) {
 		return nil, err
 	}
 	var event Event
-	if err := json.Unmarshal(migrated, &event); err != nil {
+	// Migration already checked the JSON envelope. The Event decoder
+	// validates the typed fields and expands media in its own JSON pass.
+	if err := event.UnmarshalJSON(migrated); err != nil {
 		return nil, err
 	}
 	if err := ValidateDurableCoreEvent(&event); err != nil {

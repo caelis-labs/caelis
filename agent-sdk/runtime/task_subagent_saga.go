@@ -138,15 +138,13 @@ func (tm *taskRuntime) startSubagentTarget(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	tm.runtime.participantMu.Lock()
-	ctx, reservation := tm.runtime.reserveParticipantInputLocked(ctx, ref, nil)
-	reservation.taskID = taskID
-	tm.runtime.participantMu.Unlock()
-	defer func() {
-		tm.runtime.participantMu.Lock()
-		tm.runtime.finishParticipantInputLocked(reservation)
-		tm.runtime.participantMu.Unlock()
-	}()
+	releaseTopology, err := tm.runtime.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return taskapi.Snapshot{}, err
+	}
+	ctx, reservation := tm.runtime.reserveParticipantInput(ctx, ref, nil, taskID)
+	releaseTopology()
+	defer tm.runtime.finishParticipantInput(reservation)
 	if err := ctx.Err(); err != nil {
 		return taskapi.Snapshot{}, err
 	}
@@ -253,7 +251,7 @@ func (tm *taskRuntime) startSubagentTarget(
 	}
 	tm.mu.Lock()
 	tm.subagents[taskID] = task
-	tm.order[strings.TrimSpace(ref.SessionID)] = append(tm.order[strings.TrimSpace(ref.SessionID)], taskID)
+	tm.rememberTaskHandleLocked(task.sessionRef.SessionID, task.handle)
 	tm.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		task.mu.Lock()
@@ -835,8 +833,11 @@ func (tm *taskRuntime) closeSubagentOutputProducer(ctx context.Context, ref sess
 }
 
 func (tm *taskRuntime) detachSubagentParticipant(ctx context.Context, task *subagentTask) error {
-	tm.runtime.participantMu.Lock()
-	defer tm.runtime.participantMu.Unlock()
+	releaseTopology, err := tm.runtime.participantOrder.acquire(ctx, task.sessionRef)
+	if err != nil {
+		return err
+	}
+	defer releaseTopology()
 	lifecycle, ok := tm.runtime.sessions.(session.ParticipantLifecycleService)
 	if !ok {
 		return errors.New("participant lifecycle store does not support atomic compensation")

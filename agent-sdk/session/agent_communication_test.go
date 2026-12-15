@@ -1,9 +1,11 @@
 package session
 
 import (
-	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
 func TestParentCommunicationActorUsesReservedHandleNotLocal(t *testing.T) {
@@ -81,6 +83,17 @@ func TestAgentCommunicationObservedClearDoesNotRelaxCanonicalInput(t *testing.T)
 	admitted := &Event{Type: EventTypeContext, Visibility: VisibilityCanonical, Actor: ParentCommunicationActor(), Message: &message, Text: "admitted message", Protocol: &protocol}
 	if err := ValidateDurableCoreEvent(admitted); err != nil {
 		t.Fatal(err)
+	}
+	wire, err := json.Marshal(CanonicalizeEvent(admitted))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replayed Event
+	if err := json.Unmarshal(wire, &replayed); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateDurableCoreEvent(&replayed); err != nil {
+		t.Fatalf("canonical mail lost its display text: %v", err)
 	}
 	for _, visibility := range []Visibility{VisibilityUIOnly, VisibilityMirror} {
 		observed := CloneEvent(admitted)

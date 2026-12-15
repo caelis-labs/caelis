@@ -48,7 +48,9 @@ func (m *Model) clipboardImageHint() string {
 func defaultHasClipboardImage(ctx context.Context) bool {
 	var cmd clipboardCommand
 	switch {
-	case clipboardGOOS == "windows" || isWSL():
+	case clipboardGOOS == "windows":
+		return ctx.Err() == nil && hasWindowsClipboardImage()
+	case isWSL():
 		cmd = clipboardCommand{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-STA", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::ContainsImage()"}}
 	case clipboardGOOS == "darwin":
 		cmd = clipboardCommand{name: "osascript", args: []string{"-e", "return (clipboard info for «class PNGf») is not {}"}}
@@ -66,7 +68,9 @@ func defaultHasClipboardImage(ctx context.Context) bool {
 
 func defaultPasteClipboardImage(ctx context.Context) ([]string, string, error) {
 	switch {
-	case clipboardGOOS == "windows" || isWSL():
+	case clipboardGOOS == "windows":
+		return pasteNativeWindowsImage(ctx)
+	case isWSL():
 		return pasteWindowsClipboardImage(ctx)
 	case clipboardGOOS == "darwin":
 		return pasteMacClipboardImage(ctx)

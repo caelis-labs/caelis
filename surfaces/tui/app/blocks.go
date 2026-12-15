@@ -101,6 +101,7 @@ type MainACPTurnBlock struct {
 	ExpandedExplore       map[string]bool
 	ExpandedAgentMessages map[string]bool
 	explorationProjection explorationProjectionState
+	scriptPreviews        scriptPreviews
 	toolPanelRenderCache  map[string]toolOutputRenderCache
 	toolEventIndex        map[string]int
 	compactHeightBudget   compactHeightBudgetState
@@ -311,6 +312,7 @@ func (b *MainACPTurnBlock) transcriptRenderOptions() acpTranscriptRenderOptions 
 		ToolOutputPanels:        true,
 		ToolPanelExpanded:       b.toolPanelExpanded,
 		ToolPanelFullOutput:     b.toolPanelFullOutput,
+		ScriptPreviews:          &b.scriptPreviews,
 		ToolPanelRows:           b.renderToolPanelRows,
 		ExplorationExpanded:     b.explorationExpanded,
 		StableExplorationPrep:   b.explorationProjection.reconcile,
@@ -327,8 +329,14 @@ func (b *MainACPTurnBlock) Render(ctx BlockRenderContext) []RenderedRow {
 	if b == nil {
 		return nil
 	}
-	rows := renderACPTranscriptRows(b.id, b.Events, b.Status, maxInt(8, ctx.Width), ctx, b.transcriptRenderOptions())
-	return b.compactHeightBudget.apply(b.id, rows, b.Events, b.Status, ctx)
+	return b.renderRows(ctx, nil)
+}
+
+func (b *MainACPTurnBlock) renderRows(ctx BlockRenderContext, assistantStart *int) []RenderedRow {
+	opts := b.transcriptRenderOptions()
+	opts.AssistantStart = assistantStart
+	rows := renderACPTranscriptRows(b.id, b.Events, b.Status, maxInt(8, ctx.Width), ctx, opts)
+	return b.compactHeightBudget.apply(b.id, 0, rows, b.Events, b.Status, ctx)
 }
 
 type compactHeightBudgetState struct {
@@ -338,7 +346,7 @@ type compactHeightBudgetState struct {
 	floorRows           int
 }
 
-func (s *compactHeightBudgetState) apply(blockID string, rows []RenderedRow, events []SubagentEvent, status string, ctx BlockRenderContext) []RenderedRow {
+func (s *compactHeightBudgetState) apply(blockID string, prefixRows int, rows []RenderedRow, events []SubagentEvent, status string, ctx BlockRenderContext) []RenderedRow {
 	if s == nil {
 		return rows
 	}
@@ -346,7 +354,7 @@ func (s *compactHeightBudgetState) apply(blockID string, rows []RenderedRow, eve
 	if s.contextKey != contextKey {
 		*s = compactHeightBudgetState{contextKey: contextKey}
 	}
-	rowCount := len(rows)
+	rowCount := prefixRows + len(rows)
 	terminal := isTerminalACPTranscriptStatus(status)
 	hadDeferredTail := hasDeferredLiveTailCompactStage(events, status)
 	switch {
@@ -431,6 +439,7 @@ type ParticipantTurnBlock struct {
 	ExpandedExplore       map[string]bool
 	ExpandedAgentMessages map[string]bool
 	explorationProjection explorationProjectionState
+	scriptPreviews        scriptPreviews
 	toolPanelRenderCache  map[string]toolOutputRenderCache
 	toolEventIndex        map[string]int
 	compactHeightBudget   compactHeightBudgetState
@@ -601,6 +610,7 @@ func (b *ParticipantTurnBlock) transcriptRenderOptions() acpTranscriptRenderOpti
 		ToolOutputPanels:       true,
 		ToolPanelExpanded:      b.toolPanelExpanded,
 		ToolPanelFullOutput:    b.toolPanelFullOutput,
+		ScriptPreviews:         &b.scriptPreviews,
 		ToolPanelRows:          b.renderToolPanelRows,
 		ExplorationExpanded:    b.explorationExpanded,
 		StableExplorationPrep:  b.explorationProjection.reconcile,
@@ -620,7 +630,7 @@ func (b *ParticipantTurnBlock) Render(ctx BlockRenderContext) []RenderedRow {
 		return nil
 	}
 	rows := append([]RenderedRow(nil), bodyRows...)
-	rows = b.compactHeightBudget.apply(b.id, rows, b.Events, b.Status, ctx)
+	rows = b.compactHeightBudget.apply(b.id, 0, rows, b.Events, b.Status, ctx)
 	if footer := renderParticipantTurnFooter(b, ctx); strings.TrimSpace(ansi.Strip(footer)) != "" {
 		rows = append(rows, StyledRow(b.id, footer))
 	}

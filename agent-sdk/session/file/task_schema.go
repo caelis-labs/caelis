@@ -3,7 +3,11 @@ package file
 import (
 	"database/sql"
 	"fmt"
+
+	"github.com/caelis-labs/caelis/agent-sdk/task"
 )
+
+const taskRecoveryPredicate = "running != 0 OR kind = '" + string(task.KindSubagent) + "'"
 
 func (s *Store) openTaskIndex() (*sql.DB, error) {
 	return s.openIndex(ensureTaskIndexSchema)
@@ -50,6 +54,8 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS tasks_session_updated_idx ON tasks(session_id, updated_at_ns DESC);
 CREATE INDEX IF NOT EXISTS tasks_session_kind_handle_idx ON tasks(session_id, kind, handle);
 CREATE INDEX IF NOT EXISTS tasks_running_session_idx ON tasks(session_id) WHERE running != 0;
+CREATE INDEX IF NOT EXISTS tasks_session_handles_idx ON tasks(session_id,handle,app_name,user_id,workspace_key);
+CREATE INDEX IF NOT EXISTS tasks_recovery_idx ON tasks(session_id,updated_at_ns DESC,task_id) WHERE ` + taskRecoveryPredicate + `;
 `)
 	if err != nil {
 		return fmt.Errorf("agent-sdk/session/file: initialize task table: %w", err)

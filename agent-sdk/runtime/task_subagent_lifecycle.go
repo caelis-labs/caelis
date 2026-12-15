@@ -23,8 +23,11 @@ func (tm *taskRuntime) attachSubagentParticipant(ctx context.Context, activeSess
 	// reloads the latest Session revision without serializing child startup. This
 	// is also the participant input-admission boundary: moving the reload or
 	// guarded commit outside it would let stale bindings authorize child input.
-	tm.runtime.participantMu.Lock()
-	defer tm.runtime.participantMu.Unlock()
+	releaseTopology, err := tm.runtime.participantOrder.acquire(ctx, task.sessionRef)
+	if err != nil {
+		return err
+	}
+	defer releaseTopology()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

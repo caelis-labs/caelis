@@ -38,6 +38,13 @@ type ApprovalRecoveryReader interface {
 	PendingApprovals(context.Context) ([]PendingApproval, error)
 }
 
+// SessionApprovalRecoveryReader exposes the same pending requests and
+// revisions as ApprovalRecoveryReader for one recovered Session. This lets
+// Control finish startup recovery for a Turn without waiting on other logs.
+type SessionApprovalRecoveryReader interface {
+	PendingApprovalsForSession(context.Context, SessionRef) ([]PendingApproval, error)
+}
+
 // ApprovalRecoverySettler atomically settles one still-pending approval
 // candidate. Implementations return ErrRevisionConflict when the same request
 // remains pending at a different Session revision; callers may retry with the

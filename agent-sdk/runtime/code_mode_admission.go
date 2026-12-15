@@ -70,9 +70,9 @@ func (t dispatchTool) claimCodeModeBinding(ctx context.Context, call tool.Call) 
 	if err != nil {
 		return nil, err
 	}
-	events, err := t.sessions.Events(ctx, session.EventsRequest{SessionRef: t.sessionRef, IncludeTransient: true})
+	history, err := session.ReadDispatchHistory(ctx, t.sessions, t.sessionRef)
 	if err == nil {
-		err = validateRecordedCodeModeBinding(ctx, events, call)
+		err = validateRecordedCodeModeBinding(ctx, history, call)
 	}
 	if err != nil {
 		release()
@@ -83,19 +83,13 @@ func (t dispatchTool) claimCodeModeBinding(ctx context.Context, call tool.Call) 
 
 // validateRecordedCodeModeBinding keeps intent acceptance and final dispatch on
 // the same recorded binding order. The current intent never refreshes itself.
-func validateRecordedCodeModeBinding(ctx context.Context, events []*session.Event, call tool.Call) error {
+func validateRecordedCodeModeBinding(ctx context.Context, history session.DispatchHistory, call tool.Call) error {
 	target := toolbinding.Target(ctx)
 	if target == nil {
 		return nil
 	}
 	execution := tool.InvocationFromContext(ctx)
-	filtered := make([]*session.Event, 0, len(events))
-	for _, event := range events {
-		if event != nil && (event.Tool == nil || event.Tool.Execution != execution) {
-			filtered = append(filtered, event)
-		}
-	}
-	if prior, known := codeModeBindings(filtered)[call.Name]; known && prior != *target {
+	if prior, known := history.BindingBefore(call.Name, execution); known && prior != *target {
 		return tool.NewError(tool.ErrorCodeStaleRevision, "tool directory refreshed; binding is stale")
 	}
 	return nil

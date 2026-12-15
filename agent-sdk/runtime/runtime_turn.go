@@ -192,7 +192,7 @@ func (r *Runtime) runAttempt(
 	var source *requestmeta.Tracker
 	trackMail := r.compaction.Enabled && (slices.ContainsFunc(invocation.PromptEvents, compactionMail) || slices.ContainsFunc(pendingInputs, compactionMail))
 	if r.compaction.Async.Enabled || r.compaction.Idle.Enabled || len(r.hooks.ModelPrepare) > 0 || trackMail {
-		ctx, source = requestmeta.WithTracker(ctx, invocation.SourceEvents)
+		ctx, source = requestmeta.WithTracker(ctx, invocation.SourceEvents, invocation.Prefix)
 	}
 	// Publish the confirmed checkpoint before appending pending input. The
 	// companion notice still follows the user echo.
@@ -342,14 +342,18 @@ func (r *Runtime) appendRuntimeEventOrLifecycle(
 		}
 		defer release()
 	}
+	req := session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event}
 	if session.IsModelInvocationReceipt(event) {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return r.sessions.AppendEvent(cleanup, session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event})
+		saved, err := r.sessions.AppendEvent(cleanup, req)
+		if err != nil {
+			return session.ReconcileInvocationReceipt(ctx, r.sessions, req, err)
+		}
+		return saved, nil
 	}
-	req := session.AppendEventRequest{SessionRef: ref, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event}
 	if event.Type == session.EventTypeToolResult {
-		return r.appendToolResult(ctx, req)
+		return r.appendToolRecord(ctx, req)
 	}
 	persisted, err := r.sessions.AppendEvent(ctx, req)
 	if err == nil {

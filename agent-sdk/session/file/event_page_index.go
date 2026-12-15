@@ -37,6 +37,9 @@ type eventPageIndex struct {
 }
 
 func (s *Store) prepareEventPageIndex(path string, info os.FileInfo) *eventPageIndex {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
 	if s.eventPageIndexes == nil {
 		s.eventPageIndexes = map[string]*eventPageIndex{}
 	}
@@ -155,6 +158,9 @@ func validateEventPageCheckpoint(
 }
 
 func (s *Store) recordEventPageCheckpoint(path string, checkpoint eventPageCheckpoint) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
 	if checkpoint.Seq == 0 || checkpoint.Offset <= 0 || checkpoint.LineNo <= 0 {
 		return
 	}
@@ -195,5 +201,8 @@ func eventPageFileSnapshotChanged(before os.FileInfo, after os.FileInfo) bool {
 }
 
 func (s *Store) invalidateEventPageIndex(path string) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
 	delete(s.eventPageIndexes, filepath.Clean(path))
 }

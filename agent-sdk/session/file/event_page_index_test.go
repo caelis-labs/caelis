@@ -24,6 +24,16 @@ func TestEventCheckpointFindsReplayTailAndIgnoresIncompleteAppend(t *testing.T) 
 	}
 	assertCheckpoint := func() {
 		t.Helper()
+		// Both readers take the same cut even with an internal tail and
+		// an interrupted peer append. Resolve the owner from the Store.
+		key := session.SessionRef{SessionID: active.SessionID}
+		fullOnly := struct{ session.EventCheckpointReader }{store}
+		for _, reader := range []session.EventCheckpointReader{store, fullOnly} {
+			ref, through, err := session.ReadEventHighWater(t.Context(), reader, key)
+			if err != nil || ref != active.SessionRef || through != 3 {
+				t.Fatalf("event high water = %v, %d, %v", ref, through, err)
+			}
+		}
 		checkpoint, err := store.EventCheckpoint(context.Background(), active.SessionRef)
 		if err != nil {
 			t.Fatal(err)

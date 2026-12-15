@@ -118,7 +118,6 @@ func TestRuntimeRecoveryEmptyDurableListDoesNotUseLiveIndex(t *testing.T) {
 		metadata: map[string]any{"command_phase": commandPhaseEffectClaimed},
 	}
 	runtime.tasks.tasks[live.ref.TaskID] = live
-	runtime.tasks.order[ref.SessionID] = []string{live.ref.TaskID}
 
 	if err := runtime.recoverRuntimeState(ctx, ref); err != nil {
 		t.Fatalf("recoverRuntimeState() error = %v", err)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/caelis-labs/caelis/agent-sdk/internal/toolsearch"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
@@ -18,7 +19,7 @@ const (
 	MetadataSourceFingerprint = "caelis.mcp.source_fingerprint"
 	MetadataModelFunction     = "caelis.mcp.model_function"
 	KindTool                  = "mcp"
-	SearchToolName            = "tool_search"
+	SearchToolName            = toolsearch.Name
 )
 
 // IsDefinition reports whether the MCP adapter marked the definition as a remote tool.

@@ -13,7 +13,7 @@ func (r *Runtime) recoverRuntimeState(ctx context.Context, ref session.SessionRe
 	if r == nil || r.tasks == nil || r.tasks.store == nil {
 		return nil
 	}
-	entries, err := r.tasks.listSessionEntries(ctx, ref)
+	entries, err := r.tasks.recoveryEntries(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("agent-sdk/runtime: list durable Task recovery state: %w", err)
 	}

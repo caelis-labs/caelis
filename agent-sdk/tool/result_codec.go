@@ -20,7 +20,7 @@ func (r Result) MarshalJSON() ([]byte, error) {
 	if err := ValidateContent(r.Content); err != nil {
 		return nil, err
 	}
-	blocks := make([]json.RawMessage, 0, len(r.Content))
+	blocks := make([]any, 0, len(r.Content))
 	for _, block := range r.Content {
 		var wire any
 		switch b := block.(type) {
@@ -52,14 +52,10 @@ func (r Result) MarshalJSON() ([]byte, error) {
 		case legacyResultBlock:
 			wire = b.part
 		}
-		raw, err := json.Marshal(wire)
-		if err != nil {
-			return nil, err
-		}
-		blocks = append(blocks, raw)
+		blocks = append(blocks, wire)
 	}
 	return json.Marshal(struct {
-		Content      []json.RawMessage          `json:"content,omitempty"`
+		Content      []any                      `json:"content,omitempty"`
 		HostMetadata map[string]json.RawMessage `json:"host_metadata,omitempty"`
 	}{blocks, r.HostMetadata})
 }

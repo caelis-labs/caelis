@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -28,12 +27,14 @@ func (r *Runtime) persistCompactionInvocations(ctx context.Context, active *sess
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	for _, attempt := range attempts {
+		if err := cleanup.Err(); err != nil {
+			return fmt.Errorf("persist model invocation receipt: %w", err)
+		}
 		event := normalizeEvent(*active, turnID, session.NewModelInvocationReceipt(attempt, "compaction"))
-		_, err := r.sessions.AppendEvent(cleanup, session.AppendEventRequest{SessionRef: active.SessionRef, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event})
-		if err != nil {
-			persisted, readErr := r.reconcileEventAppend(cleanup, active.SessionRef, event)
-			if readErr != nil || persisted == nil {
-				return fmt.Errorf("persist model invocation receipt: %w", errors.Join(err, readErr))
+		req := session.AppendEventRequest{SessionRef: active.SessionRef, MutationGuard: session.RuntimeMutationGuard(ctx), Event: event}
+		if _, err := r.sessions.AppendEvent(cleanup, req); err != nil {
+			if _, err = session.ReconcileInvocationReceipt(ctx, r.sessions, req, err); err != nil {
+				return fmt.Errorf("persist model invocation receipt: %w", err)
 			}
 		}
 		active.Revision++

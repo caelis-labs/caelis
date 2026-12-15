@@ -200,21 +200,27 @@ func TestSessionProfileCreationRecoveryKeepsOriginalRevision(t *testing.T) {
 	defer cancel()
 	storeDir := filepath.Join(t.TempDir(), "store")
 	provider := &sessionProfileProvider{}
-	host := startApplicationHTTPHostWithSavedModels(t, storeDir, t.TempDir(), provider)
-	defer host.close(t)
-	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only"}
-	created, err := host.host.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "recover-create"}, Profile: &profile})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := host.host.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "advance-history", SessionID: created.SessionID}, Input: "Hello"}); err != nil {
-		t.Fatal(err)
-	}
-	waitApplicationHTTPIdle(t, ctx, host.host, created.SessionID)
-	current, err := host.host.InspectSession(ctx, appserver.StateRequest{SessionID: created.SessionID})
-	if err != nil || current.Revision <= created.Revision {
-		t.Fatalf("history did not advance: %+v, %v", current, err)
-	}
+	workspace := t.TempDir()
+	// Shut down the original Host before simulating a crash on disk.
+	// An idle Turn can still have live feed and receipt writers.
+	created := func() appserver.CommandResult {
+		host := startApplicationHTTPHostWithSavedModels(t, storeDir, workspace, provider)
+		defer host.close(t)
+		profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only"}
+		created, err := host.host.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "recover-create"}, Profile: &profile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := host.host.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "advance-history", SessionID: created.SessionID}, Input: "Hello"}); err != nil {
+			t.Fatal(err)
+		}
+		waitApplicationHTTPIdle(t, ctx, host.host, created.SessionID)
+		current, err := host.host.InspectSession(ctx, appserver.StateRequest{SessionID: created.SessionID})
+		if err != nil || current.Revision <= created.Revision {
+			t.Fatalf("history did not advance: %+v, %v", current, err)
+		}
+		return created
+	}()
 	// Reproduce the durable crash window after immutable creation evidence but
 	// before receipt completion; no command is re-executed to recover it.
 	db, err := sql.Open("sqlite", filepath.Join(storeDir, "control", "control.sqlite"))
@@ -239,6 +245,11 @@ func TestSessionProfileCreationRecoveryKeepsOriginalRevision(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `UPDATE control_operations SET record_json=?, outcome='', retain_until_ns=0 WHERE operation_id='recover-create'`, raw); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	host := startApplicationHTTPHostWithSavedModels(t, storeDir, workspace, provider)
+	defer host.close(t)
 	recovered, err := host.host.Operation(ctx, "recover-create")
 	if err != nil || recovered != created {
 		t.Fatalf("recovery changed original creation: got=%+v want=%+v err=%v", recovered, created, err)

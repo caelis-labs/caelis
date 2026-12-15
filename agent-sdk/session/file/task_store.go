@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
@@ -79,7 +80,7 @@ func (s *TaskStore) put(ctx context.Context, entry *taskapi.Entry, expected *uin
 				}
 			}
 		}
-		out, err = s.store.upsertTaskIndex(entry, expected)
+		out, err = s.store.upsertTaskIndex(ctx, entry, expected)
 		return err
 	})
 	return out, err
@@ -202,6 +203,13 @@ func (s *TaskStore) Get(ctx context.Context, taskID string) (*taskapi.Entry, err
 }
 
 func (s *TaskStore) ListSession(ctx context.Context, ref session.SessionRef) ([]*taskapi.Entry, error) {
+	return s.listSession(ctx, ref, "")
+}
+
+func (s *TaskStore) listSession(ctx context.Context, ref session.SessionRef, filter string) ([]*taskapi.Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if s == nil || s.store == nil {
 		return nil, fmt.Errorf("agent-sdk/session/file: task store is not initialized")
 	}
@@ -212,7 +220,7 @@ func (s *TaskStore) ListSession(ctx context.Context, ref session.SessionRef) ([]
 
 	var out []*taskapi.Entry
 	if err := s.store.withIndexLock(ctx, func() error {
-		entries, err := s.store.listTaskIndex(ref)
+		entries, err := s.store.listTaskIndex(ctx, ref, filter)
 		if err != nil {
 			return err
 		}
@@ -286,33 +294,50 @@ func (s *TaskStore) GetSessionTaskByHandle(ctx context.Context, ref session.Sess
 	return out, nil
 }
 
-func (s *Store) upsertTaskIndex(entry *taskapi.Entry, expected *uint64) (*taskapi.Entry, error) {
+func (s *Store) upsertTaskIndex(ctx context.Context, entry *taskapi.Entry, expected *uint64) (*taskapi.Entry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	next := taskapi.CloneEntry(entry)
+	row, err := taskIndexRowFromEntry(next)
+	if err != nil {
+		return nil, err
+	}
 	db, err := s.openTaskIndex()
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	tx, err := db.Begin()
+	// Task IDs are global, including detached stores. Acquire the SQLite
+	// writer before reading the revision so independent Sessions cannot race
+	// the CAS or deadlock upgrading read transactions. No Session file work,
+	// payload encoding or post-commit sync belongs inside this transaction.
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer conn.Close()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		}
+	}()
 	var current uint64
-	if err := tx.QueryRow(`SELECT revision FROM tasks WHERE task_id = ?`, strings.TrimSpace(entry.TaskID)).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := conn.QueryRowContext(ctx, `SELECT revision FROM tasks WHERE task_id = ?`, strings.TrimSpace(entry.TaskID)).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("agent-sdk/session/file: read task revision: %w", err)
 	}
 	if expected != nil && *expected != current {
 		return nil, &taskapi.RevisionConflictError{TaskID: entry.TaskID, Expected: *expected, Actual: current}
 	}
-	next := taskapi.CloneEntry(entry)
 	next.Revision = current + 1
-	row, err := taskIndexRowFromEntry(next)
-	if err != nil {
-		return nil, err
-	}
+	row.revision = next.Revision
 	if row.handle != "" {
 		var conflictingTaskID string
-		err := tx.QueryRow(
+		err := conn.QueryRowContext(ctx,
 			`SELECT task_id FROM tasks WHERE session_id = ? AND handle = ? AND task_id <> ? LIMIT 1`,
 			row.sessionID, row.handle, row.taskID,
 		).Scan(&conflictingTaskID)
@@ -325,7 +350,7 @@ func (s *Store) upsertTaskIndex(entry *taskapi.Entry, expected *uint64) (*taskap
 	}
 
 	// Existing task tables require values in the retired Task lease columns.
-	_, err = tx.Exec(
+	_, err = conn.ExecContext(ctx,
 		`INSERT INTO tasks (
 			task_id, revision, kind, app_name, user_id, session_id, workspace_key, title, state,
 			failure_diagnostic, running, supports_input, supports_cancel,
@@ -385,9 +410,13 @@ func (s *Store) upsertTaskIndex(entry *taskapi.Entry, expected *uint64) (*taskap
 	if err != nil {
 		return nil, fmt.Errorf("agent-sdk/session/file: upsert task index: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(context.WithoutCancel(ctx), "COMMIT"); err != nil {
 		return nil, fmt.Errorf("agent-sdk/session/file: commit task index: %w", err)
 	}
+	committed = true
 	if err := s.injectTransactionFault("task_index_post_commit"); err != nil {
 		return taskapi.CloneEntry(next), &session.CommittedError{Err: err}
 	}
@@ -408,22 +437,22 @@ func (s *Store) getTaskIndex(taskID string) (*taskapi.Entry, error) {
 	entry, err := scanTaskIndexEntry(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("agent-sdk/session/file: task %q not found", taskID)
+			return nil, errorcode.New(errorcode.NotFound, fmt.Sprintf("agent-sdk/session/file: task %q not found", taskID))
 		}
 		return nil, err
 	}
 	return entry, nil
 }
 
-func (s *Store) listTaskIndex(ref session.SessionRef) ([]*taskapi.Entry, error) {
+func (s *Store) listTaskIndex(ctx context.Context, ref session.SessionRef, filter string) ([]*taskapi.Entry, error) {
 	db, err := s.openTaskIndex()
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 
-	rows, err := db.Query(
-		taskIndexSelectSQL()+taskIndexSessionScope+` ORDER BY updated_at_ns DESC, task_id ASC`,
+	rows, err := db.QueryContext(ctx,
+		taskIndexSelectSQL()+taskIndexSessionScope+filter+` ORDER BY updated_at_ns DESC, task_id ASC`,
 		ref.SessionID, ref.AppName, ref.UserID, ref.WorkspaceKey,
 	)
 	if err != nil {

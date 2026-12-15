@@ -234,7 +234,7 @@ func TestContextMutexRejectsPreCancelledContextWhenFree(t *testing.T) {
 	}
 }
 
-func TestStoreReadPathsHonorContextWhileWaitingForStoreMutex(t *testing.T) {
+func TestStoreOperationsHonorContextWhileWaitingForNamespaceLock(t *testing.T) {
 	t.Parallel()
 	store := newLogicalTestStore(t, Config{RootDir: t.TempDir(), SessionIDGenerator: func() string { return "session-1" }})
 	ctx := context.Background()
@@ -349,7 +349,8 @@ func TestStoreReadPathsHonorContextWhileWaitingForStoreMutex(t *testing.T) {
 	for name, operation := range operations {
 		operation := operation
 		t.Run(name, func(t *testing.T) {
-			if err := store.mu.LockContext(t.Context()); err != nil {
+			gate, err := lockStoreFile(t.Context(), filepath.Join(store.rootDir, ".sessions.write.lock"), false)
+			if err != nil {
 				t.Fatal(err)
 			}
 			callCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -357,14 +358,16 @@ func TestStoreReadPathsHonorContextWhileWaitingForStoreMutex(t *testing.T) {
 			result := make(chan error, 1)
 			go func() { result <- operation(callCtx) }()
 			<-callCtx.Done()
-			store.mu.Unlock()
+			if err := unlockSessionStoreRoot(gate); err != nil {
+				t.Fatal(err)
+			}
 			select {
 			case err := <-result:
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("operation error = %v, want context deadline exceeded", err)
 				}
 			case <-time.After(time.Second):
-				t.Fatal("operation did not return after Store mutex release")
+				t.Fatal("operation did not return after namespace lock release")
 			}
 		})
 	}

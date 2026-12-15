@@ -36,9 +36,12 @@ func (r *Runtime) AttachParticipant(ctx context.Context, req agent.AttachPartici
 	if r == nil || r.controllers == nil {
 		return session.Session{}, fmt.Errorf("agent-sdk/runtime: ACP controller backend is not configured")
 	}
-	r.participantMu.Lock()
-	defer r.participantMu.Unlock()
 	ref := session.NormalizeSessionRef(req.SessionRef)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return session.Session{}, err
+	}
+	defer releaseTopology()
 	activeSession, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return session.Session{}, err
@@ -113,9 +116,12 @@ func (r *Runtime) DetachParticipant(ctx context.Context, req agent.DetachPartici
 	if r == nil || r.controllers == nil {
 		return session.Session{}, fmt.Errorf("agent-sdk/runtime: ACP controller backend is not configured")
 	}
-	r.participantMu.Lock()
-	defer r.participantMu.Unlock()
 	ref := session.NormalizeSessionRef(req.SessionRef)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return session.Session{}, err
+	}
+	defer releaseTopology()
 	activeSession, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return session.Session{}, err

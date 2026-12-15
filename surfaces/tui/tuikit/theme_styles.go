@@ -105,32 +105,32 @@ func (t Theme) ReasoningStyle() lipgloss.Style {
 
 // ToolStyle renders tool call/result prefixes.
 func (t Theme) ToolStyle() lipgloss.Style {
-	return t.Tokens().ToolIcon
+	return t.resolvedTokens().ToolIcon
 }
 
 // ToolNameStyle renders tool names.
 func (t Theme) ToolNameStyle() lipgloss.Style {
-	return t.Tokens().ToolName
+	return t.resolvedTokens().ToolName
 }
 
 func (t Theme) ToolArgsStyle() lipgloss.Style {
-	return t.Tokens().ToolArgs
+	return t.resolvedTokens().ToolArgs
 }
 
 func (t Theme) ToolResultStyle() lipgloss.Style {
-	return t.Tokens().ToolResult
+	return t.resolvedTokens().ToolResult
 }
 
 func (t Theme) ToolErrorMarkStyle() lipgloss.Style {
-	return t.Tokens().ToolErrorMark
+	return t.resolvedTokens().ToolErrorMark
 }
 
 func (t Theme) ToolErrorStyle() lipgloss.Style {
-	return t.Tokens().ToolError
+	return t.resolvedTokens().ToolError
 }
 
 func (t Theme) ToolOutputStyle() lipgloss.Style {
-	return t.Tokens().ToolOutput
+	return t.resolvedTokens().ToolOutput
 }
 
 // UserStyle renders user messages in a subtle chat bubble-like background.
@@ -207,27 +207,27 @@ func (t Theme) TranscriptLabelStyle() lipgloss.Style {
 }
 
 func (t Theme) MarkdownHeadingStyle() lipgloss.Style {
-	return t.Tokens().MarkdownHeading
+	return t.resolvedTokens().MarkdownHeading
 }
 
 func (t Theme) MarkdownLinkStyle() lipgloss.Style {
-	return t.Tokens().MarkdownLink
+	return t.resolvedTokens().MarkdownLink
 }
 
 func (t Theme) MarkdownInlineCodeStyle() lipgloss.Style {
-	return t.Tokens().MarkdownInlineCode
+	return t.resolvedTokens().MarkdownInlineCode
 }
 
 func (t Theme) MarkdownCodeBlockStyle() lipgloss.Style {
-	return t.Tokens().MarkdownCodeBlock
+	return t.resolvedTokens().MarkdownCodeBlock
 }
 
 func (t Theme) MarkdownQuoteStyle() lipgloss.Style {
-	return t.Tokens().MarkdownQuote
+	return t.resolvedTokens().MarkdownQuote
 }
 
 func (t Theme) MarkdownRuleStyle() lipgloss.Style {
-	return t.Tokens().MarkdownRule
+	return t.resolvedTokens().MarkdownRule
 }
 
 // LogBlockStyle renders log/tool output lines with a subtle left border

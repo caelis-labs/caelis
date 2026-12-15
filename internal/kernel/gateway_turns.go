@@ -19,10 +19,11 @@ import (
 )
 
 func (g *Gateway) BeginTurn(ctx context.Context, req BeginTurnRequest) (BeginTurnResult, error) {
-	if err := g.waitForTurnStart(ctx); err != nil {
+	ref, err := g.turnStartTarget(ctx, req.SessionRef, "")
+	if err != nil {
 		return BeginTurnResult{}, err
 	}
-	activeSession, err := g.sessions.Session(ctx, req.SessionRef)
+	activeSession, err := g.sessions.Session(ctx, ref)
 	if err != nil {
 		return BeginTurnResult{}, wrapSessionError(err)
 	}

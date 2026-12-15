@@ -113,12 +113,17 @@ type Theme struct {
 
 // Tokens returns the resolved semantic design tokens for this theme.
 func (t *Theme) Tokens() Tokens {
-	if t.tokens != nil {
-		return *t.tokens
+	return *t.resolvedTokens()
+}
+
+// Style accessors copy only the requested style. Never expose the shared
+// table to a caller that can mutate it.
+func (t *Theme) resolvedTokens() *Tokens {
+	if t.tokens == nil {
+		tok := resolveTokens(*t)
+		t.tokens = &tok
 	}
-	tok := resolveTokens(*t)
-	t.tokens = &tok
-	return tok
+	return t.tokens
 }
 
 // InvalidateTokens clears the cached tokens after a theme mutation.

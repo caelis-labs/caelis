@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
@@ -196,14 +197,23 @@ func (r *Runtime) appendInputEvents(ctx context.Context, ref session.SessionRef,
 		return nil, nil
 	}
 	guard := session.RuntimeMutationGuard(ctx)
+	var saved []*session.Event
+	var err error
 	if len(events) == 1 {
-		event, err := r.sessions.AppendEvent(ctx, session.AppendEventRequest{SessionRef: ref, MutationGuard: guard, Event: events[0]})
-		if err != nil {
-			return nil, err
+		var event *session.Event
+		event, err = r.sessions.AppendEvent(ctx, session.AppendEventRequest{SessionRef: ref, MutationGuard: guard, Event: events[0]})
+		if err == nil {
+			return []*session.Event{event}, nil
 		}
-		return []*session.Event{event}, nil
+	} else {
+		saved, err = r.sessions.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: ref, MutationGuard: guard, Events: events})
 	}
-	return r.sessions.AppendEvents(ctx, session.AppendEventsRequest{SessionRef: ref, MutationGuard: guard, Events: events})
+	if err == nil || ctx.Err() != nil || !session.IsCommitted(err) && !errorcode.Is(err, errorcode.Timeout) {
+		return saved, err
+	}
+	// Reconcile the original durable input without re-entering the
+	// submission pipeline or repeating any hook.
+	return r.confirmEventBatch(ctx, ref, events, err)
 }
 
 // localInputContext keeps safe-point persistence and final admission closure

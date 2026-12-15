@@ -565,3 +565,70 @@ func sourceGroupFixtureMode() policy.Mode {
 		return decision, nil
 	}}
 }
+
+func TestAuthorizationBlockedSessionDoesNotStopDispatchOrRevocation(t *testing.T) {
+	r, slow, store := authorizationTestSession(t)
+	other, err := store.(session.Lifecycle).StartSession(t.Context(), session.StartSessionRequest{AppName: "test", UserID: "owner", Workspace: session.WorkspaceRef{Key: "test", CWD: slow.CWD}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	suspended := &policyDispatchPermit{runtime: r, session: slow, decision: policy.Decision{Action: policy.ActionAllow, Authorization: authorizationTestRequirement(slow), Validate: func(ctx context.Context, _ string) (func(), error) {
+		close(entered)
+		select {
+		case <-resume:
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}}
+	go func() { done <- suspended.consume(t.Context()) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("did not enter validation: %v", err)
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("validation stalled")
+	}
+	defer func() {
+		close(resume)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	same := &policyDispatchPermit{runtime: r, session: slow, decision: policy.Decision{Action: policy.ActionAllow, Authorization: authorizationTestRequirement(slow)}}
+	guarded := make(chan error, 1)
+	go func() { guarded <- same.consume(short) }()
+	select {
+	case err := <-guarded:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("same Session passed an active dispatch: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled dispatch did not leave the queue")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	progress := make(chan error, 1)
+	go func() {
+		a := authorizationTestRequirement(other)
+		permit := &policyDispatchPermit{runtime: r, session: other, decision: policy.Decision{Action: policy.ActionAllow, Authorization: a}}
+		if err := permit.consume(ctx); err != nil {
+			progress <- err
+			return
+		}
+		progress <- r.RevokeAuthorization(ctx, other.SessionRef, a.Scope, "other-revoke")
+	}()
+	select {
+	case err := <-progress:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("other Session blocked behind policy validation")
+	}
+}

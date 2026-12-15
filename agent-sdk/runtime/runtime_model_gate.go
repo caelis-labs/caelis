@@ -314,7 +314,7 @@ func (r *Runtime) autoCompactModelRequestView(
 	if err := ctx.Err(); err != nil {
 		return autoCompactModelRequestView{}, false, err
 	}
-	loaded, err := r.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: ref})
+	loaded, err := r.loadInvocationSession(ctx, ref, true)
 	if err != nil {
 		return autoCompactModelRequestView{}, false, err
 	}

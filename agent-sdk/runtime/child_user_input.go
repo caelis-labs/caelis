@@ -25,9 +25,12 @@ func (r *Runtime) SubmitUserChildInput(ctx context.Context, ref session.SessionR
 	if userID == "" || (input == "" && len(parts) == 0) {
 		return agent.ChildInputResult{}, errorcode.New(errorcode.InvalidArgument, "User identity and input are required")
 	}
-	r.participantMu.Lock()
-	defer r.participantMu.Unlock()
 	ref = session.NormalizeSessionRef(ref)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return agent.ChildInputResult{}, err
+	}
+	defer releaseTopology()
 	active, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return agent.ChildInputResult{}, err
@@ -40,7 +43,7 @@ func (r *Runtime) SubmitUserChildInput(ctx context.Context, ref session.SessionR
 		return agent.ChildInputResult{}, errorcode.New(errorcode.InvalidArgument, "Target is not a delegated child")
 	}
 	user := session.ActorRef{Kind: session.ActorKindUser, ID: userID, Name: "user"}
-	return r.submitChildInputLocked(ctx, ref, active, agent.ChildInputCommand{
+	return r.submitChildInputLocked(ctx, ref, releaseTopology, active, agent.ChildInputCommand{
 		Target: binding.ID, Source: user, UserInput: true, Input: input, ContentParts: parts,
 	}, user, nil, nil)
 }

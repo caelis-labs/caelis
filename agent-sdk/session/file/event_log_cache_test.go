@@ -1,7 +1,9 @@
 package file
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -44,6 +46,42 @@ func TestAppendEventsCacheReadsHistoryOnceThenOnlyAppendedTail(t *testing.T) {
 	appendLifecycleEvents(t, store, active.SessionRef, 11, 1)
 	if reads != 1 {
 		t.Fatalf("append after cross-Store commit decoded lines = %d, want external tail only", reads)
+	}
+}
+
+func TestAdmissionIndexSurvivesWorkerRotation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := newLogicalTestStore(t, Config{RootDir: t.TempDir()})
+	const count = 24
+	var refs []session.SessionRef
+	for range count {
+		active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "test", UserID: "user"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendLifecycleEvents(t, store, active.SessionRef, 0, 32)
+		// A UI at each Session reads history once. Only payloads should
+		// fall out of the decoded cache while the small indexes still fit.
+		if _, err := store.LoadSession(ctx, session.LoadSessionRequest{SessionRef: active.SessionRef}); err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, active.SessionRef)
+	}
+	reads := 0
+	store.eventLogLineRead = func(_ string, _ int, _ int64) { reads++ }
+	for _, ref := range refs {
+		appendLifecycleEvents(t, store, ref, 32, 1)
+		rev, open, err := store.PendingToolCalls(ctx, ref)
+		if err != nil || rev == 0 || len(open) != 0 {
+			t.Fatalf("invalid admission: rev=%d open=%d err=%v", rev, len(open), err)
+		}
+	}
+	if reads != count {
+		t.Fatalf("scanned %d lines for %d hot Sessions, want only the new tail on each", reads, count)
+	}
+	if len(store.eventLogCaches) > maxEventLogCaches || store.eventAppendIndexBytes > maxEventAppendIndexBytes {
+		t.Fatal("cache budget exceeded")
 	}
 }
 
@@ -109,7 +147,7 @@ func TestEventLogCacheIsStrictlyBounded(t *testing.T) {
 	store := newLogicalTestStore(t, Config{})
 	store.eventLogCaches = map[string]*eventLogCache{}
 	for i := 0; i < maxEventLogCaches+3; i++ {
-		store.storeEventLogCache(string(rune('a'+i)), &eventLogCache{size: 1})
+		store.storeEventLogCache(string(rune('a'+i)), &eventLogCache{eventAppendIndex: eventAppendIndex{size: 1}})
 	}
 	if len(store.eventLogCaches) != maxEventLogCaches {
 		t.Fatalf("event log cache count = %d, want %d", len(store.eventLogCaches), maxEventLogCaches)
@@ -117,7 +155,7 @@ func TestEventLogCacheIsStrictlyBounded(t *testing.T) {
 	if store.eventLogCacheBytes != int64(maxEventLogCaches) {
 		t.Fatalf("event log cache bytes = %d, want %d", store.eventLogCacheBytes, maxEventLogCaches)
 	}
-	store.storeEventLogCache("oversized", &eventLogCache{size: maxEventLogCacheBytes + 1})
+	store.storeEventLogCache("oversized", &eventLogCache{eventAppendIndex: eventAppendIndex{size: maxEventLogCacheBytes + 1}})
 	if _, ok := store.eventLogCaches["oversized"]; ok {
 		t.Fatal("oversized event log was cached")
 	}
@@ -510,11 +548,11 @@ func TestPrewarmedEventAppendIndexSurvivesCacheEvictionAndAdmissionLimit(t *test
 		t.Fatalf("evicted prewarm = seq %d/%d reads, want seq 8 without rescan", index.records.LastSeq, reads)
 	}
 
-	oversized := cloneEventAppendIndex(index)
+	oversized := *index
 	oversized.bytes = maxEventAppendIndexBytes + 1
 	store.removeEventAppendIndex(logPath)
 	reads = 0
-	index, err = store.readEventAppendIndexContext(context.Background(), documentPath, oversized)
+	index, err = store.readEventAppendIndexContext(context.Background(), documentPath, &oversized)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,5 +583,85 @@ func BenchmarkAppendEventWarmCache835(b *testing.B) {
 		if _, err := store.AppendEvent(context.Background(), session.AppendEventRequest{SessionRef: active.SessionRef, Event: retry}); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// The WAL is authoritative. A warm decoded prefix can accelerate append
+// only when the physical log still ends immediately before this batch.
+func TestTransactionRechecksWarmTailAfterCommit(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "partial", "conflict", "truncated"} {
+		t.Run(scenario, func(t *testing.T) {
+			store, active := newEventPageIndexFixture(t, 2)
+			path, err := store.resolveWritePath(active)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logPath := eventLogPath(path)
+			before, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lines []json.RawMessage
+			store.transactionFault = func(phase string) error {
+				if phase != "after_commit" {
+					return nil
+				}
+				if store.decodedLog(path) == nil {
+					t.Fatal("expected warm decoded preparation")
+				}
+				wal, err := os.ReadFile(transactionPath(path))
+				if err != nil {
+					return err
+				}
+				var batch struct{ Events []json.RawMessage }
+				if err := json.Unmarshal(wal, &batch); err != nil {
+					return err
+				}
+				lines = batch.Events
+				if len(lines) != 2 {
+					t.Fatal("wrong WAL batch")
+				}
+				if scenario == "unchanged" {
+					return nil
+				}
+				if scenario == "truncated" {
+					return os.WriteFile(logPath, before[:bytes.IndexByte(before, '\n')+1], 0600)
+				}
+				first := lines[0]
+				if scenario == "conflict" {
+					first = bytes.Replace(first, []byte("event-0003"), []byte("other-0003"), 1)
+					if bytes.Equal(first, lines[0]) {
+						t.Fatal("fixture failed to change identity")
+					}
+				}
+				return os.WriteFile(logPath, append(append(before[:len(before):len(before)], first...), '\n'), 0600)
+			}
+			var events []*session.Event
+			for _, id := range []string{"event-0003", "event-0004"} {
+				events = append(events, &session.Event{ID: id, Type: session.EventTypeLifecycle, Visibility: session.VisibilityCanonical, Lifecycle: &session.EventLifecycle{Status: "completed", Reason: id}})
+			}
+			_, err = store.AppendEvents(t.Context(), session.AppendEventsRequest{SessionRef: active.SessionRef, Events: events})
+			if scenario == "conflict" || scenario == "truncated" {
+				var conflict *session.EventConflictError
+				if !session.IsCommitted(err) || !errors.As(err, &conflict) {
+					t.Fatalf("lost conflicting commit: %v", err)
+				}
+				if _, err := os.Stat(transactionPath(path)); err != nil {
+					t.Fatal("missing recovery WAL", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			log, err := os.ReadFile(logPath)
+			want := before
+			for _, line := range lines {
+				want = append(append(want, line...), '\n')
+			}
+			if err != nil || !bytes.Equal(log, want) {
+				t.Fatalf("log did not apply the exact missing WAL records once: %v", err)
+			}
+		})
 	}
 }

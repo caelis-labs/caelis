@@ -66,12 +66,18 @@ func (o *sessionWorkbenchObserver) ObserveTurnEvent(ctx context.Context, env eve
 		if o.turnID != "" && env.TurnID == o.turnID && env.SessionID == o.ref.SessionID {
 			write, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			result, err := o.store.FinishTurn(write, o.turn, o.lastResult, env.Lifecycle.State)
+			cancel()
 			if env.Lifecycle.State == eventstream.LifecycleStateFailed {
-				if err := o.mirrorFailure(write, &env); err != nil && o.diagnostics != nil {
-					o.diagnostics.Warn("Control Turn failure unavailable for replay", "session_id", o.ref.SessionID, "turn_id", o.turnID, "code", (eventstream.Envelope{Err: err}).FailureCode())
+				// A slow workbench index cannot consume the independent Session
+				// replay budget or replace the producer's original terminal error.
+				started := time.Now()
+				mirror, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				mirrorErr := o.mirrorFailure(mirror, &env)
+				stop()
+				if mirrorErr != nil && o.diagnostics != nil {
+					o.diagnostics.Warn("Control Turn failure unavailable for replay", "session_id", o.ref.SessionID, "turn_id", o.turnID, "phase", "failure_replay", "elapsed_ms", time.Since(started).Milliseconds(), "code", (eventstream.Envelope{Err: mirrorErr}).FailureCode())
 				}
 			}
-			cancel()
 			seq = max(result, o.lastResult)
 			if err != nil && o.diagnostics != nil {
 				o.diagnostics.Warn("Session workbench could not record terminal outcome", "session_id", o.ref.SessionID, "error", err)
@@ -102,16 +108,28 @@ func (o *sessionWorkbenchObserver) mirrorFailure(ctx context.Context, env *event
 		head.Lifecycle != nil && eventstream.IsTerminalLifecycleState(head.Lifecycle.Status) {
 		return errors.New("unconfirmed Session Turn head")
 	}
+	key := "turn-failure:" + o.turnID
 	stored, err := o.events.AppendEvent(ctx, session.AppendEventRequest{
 		SessionRef: o.ref, ExpectedRevision: &cut.Session.Revision,
 		MutationGuard: session.ControlMutationGuard(session.ControlMutationPurposeLifecycle),
 		Event: &session.Event{
-			Type: session.EventTypeLifecycle, Visibility: session.VisibilityMirror, Time: env.OccurredAt,
+			Type: session.EventTypeLifecycle, Visibility: session.VisibilityMirror, Time: env.OccurredAt, IdempotencyKey: key,
 			Scope: &session.EventScope{TurnID: o.turnID}, Lifecycle: &session.EventLifecycle{Status: eventstream.LifecycleStateFailed},
 		},
 	})
 	if err != nil {
-		return err
+		if !session.IsCommitted(err) && !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		// The file Store can lose its response after committing the WAL. A
+		// later head cannot authorize a second mirror or position this failure.
+		read, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		confirmed, readErr := reader.EventCheckpoint(read, o.ref)
+		stored = confirmed.LastClientReplayEvent
+		if readErr != nil || stored == nil || stored.Seq <= head.Seq || !session.IsMirror(stored) || stored.IdempotencyKey != key || stored.Lifecycle == nil || stored.Lifecycle.Status != eventstream.LifecycleStateFailed {
+			return errors.Join(err, readErr)
+		}
 	}
 	// Use the same position for live publication and replay. Keep live
 	// execution targets and error details out of durable history.

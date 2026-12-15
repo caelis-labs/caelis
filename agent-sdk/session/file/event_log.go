@@ -43,10 +43,11 @@ func (s *Store) eventsForDocumentContext(ctx context.Context, doc persistedDocum
 	return s.readCachedEventLogContext(ctx, path)
 }
 
-// readEventHistory captures the document and its committed log together. Large
+// readEventHistory returns a document and its immutable committed log. Callers
+// must isolate all events before exposing them outside the Store. Large
 // logs cannot use the decoded cache, so scan their complete append-only prefix
 // after releasing the Store and root locks that metadata and Control need.
-func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, limit int, includeTransient bool) (persistedDocument, []*session.Event, error) {
+func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef) (persistedDocument, []*session.Event, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -88,7 +89,9 @@ func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, li
 				return err
 			}
 			if complete {
-				s.removeEventLogCache(path)
+				s.cacheMu.Lock()
+				s.demoteEventLogCacheLocked(path)
+				s.cacheMu.Unlock()
 				snapshotSize = info.Size()
 				return nil
 			}
@@ -102,13 +105,14 @@ func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, li
 		return persistedDocument{}, nil, err
 	}
 	if snapshotSize > 0 {
-		if err := s.eventHistoryReadMu.LockContext(ctx); err != nil {
+		unlock, err := s.eventHistoryReadMu.lock(ctx, log.Name())
+		if err != nil {
 			return persistedDocument{}, nil, err
 		}
-		defer s.eventHistoryReadMu.Unlock()
+		defer unlock()
 		prefix := io.NewSectionReader(log, 0, snapshotSize)
 		var offset int64
-		events, offset, _, _, err = s.readEventLogTailContext(ctx, prefix, log.Name(), 0, 0, eventPageCheckpoint{})
+		events, offset, _, _, err = s.readEventLogTailContext(ctx, prefix, log.Name(), 0, 0, eventPageCheckpoint{}, nil)
 		if err != nil {
 			return persistedDocument{}, nil, err
 		}
@@ -116,12 +120,31 @@ func (s *Store) readEventHistory(ctx context.Context, ref session.SessionRef, li
 			return persistedDocument{}, nil, fmt.Errorf("agent-sdk/session/file: event log %s changed during history read", log.Name())
 		}
 	}
-	return doc, session.FilterEvents(events, limit, includeTransient), nil
+	return doc, events, nil
+}
+
+func encodeEventLines(events []*session.Event) ([]json.RawMessage, error) {
+	lines := make([]json.RawMessage, len(events))
+	for i, event := range events {
+		raw, err := session.MarshalEventJSON(event)
+		if err != nil {
+			return nil, err
+		}
+		lines[i] = raw
+	}
+	return lines, nil
 }
 
 func (s *Store) appendEventLogTransaction(documentPath string, events []*session.Event) error {
-	events = persistedEvents(events)
-	if len(events) == 0 {
+	lines, err := encodeEventLines(persistedEvents(events))
+	if err != nil {
+		return err
+	}
+	return s.appendEventLogLines(documentPath, lines)
+}
+
+func (s *Store) appendEventLogLines(documentPath string, lines []json.RawMessage) error {
+	if len(lines) == 0 {
 		return nil
 	}
 	path := eventLogPath(documentPath)
@@ -136,11 +159,7 @@ func (s *Store) appendEventLogTransaction(documentPath string, events []*session
 		return err
 	}
 	var buf bytes.Buffer
-	for _, event := range events {
-		raw, err := session.MarshalEventJSON(event)
-		if err != nil {
-			return err
-		}
+	for _, raw := range lines {
 		buf.Write(raw)
 		buf.WriteByte('\n')
 	}
@@ -236,6 +255,21 @@ func (s *Store) readEventLogPage(ctx context.Context, documentPath string, req s
 		}
 	}
 
+	// Priming a feed will soon be followed by Turn admission. Share only
+	// records the page actually decodes. A finite or sparse lookup must
+	// never expand its read to build another index.
+	var admission *eventAppendIndex
+	var hidden []hiddenEventRun
+	extend := req.Visibility == session.EventPageClientReplay && req.ThroughSeq == 0 && !s.preferDecodedAppend(documentPath, info.Size())
+	filtered := req.Visibility == session.EventPageClientReplay || req.Visibility == session.EventPageCanonical
+	if checkpoint.Offset < info.Size() && (extend || (filtered && s.hasHiddenRuns(path, checkpoint))) {
+		unlock, err := s.eventAppendIndexMu.lock(ctx, documentPath)
+		if err != nil {
+			return session.EventPage{}, err
+		}
+		defer unlock()
+		admission, hidden = s.replayAppendIndex(ctx, file, path, info, checkpoint, extend)
+	}
 	out := session.EventPage{NextSeq: req.AfterSeq}
 	reader := bufio.NewReaderSize(file, eventLogReadBufferSize)
 	lineNo := checkpoint.LineNo
@@ -245,6 +279,16 @@ func (s *Store) readEventLogPage(ctx context.Context, documentPath string, req s
 	for {
 		if err := ctx.Err(); err != nil {
 			return session.EventPage{}, err
+		}
+		if len(hidden) > 0 && hidden[0].start == offset && (req.ThroughSeq == 0 || hidden[0].through <= req.ThroughSeq) {
+			run := hidden[0]
+			hidden = hidden[1:]
+			if _, err := file.Seek(run.last, io.SeekStart); err != nil {
+				return session.EventPage{}, err
+			}
+			reader.Reset(file)
+			offset = run.last
+			lineNo += run.lines - 1
 		}
 		lineStart := offset
 		line, readErr := readEventLogLine(reader, &overflow)
@@ -285,6 +329,13 @@ func (s *Store) readEventLogPage(ctx context.Context, documentPath string, req s
 			if err != nil {
 				return session.EventPage{}, err
 			}
+			if admission != nil && lineStart == admission.offset {
+				admission.add(event, eventAppendRecord{offset: lineStart, length: len(line)})
+				admission.offset, admission.lineNo = offset, lineNo
+				if event.Seq > 0 {
+					admission.tail = lineCheckpoint
+				}
+			}
 			if event.Seq > req.AfterSeq && (req.ThroughSeq == 0 || event.Seq <= req.ThroughSeq) {
 				visible := session.EventMatchesPageVisibility(event, req.Visibility)
 				if visible && len(out.Events) >= req.Limit {
@@ -310,6 +361,9 @@ func (s *Store) readEventLogPage(ctx context.Context, documentPath string, req s
 	if eventPageFileSnapshotChanged(info, endInfo) {
 		s.invalidateEventPageIndex(path)
 		return session.EventPage{}, fmt.Errorf("agent-sdk/session/file: event log %s changed during page read", path)
+	}
+	if admission != nil && admission.offset > 0 {
+		s.publishAppendIndex(path, admission, endInfo)
 	}
 	s.recordEventPageCheckpoint(path, lastConsumed)
 	return out, nil
@@ -383,9 +437,9 @@ func eventLogPath(documentPath string) string {
 	return strings.TrimSuffix(documentPath, ".json") + ".events.jsonl"
 }
 
-// readEventLogCheckpoint reads the durable high-water mark and nearest
-// client-replay event from complete records at the tail.
-func readEventLogCheckpoint(ctx context.Context, path string) (uint64, *session.Event, error) {
+// readEventLogCheckpoint reads the durable high-water mark and, when
+// requested, the nearest client-replay event from complete tail records.
+func readEventLogCheckpoint(ctx context.Context, path string, replay bool) (uint64, *session.Event, error) {
 	var throughSeq uint64
 	var lastReplay *session.Event
 	err := walkEventLogTail(ctx, path, func(raw []byte) (bool, error) {
@@ -395,6 +449,9 @@ func readEventLogCheckpoint(ctx context.Context, path string) (uint64, *session.
 		}
 		if throughSeq == 0 {
 			throughSeq = event.Seq
+		}
+		if !replay {
+			return throughSeq > 0, nil
 		}
 		if lastReplay == nil && session.IsClientReplayEvent(event) {
 			lastReplay = session.CloneEvent(event)

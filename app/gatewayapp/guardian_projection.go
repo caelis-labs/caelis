@@ -30,15 +30,15 @@ func (p *guardianProjection) read(ctx context.Context, service session.Service, 
 	if !ok || !checkpointOK {
 		return nil, p.cursor, fmt.Errorf("guardian requires canonical event pagination and checkpoints")
 	}
-	cut, err := checkpoints.EventCheckpoint(ctx, ref)
+	_, through, err := session.ReadEventHighWater(ctx, checkpoints, ref)
 	if err != nil {
 		return nil, p.cursor, err
 	}
-	if cut.ThroughSeq < p.after {
+	if through < p.after {
 		p.after, p.cursor, p.events = 0, guardianParentCanonicalCursor{}, nil
 	}
-	for p.after < cut.ThroughSeq {
-		page, err := reader.EventsPage(ctx, session.EventPageRequest{SessionRef: ref, AfterSeq: p.after, ThroughSeq: cut.ThroughSeq, Limit: 64, Visibility: session.EventPageCanonical})
+	for p.after < through {
+		page, err := reader.EventsPage(ctx, session.EventPageRequest{SessionRef: ref, AfterSeq: p.after, ThroughSeq: through, Limit: 64, Visibility: session.EventPageCanonical})
 		if err != nil {
 			return nil, p.cursor, err
 		}
@@ -55,7 +55,7 @@ func (p *guardianProjection) read(ctx context.Context, service session.Service, 
 			}
 		}
 		if !page.HasMore {
-			p.after = cut.ThroughSeq
+			p.after = through
 			break
 		}
 		if page.NextSeq <= p.after {

@@ -41,9 +41,7 @@ func (tm *taskRuntime) lookupCommand(ctx context.Context, ref session.SessionRef
 	if err != nil {
 		return nil, err
 	}
-	tm.mu.Lock()
-	tm.tasks[rehydrated.ref.TaskID] = rehydrated
-	tm.mu.Unlock()
+	tm.installCommandTask(rehydrated)
 	return rehydrated, nil
 }
 
@@ -82,6 +80,10 @@ func (tm *taskRuntime) commandFromDurableEntry(entry *taskapi.Entry) (*commandTa
 	tm.mu.RLock()
 	current := tm.tasks[strings.TrimSpace(entry.TaskID)]
 	tm.mu.RUnlock()
+	if current != nil && strings.TrimSpace(current.sessionRef.SessionID) != strings.TrimSpace(entry.Session.SessionID) {
+		// Never retarget an installed command or its live producer.
+		current = nil
+	}
 	if current != nil {
 		current.mu.Lock()
 		sameRequest := current.requestDigest == taskSpecString(entry.Spec, "command_request_digest")
@@ -107,7 +109,6 @@ func (tm *taskRuntime) commandFromDurableEntry(entry *taskapi.Entry) (*commandTa
 		current.mu.Unlock()
 		return tm.rehydrateCommandTask(entry)
 	}
-	current.sessionRef = session.NormalizeSessionRef(entry.Session)
 	current.handle = firstNonEmpty(entry.Handle, taskSpecString(entry.Spec, "handle"), taskStringValue(entry.Metadata["handle"]))
 	current.command = taskSpecString(entry.Spec, "command")
 	current.workdir = taskSpecString(entry.Spec, "workdir")

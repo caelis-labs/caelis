@@ -574,7 +574,7 @@ func TestCodeModeNativeOwnerSupersedesHistoricalMCPBinding(t *testing.T) {
 	events := []*session.Event{{Type: session.EventTypeToolCall, Visibility: session.VisibilityMirror, Tool: &session.EventTool{
 		Name: prior.Name, Binding: &binding, Status: "pending", Parent: &session.EventParentTool{Kind: codemode.ToolKind},
 	}}}
-	if err := host.prepareTargets(t.Context(), events); err != nil {
+	if err := host.prepareTargets(t.Context(), codeModeBindings(events)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := host.resolveTarget(t.Context(), prior.Name, false); err != nil {

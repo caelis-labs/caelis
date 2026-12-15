@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -974,10 +975,6 @@ func TestTaskStateSteeringMatchesFullMetadataDecoder(t *testing.T) {
 func TestTaskStateReadHonorsCanceledStoreAcquisition(t *testing.T) {
 	t.Parallel()
 	store := NewTaskStore(newLogicalTestStore(t, Config{RootDir: t.TempDir()}))
-	if err := store.store.mu.LockContext(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	defer store.store.mu.Unlock()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := store.ReadTaskStates(ctx, taskSessionRef("canceled"), nil)
@@ -1050,5 +1047,101 @@ func TestTaskStoreSubagentCancellationPreservesIdentityAndGeneration(t *testing.
 				}
 			}
 		})
+	}
+}
+
+func TestTaskAdmissionSkipsCompletedPayloads(t *testing.T) {
+	files := newLogicalTestStore(t, Config{RootDir: t.TempDir()})
+	tasks := NewTaskStore(files)
+	ref := taskSessionRef("owner")
+	for _, e := range []*task.Entry{
+		{TaskID: "old", Session: ref, Handle: "script-1", Kind: task.KindCodeMode, State: task.StateCompleted},
+		{TaskID: "command", Session: ref, Handle: "command", Kind: task.KindCommand, State: task.StateRunning, Running: true},
+		{TaskID: "child", Session: ref, Handle: "agent", Kind: task.KindSubagent, State: task.StateCompleted},
+		{TaskID: "other", Session: taskSessionRef("other"), Handle: "foreign", Kind: task.KindCommand, Running: true},
+		{TaskID: "legacy", Session: ref, Kind: task.KindCommand, State: task.StateCompleted, Metadata: map[string]any{"handle": "@Early"}},
+	} {
+		if err := tasks.Upsert(t.Context(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := files.openTaskIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Detect even an attempted decode of completed scripts. The full
+	// listing must still report the malformed payload.
+	if _, err := db.Exec("UPDATE tasks SET handle='' WHERE task_id='legacy'; UPDATE tasks SET spec_json='{' WHERE task_id='old'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.ListSession(t.Context(), ref); err == nil {
+		t.Fatal("fixture has no broken historical payload")
+	}
+	handles, err := tasks.ListTaskHandles(t.Context(), ref)
+	slices.Sort(handles)
+	if err != nil || !slices.Equal(handles, []string{"agent", "command", "early", "script-1"}) {
+		t.Fatalf("handles=%v err=%v", handles, err)
+	}
+	handles, err = tasks.ListTaskHandles(t.Context(), ref, "@Early", "SCRIPT-1", "missing", "foreign")
+	slices.Sort(handles)
+	if err != nil || !slices.Equal(handles, []string{"early", "script-1"}) {
+		t.Fatalf("occupied candidates=%v err=%v", handles, err)
+	}
+	if got, err := tasks.ListTaskHandles(t.Context(), ref, "script", "script-2"); err != nil || len(got) != 0 {
+		t.Fatalf("free candidates=%v err=%v", got, err)
+	}
+	entries, err := tasks.ListRecoveryTasks(t.Context(), ref)
+	if err != nil || len(entries) != 2 || entries[0].TaskID != "child" || entries[1].TaskID != "command" {
+		t.Fatalf("unexpected recovery set %v %v", entries, err)
+	}
+	ref.UserID = "different"
+	if got, err := tasks.ListTaskHandles(t.Context(), ref); err != nil || len(got) != 0 {
+		t.Fatalf("wrong owner: %v %v", got, err)
+	}
+	if got, err := tasks.ListRecoveryTasks(t.Context(), ref); err != nil || len(got) != 0 {
+		t.Fatalf("wrong owner: %v %v", got, err)
+	}
+}
+
+func TestTaskAdmissionIndependentPostCommit(t *testing.T) {
+	files := newLogicalTestStore(t, Config{RootDir: t.TempDir()})
+	tasks := NewTaskStore(files)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	files.transactionFault = func(phase string) error {
+		if phase == "task_index_post_commit" {
+			close(entered)
+			<-resume
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	entry := func(owner, id string) *task.Entry {
+		return &task.Entry{TaskID: id, Session: taskSessionRef(owner), Kind: task.KindCommand, Handle: "command", State: task.StateRunning, Running: true}
+	}
+	go func() { done <- tasks.Upsert(t.Context(), entry("first", "one")) }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("first task did not reach post-commit: %v", err)
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("first task stalled")
+	}
+	defer func() {
+		close(resume)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	other := NewTaskStore(newLogicalTestStore(t, Config{RootDir: files.rootDir}))
+	if _, err := other.Put(ctx, task.PutRequest{Entry: entry("second", "two")}); err != nil {
+		t.Fatal("unrelated task", err)
+	}
+	var conflict *task.RevisionConflictError
+	if _, err := other.Put(ctx, task.PutRequest{Entry: entry("second", "one")}); !errors.As(err, &conflict) {
+		t.Fatalf("global task id reclaimed: %v", err)
 	}
 }

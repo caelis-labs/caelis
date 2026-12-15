@@ -453,3 +453,46 @@ func (b *blockingOperationBackend) RecoverControlCommand(
 	b.recoverCalls.Add(1)
 	return CommandResult{}, false, nil
 }
+
+func TestPromptAdmissionSkipsBusyLedgerMaintenance(t *testing.T) {
+	store := newTestSQLiteOperationStore(t, filepath.Join(t.TempDir(), "control.sqlite"), OperationRetentionConfig{})
+	backend := &recordingCommandBackend{}
+	client := newTestCommandService(t, allowAuthorizer{}, store, backend)
+	for _, tt := range []struct {
+		name string
+		lock *sync.Mutex
+	}{{"sweep", &store.sweepMu}, {"initialization", &store.policyMu}} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			request := PromptRequest{WriteBase: WriteBase{SessionID: "active", OperationID: "input-" + tt.name}, Input: "send"}
+			before := backend.calls
+			tt.lock.Lock()
+			done := make(chan error, 1)
+			go func() {
+				for range 2 {
+					result, err := client.Prompt(ctx, Principal{ID: "owner"}, request)
+					if err != nil {
+						done <- err
+						return
+					}
+					if result.Outcome != OutcomeCommitted {
+						done <- errors.New("missing committed result")
+						return
+					}
+				}
+				done <- nil
+			}()
+			select {
+			case err := <-done:
+				tt.lock.Unlock()
+				if err != nil || backend.calls != before+1 {
+					t.Fatalf("prompt: %v effects=%d", err, backend.calls-before)
+				}
+			case <-ctx.Done():
+				tt.lock.Unlock()
+				t.Fatalf("prompt queued behind maintenance: %v", <-done)
+			}
+		})
+	}
+}

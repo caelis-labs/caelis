@@ -240,8 +240,11 @@ func (r *Runtime) ResolveApproval(ctx context.Context, req approval.ResolveReque
 		return err
 	}
 	if token.Authorization != nil {
-		r.authorizationMu.Lock()
-		defer r.authorizationMu.Unlock()
+		release, err := r.authorizationOrder.acquire(ctx, ref)
+		if err != nil {
+			return err
+		}
+		defer release()
 		token, err = r.approvalRecord(ctx, ref, req.RequestID)
 		if err != nil {
 			return err
@@ -388,25 +391,15 @@ func approvalRecordEvent(token session.ApprovalRecord) *session.Event {
 }
 
 func (r *Runtime) approvalRecord(ctx context.Context, ref session.SessionRef, tokenID string) (session.ApprovalRecord, error) {
-	events, err := r.sessions.Events(ctx, session.EventsRequest{SessionRef: ref, IncludeTransient: true})
+	tokenID = strings.TrimSpace(tokenID)
+	record, err := session.ReadApprovalEvent(ctx, r.sessions, ref, tokenID)
 	if err != nil {
 		return session.ApprovalRecord{}, err
 	}
-	tokenID = strings.TrimSpace(tokenID)
-	var latest session.ApprovalRecord
-	for _, event := range events {
-		if event == nil || event.Approval == nil || event.Approval.RequestID != tokenID {
-			continue
-		}
-		candidate := session.CloneApprovalRecord(*event.Approval)
-		if candidate.Revision > latest.Revision {
-			latest = candidate
-		}
-	}
-	if latest.Revision == 0 {
+	if record == nil || record.Approval == nil || record.Approval.Revision == 0 {
 		return session.ApprovalRecord{}, fmt.Errorf("agent-sdk/runtime: approval record %q not found", tokenID)
 	}
-	return latest, nil
+	return *record.Approval, nil
 }
 
 func approvalDecisionEqual(token session.ApprovalRecord, decision approval.Response) bool {

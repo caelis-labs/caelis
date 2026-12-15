@@ -151,7 +151,7 @@ func (b *controlCommandBackend) createSession(ctx context.Context, principal app
 		}
 	}
 	if req.Profile == nil {
-		s.primeControlSession(ctx, &result)
+		s.primeControlSession(ctx, appserver.ActionSessionCreate, &result)
 	}
 	return result, nil
 }

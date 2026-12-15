@@ -28,11 +28,11 @@ type SessionWorkbenchTurn struct {
 // BeginTurn persists a recovery position before the producer can append results.
 // SQLite assigns the order while the Kernel still owns the Session's active slot.
 func (s *SessionWorkbenchStore) BeginTurn(ctx context.Context, ref session.SessionRef, turnID string) (SessionWorkbenchTurn, error) {
-	cut, err := s.events.EventCheckpoint(ctx, ref)
+	resolved, through, err := session.ReadEventHighWater(ctx, s.events, ref)
 	if err != nil {
 		return SessionWorkbenchTurn{}, err
 	}
-	turn := SessionWorkbenchTurn{ref: cut.Session.SessionRef, id: turnID, afterSeq: cut.ThroughSeq}
+	turn := SessionWorkbenchTurn{ref: resolved, id: turnID, afterSeq: through}
 	err = s.db.QueryRowContext(ctx, `
 INSERT INTO session_workbench_pending_turns (session_id, owner_id, turn_id, after_seq)
 VALUES (?, ?, ?, ?) RETURNING turn_order
@@ -66,14 +66,14 @@ func (s *SessionWorkbenchStore) FinishTurn(ctx context.Context, turn SessionWork
 }
 
 func (s *SessionWorkbenchStore) turnResult(ctx context.Context, turn SessionWorkbenchTurn, lastObserved uint64) (uint64, error) {
-	cut, err := s.events.EventCheckpoint(ctx, turn.ref)
+	_, through, err := session.ReadEventHighWater(ctx, s.events, turn.ref)
 	if err != nil {
 		return 0, err
 	}
 	seq := lastObserved
-	for after := max(turn.afterSeq, seq); after < cut.ThroughSeq; {
+	for after := max(turn.afterSeq, seq); after < through; {
 		page, err := s.events.EventsPage(ctx, session.EventPageRequest{
-			SessionRef: turn.ref, AfterSeq: after, ThroughSeq: cut.ThroughSeq, Visibility: session.EventPageClientReplay,
+			SessionRef: turn.ref, AfterSeq: after, ThroughSeq: through, Visibility: session.EventPageClientReplay,
 		})
 		if err != nil {
 			return 0, err

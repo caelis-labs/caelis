@@ -30,6 +30,30 @@ func splitScriptHeader(text string) (label, source string, ok bool) {
 	return "", "", false
 }
 
+// The source is immutable for a completed call. Retain only its most recent
+// collapsed preview on the owning Turn, with the same lifetime as tool panels.
+type scriptPreviews map[string]scriptPreview
+type scriptPreview struct {
+	source, theme, styled string
+	budget, finalBudget   int
+}
+
+func (cache *scriptPreviews) render(ctx BlockRenderContext, id, source string, budget, finalBudget int) string {
+	if cache == nil || id == "" {
+		return styleScriptSourcePreview(ctx, source, budget, finalBudget)
+	}
+	theme := ctx.renderThemeKey()
+	if p, ok := (*cache)[id]; ok && p.source == source && p.theme == theme && p.budget == budget && p.finalBudget == finalBudget {
+		return p.styled
+	}
+	styled := styleScriptSourcePreview(ctx, source, budget, finalBudget)
+	if *cache == nil {
+		*cache = make(scriptPreviews)
+	}
+	(*cache)[id] = scriptPreview{source: source, theme: theme, budget: budget, finalBudget: finalBudget, styled: styled}
+	return styled
+}
+
 func styleScriptSourcePreview(ctx BlockRenderContext, source string, budget, finalBudget int) string {
 	source = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(source, "\r\n", "\n"), "\r", "\n"))
 	lines := strings.Split(source, "\n")

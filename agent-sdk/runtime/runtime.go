@@ -68,29 +68,32 @@ type Config struct {
 
 // Runtime is the baseline local runtime implementation.
 type Runtime struct {
-	hooks                    hook.Set
-	hookPurpose              hook.Purpose
-	codeModeMu               sync.Mutex
-	codeModeEnvironments     map[session.SessionRef]*codeModeEnvironment
-	childApprovalRequester   approval.Requester
-	sessions                 session.Service
-	imageCache               *model.ImagePreparationCache
-	participantBindings      session.ParticipantBindingStore
-	agentFactory             agent.AgentFactory
-	runIDGenerator           func() string
-	clock                    func() time.Time
-	compaction               CompactionConfig
-	compactor                compact.Engine
-	diagnostics              *slog.Logger
-	compactionRequestMu      sync.RWMutex
-	compactionRequests       map[string]compactionRequestSnapshot
-	idleCandidateMu          sync.Mutex
-	idleCandidates           map[string]*idleCompactionCandidate
-	defaultPolicyMode        string
-	sandboxPolicy            sandbox.PolicySnapshot
-	defaultApprovalMode      approval.Mode
-	persistPolicyConsent     PolicyConsentWriter
-	authorizationMu          sync.Mutex
+	hooks                  hook.Set
+	hookPurpose            hook.Purpose
+	codeModeMu             sync.Mutex
+	codeModeEnvironments   map[session.SessionRef]*codeModeEnvironment
+	childApprovalRequester approval.Requester
+	sessions               session.Service
+	imageCache             *model.ImagePreparationCache
+	participantBindings    session.ParticipantBindingStore
+	agentFactory           agent.AgentFactory
+	runIDGenerator         func() string
+	clock                  func() time.Time
+	compaction             CompactionConfig
+	compactor              compact.Engine
+	diagnostics            *slog.Logger
+	compactionRequestMu    sync.RWMutex
+	compactionRequests     map[string]compactionRequestSnapshot
+	idleCandidateMu        sync.Mutex
+	idleCandidates         map[string]*idleCompactionCandidate
+	defaultPolicyMode      string
+	sandboxPolicy          sandbox.PolicySnapshot
+	defaultApprovalMode    approval.Mode
+	persistPolicyConsent   PolicyConsentWriter
+	// Consent checks, revocations and dispatch stay ordered per Session.
+	// Keep this queue separate from writes made by the approval owner.
+	authorizationOrder       sessionWriteQueue
+	authorizationMu          sync.Mutex // flight registry and waiter counts only
 	authorizationFlights     map[string]*authorizationFlight
 	controllers              controller.Backend
 	controllerContextRouter  controller.ContextRouter
@@ -98,9 +101,10 @@ type Runtime struct {
 	controllerEventForwarder agent.ControllerEventForwarder
 	subagents                task.SubagentRunner
 	sessionWrites            sessionWriteQueue
-	// participantMu linearizes durable participant topology mutations with
-	// source/target input reservations; remote receipt waits never hold it.
-	participantMu        sync.Mutex
+	// Participant topology changes and input reservations serialize by
+	// Session. Keep external calls and receipt waits outside the pin registry.
+	participantOrder     sessionWriteQueue
+	participantMu        sync.Mutex // pins and reservations only
 	participantInputPins map[participantPromptKey]int
 	participantInputs    map[*participantInputReservation]struct{}
 	mu                   sync.RWMutex

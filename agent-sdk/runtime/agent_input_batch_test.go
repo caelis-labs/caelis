@@ -95,10 +95,11 @@ func TestBatchAdmissionPinsTargetWithoutHoldingTopologyLock(t *testing.T) {
 			detached <- err
 		}()
 		synctest.Wait()
-		if !r.participantMu.TryLock() {
-			t.Fatal("receipt wait holds topology lock")
+		release, err := r.participantOrder.acquireIf(t.Context(), child.sessionRef, false)
+		if err != nil {
+			t.Fatalf("receipt wait holds topology slot: %v", err)
 		}
-		r.participantMu.Unlock()
+		release()
 		if err := <-detached; !errorcode.Is(err, errorcode.Conflict) {
 			t.Fatalf("pending admission detach = %v", err)
 		}

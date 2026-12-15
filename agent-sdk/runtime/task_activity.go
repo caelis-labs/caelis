@@ -2,11 +2,45 @@ package runtime
 
 import (
 	"context"
-	"maps"
-	"slices"
+	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
+
+// Capture only membership and immutable Session identity under the registry
+// lock. A command may be waiting for a backend or a child for durable state.
+// Never let either lock become a prerequisite for work in another Session.
+type sessionTaskSnapshot struct {
+	commands map[string]*commandTask
+	children map[string]*subagentTask
+	scripts  map[string]*codeModeTask
+}
+
+func (tm *taskRuntime) sessionTasks(id string) sessionTaskSnapshot {
+	out := sessionTaskSnapshot{
+		commands: make(map[string]*commandTask),
+		children: make(map[string]*subagentTask),
+		scripts:  make(map[string]*codeModeTask),
+	}
+	tm.mu.RLock()
+	defer tm.mu.RUnlock()
+	for key, command := range tm.tasks {
+		if command != nil && strings.TrimSpace(command.sessionRef.SessionID) == id {
+			out.commands[key] = command
+		}
+	}
+	for key, child := range tm.subagents {
+		if child != nil && strings.TrimSpace(child.sessionRef.SessionID) == id {
+			out.children[key] = child
+		}
+	}
+	for key, script := range tm.codeTasks {
+		if script != nil && script.sessionRef.SessionID == id {
+			out.scripts[key] = script
+		}
+	}
+	return out
+}
 
 // HasLiveTasks samples Task producers owned by this Runtime for the given
 // Session. It does not resume Tasks, consume their output or finalize results.
@@ -17,30 +51,22 @@ func (r *Runtime) HasLiveTasks(ctx context.Context, ref session.SessionRef) bool
 	if r == nil || r.tasks == nil || id == "" {
 		return false
 	}
-	tm := r.tasks
-	// Never hold the registry lock across a Task lock or a sandbox call.
-	tm.mu.RLock()
-	commands := slices.Collect(maps.Values(tm.tasks))
-	children := slices.Collect(maps.Values(tm.subagents))
-	scripts := slices.Collect(maps.Values(tm.codeTasks))
-	tm.mu.RUnlock()
-	for _, script := range scripts {
-		if script.sessionRef.SessionID == id {
-			select {
-			case <-script.done:
-			default:
-				return true
-			}
-		}
-	}
-	for _, child := range children {
-		if child.sessionRef.SessionID == id && child.hasLiveProducer() {
+	active := r.tasks.sessionTasks(id)
+	for _, script := range active.scripts {
+		select {
+		case <-script.done:
+		default:
 			return true
 		}
 	}
-	for _, command := range commands {
+	for _, child := range active.children {
+		if child.hasLiveProducer() {
+			return true
+		}
+	}
+	for _, command := range active.commands {
 		command.mu.Lock()
-		if command.sessionRef.SessionID != id || !command.running && command.startCleanupErr == nil {
+		if !command.running && command.startCleanupErr == nil {
 			command.mu.Unlock()
 			continue
 		}

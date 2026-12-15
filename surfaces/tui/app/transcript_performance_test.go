@@ -103,3 +103,112 @@ func BenchmarkMainTranscriptStreamFrame(b *testing.B) {
 		}
 	}
 }
+
+func toolHistoryFrame(tb testing.TB, count int) *Model {
+	tb.Helper()
+	m := NewModel(Config{NoAnimation: true, ColorProfile: colorprofile.TrueColor})
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 52})
+	m.liveTurn.Active = true
+	var events []TranscriptEvent
+	for i := range count {
+		id := fmt.Sprintf("script-%d", i)
+		events = append(events, TranscriptEvent{Kind: TranscriptEventTool, Scope: ACPProjectionMain, TurnID: "long-turn", ToolCallID: id, ToolName: "js_exec", ToolArgs: "return await fixture.search({query:'任务记录'})", ToolStatus: "completed", Final: true},
+			TranscriptEvent{Kind: TranscriptEventTool, Scope: ACPProjectionMain, TurnID: "long-turn", ToolCallID: id + "-query", AnchorToolCallID: id, AnchorToolName: "js_exec", ToolName: "fixture__search", ToolArgs: fmt.Sprintf("query %d", i), ToolStatus: "completed", ToolOutput: "completed", Final: true},
+			TranscriptEvent{Kind: TranscriptEventTool, Scope: ACPProjectionMain, TurnID: "long-turn", ToolCallID: id + "-cmd", ToolName: surfaceToolRunCommand, ToolArgs: fmt.Sprintf("echo test-%d", i), ToolOutput: strings.Repeat("command response\n", 10), Final: true, ToolStatus: "completed"})
+	}
+	m.Update(TranscriptEventsMsg{Events: events})
+	appendMainTranscriptPerformanceDelta(m, "live output")
+	_ = m.View()
+	if len(m.viewportStyledLines) < count {
+		tb.Fatal("missing historical tool output")
+	}
+	return m
+}
+
+func TestMainTranscriptToolHistory(t *testing.T) {
+	m := toolHistoryFrame(t, 20)
+	before := strings.Join(m.viewportPlainLines, "\n")
+	appendMainTranscriptPerformanceDelta(m, "滚动更新")
+	_ = m.View()
+	after := strings.Join(m.viewportPlainLines, "\n")
+	if !strings.Contains(before, "test-19") || !strings.Contains(after, "滚动更新") || !strings.Contains(after, "test-0") {
+		t.Fatalf("tool or stream missing from %d rendered rows", len(m.viewportPlainLines))
+	}
+}
+
+func BenchmarkMainTranscriptToolHistory(b *testing.B) {
+	for _, count := range []int{12, 96, 384} {
+		b.Run(fmt.Sprintf("scripts=%d", count), func(b *testing.B) {
+			m := toolHistoryFrame(b, count)
+			b.ReportAllocs()
+			for b.Loop() {
+				appendMainTranscriptPerformanceDelta(m, "更新 ")
+				stableViewportScrollBenchmarkSink = m.View().Content
+			}
+			b.ReportMetric(float64(len(m.viewportStyledLines)), "rows")
+		})
+	}
+}
+
+func TestScriptPreviewTracksPresentation(t *testing.T) {
+	var cache scriptPreviews
+	m := NewModel(Config{ColorProfile: colorprofile.TrueColor})
+	ctx := m.blockRenderContext(90)
+	for _, tc := range []struct {
+		source string
+		budget int
+	}{
+		{"return 1", 70}, {"return 'message' // more context", 70}, {"return 'message' // more context", 10}, {"return 22", 10},
+	} {
+		for _, plain := range []bool{false, true} {
+			ctx.Theme = tuikit.ResolveThemeWithState(true, plain, colorprofile.TrueColor)
+			ctx.ThemeKey = ""
+			want := styleScriptSourcePreview(ctx, tc.source, tc.budget, tc.budget)
+			if got := cache.render(ctx, "call", tc.source, tc.budget, tc.budget); got != want || len(cache) != 1 {
+				t.Fatalf("stale preview %q, want %q", got, want)
+			}
+		}
+	}
+}
+
+func TestStreamingViewportMatchesMaterializedTail(t *testing.T) {
+	m, _ := newMainTranscriptPerformanceModel(t, 32, true)
+	for _, width := range []int{180, 85} {
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 32})
+		for _, show := range []bool{false, true} {
+			m.viewportScrollbarVisibleUntil = time.Time{}
+			if show {
+				m.touchViewportScrollbar()
+			}
+			appendMainTranscriptPerformanceDelta(m, strings.Repeat("中文 👩‍💻 output ", 8))
+			if !m.viewportContentStale || !m.isViewportFollowTail() {
+				t.Fatal("fixture did not stream into a deferred viewport")
+			}
+			got := m.renderViewportView()
+			m.materializeViewportContentIfStale()
+			if want := m.renderViewportView(); got != want {
+				t.Fatalf("deferred tail and materialized rows differ at width=%d scrollbar=%v", width, show)
+			}
+		}
+	}
+}
+
+func BenchmarkMainTranscriptManyTurns(b *testing.B) {
+	for _, turns := range []int{8, 128, 512} {
+		b.Run(fmt.Sprint(turns), func(b *testing.B) {
+			m := newLongHistoryPerformanceModel(b, turns)
+			m.liveTurn.Active = true
+			appendMainTranscriptPerformanceDelta(m, "live")
+			_ = m.View()
+			b.ReportAllocs()
+			for b.Loop() {
+				appendMainTranscriptPerformanceDelta(m, "streaming ")
+				stableViewportScrollBenchmarkSink = m.View().Content
+			}
+			if !strings.Contains(stableViewportScrollBenchmarkSink, "streaming") {
+				b.Fatal("active output missing from the visible frame")
+			}
+			b.ReportMetric(float64(len(m.viewportStyledLines)), "rows")
+		})
+	}
+}

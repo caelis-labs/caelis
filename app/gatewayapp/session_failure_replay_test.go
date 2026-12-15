@@ -17,6 +17,16 @@ import (
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
+type reportedLateStore struct{ *file.Store }
+
+func (s reportedLateStore) AppendEvent(ctx context.Context, req session.AppendEventRequest) (*session.Event, error) {
+	saved, err := s.Store.AppendEvent(ctx, req)
+	if err == nil && (session.IsMirror(req.Event) || session.IsModelInvocationReceipt(req.Event)) {
+		return nil, &session.CommittedError{Err: context.DeadlineExceeded}
+	}
+	return saved, err
+}
+
 func TestFailedMainTurnReplay(t *testing.T) {
 	ctx := t.Context()
 	cfg := file.Config{RootDir: t.TempDir()}
@@ -54,6 +64,7 @@ func TestFailedMainTurnReplay(t *testing.T) {
 		return o
 	}
 	a := admit("A")
+	a.events = reportedLateStore{records}
 	fail := eventstream.TurnFailed("live-handle", "live-run", "A", "PRIVATE_CAUSE", time.Now())
 	fail.SessionID = ref.SessionID
 	if err := a.ObserveTurnEvent(ctx, fail); err != nil {
@@ -67,7 +78,7 @@ func TestFailedMainTurnReplay(t *testing.T) {
 	if err := a.ObserveTurnEvent(ctx, fail); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(diag.Bytes(), []byte("unavailable for replay")) || bytes.Contains(diag.Bytes(), []byte("PRIVATE_CAUSE")) {
+	if !bytes.Contains(diag.Bytes(), []byte("phase=failure_replay")) || !bytes.Contains(diag.Bytes(), []byte("elapsed_ms=")) || bytes.Contains(diag.Bytes(), []byte("PRIVATE_CAUSE")) {
 		t.Fatal("missing or unsafe diagnostic")
 	}
 	unknown := eventstream.TurnLifecycle("h", "r", "B", eventstream.LifecycleStateUnknown, "", "", time.Now())
@@ -110,7 +121,7 @@ func TestFailedMainTurnReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := live[len(live)-1]
-	if last.TurnID != "C" || last.Position != nil || !bytes.Contains(diag.Bytes(), []byte("unavailable for replay")) || len(read(session.EventPageClientReplay)) != 4 {
+	if last.TurnID != "C" || last.Position != nil || !bytes.Contains(diag.Bytes(), []byte("phase=failure_replay")) || !bytes.Contains(diag.Bytes(), []byte("elapsed_ms=")) || len(read(session.EventPageClientReplay)) != 4 {
 		t.Fatal("denied mirror must preserve the live failure and diagnostic only")
 	}
 }

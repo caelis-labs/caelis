@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -73,11 +74,13 @@ type PrepareAppendTransactionRequest struct {
 // PreparedAppendTransaction is the normalized mutation plan for one store
 // append transaction.
 type PreparedAppendTransaction struct {
-	Session           Session
-	State             map[string]any
-	Prepared          PreparedAppendEvents
-	Changed           bool
-	TransactionID     string
+	Session       Session
+	State         map[string]any
+	Prepared      PreparedAppendEvents
+	Changed       bool
+	TransactionID string
+	// TransactionDigest identifies a named transaction. Ordinary event
+	// appends use only their event identities and leave this empty.
 	TransactionDigest string
 	RecordTransaction bool
 }
@@ -184,9 +187,15 @@ func PrepareAppendTransaction(req PrepareAppendTransactionRequest) (PreparedAppe
 	if transactionID != "" && mutationDigest == "" {
 		return PreparedAppendTransaction{}, fmt.Errorf("mutation_digest is required for compound state mutation: %w", ErrInvalidTransaction)
 	}
-	transactionDigest, err := appendTransactionDigest(mutationDigest, req.Events)
-	if err != nil {
-		return PreparedAppendTransaction{}, err
+	// Only a named transaction can publish or match a transaction digest.
+	// Avoid cloning and serializing every full tool result just to discard it.
+	var transactionDigest string
+	if transactionID != "" || req.TransactionApplied {
+		var err error
+		transactionDigest, err = appendTransactionDigest(mutationDigest, req.Events)
+		if err != nil {
+			return PreparedAppendTransaction{}, err
+		}
 	}
 	if req.TransactionApplied {
 		if strings.TrimSpace(req.AppliedTransactionDigest) == "" || req.AppliedTransactionDigest != transactionDigest {
@@ -334,6 +343,14 @@ func sameIdempotentEvent(existing *Event, retry *Event) bool {
 	}
 	if reflect.DeepEqual(left, right) {
 		return true
+	}
+	// Invocation metadata contains typed times and counters in memory.
+	// JSONL restores them as strings and numbers. Match the complete durable
+	// representation without weakening equality for other event types.
+	if IsModelInvocationReceipt(existing) && IsModelInvocationReceipt(retry) {
+		a, errA := json.Marshal(left)
+		b, errB := json.Marshal(right)
+		return errA == nil && errB == nil && bytes.Equal(a, b)
 	}
 	return sameEventAttachmentBytes(left, right)
 }

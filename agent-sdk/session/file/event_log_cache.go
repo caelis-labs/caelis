@@ -9,10 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/agent-sdk/session/internal/storetx"
 )
 
 const (
@@ -24,15 +22,8 @@ const (
 // working set. Size accounts retained source bytes and keeps the cache strictly
 // bounded. Only the Store extends its append index under the write lock.
 type eventLogCache struct {
-	info     os.FileInfo
-	size     int64
-	modTime  time.Time
-	offset   int64
-	lineNo   int
-	tail     eventPageCheckpoint
-	events   []*session.Event
-	index    storetx.Index[*session.Event]
-	lastUsed uint64
+	eventAppendIndex
+	events []*session.Event
 }
 
 func (s *Store) readCachedEventLogContext(ctx context.Context, documentPath string) ([]*session.Event, error) {
@@ -69,6 +60,18 @@ func (s *Store) readCachedEventLog(ctx context.Context, file *os.File, path stri
 		return cache.events, nil
 	}
 
+	if usable {
+		// Take exclusive ownership of the maps before extension. If an
+		// eviction already handed them to the compact index, this full
+		// read must start fresh and never mutate that published prefix.
+		s.cacheMu.Lock()
+		usable = s.eventLogCaches[path] == cache
+		if usable {
+			s.removeEventLogCacheLocked(path)
+		}
+		s.cacheMu.Unlock()
+	}
+
 	startOffset := int64(0)
 	startLineNo := 0
 	lastCheckpoint := eventPageCheckpoint{}
@@ -79,8 +82,9 @@ func (s *Store) readCachedEventLog(ctx context.Context, file *os.File, path stri
 		lastCheckpoint = cache.tail
 		prefix = cache.events
 	}
+	var locations []eventAppendRecord
 	tail, endOffset, endLineNo, lastCheckpoint, err := s.readEventLogTailContext(
-		ctx, file, path, startOffset, startLineNo, lastCheckpoint,
+		ctx, file, path, startOffset, startLineNo, lastCheckpoint, &locations,
 	)
 	if err != nil {
 		return nil, err
@@ -108,15 +112,16 @@ func (s *Store) readCachedEventLog(ctx context.Context, file *os.File, path stri
 		events = append(prefix, tail...)
 	}
 	if complete {
-		nextCache := &eventLogCache{
-			info: info, size: endInfo.Size(), modTime: endInfo.ModTime(),
-			offset: endOffset, lineNo: endLineNo, tail: lastCheckpoint, events: events,
-		}
+		nextCache := &eventLogCache{events: events}
 		if usable {
-			nextCache.index = cache.index
+			nextCache.eventAppendIndex = cache.eventAppendIndex
 		}
-		for _, event := range tail {
-			nextCache.index.Add(event, event)
+		nextCache.info, nextCache.size, nextCache.modTime = info, endInfo.Size(), endInfo.ModTime()
+		nextCache.offset, nextCache.lineNo, nextCache.tail = endOffset, endLineNo, lastCheckpoint
+		for n, event := range tail {
+			record := locations[n]
+			record.position = len(prefix) + n
+			nextCache.add(event, record)
 		}
 		s.storeEventLogCache(path, nextCache)
 	} else {
@@ -131,7 +136,9 @@ func (s *Store) usableEventLogCache(
 	path string,
 	info os.FileInfo,
 ) (*eventLogCache, bool, error) {
+	s.cacheMu.Lock()
 	cache := s.eventLogCaches[path]
+	s.cacheMu.Unlock()
 	if cache == nil {
 		return nil, false, nil
 	}
@@ -161,6 +168,7 @@ func (s *Store) readEventLogTailContext(
 	offset int64,
 	lineNo int,
 	lastCheckpoint eventPageCheckpoint,
+	locations *[]eventAppendRecord,
 ) ([]*session.Event, int64, int, eventPageCheckpoint, error) {
 	if _, err := log.Seek(offset, io.SeekStart); err != nil {
 		return nil, offset, lineNo, lastCheckpoint, err
@@ -191,7 +199,10 @@ func (s *Store) readEventLogTailContext(
 			if err != nil {
 				return nil, offset, lineNo, lastCheckpoint, err
 			}
-			events = append(events, session.CloneEvent(event))
+			events = append(events, event)
+			if locations != nil {
+				*locations = append(*locations, eventAppendRecord{offset: lineStart, length: len(line)})
+			}
 			if event.Seq > 0 {
 				lastCheckpoint = newEventPageCheckpoint(event.Seq, lineStart, offset, lineNo, line)
 			}
@@ -212,24 +223,24 @@ func completeEventLogFile(file *os.File, size int64) (bool, error) {
 }
 
 func (s *Store) storeEventLogCache(path string, cache *eventLogCache) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
 	path = filepath.Clean(path)
 	if s.eventLogCaches == nil {
 		s.eventLogCaches = map[string]*eventLogCache{}
 	}
-	s.removeEventLogCache(path)
+	s.removeEventLogCacheLocked(path)
 	limit := s.eventLogCacheLimitBytes()
 	if cache == nil || cache.size < 0 || cache.size > limit {
 		return
 	}
-	for len(s.eventLogCaches) >= maxEventLogCaches || s.eventLogCacheBytes+cache.size > limit {
-		if !s.evictOldestEventLogCache() {
-			return
-		}
-	}
 	s.eventLogCacheClock++
 	cache.lastUsed = s.eventLogCacheClock
+	s.removeEventAppendIndexLocked(path)
 	s.eventLogCaches[path] = cache
 	s.eventLogCacheBytes += cache.size
+	s.trimDecodedLocked()
 }
 
 func (s *Store) eventLogCacheLimitBytes() int64 {
@@ -240,11 +251,20 @@ func (s *Store) eventLogCacheLimitBytes() int64 {
 }
 
 func (s *Store) touchEventLogCache(cache *eventLogCache) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+
 	s.eventLogCacheClock++
 	cache.lastUsed = s.eventLogCacheClock
 }
 
 func (s *Store) removeEventLogCache(path string) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	s.removeEventLogCacheLocked(path)
+}
+
+func (s *Store) removeEventLogCacheLocked(path string) {
 	path = filepath.Clean(path)
 	cache := s.eventLogCaches[path]
 	if cache == nil {
@@ -257,18 +277,52 @@ func (s *Store) removeEventLogCache(path string) {
 	}
 }
 
-func (s *Store) evictOldestEventLogCache() bool {
-	var oldestPath string
-	var oldestClock uint64
-	for path, cache := range s.eventLogCaches {
-		if oldestPath == "" || cache.lastUsed < oldestClock {
-			oldestPath = path
-			oldestClock = cache.lastUsed
+// A budget eviction discards payloads, not a validated index that can
+// still fit in the compact cache. Copy the header to detach the event slice.
+func (s *Store) demoteEventLogCacheLocked(path string) {
+	cache := s.eventLogCaches[path]
+	if cache == nil {
+		return
+	}
+	s.removeEventLogCacheLocked(path)
+	if cache.info != nil {
+		index := cache.eventAppendIndex
+		index.accountBytes()
+		s.storeEventAppendIndexLocked(path, &index)
+	}
+}
+
+// Count window payloads against the same decoded byte budget as full
+// logs. At most one window can belong to each resident compact index.
+// Inspect only sizes and access clocks under cacheMu. Neither eviction
+// nor publication reads a file or decodes a record under this lock.
+func (s *Store) trimDecodedLocked() {
+	for {
+		size := s.eventLogCacheBytes
+		var cold *eventAppendIndex
+		for _, index := range s.eventAppendIndexes {
+			if w := index.window; w != nil {
+				size += w.size
+				if cold == nil || w.lastUsed < cold.window.lastUsed {
+					cold = index
+				}
+			}
+		}
+		if len(s.eventLogCaches) <= maxEventLogCaches && size <= s.eventLogCacheLimitBytes() {
+			return
+		}
+		var oldestPath string
+		var oldestClock uint64
+		for path, cache := range s.eventLogCaches {
+			if oldestPath == "" || cache.lastUsed < oldestClock {
+				oldestPath = path
+				oldestClock = cache.lastUsed
+			}
+		}
+		if cold != nil && len(s.eventLogCaches) <= maxEventLogCaches && (oldestPath == "" || cold.window.lastUsed < oldestClock) {
+			cold.window = nil
+		} else {
+			s.demoteEventLogCacheLocked(oldestPath)
 		}
 	}
-	if oldestPath == "" {
-		return false
-	}
-	s.removeEventLogCache(oldestPath)
-	return true
 }

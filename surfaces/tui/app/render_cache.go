@@ -2,8 +2,7 @@ package tuiapp
 
 import (
 	"fmt"
-	"hash"
-	"hash/fnv"
+	"hash/maphash"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,11 +92,16 @@ func (m *Model) viewportRenderCacheMatchesDocument(ctx BlockRenderContext) bool 
 	return true
 }
 
-func (m *Model) renderViewportEntry(block Block, cacheKey string, ctx BlockRenderContext, previous viewportRowCache, compact bool) viewportRenderEntry {
+func (m *Model) renderViewportEntry(block Block, ctx BlockRenderContext, previous viewportRowCache, compact bool) viewportRenderEntry {
+	cacheKey, prefix := viewportBlockRenderKeys(block, ctx)
 	var rows viewportRowCache
 	if compact {
+		cacheKey += "|history"
 		m.observeBlockRender(block.Kind())
 		rows = m.renderViewportRowCacheFromRows(block, ctx, previous, renderHistoricalTurn(block, ctx))
+	} else if b, ok := block.(*MainACPTurnBlock); ok && prefix != "" {
+		m.observeBlockRender(block.Kind())
+		rows = m.renderAssistantViewportRows(b, ctx, previous, prefix)
 	} else {
 		rows = m.renderViewportRowCache(block, ctx, previous)
 	}
@@ -136,6 +140,11 @@ func (m *Model) wrapRenderedRowsForViewport(block Block, rawRows []RenderedRow, 
 		sourceOffsets = append(sourceOffsets, len(styledLines))
 		styledLine := m.adaptHistoryLineForViewport(row.Styled, wrapWidth)
 		plainLine := strings.TrimRight(ansi.Strip(styledLine), " ")
+		// Keep a complete, single-line header's existing styles and click
+		// bounds. Re-wrapping it repeats shell parsing and syntax highlighting.
+		if row.ACPHeader && row.Plain == plainLine && !strings.ContainsAny(plainLine, "\r\n\t") && graphemeWidth(plainLine) <= wrapWidth {
+			row.PreWrapped = true
+		}
 		if isACPTranscriptBlockKind(block.Kind()) && row.ACPHeader && !row.PreWrapped {
 			sourcePlain := strings.TrimRight(row.Plain, " ")
 			if strings.TrimSpace(sourcePlain) == "" {
@@ -450,14 +459,16 @@ func splitACPTranscriptHeaderPrefix(plain string) (prefix string, detail string,
 }
 
 func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
-	styledLines := make([]string, 0, 64)
-	plainLines := make([]string, 0, 64)
-	selectionIndents := make([]int, 0, 64)
-	blockIDs := make([]string, 0, 64)
-	clickTokens := make([]string, 0, 64)
-	altClickTokens := make([]string, 0, 64)
-	clickBounds := make([]clickColumnRange, 0, 64)
-
+	// The Model owns the flattened rows. Bubbles receives a detached copy.
+	// Reserve the complete height once, including the offscreen placeholders.
+	total := m.indexViewportEntries()
+	styledLines := slices.Grow(m.viewportStyledLines[:0], total)
+	plainLines := slices.Grow(m.viewportPlainLines[:0], total)
+	selectionIndents := slices.Grow(m.viewportSelectionIndents[:0], total)
+	blockIDs := slices.Grow(m.viewportBlockIDs[:0], total)
+	clickTokens := slices.Grow(m.viewportClickTokens[:0], total)
+	altClickTokens := slices.Grow(m.viewportClickAltTokens[:0], total)
+	clickBounds := slices.Grow(m.viewportClickBounds[:0], total)
 	var prevEntry *viewportRenderEntry
 	for i := range m.viewportRenderEntries {
 		entry := &m.viewportRenderEntries[i]
@@ -509,13 +520,13 @@ func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
 		clickBounds = append(clickBounds, clickColumnRange{})
 	}
 
-	m.viewportStyledLines = append(m.viewportStyledLines[:0], styledLines...)
-	m.viewportPlainLines = append(m.viewportPlainLines[:0], plainLines...)
-	m.viewportSelectionIndents = append(m.viewportSelectionIndents[:0], selectionIndents...)
-	m.viewportBlockIDs = append(m.viewportBlockIDs[:0], blockIDs...)
-	m.viewportClickTokens = append(m.viewportClickTokens[:0], clickTokens...)
-	m.viewportClickAltTokens = append(m.viewportClickAltTokens[:0], altClickTokens...)
-	m.viewportClickBounds = append(m.viewportClickBounds[:0], clickBounds...)
+	m.viewportStyledLines = styledLines
+	m.viewportPlainLines = plainLines
+	m.viewportSelectionIndents = selectionIndents
+	m.viewportBlockIDs = blockIDs
+	m.viewportClickTokens = clickTokens
+	m.viewportClickAltTokens = altClickTokens
+	m.viewportClickBounds = clickBounds
 }
 
 func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
@@ -554,8 +565,7 @@ func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
 		if block == nil {
 			return false
 		}
-		key := viewportEntryRenderKey(block, ctx, old.compact)
-		next := m.renderViewportEntry(block, key, ctx, old.viewportRowCache, old.compact)
+		next := m.renderViewportEntry(block, ctx, old.viewportRowCache, old.compact)
 		if next.rhythm != old.rhythm || viewportEntryHasVisibleContent(next) != viewportEntryHasVisibleContent(old) {
 			return false
 		}
@@ -564,17 +574,19 @@ func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
 		if start < 0 || count < 0 || start+count > len(m.viewportStyledLines) {
 			return false
 		}
-		m.viewportStyledLines = spliceStrings(m.viewportStyledLines, start, count, next.styledLines)
-		m.viewportPlainLines = spliceStrings(m.viewportPlainLines, start, count, next.plainLines)
-		m.viewportSelectionIndents = spliceInts(m.viewportSelectionIndents, start, count, next.selectionIndents)
-		m.viewportClickTokens = spliceStrings(m.viewportClickTokens, start, count, next.clickTokens)
-		m.viewportClickAltTokens = spliceStrings(m.viewportClickAltTokens, start, count, next.altClickTokens)
-		m.viewportClickBounds = spliceClickColumnRanges(m.viewportClickBounds, start, count, next.clickBounds)
-		blockIDs := make([]string, len(next.styledLines))
-		for i := range blockIDs {
-			blockIDs[i] = next.blockID
+		m.viewportStyledLines = slices.Replace(m.viewportStyledLines, start, start+count, next.styledLines...)
+		m.viewportPlainLines = slices.Replace(m.viewportPlainLines, start, start+count, next.plainLines...)
+		m.viewportSelectionIndents = slices.Replace(m.viewportSelectionIndents, start, start+count, next.selectionIndents...)
+		m.viewportClickTokens = slices.Replace(m.viewportClickTokens, start, start+count, next.clickTokens...)
+		m.viewportClickAltTokens = slices.Replace(m.viewportClickAltTokens, start, start+count, next.altClickTokens...)
+		m.viewportClickBounds = slices.Replace(m.viewportClickBounds, start, start+count, next.clickBounds...)
+		if count != len(next.styledLines) {
+			blockIDs := make([]string, len(next.styledLines))
+			for i := range blockIDs {
+				blockIDs[i] = next.blockID
+			}
+			m.viewportBlockIDs = slices.Replace(m.viewportBlockIDs, start, start+count, blockIDs...)
 		}
-		m.viewportBlockIDs = spliceStrings(m.viewportBlockIDs, start, count, blockIDs)
 		next.lineStart = start
 		next.lineCount = len(next.styledLines)
 		m.viewportRenderEntries[idx] = next
@@ -622,30 +634,6 @@ func (m *Model) shiftViewportEntryLineStartsAfter(changedIndex int, delta int) {
 			m.viewportRenderEntries[i].lineStart += delta
 		}
 	}
-}
-
-func spliceStrings(base []string, start int, count int, repl []string) []string {
-	out := make([]string, 0, len(base)-count+len(repl))
-	out = append(out, base[:start]...)
-	out = append(out, repl...)
-	out = append(out, base[start+count:]...)
-	return out
-}
-
-func spliceClickColumnRanges(base []clickColumnRange, start int, count int, repl []clickColumnRange) []clickColumnRange {
-	out := make([]clickColumnRange, 0, len(base)-count+len(repl))
-	out = append(out, base[:start]...)
-	out = append(out, repl...)
-	out = append(out, base[start+count:]...)
-	return out
-}
-
-func spliceInts(base []int, start int, count int, repl []int) []int {
-	out := make([]int, 0, len(base)-count+len(repl))
-	out = append(out, base[:start]...)
-	out = append(out, repl...)
-	out = append(out, base[start+count:]...)
-	return out
 }
 
 func viewportRhythmForBlock(block Block) viewportRhythmClass {
@@ -796,13 +784,17 @@ func renderedRowsToViewportLineSlices(rows []RenderedRow) ([]string, []string, [
 	return styledLines, plainLines, blockIDs
 }
 
+// Render keys are compared only within this process. Hash strings in place
+// so probing a stable block doesn't allocate for each field of every tool.
+var blockHashSeed = maphash.MakeSeed()
+
 type blockKeyBuilder struct {
-	hash hash.Hash64
+	hash maphash.Hash
 }
 
 func newBlockKeyBuilder(kind BlockKind, ctx BlockRenderContext) *blockKeyBuilder {
-	h := fnv.New64a()
-	b := &blockKeyBuilder{hash: h}
+	b := &blockKeyBuilder{}
+	b.hash.SetSeed(blockHashSeed)
 	b.addString(string(kind))
 	b.addInt(ctx.Width)
 	b.addInt(ctx.TermWidth)
@@ -812,8 +804,8 @@ func newBlockKeyBuilder(kind BlockKind, ctx BlockRenderContext) *blockKeyBuilder
 }
 
 func (b *blockKeyBuilder) addString(v string) {
-	_, _ = b.hash.Write([]byte(v))
-	_, _ = b.hash.Write([]byte{0})
+	_, _ = b.hash.WriteString(v)
+	_ = b.hash.WriteByte(0)
 }
 
 func (b *blockKeyBuilder) addBool(v bool) {
@@ -841,6 +833,15 @@ func (b *blockKeyBuilder) String() string {
 }
 
 func viewportBlockRenderKey(block Block, ctx BlockRenderContext) string {
+	key, _ := viewportBlockRenderKeys(block, ctx)
+	return key
+}
+
+// An optional second digest identifies the rendered prefix of an active main
+// turn. Capture it in the same pass as the full key so a late tool mutation,
+// fold or theme change invalidates both without a second history traversal.
+func viewportBlockRenderKeys(block Block, ctx BlockRenderContext) (string, string) {
+	var prefix string
 	builder := newBlockKeyBuilder(block.Kind(), ctx)
 
 	switch b := block.(type) {
@@ -879,14 +880,17 @@ func viewportBlockRenderKey(block Block, ctx BlockRenderContext) string {
 		writeExpandedTools(builder, b.ExpandedExplore)
 		writeExpandedTools(builder, b.ExpandedAgentMessages)
 		writeToolPanelScrollStates(builder, b.ToolPanelScroll)
-		writeSubagentEvents(builder, b.Events, ctx, b.ExpandedToolOutput)
+		prefix = writeSubagentEvents(builder, b.Events, ctx, b.ExpandedToolOutput)
+		if b.Status != "running" || b.Historical || b.followedByUser || len(b.ToolPanelScroll) != 0 {
+			prefix = ""
+		}
 	case *WelcomeBlock:
 		builder.addString(b.Version)
 		builder.addString(b.announcement.text)
 		builder.addString(b.announcement.emphasis)
 	}
 
-	return builder.String()
+	return builder.String(), prefix
 }
 
 func writeExpandedTools(builder *blockKeyBuilder, values map[string]bool) {
@@ -926,12 +930,18 @@ func writeToolPanelScrollStates(builder *blockKeyBuilder, values map[string]tool
 	}
 }
 
-func writeSubagentEvents(builder *blockKeyBuilder, events []SubagentEvent, ctx BlockRenderContext, fullOutput map[string]bool) {
-	if ctx.AnimationsEnabled && acpTranscriptEventsHaveRunningTool(events) {
+func writeSubagentEvents(builder *blockKeyBuilder, events []SubagentEvent, ctx BlockRenderContext, fullOutput map[string]bool) string {
+	var prefix string
+	running := acpTranscriptEventsHaveRunningTool(events)
+	if ctx.AnimationsEnabled && running {
 		builder.addBool(subagentOutputPulseDim(ctx.SpinnerView))
 	}
 	builder.addInt(len(events))
-	for _, event := range events {
+	for i := range events {
+		event := &events[i]
+		if !running && i > 0 && i == len(events)-1 && event.Kind == SEAssistant && !event.narrativeFinal && renderableTextHasContent(event.Text) {
+			prefix = builder.String()
+		}
 		builder.addInt(int(event.Kind))
 		builder.addString(event.Text)
 		builder.addString(string(event.NoticeKind))
@@ -959,7 +969,9 @@ func writeSubagentEvents(builder *blockKeyBuilder, events []SubagentEvent, ctx B
 		builder.addString(event.StartArgs)
 		builder.addString(event.FullArgs)
 		builder.addString(event.DiffSummary)
-		if event.Kind == SEToolCall && isTerminalPanelToolEvent(event) && !toolPanelFullOutput(fullOutput, event.CallID) {
+		// Hash ordinary output in place. Re-wrapping each settled command just
+		// to compute a key costs more than rendering the new assistant line.
+		if len(event.Output) > maxGenericToolPanelCacheBytes && event.Kind == SEToolCall && isTerminalPanelToolEvent(*event) && !toolPanelFullOutput(fullOutput, event.CallID) {
 			builder.addString(toolOutputRenderKey(event.Name, true, event.Output, ctx.Width))
 		} else {
 			builder.addString(event.Output)
@@ -1006,4 +1018,5 @@ func writeSubagentEvents(builder *blockKeyBuilder, events []SubagentEvent, ctx B
 			builder.addString(entry.Status)
 		}
 	}
+	return prefix
 }

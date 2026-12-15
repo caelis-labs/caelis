@@ -96,7 +96,7 @@ func (t runtimeCodeModeTool) Call(ctx context.Context, call tool.Call) (tool.Res
 }
 
 func (t runtimeCodeModeTool) execute(ctx context.Context, call tool.Call, source codemode.Source, limits codemode.Limits) (tool.Result, error) {
-	events, err := t.sessions.Events(ctx, session.EventsRequest{SessionRef: t.ref, IncludeTransient: true})
+	history, err := session.ReadDispatchHistory(ctx, t.sessions, t.ref)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -109,7 +109,7 @@ func (t runtimeCodeModeTool) execute(ctx context.Context, call tool.Call, source
 		host.origins = t.execution.environment.origins
 		executor = t.execution.environment.engine
 	}
-	if err := host.prepareTargets(ctx, events); err != nil {
+	if err := host.prepareTargets(ctx, history.Bindings()); err != nil {
 		return tool.Result{}, err
 	}
 	type execution struct {

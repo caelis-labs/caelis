@@ -308,7 +308,7 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 		if commandErr != nil || strings.TrimSpace(result.SessionID) == "" {
 			return
 		}
-		s.primeControlSession(ctx, &result)
+		s.primeControlSession(ctx, action, &result)
 	}()
 	switch req := request.(type) {
 	case appserver.SessionModeRequest,
@@ -860,14 +860,21 @@ func waitControlTurnStopped(ctx context.Context, gw *kernelimpl.Gateway, target 
 	}
 }
 
-func (s *runtimeComposition) primeControlSession(ctx context.Context, result *appserver.CommandResult) {
+func (s *runtimeComposition) primeControlSession(ctx context.Context, action appserver.Action, result *appserver.CommandResult) {
 	if s.authorities.controlFeeds == nil {
 		result.Detail = controlFeedCatchUpWarning
 		return
 	}
 	feed, err := s.authorities.controlFeeds.Session(session.SessionRef{SessionID: result.SessionID})
-	if err != nil {
+	if err != nil || feed == nil {
 		result.Detail = controlFeedCatchUpWarning
+		return
+	}
+	// A live main Turn owns ordered publication. Its observer fills durable
+	// gaps before each producer event and again before the terminal.
+	// Priming here delays the receipt and can publish the new input without
+	// its live Handle/Run/Turn identity.
+	if result.Target.HandleID != "" && (action == appserver.ActionPrompt || action == appserver.ActionSteer) {
 		return
 	}
 	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlFeedPublishTimeout)

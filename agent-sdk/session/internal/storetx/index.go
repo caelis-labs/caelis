@@ -1,7 +1,6 @@
 package storetx
 
 import (
-	"maps"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
@@ -37,12 +36,6 @@ func (i *Index[T]) Add(event *session.Event, record T) {
 		i.byKey[key] = record
 	}
 	i.LastSeq = max(i.LastSeq, event.Seq)
-}
-
-// Clone isolates the maps before extending an immutable file snapshot.
-func (i Index[T]) Clone() Index[T] {
-	i.byID, i.byKey = maps.Clone(i.byID), maps.Clone(i.byKey)
-	return i
 }
 
 // Bytes accounts for retained keys and the Store's per-entry cost.

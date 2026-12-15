@@ -402,19 +402,12 @@ func (tm *taskRuntime) invalidateSubagentTask(ref session.SessionRef, taskID str
 	}
 	taskID = strings.TrimSpace(taskID)
 	ref = session.NormalizeSessionRef(ref)
-	tm.mu.Lock()
+	unlock := tm.lockSubagentSlot(taskID, false)
+	defer unlock()
 	current := tm.subagents[taskID]
-	if current == nil || strings.TrimSpace(current.sessionRef.SessionID) != strings.TrimSpace(ref.SessionID) {
-		tm.mu.Unlock()
-		return
-	}
-	current.mu.Lock()
-	stale := current.revision <= throughRevision
-	current.mu.Unlock()
-	if stale {
+	if current != nil && strings.TrimSpace(current.sessionRef.SessionID) == ref.SessionID && current.revision <= throughRevision {
 		delete(tm.subagents, taskID)
 	}
-	tm.mu.Unlock()
 }
 
 func (tm *taskRuntime) hasActiveSubagentTask(entry *taskapi.Entry) bool {

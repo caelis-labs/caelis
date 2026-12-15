@@ -3,7 +3,6 @@ package appserver
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -67,25 +66,7 @@ func sweepAbandonedApprovals(
 		if err != nil {
 			return result, err
 		}
-		for _, approval := range pending {
-			requestID := ""
-			if approval.Request != nil {
-				requestID = strings.TrimSpace(approval.Request.ApprovalRequestID)
-			}
-			if requestID == "" {
-				continue
-			}
-			event := abandonedApprovalSettlement(approval.Request, requestID)
-			retryAt, err := settleAbandonedApproval(ctx, store, approval, event)
-			if errors.Is(err, session.ErrUnreadableSession) {
-				continue
-			}
-			if err != nil {
-				return result, err
-			}
-			result.deferUntil(retryAt)
-		}
-		return result, nil
+		return settlePendingApprovals(ctx, store, pending)
 	}
 	cursor := ""
 	for {
@@ -110,62 +91,51 @@ func sweepAbandonedApprovals(
 	}
 }
 
-// sweepPriorHostSessionFences is the only product path allowed to replace a
-// durable execution fence. Host ownership proves the prior process is gone,
-// and the startup gate sweeps readable Sessions before admitting new Turns.
-func sweepPriorHostSessionFences(
-	ctx context.Context,
-	store ApprovalRecoveryStore,
-	authority approvalRecoveryAuthority,
-	diagnostics *approvalRecoveryDiagnostics,
-) error {
-	ownerID := strings.TrimSpace(authority.ownerID)
-	if authority.priorHostFences == nil {
+func settlePendingApprovals(ctx context.Context, store ApprovalRecoveryStore, pending []session.PendingApproval) (approvalRecoverySweep, error) {
+	var result approvalRecoverySweep
+	for _, approval := range pending {
+		requestID := ""
+		if approval.Request != nil {
+			requestID = strings.TrimSpace(approval.Request.ApprovalRequestID)
+		}
+		if requestID == "" {
+			continue
+		}
+		event := abandonedApprovalSettlement(approval.Request, requestID)
+		retryAt, err := settleAbandonedApproval(ctx, store, approval, event)
+		if errors.Is(err, session.ErrUnreadableSession) {
+			continue
+		}
+		if err != nil {
+			return result, err
+		}
+		result.deferUntil(retryAt)
+	}
+	return result, nil
+}
+
+// Only a product Host with the Store ownership capability may retire an
+// earlier Host's fence. The current Host's claims are always left intact.
+func (g *ApprovalRecoveryGate) retirePriorHostFence(ctx context.Context, ref session.SessionRef) error {
+	if g.authority.priorHostFences == nil {
 		return nil
 	}
-	if ownerID == "" {
-		return fmt.Errorf("appserver: prior Host fence recovery requires fence_owner_id")
+	ownerID := strings.TrimSpace(g.authority.ownerID)
+	fences := g.store.(session.SessionFenceService) // validated before starting recovery
+	durable, err := fences.SessionFence(ctx, ref)
+	if err != nil {
+		return err
 	}
-	fences, ok := store.(session.SessionFenceService)
-	if !ok {
-		return fmt.Errorf("appserver: prior Host fence recovery requires a session fence service")
+	if strings.TrimSpace(durable.FenceID) == "" || strings.TrimSpace(durable.OwnerID) == ownerID {
+		return nil
 	}
-	cursor := ""
-	for {
-		list, err := store.ListSessions(ctx, session.ListSessionsRequest{Cursor: cursor, Limit: 200})
-		if err != nil {
-			return err
-		}
-		for _, summary := range list.Sessions {
-			durable, err := fences.SessionFence(ctx, summary.SessionRef)
-			if errors.Is(err, session.ErrUnreadableSession) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(durable.FenceID) == "" || strings.TrimSpace(durable.OwnerID) == ownerID {
-				continue
-			}
-			recovered, err := acquireApprovalRecoveryFence(ctx, authority.priorHostFences, session.AcquireSessionFenceRequest{
-				SessionRef: summary.SessionRef,
-				OwnerID:    ownerID,
-			})
-			if errors.Is(err, session.ErrUnreadableSession) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if err := releaseApprovalRecoveryFence(ctx, fences, recovered, diagnostics); err != nil {
-				return err
-			}
-		}
-		if strings.TrimSpace(list.NextCursor) == "" || list.NextCursor == cursor {
-			return nil
-		}
-		cursor = list.NextCursor
+	recovered, err := acquireApprovalRecoveryFence(ctx, g.authority.priorHostFences, session.AcquireSessionFenceRequest{
+		SessionRef: ref, OwnerID: ownerID,
+	})
+	if err != nil {
+		return err
 	}
+	return releaseApprovalRecoveryFence(ctx, fences, recovered, g.diagnostics)
 }
 
 func sweepSessionApprovals(

@@ -82,7 +82,7 @@ func TestViewportRowCacheMatchesUncachedRows(t *testing.T) {
 func assertWrappedViewportRowsEqual(t *testing.T, got, want wrappedViewportRows) {
 	t.Helper()
 	if !slices.Equal(got.styledLines, want.styledLines) || !slices.Equal(got.plainLines, want.plainLines) ||
-		!slices.Equal(got.selectionIndents, want.selectionIndents) || !slices.Equal(got.clickTokens, want.clickTokens) ||
+		!slices.Equal(got.altClickTokens, want.altClickTokens) || !slices.Equal(got.selectionIndents, want.selectionIndents) || !slices.Equal(got.clickTokens, want.clickTokens) ||
 		!slices.Equal(got.clickBounds, want.clickBounds) || !slices.Equal(got.sourceOffsets, want.sourceOffsets) {
 		t.Fatalf("incremental rows differ from uncached wrapping: got %d lines, want %d", len(got.styledLines), len(want.styledLines))
 	}
@@ -131,4 +131,66 @@ func TestMainTranscriptIncrementalRowsMatchFreshFrames(t *testing.T) {
 	}
 	m.applyTheme(tuikit.ResolveThemeWithState(false, false, colorprofile.TrueColor))
 	check()
+}
+
+func TestMainTranscriptToolHistoryMatchesFullRender(t *testing.T) {
+	m := toolHistoryFrame(t, 20)
+	var block *MainACPTurnBlock
+	for _, entry := range m.viewportRenderEntries {
+		if b, ok := m.doc.Find(entry.blockID).(*MainACPTurnBlock); ok && entry.assistantStart > 0 && entry.prefixKey != "" {
+			block = b
+		}
+	}
+	if block == nil {
+		t.Fatal("tool prefix was not cached")
+	}
+	check := func() {
+		t.Helper()
+		ctx := m.blockRenderContext(m.viewport.Width())
+		for _, entry := range m.viewportRenderEntries {
+			if entry.blockID != block.BlockID() {
+				continue
+			}
+			fresh := block.Render(ctx)
+			if !slices.Equal(entry.sourceRows, fresh) {
+				t.Fatalf("cached transcript differs from full render (%d versus %d rows)", len(entry.sourceRows), len(fresh))
+			}
+			assertWrappedViewportRowsEqual(t, entry.wrappedViewportRows, m.wrapRenderedRowsForViewport(block, fresh, ctx.Width, ctx))
+			return
+		}
+		t.Fatal("missing main transcript")
+	}
+	refresh := func() {
+		t.Helper()
+		m.markViewportBlockDirty(block.BlockID())
+		m.syncViewportContent()
+		check()
+	}
+	check()
+	frames := []string{m.View().Content}
+	for range 6 {
+		appendMainTranscriptPerformanceDelta(m, "追加中文 👩‍💻 **next** ")
+		check()
+		frames = append(frames, m.View().Content)
+	}
+	updates := renderFullscreenFramesForTest(t, m.width, m.height, frames...)
+	assertPhysicalFullscreenFrame(t, m.width, m.height, frames[len(frames)-1], updates)
+	for i, e := range block.Events {
+		if e.CallID == "script-2-cmd" || e.CallID == "script-7-query" {
+			block.Events[i].Output = "late result"
+		}
+	}
+	refresh()
+	block.AddApprovalReviewEvent("script-3-cmd", surfaceToolRunCommand, "echo test-3", "approved", "verified")
+	refresh()
+	block.setToolPanelExpanded("script-2-cmd", true)
+	refresh()
+	appendMainTranscriptPerformanceDelta(m, "\n\n### 新标题\n")
+	check()
+	m.Update(tea.WindowSizeMsg{Width: 78, Height: 30})
+	check()
+	m.applyTheme(tuikit.ResolveThemeWithState(false, false, colorprofile.TrueColor))
+	check()
+	block.Status = "completed"
+	refresh()
 }

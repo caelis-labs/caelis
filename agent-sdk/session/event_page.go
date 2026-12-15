@@ -10,6 +10,13 @@ type EventReceiptReader interface {
 	EventReceipt(context.Context, SessionRef, string) (*Event, error)
 }
 
+// AppendMatchReader optionally returns all durable matches by event ID or
+// idempotency key at one Session revision. Results must be isolated copies.
+// Callers must still verify each payload with PrepareEventsForAppend.
+type AppendMatchReader interface {
+	AppendMatches(context.Context, SessionRef, []*Event) (revision uint64, matches []*Event, err error)
+}
+
 // EventPageVisibility selects the durable visibility classes returned by one
 // sequence page. Transient events have no durable Seq and are never returned.
 type EventPageVisibility string
@@ -63,6 +70,22 @@ type EventCheckpoint struct {
 // Implementations must not materialize the full event history to answer it.
 type EventCheckpointReader interface {
 	EventCheckpoint(context.Context, SessionRef) (EventCheckpoint, error)
+}
+
+// EventHighWaterReader optionally supplies the resolved Session identity
+// and durable sequence at the same cut, without finding a client projection.
+type EventHighWaterReader interface {
+	EventHighWater(context.Context, SessionRef) (SessionRef, uint64, error)
+}
+
+// ReadEventHighWater reads a forward reader's upper bound. Consumers that
+// need a client replay cursor must still request the full EventCheckpoint.
+func ReadEventHighWater(ctx context.Context, reader EventCheckpointReader, ref SessionRef) (SessionRef, uint64, error) {
+	if r, ok := reader.(EventHighWaterReader); ok {
+		return r.EventHighWater(ctx, ref)
+	}
+	cut, err := reader.EventCheckpoint(ctx, ref)
+	return cut.Session.SessionRef, cut.ThroughSeq, err
 }
 
 // EventMetadata is content-free durable provenance. HasScope distinguishes an

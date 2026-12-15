@@ -5,14 +5,15 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
 const approvalRecoveryRetryFloor = 25 * time.Millisecond
 
-// ApprovalRecoveryGate lets presentation startup proceed while preserving the
-// invariant that no new Turn begins before prior-Host execution fences have
-// been retired and abandoned durable approvals have been settled. A sweep
-// error is retained and returned to every waiter.
+// ApprovalRecoveryGate retires prior Host fences and settles abandoned
+// approvals before a Turn can start in the addressed Session. Wait retains
+// the full sweep result for Host readiness and unscoped Stores.
 type ApprovalRecoveryGate struct {
 	startOnce   sync.Once
 	done        chan struct{}
@@ -20,11 +21,17 @@ type ApprovalRecoveryGate struct {
 	authority   approvalRecoveryAuthority
 	diagnostics *approvalRecoveryDiagnostics
 	workers     sync.WaitGroup
+	scoped      session.SessionApprovalRecoveryReader
+	lifetime    context.Context
 
 	mu     sync.RWMutex
 	err    error
 	cancel context.CancelFunc
 	closed bool
+	// A nil flight marks a failed target needing another attempt. Only
+	// completed results can be discarded when the startup list finishes.
+	flights map[string]*sessionRecovery
+	settled map[string]approvalRecoverySweep
 }
 
 // ApprovalRecoveryGateConfig configures startup recovery. PriorHostFences is a
@@ -41,9 +48,13 @@ type ApprovalRecoveryGateConfig struct {
 // used by interactive startup; Wait also starts the sweep so non-interactive
 // Turn entry cannot deadlock or bypass recovery.
 func NewApprovalRecoveryGate(config ApprovalRecoveryGateConfig) *ApprovalRecoveryGate {
+	scoped, _ := config.Store.(session.SessionApprovalRecoveryReader)
 	return &ApprovalRecoveryGate{
-		done:  make(chan struct{}),
-		store: config.Store,
+		scoped:  scoped,
+		flights: make(map[string]*sessionRecovery),
+		settled: make(map[string]approvalRecoverySweep),
+		done:    make(chan struct{}),
+		store:   config.Store,
 		authority: approvalRecoveryAuthority{
 			ownerID: config.FenceOwnerID, priorHostFences: config.PriorHostFences,
 		},
@@ -52,7 +63,7 @@ func NewApprovalRecoveryGate(config ApprovalRecoveryGateConfig) *ApprovalRecover
 }
 
 // Start begins the recovery sweep once. Callers may immediately continue
-// presentation assembly; Turn entry points must call Wait.
+// presentation assembly. Turns must wait for recovery of their target.
 func (g *ApprovalRecoveryGate) Start(ctx context.Context) {
 	if g == nil {
 		return
@@ -68,21 +79,25 @@ func (g *ApprovalRecoveryGate) Start(ctx context.Context) {
 			close(g.done)
 			return
 		}
+		if err := g.validateRecoveryAuthority(); err != nil {
+			g.err = err
+			g.mu.Unlock()
+			close(g.done)
+			return
+		}
 		workerCtx, cancel := context.WithCancel(ctx)
-		g.cancel = cancel
+		g.lifetime, g.cancel = workerCtx, cancel
 		g.workers.Add(1)
 		g.mu.Unlock()
 		go func() {
 			defer g.workers.Done()
-			defer cancel()
 			started := g.diagnostics.started()
-			var result approvalRecoverySweep
-			err := sweepPriorHostSessionFences(workerCtx, g.store, g.authority, g.diagnostics)
-			if err == nil {
-				result, err = sweepAbandonedApprovals(workerCtx, g.store)
-			}
+			result, err := g.sweepStartup(workerCtx)
 			g.mu.Lock()
 			g.err = err
+			if err == nil {
+				g.settled = nil
+			}
 			g.mu.Unlock()
 			close(g.done)
 			// Turn readiness is published before best-effort diagnostics so log

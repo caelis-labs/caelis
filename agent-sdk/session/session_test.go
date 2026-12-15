@@ -294,6 +294,9 @@ func TestPrepareAppendTransactionAppliesSessionMutationStateAndMetadata(t *testi
 	if !tx.Changed {
 		t.Fatal("PrepareAppendTransaction().Changed = false, want true")
 	}
+	if !tx.RecordTransaction || tx.TransactionDigest == "" {
+		t.Fatal("named state mutation must record the transaction digest")
+	}
 	if tx.Session.UpdatedAt != now {
 		t.Fatalf("UpdatedAt = %s, want %s", tx.Session.UpdatedAt, now)
 	}
@@ -509,6 +512,9 @@ func TestPrepareAppendTransactionAssignsSeqRevisionAndEnforcesCAS(t *testing.T) 
 	})
 	if err != nil {
 		t.Fatalf("PrepareAppendTransaction() error = %v", err)
+	}
+	if tx.RecordTransaction || tx.TransactionDigest != "" {
+		t.Fatal("ordinary append unexpectedly derived a transaction receipt")
 	}
 	if tx.Session.Revision != 5 {
 		t.Fatalf("Session.Revision = %d, want 5", tx.Session.Revision)

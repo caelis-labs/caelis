@@ -30,9 +30,12 @@ func (r *Runtime) SubmitAgentInputBatch(
 	if len(entries) == 0 || target == "" {
 		return errorcode.New(errorcode.InvalidArgument, "Message target and content are required")
 	}
-	r.participantMu.Lock()
-	defer r.participantMu.Unlock()
 	ref = session.NormalizeSessionRef(ref)
+	releaseTopology, err := r.participantOrder.acquire(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer releaseTopology()
 	active, err := r.sessions.Session(ctx, ref)
 	if err != nil {
 		return err
@@ -79,8 +82,8 @@ func (r *Runtime) SubmitAgentInputBatch(
 		if submitParent == nil {
 			return errorcode.New(errorcode.FailedPrecondition, "Main Agent messaging is unavailable")
 		}
-		return r.awaitParticipantInputLocked(ctx, ref, sources, "", func(ctx context.Context) error { return submitParent(ctx, active, messages) })
+		return r.awaitParticipantInput(ctx, ref, releaseTopology, sources, "", func(ctx context.Context) error { return submitParent(ctx, active, messages) })
 	}
-	_, err = r.submitChildInputLocked(ctx, ref, active, agent.ChildInputCommand{Target: target}, session.ActorRef{}, nil, messages)
+	_, err = r.submitChildInputLocked(ctx, ref, releaseTopology, active, agent.ChildInputCommand{Target: target}, session.ActorRef{}, nil, messages)
 	return err
 }

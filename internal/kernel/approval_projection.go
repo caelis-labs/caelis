@@ -64,17 +64,11 @@ func (g *Gateway) projectApprovalRequest(req *approval.Request, fallbackRef sess
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), approvalProjectionTimeout)
 	defer cancel()
-	events, err := g.sessions.Events(ctx, session.EventsRequest{SessionRef: ref, IncludeTransient: true})
+	source, err := session.ReadApprovalEvent(ctx, g.sessions, ref, string(requestID))
 	if err != nil {
 		return nil, err
 	}
-	var source *session.Event
-	for _, fact := range events {
-		if fact.Approval != nil && fact.Approval.RequestID == string(requestID) && (source == nil || source.Approval.Revision < fact.Approval.Revision) {
-			source = fact
-		}
-	}
-	if source == nil || source.Approval.Status != session.ApprovalRecordPending {
+	if source == nil || source.Approval == nil || source.Approval.Status != session.ApprovalRecordPending {
 		return nil, fmt.Errorf("approval request %q has no pending Runtime fact", requestID)
 	}
 	if source.Approval.Presentation != nil {

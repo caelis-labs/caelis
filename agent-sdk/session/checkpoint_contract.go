@@ -255,3 +255,9 @@ func normalizeDiscoveredTools(names []string) []string {
 	}
 	return out
 }
+
+// CoversPrefix reports whether this checkpoint explicitly bounds its covered
+// sequence. Legacy checkpoints without coverage use their physical position.
+func (d CheckpointData) CoversPrefix() bool {
+	return (d.ContractVersion == 1 || d.ContractVersion == 2) && d.SummarizedThroughSeq > 0
+}

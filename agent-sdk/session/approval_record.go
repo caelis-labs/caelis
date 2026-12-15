@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -53,6 +54,30 @@ type ApprovalRecord struct {
 	ReviewText   string            `json:"review_text,omitempty"`
 	CreatedAt    time.Time         `json:"created_at"`
 	UpdatedAt    time.Time         `json:"updated_at"`
+}
+
+// ApprovalEventReader optionally resolves the latest record without loading
+// the complete Session. A missing request returns nil, never implied consent.
+type ApprovalEventReader interface {
+	LatestApprovalEvent(context.Context, SessionRef, string) (*Event, error)
+}
+
+// ReadApprovalEvent resolves one request independently of model compaction.
+func ReadApprovalEvent(ctx context.Context, r Reader, ref SessionRef, id string) (*Event, error) {
+	if indexed, ok := r.(ApprovalEventReader); ok {
+		return indexed.LatestApprovalEvent(ctx, ref, id)
+	}
+	events, err := r.Events(ctx, EventsRequest{SessionRef: ref, IncludeTransient: true})
+	if err != nil {
+		return nil, err
+	}
+	var latest *Event
+	for _, e := range events {
+		if e != nil && e.Approval != nil && e.Approval.RequestID == id && (latest == nil || latest.Approval.Revision < e.Approval.Revision) {
+			latest = e
+		}
+	}
+	return CloneEvent(latest), nil
 }
 
 // ApprovalRecordTransitionError rejects an invalid approval decision update.

@@ -449,7 +449,7 @@ func collectExplorationStage(events []SubagentEvent, idx int, status string, inc
 	if idx < 0 || idx >= len(events) {
 		return nil, idx
 	}
-	stage := make([]SubagentEvent, 0, 8)
+	var stage []SubagentEvent
 	end := idx - 1
 	for i := idx; i < len(events); {
 		step, ok := collectTranscriptStep(events, i)
@@ -515,7 +515,11 @@ func collectTranscriptStep(events []SubagentEvent, idx int) (transcriptStep, boo
 	if i >= len(events) || events[i].Kind != SEToolCall {
 		return transcriptStep{}, false
 	}
-	firstToolExploration := isExplorationToolEvent(events[i])
+	// Callers only need the presence of a non-exploration step. Scanning
+	// every remaining command for each header makes long tool runs quadratic.
+	if !isExplorationToolEvent(events[i]) {
+		return transcriptStep{start: idx, end: i}, true
+	}
 	step := transcriptStep{
 		start:          idx,
 		end:            i,
@@ -523,12 +527,8 @@ func collectTranscriptStep(events []SubagentEvent, idx int) (transcriptStep, boo
 		allDone:        true,
 	}
 	for i < len(events) && events[i].Kind == SEToolCall {
-		toolExploration := isExplorationToolEvent(events[i])
-		if toolExploration != firstToolExploration {
+		if !isExplorationToolEvent(events[i]) {
 			break
-		}
-		if !toolExploration {
-			step.allExploration = false
 		}
 		if !events[i].Done {
 			step.allDone = false

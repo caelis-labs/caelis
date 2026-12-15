@@ -15,6 +15,8 @@ type activeNarrativeBuffer struct {
 	streamID        uint64
 
 	cachedVersion    uint64
+	cachedBlockID    string
+	cachedAligned    bool
 	cachedWidth      int
 	cachedThemeKey   string
 	cachedRolePrefix string
@@ -79,7 +81,7 @@ func (b *activeNarrativeBuffer) Text() string {
 }
 
 func (b *activeNarrativeBuffer) Empty() bool {
-	return b == nil || b.Text() == ""
+	return b == nil || b.stablePrefixRaw == "" && b.tailRaw == ""
 }
 
 func (b *activeNarrativeBuffer) CacheKey() string {
@@ -108,7 +110,11 @@ func (b *activeNarrativeBuffer) RenderRows(blockID, rolePrefix string, roleStyle
 }
 
 func (b *activeNarrativeBuffer) RenderRowsAtWidth(blockID, rolePrefix string, roleStyle tuikit.LineStyle, width int, ctx BlockRenderContext) []RenderedRow {
-	if b == nil || strings.TrimSpace(b.Text()) == "" {
+	return b.rowsAtWidth(blockID, rolePrefix, roleStyle, width, ctx, false)
+}
+
+func (b *activeNarrativeBuffer) rowsAtWidth(blockID, rolePrefix string, roleStyle tuikit.LineStyle, width int, ctx BlockRenderContext, aligned bool) []RenderedRow {
+	if b == nil || strings.TrimSpace(b.stablePrefixRaw) == "" && strings.TrimSpace(b.tailRaw) == "" {
 		return nil
 	}
 	if width <= 0 {
@@ -119,7 +125,7 @@ func (b *activeNarrativeBuffer) RenderRowsAtWidth(blockID, rolePrefix string, ro
 	}
 	themeKey := ctx.renderThemeKey()
 	if b.cachedRows != nil &&
-		b.cachedVersion == b.version &&
+		b.cachedVersion == b.version && b.cachedAligned == aligned && b.cachedBlockID == blockID &&
 		b.cachedWidth == width &&
 		b.cachedThemeKey == themeKey &&
 		b.cachedRolePrefix == rolePrefix &&
@@ -128,6 +134,13 @@ func (b *activeNarrativeBuffer) RenderRowsAtWidth(blockID, rolePrefix string, ro
 	}
 
 	rows := b.renderRows(blockID, rolePrefix, roleStyle, width, ctx)
+	// Continuation gutters depend on layout, never on subsequent deltas
+	// to a different message in the same Turn.
+	if aligned {
+		rows = alignParticipantNarrativeContinuationRows(rows, roleStyle)
+	}
+	b.cachedBlockID = blockID
+	b.cachedAligned = aligned
 	b.cachedVersion = b.version
 	b.cachedWidth = width
 	b.cachedThemeKey = themeKey

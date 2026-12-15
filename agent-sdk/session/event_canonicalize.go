@@ -57,7 +57,10 @@ func removeModelProjectionContent(event *Event) {
 		event.Protocol = &protocol
 		return
 	}
-	if protocolContentIsText(protocol.Update.Content, event.Message.TextContent()) {
+	// Admitted agent mail requires an independent display text on replay,
+	// even when the model message happens to contain the same text.
+	mail := event.Type == EventTypeContext && IsCanonicalHistoryEvent(event) && IsAgentCommunicationProtocol(event)
+	if !mail && protocolContentIsText(protocol.Update.Content, event.Message.TextContent()) {
 		protocol.Update.Content = nil
 	}
 	if protocolUpdateCarriesMessageIdentity(protocol.Update) &&

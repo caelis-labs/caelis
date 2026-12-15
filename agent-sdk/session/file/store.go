@@ -257,12 +257,15 @@ func (s *Store) AppendEventsAndUpdateState(ctx context.Context, req session.Appe
 }
 
 func (s *Store) commitAppend(ctx context.Context, req storetx.Request) (session.PreparedAppendTransaction, error) {
+	started := time.Now()
 	prewarm, err := s.prewarmEventAppendIndexContext(ctx, req.Ref)
+	s.reportOperation("append_index", started, err)
 	if err != nil {
 		return session.PreparedAppendTransaction{}, err
 	}
 
 	var result session.PreparedAppendTransaction
+	started = time.Now()
 	err = s.withSessionLock(ctx, req.Ref, func() error {
 		doc, err := s.readDocumentForRef(req.Ref)
 		if err != nil {
@@ -287,6 +290,7 @@ func (s *Store) commitAppend(ctx context.Context, req storetx.Request) (session.
 		result = tx
 		return nil
 	})
+	s.reportOperation(appendPhase(req.Changes.Events), started, err)
 	return result, err
 }
 
@@ -294,8 +298,11 @@ func (s *Store) Events(
 	ctx context.Context,
 	req session.EventsRequest,
 ) ([]*session.Event, error) {
-	_, events, err := s.readEventHistory(ctx, req.SessionRef, req.Limit, req.IncludeTransient)
-	return events, err
+	_, events, err := s.readEventHistory(ctx, req.SessionRef)
+	if err != nil {
+		return nil, err
+	}
+	return session.FilterEvents(events, req.Limit, req.IncludeTransient), nil
 }
 
 // EventsPage streams one bounded forward sequence page from the event log.
@@ -327,6 +334,17 @@ func (s *Store) EventCheckpoint(
 	ctx context.Context,
 	ref session.SessionRef,
 ) (session.EventCheckpoint, error) {
+	return s.eventCheckpoint(ctx, ref, true)
+}
+
+// EventHighWater reads only the last complete durable event. Admission
+// must not walk backwards through an unbounded tail of internal events.
+func (s *Store) EventHighWater(ctx context.Context, ref session.SessionRef) (session.SessionRef, uint64, error) {
+	cut, err := s.eventCheckpoint(ctx, ref, false)
+	return cut.Session.SessionRef, cut.ThroughSeq, err
+}
+
+func (s *Store) eventCheckpoint(ctx context.Context, ref session.SessionRef, replay bool) (session.EventCheckpoint, error) {
 	var out session.EventCheckpoint
 	if err := s.withSessionLock(ctx, ref, func() error {
 		doc, err := s.readDocumentForRef(ref)
@@ -337,7 +355,7 @@ func (s *Store) EventCheckpoint(
 		if err != nil {
 			return err
 		}
-		throughSeq, lastReplay, err := readEventLogCheckpoint(ctx, eventLogPath(path))
+		throughSeq, lastReplay, err := readEventLogCheckpoint(ctx, eventLogPath(path), replay)
 		if err != nil {
 			return err
 		}
@@ -517,13 +535,13 @@ func (s *Store) LoadSession(
 	ctx context.Context,
 	req session.LoadSessionRequest,
 ) (session.LoadedSession, error) {
-	doc, events, err := s.readEventHistory(ctx, req.SessionRef, req.Limit, req.IncludeTransient)
+	doc, events, err := s.readEventHistory(ctx, req.SessionRef)
 	if err != nil {
 		return session.LoadedSession{}, err
 	}
 	return session.LoadedSession{
 		Session: session.CloneSession(doc.Session),
-		Events:  events,
+		Events:  session.FilterEvents(events, req.Limit, req.IncludeTransient),
 		State:   storetx.MutableState(doc.State),
 	}, nil
 }

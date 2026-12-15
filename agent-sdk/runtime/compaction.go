@@ -45,7 +45,7 @@ func newCodexStyleCompactor(cfg CompactionConfig) compact.Engine {
 	return &codexStyleCompactor{cfg: normalizeCompactionConfig(cfg)}
 }
 
-func (c *codexStyleCompactor) Prepare(ctx context.Context, req compact.Request) (compact.Result, error) {
+func (c *codexStyleCompactor) planPreparation(req compact.Request) (compact.Result, compact.TriggerDecision) {
 	promptEvents := compact.PromptEventsFromLatestCompact(req.Events)
 	usagePromptEvents := promptEventsWithPending(promptEvents, req.PendingEvents)
 	result := compact.Result{
@@ -53,9 +53,13 @@ func (c *codexStyleCompactor) Prepare(ctx context.Context, req compact.Request) 
 		Usage:        c.snapshotUsage(req, usagePromptEvents),
 	}
 	if !c.cfg.Enabled || req.Model == nil {
-		return result, nil
+		return result, compact.TriggerDecision{}
 	}
-	decision := c.decide(result.Usage, req)
+	return result, c.decide(result.Usage, req)
+}
+
+func (c *codexStyleCompactor) Prepare(ctx context.Context, req compact.Request) (compact.Result, error) {
+	result, decision := c.planPreparation(req)
 	if !decision.ShouldCompact {
 		return result, nil
 	}

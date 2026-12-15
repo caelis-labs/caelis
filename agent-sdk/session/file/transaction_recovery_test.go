@@ -263,7 +263,7 @@ func TestRetiredCommittedWALOnlyBlocksItsOwnSession(t *testing.T) {
 		if err := os.WriteFile(transactionPath(path), data, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.markTransactionRecoveryPending(); err != nil {
+		if err := store.updateTransactionMarker(t.Context(), "test\n", true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -417,7 +417,7 @@ func TestSameSecondRolloutCollisionPreservesExactOwner(t *testing.T) {
 	if err := os.WriteFile(transactionPath(path), wal, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.markTransactionRecoveryPending(); err != nil {
+	if err := store.updateTransactionMarker(t.Context(), "test\n", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Session(ctx, owner.SessionRef); !errors.Is(err, session.ErrUnreadableSession) {

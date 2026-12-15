@@ -573,12 +573,16 @@ func (tm *taskRuntime) updateTaskPersistence(entry *taskapi.Entry) {
 	}
 }
 
-func (tm *taskRuntime) listSessionEntries(ctx context.Context, ref session.SessionRef) ([]*taskapi.Entry, error) {
+func (tm *taskRuntime) recoveryEntries(ctx context.Context, ref session.SessionRef) ([]*taskapi.Entry, error) {
 	if tm == nil {
 		return nil, nil
 	}
 	if tm.store != nil {
-		listed, err := tm.store.ListSession(ctx, ref)
+		list := tm.store.ListSession
+		if reader, ok := tm.store.(taskapi.AdmissionReader); ok {
+			list = reader.ListRecoveryTasks
+		}
+		listed, err := list(ctx, ref)
 		if err != nil {
 			return nil, err
 		}

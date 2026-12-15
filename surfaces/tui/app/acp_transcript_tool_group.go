@@ -68,7 +68,7 @@ func renderInvocationToolGroupRows(blockID string, root SubagentEvent, children 
 		headerText += " " + compactSingleLineHeader(file, argWidth)
 	case source != "" && argWidth > 0:
 		initialBudget := maxInt(1, compactSingleLineBudget(width)-displayColumns(title)-1)
-		if preview := styleScriptSourcePreview(ctx, source, initialBudget, argWidth); preview != "" {
+		if preview := opts.ScriptPreviews.render(ctx, root.CallID, source, initialBudget, argWidth); preview != "" {
 			headerText += " " + ansi.Strip(preview)
 			styled = styleACPTranscriptHeaderWithMark(ctx, title, tone, dim) + " " + preview
 		}
@@ -78,11 +78,20 @@ func renderInvocationToolGroupRows(blockID string, root SubagentEvent, children 
 	}
 	if !sourceExpanded {
 		headerText = truncateDisplayCells(headerText, width)
+		// A file label or a start-only argument is already a compact line.
+		// Cache its highlighting too, without changing the displayed text.
+		if detail, ok := strings.CutPrefix(headerText, title+" "); styled == "" && ok && detail != "" {
+			styled = styleACPTranscriptHeaderWithMark(ctx, title, tone, dim) + " " + opts.ScriptPreviews.render(ctx, root.CallID, detail, argWidth, argWidth)
+		}
 	}
-	header := renderACPTranscriptHeaderRowMarked(blockID, headerText, width, ctx, foldToken, tone, dim)
+	var header RenderedRow
 	if styled != "" {
-		header.Styled = styled
+		// The preview was highlighted before truncation. Re-lexing the
+		// truncated text would discard context and its result is unused.
+		header = styledACPHeaderRow(blockID, headerText, styled, foldToken, tone, dim)
 		header.PreWrapped = true
+	} else {
+		header = renderACPTranscriptHeaderRowMarked(blockID, headerText, width, ctx, foldToken, tone, dim)
 	}
 	showOutput := (failed || len(children) == 0) && root.Done && !root.OutputSynthetic && renderableTextHasContent(root.Output)
 	if source != "" || showOutput {

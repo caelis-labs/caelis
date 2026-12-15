@@ -441,8 +441,9 @@ the approval tool loop and Windows' always-enabled network behavior.
 
 `make product-acceptance` selects deterministic cross-layer tests through
 `scripts/go_test_nonempty.sh`, so a renamed or removed selector cannot silently
-pass with zero tests. These tests are already part of `make test`; the focused
-target is for change validation, not a second universal CI pass.
+pass with zero tests. The HTTP profile tests exercise prompt delivery while a
+different Session is committing. Unix builds also check that replacing a file
+with a FIFO cannot block shutdown. These focused cases also run in `make test`.
 
 A product scenario may compare:
 
