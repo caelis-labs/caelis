@@ -1209,7 +1209,7 @@ func TestLocalStackDefaultRuntimeAutoCompactionEnabled(t *testing.T) {
 		WorkspaceKey:  t.TempDir(),
 		WorkspaceCWD:  t.TempDir(),
 		ApprovalMode:  "auto-review",
-		ContextWindow: 64,
+		ContextWindow: 65536,
 		Assembly:      assembly.ResolvedAssembly{},
 		Model: ModelConfig{
 			Provider:   "ollama",
@@ -1228,7 +1228,7 @@ func TestLocalStackDefaultRuntimeAutoCompactionEnabled(t *testing.T) {
 		t.Fatalf("StartSession() error = %v", err)
 	}
 	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppUserEvent("Project objective: app default auto compact should be enabled in the upper app assembly."))
-	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppAssistantEvent("ack"))
+	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppAssistantEvent(strings.Repeat("Earlier result. ", 13200)))
 	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppUserEvent("Current blocker: app assembly previously left compaction disabled unless tests opted in explicitly."))
 	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppAssistantEvent("ack"))
 	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppUserEvent("Next action: verify the default app runtime invokes model-backed compact before the turn."))
@@ -1267,8 +1267,8 @@ func TestLocalStackAutoCompactCountsPromptPrefix(t *testing.T) {
 		WorkspaceKey:  t.TempDir(),
 		WorkspaceCWD:  t.TempDir(),
 		ApprovalMode:  "auto-review",
-		ContextWindow: 4096,
-		SystemPrompt:  strings.Repeat("stable prompt prefix token. ", 600),
+		ContextWindow: 65536,
+		SystemPrompt:  strings.Repeat("stable prompt prefix token. ", 6000),
 		Assembly:      assembly.ResolvedAssembly{},
 		Model: ModelConfig{
 			Provider:   "ollama",
@@ -1286,7 +1286,9 @@ func TestLocalStackAutoCompactCountsPromptPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartSession() error = %v", err)
 	}
-	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppUserEvent("Short durable event."))
+	// Neither the 42k instruction prefix nor 11k of history reaches the
+	// watermark alone. The prefix must still fit after compaction.
+	appendGatewayAppEvent(t, stack, activeSession.SessionRef, gatewayAppUserEvent(strings.Repeat("Earlier result. ", 2750)))
 
 	if _, err := runHeadlessOnceForGatewayAppTest(ctx, stack, activeSession, "headless-auto-compact-prefix-test", "continue after prefix pressure", headless.Options{}); err != nil {
 		t.Fatalf("RunSessionOnce() error = %v", err)

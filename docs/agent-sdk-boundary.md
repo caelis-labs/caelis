@@ -540,6 +540,19 @@ file Store falls back to the complete source if it cannot construct this
 proof. Context editing, checkpoint generation and adoption still read the
 original history. The compact view is never a replay source.
 
+The foreground gate measures the assembled request, including dynamic instructions
+and tools. Before the first model or tool response to a new input, it may
+summarize a complete historical prefix ending before that Turn's inputs. The
+uncovered tail stays in order and the rebuilt request is measured again. With
+no eligible prefix, a request at the watermark can proceed if it fits the
+effective input budget. Exceeding that budget returns a context overflow error
+without dispatching the same request again.
+
+A committed checkpoint carries a local estimate of its projected context,
+including the resolved prefix, retained messages and pending input. The TUI
+marks that estimate with `≈` until a provider total arrives. Only actual model
+invocations contribute to usage receipts.
+
 The experimental `runtime.CompactionConfig.Async` is disabled by default. When
 enabled, a fenced native Turn can generate one candidate per durable checkpoint
 window without holding the Session write queue. A new checkpoint permits another

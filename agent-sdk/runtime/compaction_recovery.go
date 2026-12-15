@@ -9,7 +9,14 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-type overflowReplayKey struct{}
+type compactionReplayKey struct{}
+
+// Once an input is durable, reassemble before deciding whether another
+// prefix is needed. Only a provider rejection uses overflow retreat.
+type compactionReplay struct {
+	kind   compactionRecoveryKind
+	inputs []*session.Event
+}
 
 type compactionRecoveryKind string
 

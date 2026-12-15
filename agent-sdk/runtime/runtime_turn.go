@@ -154,8 +154,8 @@ func (r *Runtime) runWithOverflowRecovery(
 			if !progress.madeDurableProgress() {
 				return recovery.noProgressError(err)
 			}
-			if recovery.kind == compactionRecoveryKindOverflow {
-				ctx = context.WithValue(ctx, overflowReplayKey{}, currentTurnInputs)
+			if recovery.kind == compactionRecoveryKindOverflow || recovery.decision.historyCount > 0 {
+				ctx = context.WithValue(ctx, compactionReplayKey{}, compactionReplay{kind: recovery.kind, inputs: currentTurnInputs})
 			}
 			continue
 		}

@@ -16,6 +16,7 @@ func (m *Model) resetConversationView() {
 	m.statusContext = ""
 	m.statusView.Tokens = ""
 	m.statusUsageTotal = 0
+	m.statusEstimatedTotal = 0
 	m.statusUsageWindow = 0
 	m.statusUsageControllerEpoch = ""
 	m.statusUsageIdentityKnown = false

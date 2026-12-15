@@ -42,9 +42,6 @@ func (m *Model) handleACPEventEnvelope(env eventstream.Envelope) (tea.Model, tea
 			env.Error = text
 		}
 	}
-	if m.suppressPairedCompactNotice(env) {
-		return m, nil
-	}
 	if isMainTurnTerminalLifecycle(env) {
 		if m.turnRunning() && !currentActivity {
 			return m, nil
@@ -64,6 +61,13 @@ func (m *Model) handleACPEventEnvelope(env eventstream.Envelope) (tea.Model, tea
 		return m, tea.Batch(cmd, finishCmd)
 	}
 	presentation := m.projectACPEnvelopePresentation(env)
+	if m.suppressPairedCompactNotice(env) {
+		// Command feedback can win the notice race without carrying a budget.
+		for _, event := range presentation.Events {
+			m.applyCheckpointBudget(event)
+		}
+		return m, nil
+	}
 	model, cmd := m.handleTranscriptEventsMsg(presentation)
 	if next, ok := model.(*Model); ok {
 		m = next
@@ -156,9 +160,9 @@ func (m *Model) duplicateCompactCheckpoint(id string) bool {
 		return true
 	}
 	if m.seenCompactCheckpoints == nil {
-		m.seenCompactCheckpoints = make(map[string]struct{})
+		m.seenCompactCheckpoints = make(map[string]bool)
 	}
-	m.seenCompactCheckpoints[id] = struct{}{}
+	m.seenCompactCheckpoints[id] = false
 	return false
 }
 

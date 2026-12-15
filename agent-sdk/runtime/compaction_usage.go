@@ -833,3 +833,18 @@ func intFromAny(value any) (int, bool) {
 	}
 	return 0, false
 }
+
+// A checkpoint replaces the old provider baseline. Measure its projected
+// prompt (including uncovered and pending input) with the resolved prefix.
+// This estimate is only a context gauge, never an invocation receipt.
+func checkpointBudget(event *session.Event, data session.CheckpointData, llm model.LLM, request *model.Request, projected []*session.Event, cfg CompactionConfig) compact.UsageSnapshot {
+	fixed := *request
+	fixed.Messages = nil
+	usage := EvaluateModelRequestBudget(llm, &fixed, cfg)
+	usage.EstimatedPrefixTokens = usage.TotalTokens
+	usage.TotalTokens += estimatePromptEventsTokens(projected, llm)
+	data.TotalTokens = usage.TotalTokens
+	data.ContextWindowTokens = usage.ContextWindowTokens
+	event.Meta[session.CheckpointMetadataKey] = session.CheckpointDataValue(data)
+	return usage
+}

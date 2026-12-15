@@ -168,8 +168,10 @@ type Event struct {
 	Reason     string
 	StopReason string
 
-	Usage        *session.UsageSnapshot
-	UsageReplace bool
+	// CheckpointEstimate is a projected context size, never provider usage.
+	CheckpointEstimate *ContextEstimate
+	Usage              *session.UsageSnapshot
+	UsageReplace       bool
 
 	RawSessionUpdate string
 	RawUpdate        json.RawMessage
@@ -178,4 +180,10 @@ type Event struct {
 	// transcript state authoritative.
 	AnchorToolCallID string
 	AnchorToolName   string
+}
+
+// ContextEstimate describes the locally projected prompt after compaction.
+type ContextEstimate struct {
+	TotalTokens         int
+	ContextWindowTokens int
 }

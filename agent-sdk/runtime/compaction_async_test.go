@@ -311,6 +311,14 @@ func TestAsyncCompactionForegroundTailSteeringAndFileReplay(t *testing.T) {
 	if len(after.Messages) < 4 {
 		t.Fatalf("tail not retained: %#v", after.Messages)
 	}
+	adoptedEvents := mainInvocationEvents(h.load(t).Events)
+	_, budget, _ := compact.LatestCompactEvent(adoptedEvents)
+	fixed := *next.scope.job.frozen
+	fixed.Messages = nil
+	wantBudget := estimateModelRequestTokens(&fixed) + estimatePromptEventsTokens(compact.PromptEventsFromLatestCompact(adoptedEvents), h.llm)
+	if budget.TotalTokens != wantBudget {
+		t.Fatalf("adopted budget = %d, want %d including the CAS tail", budget.TotalTokens, wantBudget)
+	}
 	h.llm.responses <- asyncTextResponse("fixture complete", 500)
 	if err := run.Handle.WaitCompletion(t.Context()); err != nil {
 		t.Fatal(err)
@@ -613,28 +621,38 @@ func TestAsyncCompactionDefaultOffAndThresholds(t *testing.T) {
 
 func TestAsyncCompactionPendingHardGateCancelsThenFallsBack(t *testing.T) {
 	t.Parallel()
+	t.Run("provider rejection", func(t *testing.T) { testPendingHardGate(t, 1000, true) })
+	t.Run("assembled over budget", func(t *testing.T) { testPendingHardGate(t, 2800, false) })
+}
+
+func testPendingHardGate(t *testing.T, repeats int, reject bool) {
 	h := newAsyncHarness(t, "")
 	run := h.run(t)
-	next := h.startCandidate(t)
+	job := h.startCandidate(t).scope.job
 	h.llm.responses <- asyncToolResponse("second")
 	receiveSnapshotValue(t, h.secondTool)
 	// Simulate a very large, durably admitted steering input after tool progress.
-	if err := run.Handle.Submit(agent.Submission{Kind: agent.SubmissionKindConversation, Text: strings.Repeat("large tail ", 6000)}); err != nil {
+	steering := strings.Repeat("large tail ", repeats) + "keep this exact correction"
+	if err := run.Handle.Submit(agent.Submission{Kind: agent.SubmissionKindConversation, Text: steering}); err != nil {
 		t.Fatal(err)
 	}
 	close(h.releaseSecond)
-	// A fresh steering input is preserved by the ordinary overflow gate. Make
-	// the provider reject it; synchronous recovery must cancel the pending job.
-	receiveSnapshotValue(t, h.llm.foreground)
-	h.llm.responses <- snapshotResponse{err: &model.ContextOverflowError{Cause: errors.New("fixture overflow")}}
-	receiveSnapshotValue(t, next.scope.job.done)
-	if !errors.Is(next.scope.job.err, context.Canceled) {
-		t.Fatalf("candidate cancellation=%v", next.scope.job.err)
+	if reject {
+		// This request fits locally. Exercise an independent provider rejection.
+		receiveSnapshotValue(t, h.llm.foreground)
+		h.llm.responses <- snapshotResponse{err: &model.ContextOverflowError{Cause: errors.New("fixture overflow")}}
 	}
-	receiveSnapshotValue(t, h.llm.background)
+	receiveSnapshotValue(t, job.done)
+	if !errors.Is(job.err, context.Canceled) {
+		t.Fatalf("candidate cancellation=%v", job.err)
+	}
+	summary := receiveSnapshotValue(t, h.llm.background)
+	if strings.Contains(asyncMessagesText(summary.request.Messages), steering) {
+		t.Fatal("unsampled steering was sent for summarization")
+	}
 	h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 5000)
 	after := receiveSnapshotValue(t, h.llm.foreground)
-	if !strings.Contains(asyncMessagesText(after.request.Messages), "CONTEXT CHECKPOINT") {
+	if text := asyncMessagesText(after.request.Messages); !strings.Contains(text, "CONTEXT CHECKPOINT") || strings.Count(text, steering) != 1 {
 		t.Fatal("synchronous fallback not installed")
 	}
 	h.llm.responses <- asyncTextResponse("done", 500)
@@ -1055,12 +1073,16 @@ func TestAsyncCompactionFixtureMeasurement(t *testing.T) {
 		h := newAsyncHarness(t, "")
 		if mode == "synchronous" {
 			h.rt.compaction.Async.Enabled = false
-			h.rt.compaction.WatermarkRatio = .1
+			h.rt.compaction.WatermarkRatio = .4
 		}
 		run := h.run(t)
 		receiveSnapshotValue(t, h.llm.foreground)
 		start := time.Now()
-		h.llm.responses <- asyncToolResponse("first")
+		// Cross the synchronous watermark only after the first foreground
+		// response so both modes measure the same request boundary.
+		first := asyncToolResponse("first")
+		first.response.Usage = model.Usage{Reported: true, PromptTokens: 4500, CompletionTokens: 16, TotalTokens: 4516}
+		h.llm.responses <- first
 		receiveSnapshotValue(t, h.llm.background)
 		generationStart := time.Now()
 		var next asyncProbeRequest

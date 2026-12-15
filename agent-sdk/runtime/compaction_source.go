@@ -138,9 +138,50 @@ func compactionCuts(delta []*session.Event) ([]int, error) {
 	return cuts, nil
 }
 
+// historyBeforeInput plans against the resolved request, including dynamic
+// instructions and tools. Keep every submission of this Turn outside coverage.
+func (view autoCompactModelRequestView) historyBeforeInput(ctx context.Context, llm model.LLM, req *model.Request) (*model.Request, int, error) {
+	end := -1
+	var turn string
+	for i, e := range slices.Backward(view.delta) {
+		if session.EventTypeOf(e) != session.EventTypeUser {
+			continue
+		}
+		if end >= 0 && (turn == "" || e.Scope == nil || e.Scope.TurnID != turn) {
+			break
+		}
+		end = i
+		if e.Scope != nil {
+			turn = e.Scope.TurnID
+		}
+	}
+	if end <= 0 {
+		return nil, 0, noCompactionPrefix("no uncovered history before the current input")
+	}
+	if view.usage.Source == compact.UsageSourceEstimated {
+		fixed := *req
+		fixed.Messages = nil
+		if estimateModelRequestTokens(&fixed)+estimatePromptEventsTokens(view.delta[end:], llm) > view.usage.EffectiveInputBudget {
+			return nil, 0, noCompactionPrefix("the resolved prefix and protected input alone exceed the effective input budget")
+		}
+	}
+	source := append(compact.LatestCompactBase(view.events), view.delta[:end]...)
+	selected, err := selectCompactionPrefix(ctx, compact.Request{
+		Session: view.active, Model: llm, InContextRequest: req, Events: source,
+	}, false, 0, view.usage.EffectiveInputBudget)
+	if err != nil {
+		return nil, 0, err
+	}
+	return selected.InContextRequest, len(compact.EventsAfterLatestCompact(selected.Events)), nil
+}
+
+func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req compact.Request, rejected bool, limit int) (compact.Request, error) {
+	return selectCompactionPrefix(ctx, req, rejected, limit, compactionBudget(req.Model, c.cfg))
+}
+
 // selectCompactionPrefix projects each candidate through Chat. The latest
 // checkpoint may be physically newer than the uncovered tail it precedes.
-func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req compact.Request, rejected bool, limit int) (compact.Request, error) {
+func selectCompactionPrefix(ctx context.Context, req compact.Request, rejected bool, limit, target int) (compact.Request, error) {
 	base := compact.LatestCompactBase(req.Events)
 	delta := compact.EventsAfterLatestCompact(req.Events)
 	if len(delta) == 0 {
@@ -164,7 +205,6 @@ func (c *codexStyleCompactor) selectCompactionPrefix(ctx context.Context, req co
 		cuts = cuts[:len(cuts)-1]
 	}
 	template := req.InContextRequest
-	target := compactionBudget(req.Model, c.cfg)
 	fixed := *template
 	fixed.Messages = nil
 	overhead := estimateModelRequestTokens(buildCompactionRequest(&fixed, syncCompactionPrompt))

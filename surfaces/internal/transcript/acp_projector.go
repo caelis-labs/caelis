@@ -475,18 +475,20 @@ func projectACPContentChunk(env eventstream.Envelope, update eventstream.Content
 			Replacement:   update.Replacement,
 		}}
 	case eventstream.UpdateCompact:
+		data, _ := session.CheckpointDataFromEvent(&session.Event{Meta: meta})
 		return []Event{{
-			Kind:          EventNotice,
-			Scope:         scope,
-			ScopeID:       scopeID,
-			Actor:         strings.TrimSpace(env.Actor),
-			OccurredAt:    env.OccurredAt,
-			Meta:          meta,
-			NarrativeKind: NarrativeNotice,
-			NoticeKind:    NoticeKindCompact,
-			Text:          CompactNoticeLabel,
-			Final:         true,
-			Replacement:   update.Replacement,
+			CheckpointEstimate: &ContextEstimate{TotalTokens: data.TotalTokens, ContextWindowTokens: data.ContextWindowTokens},
+			Kind:               EventNotice,
+			Scope:              scope,
+			ScopeID:            scopeID,
+			Actor:              strings.TrimSpace(env.Actor),
+			OccurredAt:         env.OccurredAt,
+			Meta:               meta,
+			NarrativeKind:      NarrativeNotice,
+			NoticeKind:         NoticeKindCompact,
+			Text:               CompactNoticeLabel,
+			Final:              true,
+			Replacement:        update.Replacement,
 		}}
 	default:
 		return nil

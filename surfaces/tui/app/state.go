@@ -394,7 +394,7 @@ type Model struct {
 	nextLiveTurnGeneration uint64
 	submissionDispatches   map[uint64]scheduledSubmissionDispatch
 	compactNoticePair      compactNoticePairState
-	seenCompactCheckpoints map[string]struct{}
+	seenCompactCheckpoints map[string]bool // notice seen, value records canonical budget delivery
 
 	// Task output is transient and independently subscribed from the Session
 	// feed. Spawn output views and RunCommand panels own subscriptions by their
@@ -493,6 +493,7 @@ type Model struct {
 	statusModel                string
 	statusContext              string
 	statusUsageTotal           int
+	statusEstimatedTotal       int
 	statusUsageWindow          int
 	statusUsageControllerEpoch string
 	statusUsageIdentityKnown   bool

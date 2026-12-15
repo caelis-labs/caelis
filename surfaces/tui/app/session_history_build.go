@@ -151,6 +151,7 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	m.transientRemove = b.transientRemove
 	if !build.start.replacement {
 		m.statusUsageTotal = b.statusUsageTotal
+		m.statusEstimatedTotal = b.statusEstimatedTotal
 		m.statusUsageWindow = b.statusUsageWindow
 		m.statusUsageControllerEpoch = b.statusUsageControllerEpoch
 		m.statusUsageIdentityKnown = b.statusUsageIdentityKnown

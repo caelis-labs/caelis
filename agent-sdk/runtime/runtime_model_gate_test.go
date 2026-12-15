@@ -270,7 +270,7 @@ func TestAutoCompactDecisionBeforeModelRequestAcceptsLegacyXAIResponseModel(t *t
 	}
 }
 
-func TestAutoCompactDecisionBeforeModelRequestSkipsFreshUserWithoutCurrentTurnProgress(t *testing.T) {
+func TestAutoCompactDecisionBeforeModelRequestProtectsFreshUserWithoutCurrentTurnProgress(t *testing.T) {
 	t.Parallel()
 
 	runtime, activeSession := newGateDecisionRuntimeForTest(t, CompactionConfig{
@@ -292,8 +292,9 @@ func TestAutoCompactDecisionBeforeModelRequestSkipsFreshUserWithoutCurrentTurnPr
 	if err != nil {
 		t.Fatalf("autoCompactDecisionBeforeModelRequest() error = %v", err)
 	}
-	if decision.Reason != "" {
-		t.Fatalf("reason = %q, want no compaction before current-turn model progress", decision.Reason)
+	if decision.Reason != "model_request_context_limit" || decision.historyCount != 2 ||
+		strings.Contains(asyncMessagesText(decision.Request.Messages), "fresh user prompt") {
+		t.Fatalf("did not isolate the old history: %+v", decision)
 	}
 }
 

@@ -54,9 +54,6 @@ func (r *Runtime) adoptCompactionCandidate(ctx context.Context, l *autoCompactGa
 	if err != nil {
 		return nil, err
 	}
-	if !job.validSource(loaded) {
-		return nil, nil
-	}
 	if a := l.requestAuthority; a != nil {
 		if a.validate == nil {
 			return nil, nil
@@ -65,13 +62,25 @@ func (r *Runtime) adoptCompactionCandidate(ctx context.Context, l *autoCompactGa
 	}
 	event := buildCompactEvent(loaded.Session, job.result.CompactText, data)
 	event.ID, event.IdempotencyKey = job.id, job.id
-	current := mainInvocationEvents(loaded.Events)
-	projected := compact.PromptEventsFromLatestCompact(append(session.CloneEvents(current), event))
-	if estimatePromptEventsTokens(projected, job.llm) >= estimatePromptEventsTokens(compact.PromptEventsFromLatestCompact(current), job.llm) {
+	// A revision conflict can add a complete raw tail. Recompute the
+	// estimate for the exact source authorized on each append attempt.
+	prepare := func(source session.LoadedSession, candidate *session.Event) bool {
+		if !job.validSource(source) {
+			return false
+		}
+		current := mainInvocationEvents(source.Events)
+		projected := compact.PromptEventsFromLatestCompact(append(session.CloneEvents(current), candidate))
+		if estimatePromptEventsTokens(projected, job.llm) >= estimatePromptEventsTokens(compact.PromptEventsFromLatestCompact(current), job.llm) {
+			return false
+		}
+		checkpointBudget(candidate, data, job.llm, job.frozen, projected, r.compaction)
+		return true
+	}
+	if !prepare(loaded, event) {
 		return nil, nil
 	}
 	persisted, err := r.persistContextArtifactUsing(ctx, &loaded.Session, turnID,
-		event, job.validSource, appendCheckpoint)
+		event, prepare, appendCheckpoint)
 	if err != nil {
 		// No adoption, including on an unresolved write outcome. The caller
 		// fails this Turn; it must not mint a second checkpoint as a fallback.
