@@ -347,3 +347,32 @@ func mustMarshalLegacyTestValue(t *testing.T, value any) []byte {
 	}
 	return raw
 }
+
+func TestOmittedGuardianEffortInLegacyAndCurrentDocuments(t *testing.T) {
+	legacy := migrationFixture()
+	legacy.SystemAgents.Bindings[0].ReasoningEffort = ""
+	migrated, err := migrateLegacyAppConfig(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := migrated.Document
+	if got, _ := agentbinding.Lookup(doc.AgentBindings, agentbinding.HandleGuardian); got.Effort != "low" {
+		t.Fatalf("migrated Guardian = %+v", got)
+	}
+	for i, b := range doc.AgentBindings.Bindings {
+		if b.Handle == agentbinding.HandleGuardian {
+			doc.AgentBindings.Bindings[i].Effort = ""
+		}
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := decodeCurrentAppConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := agentbinding.Lookup(reopened.AgentBindings, agentbinding.HandleGuardian); got.Effort != "low" {
+		t.Fatalf("reopened Guardian = %+v", got)
+	}
+}

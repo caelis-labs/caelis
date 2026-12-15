@@ -3,6 +3,7 @@ package modelconfig
 import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/model/providers"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 )
 
 // ModelResolution is the fully constructed SDK model and its Control-selected
@@ -11,6 +12,8 @@ type ModelResolution struct {
 	Model                  model.LLM
 	ReasoningEffort        string
 	DefaultReasoningEffort string
+	// MinimumReasoningEffort excludes the no-selector profile placeholder.
+	MinimumReasoningEffort string
 }
 
 // ModelBuildOptions supplies the Host build identity and context-window policy.
@@ -56,7 +59,14 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 	if err != nil {
 		return ModelResolution{}, err
 	}
+	var minimum string
+	switch modelcatalog.NormalizeReasoningMode(cfg.ReasoningMode) {
+	case modelcatalog.ReasoningModeToggle, modelcatalog.ReasoningModeEffort, modelcatalog.ReasoningModeFixed:
+		// A connection may narrow a toggle model's choices to exclude "none".
+		minimum = modelcatalog.LowestReasoningEffort(ReasoningLevelsForConfig(cfg))
+	}
 	return ModelResolution{
+		MinimumReasoningEffort: minimum,
 		Model:                  llm,
 		ReasoningEffort:        cfg.ReasoningEffort,
 		DefaultReasoningEffort: cfg.DefaultReasoningEffort,

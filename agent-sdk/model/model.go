@@ -851,6 +851,10 @@ type LLM interface {
 	Generate(context.Context, *Request) iter.Seq2[*StreamEvent, error]
 }
 
+// ErrUnsupportedReasoningEffort identifies a pre-generation rejection of the
+// reasoning effort parameter or value. Generic request errors do not qualify.
+var ErrUnsupportedReasoningEffort = errors.New("model: unsupported reasoning effort")
+
 // ContextOverflowError indicates the request exceeds the model context window.
 type ContextOverflowError struct {
 	Cause error

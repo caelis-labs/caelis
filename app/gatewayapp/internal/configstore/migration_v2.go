@@ -666,7 +666,7 @@ func migrateLegacyBindings(
 			report.addDrop(category, identity, "unresolved_profile")
 			return
 		}
-		effort = firstNonEmptyString(effort, profile.Effort.DefaultEffort)
+		effort = firstNonEmptyString(effort, agentbinding.DefaultEffort(handle, profile))
 		next, err := agentbinding.Bind(out, agentbinding.Binding{
 			Handle: handle, ProfileID: profile.ID, Effort: effort,
 		}, profiles)

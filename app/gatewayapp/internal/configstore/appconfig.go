@@ -178,6 +178,9 @@ func Normalize(doc AppConfig) AppConfig {
 	doc.ModelProfiles = modelprofile.NormalizeConfiguration(doc.ModelProfiles)
 	refreshProviderProfiles(&doc)
 	doc.AgentBindings = agentbinding.NormalizeConfiguration(doc.AgentBindings)
+	for i, binding := range doc.AgentBindings.Bindings {
+		doc.AgentBindings.Bindings[i] = agentbinding.WithGuardianDefault(binding, doc.ModelProfiles)
+	}
 	removeRetiredACPConnection(&doc)
 	doc.Sandbox = NormalizeSandboxConfig(doc.Sandbox)
 	// An unavailable backend saved by an older Host uses platform auto-selection.

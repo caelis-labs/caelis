@@ -74,7 +74,7 @@ func WithRetry(llm LLM, cfg RetryConfig) LLM {
 	if llm == nil {
 		return nil
 	}
-	llm = unwrapRetryingLLM(llm)
+	llm = WithoutRetry(llm)
 	wrapped := &retryingLLM{
 		inner: llm,
 		cfg:   NormalizeRetryConfig(cfg),
@@ -120,7 +120,9 @@ type retryingSearchLLM struct {
 	*retryingLLM
 }
 
-func unwrapRetryingLLM(llm LLM) LLM {
+// WithoutRetry returns the underlying LLM for a WithRetry wrapper. It leaves
+// other models untouched and does not change the caller's original model.
+func WithoutRetry(llm LLM) LLM {
 	switch wrapped := llm.(type) {
 	case *retryingSearchLLM:
 		if wrapped != nil && wrapped.retryingLLM != nil && wrapped.inner != nil {
@@ -224,7 +226,7 @@ func (l *retryingLLM) runAttempt(ctx context.Context, req *Request, yield func(*
 // UsesProviderExecutedTools reports whether this exact request can execute tools
 // at the provider, including when the model is wrapped by WithRetry.
 func UsesProviderExecutedTools(llm LLM, req *Request) bool {
-	if usage, ok := unwrapRetryingLLM(llm).(ProviderExecutedToolUsage); ok {
+	if usage, ok := WithoutRetry(llm).(ProviderExecutedToolUsage); ok {
 		return usage.UsesProviderExecutedTools(CloneRequest(req))
 	}
 	return false

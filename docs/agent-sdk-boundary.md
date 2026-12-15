@@ -897,6 +897,15 @@ Session model. The Agent receives canonical evidence without classifier answers
 added to its prompt. Both stages persist their invocation receipts under the same
 review identity. The Agent follows the resident conversation contract below.
 
+New Guardian Agent bindings use the lowest ranked effort the model declares.
+Explicit and saved choices take precedence. Without a binding, Guardian uses
+the current Session model and tries its lowest supported effort. If no ranked
+level is available it keeps the Session effort. Only an explicit rejection of
+the effort before output can switch that review to the Session effort, once,
+under the same deadline. This never replays an approval or tool call. Denials,
+transport errors and timeouts do not trigger another model request. Screening
+has its own binding and is unaffected.
+
 Control assembles Guardian as a resident, private approval classifier with
 optional inspection tools. The Harness supplies the user task, constraints and
 exact current action for a prompt decision. Guardian

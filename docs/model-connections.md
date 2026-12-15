@@ -29,8 +29,10 @@ field so strict v1 clients can keep reading their original response shape.
 The Go HTTP client's `AgentBindingStatus` method requests the expanded shape.
 An older Host may ignore the query and omit eligibility; do not infer candidates
 locally when the field is absent. Refresh the projection after configuration
-changes and submit an explicit supported effort with a binding. The Host
-revalidates eligibility and the configuration revision on writes.
+changes and submit an explicit supported effort with a binding. For the Guardian
+Agent alone, omitting effort selects the lowest ranked choice declared by the
+profile, or its default if no choice is ranked. The Host revalidates eligibility
+and the configuration revision on writes.
 
 ## Connection presets and model discovery
 

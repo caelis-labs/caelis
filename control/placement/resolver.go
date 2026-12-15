@@ -145,6 +145,7 @@ func ResolveHandle(snapshot Snapshot, req HandleRequest) (sdkplacement.Placement
 	} else {
 		binding, ok := agentbinding.Lookup(snapshot.Bindings, handle)
 		if ok {
+			binding = agentbinding.WithGuardianDefault(binding, snapshot.Profiles)
 			profileID, effort, speed = binding.ProfileID, binding.Effort, binding.Speed
 		} else if purpose == PurposeGuardian || purpose == PurposeReviewer {
 			profile, err := defaultSystemProfile(snapshot.Profiles, handle)
@@ -152,6 +153,9 @@ func ResolveHandle(snapshot Snapshot, req HandleRequest) (sdkplacement.Placement
 				return sdkplacement.Placement{}, err
 			}
 			profileID, effort = profile.ID, modelprofile.NormalizeConfiguration(snapshot.Profiles).DefaultEffort
+			if purpose == PurposeGuardian {
+				effort = agentbinding.DefaultEffort(handle, profile)
+			}
 		} else {
 			return sdkplacement.Placement{}, fmt.Errorf("control/placement: handle %q is not bound", handle)
 		}

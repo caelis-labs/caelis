@@ -100,3 +100,31 @@ func testProfiles() modelprofile.Configuration {
 		},
 	}}
 }
+
+func TestGuardianDefaultEffortForSingleAndPairedBindings(t *testing.T) {
+	profiles := testProfiles()
+	review := Binding{Handle: HandleGuardian, ProfileID: "provider:model"}
+	for _, explicit := range []string{"", "high"} {
+		review.Effort = explicit
+		single, err := Bind(Configuration{}, review, profiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := BindGuardian(Configuration{}, []Binding{{Handle: HandleGuardianScreen}, review}, profiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "low"
+		if explicit != "" {
+			want = explicit
+		}
+		if !reflect.DeepEqual(single, pair) || len(single.Bindings) != 1 || single.Bindings[0].Effort != want {
+			t.Fatalf("single=%+v paired=%+v, want %q", single, pair, want)
+		}
+	}
+	for _, handle := range []Handle{HandleOrbit, HandleReviewer, HandleGuardianScreen} {
+		if got := DefaultEffort(handle, profiles.Profiles[0]); got != "high" {
+			t.Errorf("%s default changed to %s", handle, got)
+		}
+	}
+}

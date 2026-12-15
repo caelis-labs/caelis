@@ -212,6 +212,7 @@ func resolveModelFromConfig(
 		return kernelimpl.ModelResolution{}, err
 	}
 	return kernelimpl.ModelResolution{
+		MinimumReasoningEffort: resolved.MinimumReasoningEffort,
 		Model:                  resolved.Model,
 		ProfileID:              modelprofile.BuildProviderID(cfg.ID),
 		ReasoningEffort:        resolved.ReasoningEffort,
