@@ -15,8 +15,13 @@ fi
 
 github_latest="$(gh api "/repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
 if [[ "${github_latest}" != "${tag}" ]]; then
-  echo "${tag} is not GitHub's latest release (${github_latest}); leaving R2 unchanged"
-  exit 0
+  if [[ "${tag}" == *-* ]]; then
+    echo "Skipping R2 for prerelease ${tag}; GitHub latest is ${github_latest}"
+    exit 0
+  fi
+  # npm depends on this job's success, even if GitHub latest changes later.
+  echo "::error::R2 unchanged for ${tag} (GitHub latest: ${github_latest:-unknown}). Rerun publish-r2 only when ${tag} is latest." >&2
+  exit 1
 fi
 
 version="${tag#v}"

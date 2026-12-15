@@ -288,8 +288,8 @@ func TestNpmPlatformsCompleteBeforeMainPublication(t *testing.T) {
 	}
 }
 
-func TestNpmRetryChecksCurrentRelease(t *testing.T) {
-	t.Parallel()
+func checkNpmLatest(t *testing.T, tag, latest string) ([]byte, error) {
+	t.Helper()
 	workflow := readWorkflow(t, "../.github/workflows/release.yml")
 	_, step, _ := strings.Cut(workflow, "      - name: Reject superseded stable releases")
 	step, _, _ = strings.Cut(step, "\n      - ")
@@ -297,16 +297,21 @@ func TestNpmRetryChecksCurrentRelease(t *testing.T) {
 	if !ok {
 		t.Fatal("latest check missing")
 	}
-	for _, latest := range []string{"v1.2.3", "v1.2.4", "", "unavailable"} {
-		cmd := exec.Command(testBash(t), "-e", "-c", `
+	cmd := exec.Command(testBash(t), "-e", "-c", `
 gh() {
   [[ "$*" == "api /repos/caelis-labs/caelis/releases/latest --jq .tag_name" ]] || exit 2
   [[ "$LATEST" != unavailable ]] || return 1
   echo "$LATEST"
 }
 `+script)
-		cmd.Env = []string{"GITHUB_REPOSITORY=caelis-labs/caelis", "RELEASE_TAG=v1.2.3", "LATEST=" + latest}
-		if output, err := cmd.CombinedOutput(); (err == nil) != (latest == "v1.2.3") {
+	cmd.Env = []string{"GITHUB_REPOSITORY=caelis-labs/caelis", "RELEASE_TAG=" + tag, "LATEST=" + latest}
+	return cmd.CombinedOutput()
+}
+
+func TestNpmRetryChecksCurrentRelease(t *testing.T) {
+	t.Parallel()
+	for _, latest := range []string{"v1.2.3", "v1.2.4", "", "unavailable"} {
+		if output, err := checkNpmLatest(t, "v1.2.3", latest); (err == nil) != (latest == "v1.2.3") {
 			t.Fatalf("latest=%q: %v: %s", latest, err, output)
 		}
 	}

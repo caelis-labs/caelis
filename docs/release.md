@@ -179,8 +179,10 @@ The publication jobs run in order. Each requires its predecessor to succeed.
    assets stop publication without replacement.
 2. `publish-r2` mirrors GitHub's latest release under `releases/vX.Y.Z/`. It
    verifies the GitHub downloads and compares every R2 object byte for byte
-   before updating and reading back `latest.txt`. Superseded tags leave R2
-   unchanged.
+   before updating and reading back `latest.txt`. If GitHub latest differs
+   from the tag, R2 stays unchanged. A stable tag then fails `publish-r2`
+   and blocks npm. A prerelease can skip R2 and proceed to npm under
+   `bootstrap`.
 3. `publish-npm` owns Node setup and OIDC trusted publishing. It verifies the
    original archives again and stages packages at the tag version. All six
    concurrent platform uploads must settle and pass registry verification
@@ -223,6 +225,14 @@ Community workflows such as
 also wait after `npm publish`. Caelis requires matching integrity before
 continuing, including when that wait expires. OIDC/provenance and the original
 signed archive gates remain unchanged.
+
+### Retry R2 before npm
+
+If GitHub latest has not caught up to the stable tag, wait until it matches.
+Rerun **publish-r2** in the original tag run to resume R2 and its dependent
+npm job. A later match in npm's own latest check cannot replace successful
+R2 publication and readback. If a newer release has superseded the tag,
+leave both latest pointers unchanged.
 
 ### Retry npm only
 
