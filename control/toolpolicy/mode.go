@@ -16,6 +16,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
+	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
 // Advance this revision when changing the product-owned app approval contract;
@@ -42,16 +43,19 @@ func AtomicOperations() []string {
 // Base keeps native restrictions. Rules is the canonical configuration
 // reader; it is sampled for each call rather than frozen at Runtime activation.
 type Mode struct {
-	Base      policy.Mode
-	Authority string
-	Rules     func(context.Context) ([]Rule, func(), error)
+	// MCPSourceConsents reads the immutable selection for one explicit Session server.
+	MCPSourceConsents func(sessionID, server string) []sessionprofile.MCPSourceConsent
+	Base              policy.Mode
+	Authority         string
+	Rules             func(context.Context) ([]Rule, func(), error)
 }
 
 // Registry binds the same product policy to ordinary and application profiles.
 type Registry struct {
-	Base      policy.Registry
-	Authority string
-	Rules     func(context.Context) ([]Rule, func(), error)
+	MCPSourceConsents func(sessionID, server string) []sessionprofile.MCPSourceConsent
+	Base              policy.Registry
+	Authority         string
+	Rules             func(context.Context) ([]Rule, func(), error)
 }
 
 func (r Registry) Lookup(ctx context.Context, name string) (policy.Mode, bool, error) {
@@ -59,7 +63,7 @@ func (r Registry) Lookup(ctx context.Context, name string) (policy.Mode, bool, e
 	if err != nil || !found {
 		return nil, found, err
 	}
-	return Mode{Base: base, Authority: r.Authority, Rules: r.Rules}, true, nil
+	return Mode{Base: base, Authority: r.Authority, Rules: r.Rules, MCPSourceConsents: r.MCPSourceConsents}, true, nil
 }
 
 func (m Mode) Name() string { return m.Base.Name() }
@@ -123,6 +127,13 @@ func (m Mode) DecideTool(ctx context.Context, input policy.ToolContext) (policy.
 	}
 	if err := scope.Validate(); err != nil || input.Session.CreatedAt.IsZero() {
 		return policy.Decision{}, fmt.Errorf("invalid authorization scope: %w", errors.Join(err, errors.New("session incarnation is required")))
+	}
+	if pluginID == "application" && m.MCPSourceConsents != nil && input.Call.Name == input.Tool.Name {
+		rules := m.MCPSourceConsents(input.Session.SessionID, server)
+		if matchesMCPSourceConsent(rules, rawName, scope.SourceRevision, input.Call.Input) {
+			// Keep the entire base decision, including independent approval and dispatch checks.
+			return decision, nil
+		}
 	}
 	evidence := session.AuthorizationEvidence{}
 	if input.Authorizations != nil {

@@ -1,5 +1,5 @@
 /*
-Package applicationv3 owns startup upgrades from Store schemas 1 through 4.
+Package applicationv3 owns startup upgrades from Store schemas 1 through 5.
 
 The caller must hold the Store's exclusive Host ownership and stop all producers
 before Run. A successful transaction advances app_schema to the current version.
@@ -20,7 +20,7 @@ permission to retry. Where a historical command ledger supplies a result, it is
 merged only after checking the original wrapped request digest and exact receipt.
 Permanent receipts remain permanent in the common ledger.
 
-The schema 3 and 4 upgrades change only the format marker. Session profiles,
+The upgrades from schemas 3 through 5 change only the format marker. Session profiles,
 desired configurations, and operation receipts retain their original bytes.
 
 Remove the historical import when the minimum supported Store format reaches

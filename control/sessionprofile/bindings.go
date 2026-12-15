@@ -75,6 +75,9 @@ func ValidateProfile(p Profile) error {
 			return fmt.Errorf("%w: duplicate or invalid MCP server name %q", ErrInvalid, server.Name)
 		}
 		seenServers[server.Name] = true
+		if err := validateMCPSourceConsents(server); err != nil {
+			return err
+		}
 		if len(server.Command) > 4096 || len(server.WorkDir) > 4096 || len(server.URL) > 8192 {
 			return fmt.Errorf("%w: MCP launch or URL field is too long", ErrInvalid)
 		}

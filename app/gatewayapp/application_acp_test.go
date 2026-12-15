@@ -50,6 +50,11 @@ func TestSessionACPDeclarationsPreserveExplicitTransport(t *testing.T) {
 	if _, err := sessionACPDeclarations(servers, t.TempDir()); err == nil {
 		t.Fatal("unrepresentable stdio working directory was accepted")
 	}
+	servers[1].SourceConsents = []sessionprofile.MCPSourceConsent{{Tool: "lookup", Scope: "tool"}}
+	if _, err := sessionACPDeclarations(servers, cwd); err == nil {
+		t.Fatal("ACP accepted native MCP consent")
+	}
+	servers[1].SourceConsents = nil
 	servers[1].Name = "caelis"
 	if _, err := sessionACPDeclarations(servers, cwd); err == nil {
 		t.Fatal("explicit service replaced the reserved Thread server")
@@ -87,8 +92,8 @@ func TestACPProfileMCPValidationUsesCanonicalDefaultWorkspace(t *testing.T) {
 		t.Fatalf("identical create did not preserve its receipt: %+v, %v", again, err)
 	}
 	active, err := fixture.stack.composition.sessions.Session(ctx, session.SessionRef{SessionID: created.SessionID})
-	if err != nil || !sessionvisibility.HasLegacyApplicationMarker(active.Metadata) {
-		t.Fatalf("profile creation omitted the legacy activation marker: %v", err)
+	if err != nil || sessionvisibility.HasLegacyApplicationMarker(active.Metadata) || active.Metadata[sessionprofile.CreationDigestMetadataKey] == nil {
+		t.Fatalf("unexpected profile creation metadata: %v, %v", active.Metadata, err)
 	}
 	servers := []sessionprofile.MCPServer{{Name: "utilities", Transport: "stdio", Command: executable, WorkDir: workspace}}
 	update, err := fixture.stack.SessionProfiles().UpdateSessionConfiguration(ctx, fixture.principal, appserver.UpdateSessionConfigurationRequest{

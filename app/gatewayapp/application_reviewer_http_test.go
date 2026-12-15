@@ -44,6 +44,7 @@ func (p *reviewerHTTPProvider) RoundTrip(req *http.Request) (*http.Response, err
 	}
 	p.mu.Lock()
 	p.requests = append(p.requests, body)
+	args := p.args
 	p.mu.Unlock()
 	if body["model"] == "reviewer-model" || body["model"] == "reviewer-next" {
 		if p.entered != nil {
@@ -79,7 +80,7 @@ func (p *reviewerHTTPProvider) RoundTrip(req *http.Request) (*http.Response, err
 	}
 	return reviewerHTTPStream(req, map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
 		"id": "reviewed-provider-tool-id", "index": 0, "type": "function",
-		"function": map[string]any{"name": p.toolName, "arguments": p.args},
+		"function": map[string]any{"name": p.toolName, "arguments": args},
 	}}}, "tool_calls")
 }
 

@@ -123,6 +123,11 @@ func filterWireFields(raw []byte, typ reflect.Type, depth int) ([]byte, error) {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
+	// Consent selectors are closed objects. Dropping an unknown constraint
+	// here could authorize more operations than the caller specified.
+	if typ == reflect.TypeFor[sessionprofile.MCPSourceConsent]() {
+		return raw, nil
+	}
 	switch typ.Kind() {
 	case reflect.Struct:
 		fields := wireObjectFields(typ)

@@ -153,7 +153,8 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 		Compaction:          compaction,
 		DefaultApprovalMode: sessionprofile.EffectiveApprovalMode(binding.Profile),
 		Hooks: hook.Set{
-			ToolPolicy:     toolpolicy.Registry{Base: policies, Authority: a.deps.authorities.userID, Rules: instance.policyRules},
+			ToolPolicy: toolpolicy.Registry{Base: policies, Authority: a.deps.authorities.userID, Rules: instance.policyRules,
+				MCPSourceConsents: resolver.sourceConsents},
 			StreamMode:     hook.StreamIncrementalRetry,
 			ToolProjection: localResultProjection,
 		},
@@ -238,6 +239,7 @@ type applicationTurnResolver struct {
 	mcpManager         *mcp.Manager
 	mcpSelection       uint64
 	declaredMCP        []mcp.ServerSpec
+	mcpConsents        map[string][]sessionprofile.MCPSourceConsent
 	desiredRevision    uint64
 	failedMCPRevision  uint64
 	capabilitiesClosed bool

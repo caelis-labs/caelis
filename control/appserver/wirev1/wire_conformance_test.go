@@ -547,7 +547,12 @@ func TestApplicationRequestAndResponseJSONConformsToOpenAPI(t *testing.T) {
 	model := "configured-model"
 	nativeTools := []string{"Read", "Bash"}
 	emptyTools := []sessionprofile.ToolDefinition{}
-	services := []sessionprofile.MCPServer{{Name: "documents", Transport: "stdio", Command: "synthetic-mcp", WorkDir: "/tmp"}}
+	fingerprint := strings.Repeat("b", 64)
+	profile.MCPServers[0].SourceConsents = []sessionprofile.MCPSourceConsent{
+		{Tool: "lookup", SourceFingerprint: fingerprint, Scope: "tool"},
+		{Tool: "jobs", SourceFingerprint: strings.Repeat("c", 64), Scope: "operations", OperationPath: "request.type", Operations: []string{"stop", "status"}},
+	}
+	services := profile.MCPServers
 	dirs := []string{"/tmp/selected-skills"}
 	roots := []string{"/tmp/selected-skill"}
 	for name, value := range map[string]any{
@@ -564,7 +569,7 @@ func TestApplicationRequestAndResponseJSONConformsToOpenAPI(t *testing.T) {
 		},
 		"SessionMCPStatus": sessionprofile.MCPStatus{
 			SessionID: "session-1", ConfigurationRevision: "7",
-			Servers: []sessionprofile.MCPServerStatus{{Name: "documents", Status: "running", Tools: []string{"lookup"}, ToolDetails: []mcp.MCPToolDetail{{Name: "lookup", Description: "Look up a document"}}}},
+			Servers: []sessionprofile.MCPServerStatus{{Name: "documents", Status: "running", Tools: []string{"lookup"}, ToolDetails: []mcp.MCPToolDetail{{Name: "lookup", Description: "Look up a document", SourceFingerprint: fingerprint}}}},
 			Skills:  []sessionprofile.SkillStatus{{Path: "/tmp/selected-skills", Kind: "directory", Status: "ready"}, {Path: "/tmp/selected-skill", Kind: "skill", Name: "selected-skill", Status: "failed", Warning: "synthetic metadata failure"}},
 		},
 		"UpdateSessionConfigurationRequest": sessionprofile.UpdateConfigurationRequest{

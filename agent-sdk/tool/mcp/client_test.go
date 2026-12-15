@@ -439,7 +439,8 @@ func TestMCPManagerAndTool(t *testing.T) {
 	if len(info.Tools) != 1 || info.Tools[0] != "echo" {
 		t.Errorf("unexpected tool status in server info: %v", info.Tools)
 	}
-	if len(info.ToolDetails) != 1 || info.ToolDetails[0].Name != "echo" || info.ToolDetails[0].Description != def.Description {
+	if len(info.ToolDetails) != 1 || info.ToolDetails[0].Name != "echo" || info.ToolDetails[0].Description != def.Description ||
+		info.ToolDetails[0].SourceFingerprint != BindingForDefinition(def).Version {
 		t.Errorf("status details differ from ready callable definition: %#v", info.ToolDetails)
 	}
 	if err := oneTool.(*MCPTool).client.Close(); err != nil {

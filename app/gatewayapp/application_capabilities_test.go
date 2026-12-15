@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -98,35 +99,63 @@ func TestApplicationCommittedMCPRemovalFailsClosedWhenReloadFails(t *testing.T) 
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	tools := previous.source.Tools()
-	index := slices.IndexFunc(tools, func(one tool.Tool) bool { return one.Definition().Name == "revocation_test__probe" })
-	if index < 0 {
-		t.Fatal("missing original MCP callable")
-	}
 	call := tool.Call{Name: "revocation_test__probe", Input: []byte(`{}`)}
-	if _, err := tools[index].Call(ctx, call); err != nil {
+	handle, found, err := previous.source.(tool.NamedSource).Lookup(ctx, call.Name)
+	if err != nil || !found {
+		t.Fatalf("missing original MCP callable: %v", err)
+	}
+	if _, err := handle.Call(ctx, call); err != nil {
 		t.Fatal(err)
+	}
+	// Change only consent twice. Old handles must not survive the grant or
+	// its removal, even though the endpoint and binding version never change.
+	servers := slices.Clone(binding.Profile.MCPServers)
+	pin := resolver.mcpManager.GetServerInfos("application")[0].ToolDetails[0].SourceFingerprint
+	servers[0].SourceConsents = []sessionprofile.MCPSourceConsent{{Tool: "probe", SourceFingerprint: pin, Scope: "tool"}}
+	for i, operation := range []string{"pin", "clear"} {
+		if i == 1 {
+			servers[0].SourceConsents = nil
+		}
+		change, err := stack.sessionProfiles.UpdateSessionConfiguration(ctx, principal, appserver.UpdateSessionConfigurationRequest{
+			WriteBase: appserver.WriteBase{OperationID: operation, SessionID: binding.SessionID}, ExpectedConfigurationRevision: uint64(i + 1),
+			Patch: sessionprofile.ConfigurationPatch{MCPServers: &servers},
+		})
+		if err != nil || change.Configuration == nil {
+			t.Fatalf("%s = %+v, %v", operation, change, err)
+		}
+		resolver.configurationCommitted(ctx, *change.Configuration)
+		if _, err := handle.Call(ctx, call); errorcode.CodeOf(err) != tool.ErrorCodeStaleRevision {
+			t.Fatalf("old handle survived %s: %v", operation, err)
+		}
+		_, current, err := resolver.currentCapabilities(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handle, found, err = current.source.(tool.NamedSource).Lookup(ctx, call.Name)
+		if err != nil || !found || !reflect.DeepEqual(resolver.sourceConsents(binding.SessionID, servers[0].Name), servers[0].SourceConsents) {
+			t.Fatalf("%s did not publish the new permission selection: %v", operation, err)
+		}
 	}
 	empty := []sessionprofile.MCPServer{}
 	updated, err := stack.sessionProfiles.UpdateSessionConfiguration(ctx, principal, appserver.UpdateSessionConfigurationRequest{
-		WriteBase: appserver.WriteBase{OperationID: "remove", SessionID: binding.SessionID}, ExpectedConfigurationRevision: 1,
+		WriteBase: appserver.WriteBase{OperationID: "remove", SessionID: binding.SessionID}, ExpectedConfigurationRevision: 3,
 		Patch: sessionprofile.ConfigurationPatch{MCPServers: &empty},
 	})
-	if err != nil || updated.Configuration == nil || updated.Configuration.Revision != 2 {
+	if err != nil || updated.Configuration == nil || updated.Configuration.Revision != 4 {
 		t.Fatalf("remove = %+v, %v", updated, err)
 	}
 	// Simulate loss of the Host configuration reader after the durable PATCH.
 	composition.authorities.store = nil
 	resolver.configurationCommitted(ctx, *updated.Configuration)
-	if status := resolver.capabilityStatus(2); status.Warning == "" {
+	if status := resolver.capabilityStatus(4); status.Warning == "" {
 		t.Fatal("reconciliation failure was hidden")
 	}
-	if _, err := tools[index].Call(ctx, call); errorcode.CodeOf(err) != tool.ErrorCodeStaleRevision {
+	if _, err := handle.Call(ctx, call); errorcode.CodeOf(err) != tool.ErrorCodeStaleRevision {
 		t.Fatalf("old MCP authority survived the failed reconciliation: %v", err)
 	}
 	composition.authorities.store = stack.composition.authorities.store
 	resolver.configurationCommitted(ctx, *updated.Configuration)
-	if status := resolver.capabilityStatus(2); status.Warning != "" {
+	if status := resolver.capabilityStatus(4); status.Warning != "" {
 		t.Fatalf("reconciled revision retained warning: %s", status.Warning)
 	}
 }

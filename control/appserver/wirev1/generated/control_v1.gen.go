@@ -1034,8 +1034,9 @@ type MCPServerSnapshot struct {
 }
 
 type MCPToolDetail struct {
-	Description string `json:"description"`
-	Name        string `json:"name"`
+	Description       string  `json:"description"`
+	Name              string  `json:"name"`
+	SourceFingerprint *string `json:"source_fingerprint,omitempty"`
 }
 
 type MarketplaceSnapshot struct {
@@ -1754,12 +1755,13 @@ type SessionList struct {
 }
 
 type SessionMCPServer struct {
-	Args      []string `json:"args,omitempty"`
-	Command   *string  `json:"command,omitempty"`
-	Name      string   `json:"name"`
-	Transport string   `json:"transport"`
-	Url       *string  `json:"url,omitempty"`
-	WorkDir   *string  `json:"work_dir,omitempty"`
+	Args           []string                  `json:"args,omitempty"`
+	Command        *string                   `json:"command,omitempty"`
+	Name           string                    `json:"name"`
+	SourceConsents []SessionMCPSourceConsent `json:"source_consents,omitempty"`
+	Transport      string                    `json:"transport"`
+	Url            *string                   `json:"url,omitempty"`
+	WorkDir        *string                   `json:"work_dir,omitempty"`
 }
 
 type SessionMCPServerStatus struct {
@@ -1773,6 +1775,14 @@ type SessionMCPServerStatus struct {
 	ToolDetails   []MCPToolDetail `json:"tool_details,omitempty"`
 	Tools         []string        `json:"tools,omitempty"`
 	Warning       *string         `json:"warning,omitempty"`
+}
+
+type SessionMCPSourceConsent struct {
+	OperationPath     *string  `json:"operation_path,omitempty"`
+	Operations        []string `json:"operations,omitempty"`
+	Scope             string   `json:"scope"`
+	SourceFingerprint string   `json:"source_fingerprint"`
+	Tool              string   `json:"tool"`
 }
 
 type SessionMCPStatus struct {

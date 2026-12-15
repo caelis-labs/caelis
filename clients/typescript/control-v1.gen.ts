@@ -995,6 +995,7 @@ export interface MCPServerSnapshot {
 export interface MCPToolDetail {
   description: string;
   name: string;
+  source_fingerprint?: string;
   [key: string]: JSONValue;
 }
 
@@ -1766,6 +1767,7 @@ export interface SessionMCPServer {
   args?: Array<string>;
   command?: string;
   name: string;
+  source_consents?: Array<SessionMCPSourceConsent>;
   transport: "stdio" | "streamable_http" | "sse";
   url?: string;
   work_dir?: string;
@@ -1784,6 +1786,14 @@ export interface SessionMCPServerStatus {
   tools?: Array<string>;
   warning?: string;
   [key: string]: JSONValue;
+}
+
+export interface SessionMCPSourceConsent {
+  operation_path?: string;
+  operations?: Array<string>;
+  scope: "tool" | "operations";
+  source_fingerprint: string;
+  tool: string;
 }
 
 export interface SessionMCPStatus {

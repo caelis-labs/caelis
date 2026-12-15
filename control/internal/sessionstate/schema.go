@@ -8,9 +8,9 @@ import (
 )
 
 // Version is the principal-owned Session adjunct Store format.
-// Version 5 permits explicit Profile tool-set selections in durable records.
-// Older Hosts cannot read those records or honor the selected tools.
-const Version = 5
+// Version 6 permits pinned MCP source consent in profiles and receipts.
+// Earlier Hosts strictly decode the server declaration and cannot read it.
+const Version = 6
 
 // SchemaDatabase permits schema creation in the startup migration transaction.
 type SchemaDatabase interface {
