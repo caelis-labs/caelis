@@ -3,6 +3,7 @@
 package mxc
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,10 +13,16 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/winps"
+	"golang.org/x/sys/windows"
 )
 
 const renameProbeSelector = "-test.run=^TestGoRenameProbe$"
 const renameProbePassed = "--- PASS: TestGoRenameProbe "
+const renameWorkspaceEnv = "CAELIS_TEST_RENAME_WORKSPACE"
+
+func workspaceProbePassed(output string) bool {
+	return strings.Contains(output, renameProbePassed) && strings.Contains(output, "--- PASS: TestGoRenameProbe/workspace ")
+}
 
 func renameProbeCommand(exe string) string {
 	// PowerShell splits an unquoted -test.v into -test and .v.
@@ -71,9 +78,9 @@ func TestWindowsWorkspaceRename(t *testing.T) {
 		t.Run(filepath.Base(work)+"/host", func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), exe, renameProbeSelector, "-test.v")
 			cmd.Dir = work
-			cmd.Env = append(cmd.Environ(), "TMP="+temp, "TEMP="+temp)
+			cmd.Env = append(cmd.Environ(), "TMP="+temp, "TEMP="+temp, renameWorkspaceEnv+"="+temp)
 			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), renameProbePassed) {
+			if err != nil || !workspaceProbePassed(string(out)) {
 				t.Fatalf("host probe: %v\n%s", err, out)
 			}
 		})
@@ -90,14 +97,18 @@ func TestWindowsWorkspaceRename(t *testing.T) {
 					t.Error(err)
 				}
 			}()
+			status := sandbox.SelectionStatus(rt)
+			if status.ResolvedBackend != backend || status.FallbackToHost || status.FallbackReason != "" {
+				t.Fatalf("unexpected selection for %s: %+v", backend, status)
+			}
 			result, err := rt.Run(t.Context(), sandbox.CommandRequest{
 				Command:     renameProbeCommand(exe),
-				Env:         map[string]string{"TMP": temp, "TEMP": temp},
+				Env:         map[string]string{"TMP": temp, "TEMP": temp, renameWorkspaceEnv: temp},
 				Timeout:     45 * time.Second,
 				Constraints: sandbox.Constraints{Route: sandbox.RouteSandbox, Backend: backend, Permission: sandbox.PermissionWorkspaceWrite},
 			})
-			t.Logf("route=%s backend=%s exit=%d", result.Route, result.Backend, result.ExitCode)
-			if err != nil || result.Route != sandbox.RouteSandbox || result.Backend != backend || result.ExitCode != 0 || !strings.Contains(result.Stdout, renameProbePassed) {
+			t.Logf("resolved=%s route=%s backend=%s exit=%d", status.ResolvedBackend, result.Route, result.Backend, result.ExitCode)
+			if err != nil || result.Route != sandbox.RouteSandbox || result.Backend != backend || result.ExitCode != 0 || !workspaceProbePassed(result.Stdout) {
 				t.Fatalf("probe route=%s backend=%s exit=%d: %v\n%s\n%s", result.Route, result.Backend, result.ExitCode, err, result.Stdout, result.Stderr)
 			}
 		})
@@ -107,9 +118,28 @@ func TestWindowsWorkspaceRename(t *testing.T) {
 // Compare the two APIs on independent staged files. A successful path-based
 // rename cannot erase a failed handle-relative rename.
 func TestGoRenameProbe(t *testing.T) {
+	probeRenames(t, t.TempDir())
+	// ProcessContainer can redirect TEMP and TMP. Also exercise the exact
+	// directory shared with the Host, independently of the process temp path.
+	if work := os.Getenv(renameWorkspaceEnv); work != "" {
+		t.Run("workspace", func(t *testing.T) {
+			probeRenames(t, work)
+		})
+	}
+}
+
+func probeRenames(t *testing.T, parent string) {
 	for _, method := range []string{"Root.Rename", "Rename"} {
 		t.Run(method, func(t *testing.T) {
-			dir := t.TempDir()
+			dir, err := os.MkdirTemp(parent, "rename-")
+			if err != nil {
+				t.Fatal("create probe directory:", err)
+			}
+			defer func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Error(err)
+				}
+			}()
 			root, err := os.OpenRoot(dir)
 			if err != nil {
 				t.Fatal("open root:", err)
@@ -119,22 +149,57 @@ func TestGoRenameProbe(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			for _, body := range []string{"initial", "replacement"} {
-				if err := root.WriteFile("staged", []byte(body), 0o600); err != nil {
-					t.Fatalf("%s stage: %v", body, err)
+			t.Run("publish", func(t *testing.T) {
+				probePublish(t, root, method, "published", "", "initial")
+				probePublish(t, root, method, "published", "initial", "replacement")
+			})
+			// Exercise replacement even if the first publish failed.
+			t.Run("existing", func(t *testing.T) {
+				if err := root.WriteFile("existing", []byte("original"), 0o600); err != nil {
+					t.Fatal("seed target:", err)
 				}
-				if method == "Root.Rename" {
-					err = root.Rename("staged", "published")
-				} else {
-					err = os.Rename(filepath.Join(dir, "staged"), filepath.Join(dir, "published"))
-				}
-				if err != nil {
-					t.Fatalf("%s publish: %v", body, err)
-				}
-				if data, err := root.ReadFile("published"); err != nil || string(data) != body {
-					t.Fatalf("%s readback: %q, %v", body, data, err)
-				}
-			}
+				probePublish(t, root, method, "existing", "original", "replacement")
+			})
 		})
+	}
+}
+
+func probePublish(t *testing.T, root *os.Root, method, target, prior, body string) {
+	t.Helper()
+	staged := target + ".tmp"
+	if err := root.WriteFile(staged, []byte(body), 0o600); err != nil {
+		t.Fatalf("%s stage: %v", body, err)
+	}
+	var err error
+	if method == "Root.Rename" {
+		err = root.Rename(staged, target)
+	} else {
+		err = os.Rename(filepath.Join(root.Name(), staged), filepath.Join(root.Name(), target))
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, windows.ERROR_INVALID_HANDLE):
+			t.Log("ERROR_INVALID_HANDLE (6) during publication")
+		case errors.Is(err, windows.ERROR_ACCESS_DENIED):
+			t.Log("ERROR_ACCESS_DENIED (5) during publication")
+		}
+		if data, readErr := root.ReadFile(staged); readErr != nil || string(data) != body {
+			t.Errorf("staged file changed after failed publish: %q, %v", data, readErr)
+		}
+		data, readErr := root.ReadFile(target)
+		if prior == "" {
+			if !errors.Is(readErr, os.ErrNotExist) {
+				t.Errorf("expected absent target after failed publish, got %q, %v", data, readErr)
+			}
+		} else if readErr != nil || string(data) != prior {
+			t.Errorf("target changed after failed publish: %q, %v", data, readErr)
+		}
+		t.Fatalf("%s publish: %v", body, err)
+	}
+	if data, err := root.ReadFile(target); err != nil || string(data) != body {
+		t.Fatalf("%s readback: %q, %v", body, data, err)
+	}
+	if _, err := root.Lstat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s staged file after publish: %v", body, err)
 	}
 }
