@@ -8,11 +8,11 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestForceRendererGraphemeWidthCmdPinsUnicodeCoreReport(t *testing.T) {
@@ -46,7 +46,7 @@ func TestStreamAppendPhysicalScreenPreservesTextAfterComplexGrapheme(t *testing.
 			}
 		},
 	})
-	terminal := vt.NewSafeEmulator(width, height)
+	terminal := cvt.NewSafeEmulator(width, height)
 	t.Cleanup(func() { _ = terminal.Close() })
 	// Match multiplexers that render extended graphemes as two cells but do
 	// not answer Bubble Tea's DEC mode queries.
@@ -326,7 +326,7 @@ func normalizedTranscriptScrollFramesWithToolsForTest(
 	return before, after
 }
 
-func waitForPhysicalStreamLine(t *testing.T, terminal *vt.SafeEmulator, want string) {
+func waitForPhysicalStreamLine(t *testing.T, terminal *cvt.SafeEmulator, want string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -947,7 +947,7 @@ func renderFullscreenFramesForTest(t *testing.T, width int, height int, frames .
 func assertPhysicalComposerFrame(t *testing.T, width int, want string, updates []string) {
 	t.Helper()
 	height := strings.Count(want, "\n") + 1
-	terminal := vt.NewSafeEmulator(width, height)
+	terminal := cvt.NewSafeEmulator(width, height)
 	t.Cleanup(func() { _ = terminal.Close() })
 	for idx, update := range updates {
 		if _, err := terminal.Write([]byte(update)); err != nil {
@@ -963,7 +963,7 @@ func assertPhysicalComposerFrame(t *testing.T, width int, want string, updates [
 
 func assertPhysicalFullscreenFrame(t *testing.T, width int, height int, want string, updates []string) {
 	t.Helper()
-	terminal := vt.NewSafeEmulator(width, height)
+	terminal := cvt.NewSafeEmulator(width, height)
 	t.Cleanup(func() { _ = terminal.Close() })
 	for idx, update := range updates {
 		if _, err := terminal.Write([]byte(update)); err != nil {

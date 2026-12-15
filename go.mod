@@ -5,6 +5,7 @@ go 1.26.12
 require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.3.0
+	charm.land/cvt v1.0.0
 	charm.land/glamour/v2 v2.1.0
 	charm.land/lipgloss/v2 v2.1.1
 	codeberg.org/readeck/go-readability/v2 v2.1.3
@@ -17,7 +18,6 @@ require (
 	github.com/charmbracelet/colorprofile v0.4.3
 	github.com/charmbracelet/ultraviolet v0.0.0-20261204153200-39a299002c94
 	github.com/charmbracelet/x/ansi v0.12.0
-	github.com/charmbracelet/x/vt v0.1.2
 	github.com/creack/pty v1.1.24
 	github.com/dop251/goja v0.0.0-20261103214539-f5d1d0025744
 	github.com/google/jsonschema-go v0.4.4

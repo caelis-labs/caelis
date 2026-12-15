@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/x/vt"
 )
 
 const diffThemeFixture = "message.go +3 -2\n@@ -1,4 +1,5 @@\n func message() string {\n-    // old label\n-    return \"old value\"\n+    // new label\n+    return \"new value\"\n+    // added explanation that wraps in the narrow side-by-side panel\n }\n"
@@ -22,7 +22,7 @@ func TestRichDiffRenderedThemeColors(t *testing.T) {
 					t.Run(fmt.Sprintf("%s/%s/%v/%d", option.Name, profile, background, width), func(t *testing.T) {
 						theme := tuikit.ResolveSelectedTheme(option.Name, background, background == color.Black, false, profile)
 						rows := renderNumberedACPDiffPanelRows("diff", diffThemeFixture, width, BlockRenderContext{Theme: theme})
-						screen := vt.NewSafeEmulator(width, len(rows)+1)
+						screen := cvt.NewSafeEmulator(width, len(rows)+1)
 						defer screen.Close()
 						var frame strings.Builder
 						for _, row := range rows {
@@ -78,7 +78,7 @@ func TestRichDiffWrappedIntralineStyle(t *testing.T) {
 		t.Fatal("fixture must wrap")
 	}
 	for _, row := range rows[1:] {
-		screen := vt.NewSafeEmulator(32, 1)
+		screen := cvt.NewSafeEmulator(32, 1)
 		if _, err := screen.Write([]byte(row.Styled)); err != nil {
 			t.Fatal(err)
 		}

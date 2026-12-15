@@ -9,8 +9,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -158,7 +158,7 @@ func runCompactionProductScenario(
 	})
 	model.beginLiveTurn(SubmissionModeDefault, false, time.Unix(120, 0))
 
-	terminal := vt.NewSafeEmulator(width, height)
+	terminal := cvt.NewSafeEmulator(width, height)
 	t.Cleanup(func() { _ = terminal.Close() })
 	terminal.RegisterCsiHandler(ansi.Command('?', '$', 'p'), func(ansi.Params) bool { return true })
 	terminal.RegisterOscHandler(10, func([]byte) bool { return true })
@@ -290,7 +290,7 @@ func productEventTurnID(event *session.Event) string {
 
 func waitForProductScreen(
 	ctx context.Context,
-	terminal *vt.SafeEmulator,
+	terminal *cvt.SafeEmulator,
 	ready func(string) bool,
 ) (string, error) {
 	deadline := time.NewTimer(2 * time.Second)

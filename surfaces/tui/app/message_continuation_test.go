@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/cvt"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 )
 
 func TestReceivedMessageContinuationPhysicalColors(t *testing.T) {
@@ -129,7 +129,7 @@ func assertMessagePhysicalColors(t *testing.T, styled []string, width int, sourc
 	previous, _ := normalizeFullscreenFrameWithTopTrim("previous frame", width, height)
 	updates := renderFullscreenFramesForTest(t, width, height, previous, frame)
 	assertPhysicalFullscreenFrame(t, width, height, frame, updates)
-	terminal := vt.NewSafeEmulator(width, height)
+	terminal := cvt.NewSafeEmulator(width, height)
 	t.Cleanup(func() { _ = terminal.Close() })
 	for _, update := range updates {
 		if _, err := terminal.Write([]byte(update)); err != nil {

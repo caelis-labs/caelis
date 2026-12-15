@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 )
@@ -89,7 +89,7 @@ func TestFirstPromptSubmissionDoesNotResurrectWelcome(t *testing.T) {
 				t.Fatalf("welcome blocks after first prompt lifecycle = %d, want 0", got)
 			}
 
-			terminal := vt.NewSafeEmulator(width, height)
+			terminal := cvt.NewSafeEmulator(width, height)
 			t.Cleanup(func() { _ = terminal.Close() })
 
 			frames := make([]string, len(steps))

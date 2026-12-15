@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
@@ -557,7 +557,7 @@ func TestWelcomeHoverPhysicalFrame(t *testing.T) {
 				t.Fatal("moving outside the click bounds did not restore the idle frame")
 			}
 
-			terminal := vt.NewSafeEmulator(width, height)
+			terminal := cvt.NewSafeEmulator(width, height)
 			t.Cleanup(func() { _ = terminal.Close() })
 			for i, output := range renderFullscreenFramesForTest(t, width, height, baseline.Content, hovered, cleared) {
 				if _, err := terminal.Write([]byte(output)); err != nil {
@@ -876,7 +876,7 @@ func TestWelcomeAnnouncementPhysicalFrames(t *testing.T) {
 			if !strings.Contains(ansi.Strip(frames[1]), "…") {
 				t.Fatalf("long announcement has no truncation marker\n%s", ansi.Strip(frames[1]))
 			}
-			terminal := vt.NewSafeEmulator(size[0], size[1])
+			terminal := cvt.NewSafeEmulator(size[0], size[1])
 			t.Cleanup(func() { _ = terminal.Close() })
 			for i, output := range renderFullscreenFramesForTest(t, size[0], size[1], frames...) {
 				if _, err := terminal.Write([]byte(output)); err != nil {

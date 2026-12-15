@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 
 	"github.com/caelis-labs/caelis/control/uipreferences"
 )
@@ -72,7 +72,7 @@ func TestTeamEntryPhysicalFrames(t *testing.T) {
 				t.Fatalf("exit completion frame omitted canonical label:\n%s", ansi.Strip(frames[3]))
 			}
 
-			terminal := vt.NewSafeEmulator(size[0], size[1])
+			terminal := cvt.NewSafeEmulator(size[0], size[1])
 			t.Cleanup(func() { _ = terminal.Close() })
 			for i, output := range renderFullscreenFramesForTest(t, size[0], size[1], frames...) {
 				if _, err := terminal.Write([]byte(output)); err != nil {
