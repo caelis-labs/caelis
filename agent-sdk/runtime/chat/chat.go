@@ -11,7 +11,7 @@ import (
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/hookrun"
-	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/runtimeinput"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/compact"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/internal/requestmeta"
@@ -203,6 +203,10 @@ func (a *Agent) Run(ctx agent.Context) iter.Seq2[*session.Event, error] {
 				assistantMessage, calls, final, messageID, requestPrefix, ok, err = a.collectCanonicalModelStep(ctx, &history, watchdog, &visibility, dispatchGate, func(event *session.Event) bool {
 					return yield(event, nil)
 				})
+				if errors.Is(err, runtimeinput.ErrSteered) {
+					watchdog.resetAll()
+					continue
+				}
 				if errors.Is(err, errResumeInputPending) {
 					continue
 				}
@@ -411,13 +415,15 @@ func (a *Agent) collectCanonicalModelStep(
 		final := cached
 		var messageID string
 		var err error
+		gate, _ := ctx.(runtimeinput.GenerationGate)
+		var published publishedAttempt
 		if final == nil {
-			if dispatchGate != nil {
-				modelCtx = context.WithValue(modelCtx, sdkctx.DispatchGateKey{}, dispatchGate)
-			}
 			evidence.OutputSource = hook.OutputProvider
 			var collected collectedResponse
-			collected, err = collectFinalResponse(modelCtx, a.model, request, watchdog, yield)
+			collected, err = generateForeground(modelCtx, gate, dispatchGate, a.model, request, watchdog, func(event *session.Event) bool {
+				published.observe(event)
+				return yield(event)
+			})
 			final, a.outputStream, messageID = collected.response, collected.stream, collected.messageID
 		} else {
 			if dispatchGate != nil {
@@ -433,6 +439,10 @@ func (a *Agent) collectCanonicalModelStep(
 			if yield != nil && !yield(session.NewModelInvocationReceipt(receipt, "chat")) {
 				return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, false, nil
 			}
+		}
+		if errors.Is(err, runtimeinput.ErrSteered) {
+			run.FinishRequest(logicalID)
+			err = a.applySteer(ctx, history, &published, request, receipts, yield)
 		}
 		if err != nil {
 			if a.resolveModelRequest != nil && errors.Is(err, agent.ErrModelRequestSnapshotStale) {
@@ -458,6 +468,14 @@ func (a *Agent) collectCanonicalModelStep(
 			prefix := requestmeta.ForRequest(request)
 			if cached == nil {
 				prefix.Source = request.Source
+			}
+			if len(calls) > 0 && gate != nil {
+				if err := gate.ReleaseToolBatch(); err != nil {
+					if errors.Is(err, runtimeinput.ErrSteered) {
+						err = a.applySteer(ctx, history, &published, request, receipts, yield)
+					}
+					return model.Message{}, nil, nil, "", requestmeta.Snapshot{}, true, err
+				}
 			}
 			return assistantMessage, calls, final, messageID, prefix, true, nil
 		}
