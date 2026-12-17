@@ -142,7 +142,9 @@ delivery failures and uncertain outcomes; uncertain input is not automatically r
 
 `/review [instructions]` starts a new background Reviewer and opens its pane.
 The fixed review scene and configured Reviewer model or ACP agent apply to every
-review. The child remains available after its first result: use its handle (for
+review. Caelis gives the Reviewer no collaboration tools. When each review ends,
+the system adds its final result to the main Session context once.
+The child remains available after its first result: use its handle (for
 example `/lina recheck the fix`) or `/reviewer(lina) recheck the fix` to request
 another review with the same context. The main controller can discover these
 handles through `ListThreads` and contact them through `SendMessage`.

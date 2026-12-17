@@ -122,11 +122,12 @@ func (s *runtimeComposition) estimatedPromptPrefixTokens(ctx context.Context, re
 	if err != nil {
 		return base
 	}
-	tools := s.collaborationTools(active)
+	identity := s.spawnedCollaboratorIdentity(ctx, active)
+	tools := s.collaborationTools(active, identity)
 	if !sessionvisibility.IsSpawnedSubagentSession(active) {
 		tools = append(tools, spawnTools(s.delegationAgentsForSpawn())...)
 	}
-	guidance := s.collaborationInstructions(ctx, active, tools)
+	guidance := collaborationInstructions(active, identity, tools)
 	withCollaboration := promptassembly.WithCollaborationGuidance(baseSystemPrompt, guidance)
 	extra := max(promptassembly.EstimatePromptTextTokens(withCollaboration)-promptassembly.EstimatePromptTextTokens(baseSystemPrompt), 0)
 	extra += tool.EstimateModelPromptTokens(tools)

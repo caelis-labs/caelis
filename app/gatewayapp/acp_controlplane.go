@@ -7,6 +7,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
+	"github.com/caelis-labs/caelis/control/agentbinding"
 	acpassembly "github.com/caelis-labs/caelis/internal/acpagentbridge/assembly"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/controller"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/endpoint"
@@ -49,7 +50,7 @@ func (s *runtimeComposition) delegationPlacementResolver(runtimeCfg stackRuntime
 			// since this Runtime's assembly was built.
 			cfg.SessionOptions = spawnedCaelisSessionOptions(cfg.SessionOptions, spawn.ApprovalMode)
 		}
-		if err == nil && !cfg.BuiltinRuntime && spawn.TaskID != "" {
+		if err == nil && !cfg.BuiltinRuntime && spawn.TaskID != "" && cfg.SystemSceneID != string(agentbinding.HandleReviewer) {
 			servers, grant, installErr := s.collaborationServers(spawn)
 			if installErr != nil {
 				return cfg, installErr

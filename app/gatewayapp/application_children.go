@@ -271,8 +271,8 @@ func (c *applicationChildren) resolve(ctx context.Context, parent taskapi.SpawnC
 		SessionOptions: caelisModelSessionOptions(configured, frozen.ReasoningEffort, frozen.ServiceTier)}, nil
 }
 
-func (c *applicationChildren) tools(ctx context.Context) ([]tool.Tool, error) {
-	result := c.composition.collaborationTools(c.active)
+func (c *applicationChildren) tools(ctx context.Context, identity collaboratorIdentity) ([]tool.Tool, error) {
+	result := c.composition.collaborationTools(c.active, identity)
 	if sessionvisibility.IsSpawnedSubagentSession(c.active) {
 		return c.leaseTools(result), nil
 	}

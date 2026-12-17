@@ -14,6 +14,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
+	"github.com/caelis-labs/caelis/control/agentbinding"
+	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/collaboration"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -214,9 +216,58 @@ func (s *Stack) CollaborationService() *collaboration.Service {
 	return s.composition.authorities.collaboration
 }
 
-func (s *runtimeComposition) collaborationTools(active session.Session) []tool.Tool {
+type collaboratorIdentity struct {
+	handle, role string
+	independent  bool
+}
+
+func (s *runtimeComposition) spawnedCollaboratorIdentity(ctx context.Context, child session.Session) collaboratorIdentity {
+	if !sessionvisibility.IsSpawnedSubagentSession(child) {
+		return collaboratorIdentity{}
+	}
+	taskID := hostedChildMetadataString(child.Metadata, sessionvisibility.MetadataSystemManagedTask)
+	if s == nil || s.authorities.taskStore == nil || taskID == "" {
+		return collaboratorIdentity{}
+	}
+	entry, err := s.authorities.taskStore.Get(ctx, taskID)
+	if err != nil || entry == nil {
+		return collaboratorIdentity{independent: err != nil && !errorcode.Is(err, errorcode.NotFound)}
+	}
+	// The prepared Task precedes participant attachment and already holds the
+	// frozen selector. The public handle and sidecar role are shared by other agents.
+	var selector string
+	switch target := entry.Spec["target"].(type) {
+	case task.Target:
+		selector = target.Selector
+	case map[string]any:
+		selector = taskMapString(target, "selector")
+	}
+	if selector == "" {
+		source, _ := controlagents.DirectRunHandleFromSource(taskMapString(entry.Metadata, "source"))
+		selector = string(source)
+	}
+	handle := strings.TrimPrefix(strings.TrimSpace(entry.Handle), "@")
+	if handle == "" {
+		handle = strings.TrimPrefix(taskMapString(entry.Spec, "handle"), "@")
+	}
+	role := strings.TrimSpace(firstNonEmpty(
+		taskMapString(entry.Metadata, "participant_role"),
+		taskMapString(entry.Spec, "participant_role"),
+	))
+	return collaboratorIdentity{handle: handle, role: role, independent: selector == string(agentbinding.HandleReviewer)}
+}
+
+func taskMapString(values map[string]any, key string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	value, _ := values[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func (s *runtimeComposition) collaborationTools(active session.Session, child collaboratorIdentity) []tool.Tool {
 	service := s.authorities.collaboration
-	if service == nil {
+	if service == nil || child.independent {
 		return nil
 	}
 	return collaboration.Tools(!sessionvisibility.IsSpawnedSubagentSession(active), func(ctx context.Context, req collaboration.Request) (json.RawMessage, error) {
@@ -248,7 +299,7 @@ func (s *runtimeComposition) collaborationTools(active session.Session) []tool.T
 
 // collaborationInstructions describes the tools assembled for this request.
 // Callers supply only the Host-owned collaboration tools and Spawn declaration.
-func (s *runtimeComposition) collaborationInstructions(ctx context.Context, active session.Session, tools []tool.Tool) string {
+func collaborationInstructions(active session.Session, child collaboratorIdentity, tools []tool.Tool) string {
 	definitions := make([]tool.Definition, 0, len(tools))
 	for _, item := range tools {
 		definitions = append(definitions, item.Definition())
@@ -256,11 +307,10 @@ func (s *runtimeComposition) collaborationInstructions(ctx context.Context, acti
 	if !sessionvisibility.IsSpawnedSubagentSession(active) {
 		return collaboration.ControllerInstructions(definitions)
 	}
-	handle, role, ok := s.spawnedCollaboratorIdentity(ctx, active)
-	if !ok {
+	if child.handle == "" || child.independent {
 		return ""
 	}
-	return collaboration.IdentityInstructions(handle, role) + "\n" + collaboration.CollaboratorInstructions(definitions)
+	return collaboration.IdentityInstructions(child.handle, child.role) + "\n" + collaboration.CollaboratorInstructions(definitions)
 }
 
 func (s *runtimeComposition) collaborationServers(spawn task.SpawnContext) ([]acp.McpServer, *collaboration.Grant, error) {
