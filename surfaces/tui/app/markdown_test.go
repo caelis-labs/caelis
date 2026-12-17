@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"charm.land/cvt"
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
@@ -201,11 +202,11 @@ func TestGlamourListStrongDoesNotStealToolCodeColor(t *testing.T) {
 		t.Fatal("expected rendered markdown")
 	}
 
-	bodyFG := sgrForegroundCode(t, theme.TextStyle().GetForeground())
+	bodyFG := sgrForegroundCode(t, theme.MarkdownHeadingStyle().GetForeground())
 	bodyText := textWithSGRForeground(rendered, bodyFG)
 	for _, want := range []string{"读/写/编辑文件", "搜索文件内容与路径", "执行", "命令", "管理多步骤任务"} {
 		if !strings.Contains(bodyText, want) {
-			t.Fatalf("strong list label %q should keep body foreground\nbodyText=%q\nstyled=%q", want, bodyText, rendered)
+			t.Fatalf("strong list label %q should use emphasis foreground\nbodyText=%q\nstyled=%q", want, bodyText, rendered)
 		}
 	}
 
@@ -494,25 +495,34 @@ func TestNarrativeCodeBlockRendersCaelisKeywordColors(t *testing.T) {
 	tests := []struct {
 		name       string
 		theme      tuikit.Theme
-		foreground string
+		foreground color.RGBA
 	}{
 		{
 			name:       "dusk",
 			theme:      tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor),
-			foreground: "38;5;146",
+			foreground: color.RGBA{242, 175, 202, 255},
 		},
 		{
 			name:       "dawn",
 			theme:      tuikit.ResolveThemeWithState(false, false, colorprofile.TrueColor),
-			foreground: "38;5;61",
+			foreground: color.RGBA{160, 57, 105, 255},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rendered := glamourRenderNarrative("```go\npackage main\n```", 80, tt.theme, tuikit.LineStyleAssistant)
-			keywordText := normalizeInlineStyleText(textWithSGRForeground(rendered, tt.foreground))
-			if !strings.Contains(keywordText, "package") {
-				t.Fatalf("keyword foreground text = %q, want package\nrendered=%q", keywordText, rendered)
+			// A background-only SGR change at the rail must preserve the
+			// foreground across the entire keyword.
+			screen := cvt.NewSafeEmulator(80, 4)
+			defer screen.Close()
+			if _, err := screen.Write([]byte(strings.TrimLeft(rendered, " \n"))); err != nil {
+				t.Fatal(err)
+			}
+			for x, ch := range "package" {
+				cell := screen.CellAt(x, 0)
+				if cell == nil || cell.Content != string(ch) || !colorInSet(cell.Style.Fg, []color.Color{tt.foreground}) {
+					t.Fatalf("keyword cell %d = %#v", x, cell)
+				}
 			}
 		})
 	}

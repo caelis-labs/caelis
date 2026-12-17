@@ -101,6 +101,7 @@ type Theme struct {
 	CodeBg              color.Color
 	CodeBlockFg         color.Color
 	CodeBlockBg         color.Color
+	HeadingFg           color.Color
 	TranscriptRail      color.Color
 	TranscriptShell     color.Color
 	TranscriptPillBg    color.Color

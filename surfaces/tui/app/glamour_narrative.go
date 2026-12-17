@@ -8,6 +8,7 @@ import (
 
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
@@ -155,13 +156,22 @@ func getGlamourRendererLocked(width int, theme tuikit.Theme, roleStyle tuikit.Li
 		return renderer
 	}
 
+	formatter := "terminal256"
+	if theme.Profile == colorprofile.TrueColor {
+		formatter = "terminal16m"
+	}
 	renderer := newNarrativeMarkdown(gansi.Options{
+		ChromaFormatter:  formatter,
 		Styles:           narrativeStyleConfig(theme, roleStyle),
 		WordWrap:         width,
 		TableWrap:        boolPtr(true),
 		InlineTableLinks: true,
 	})
 
+	if theme.Profile >= colorprofile.ANSI256 && !theme.NoColor {
+		renderer.codeBg = theme.CodeBlockBg
+		renderer.rail = theme.TableBorder
+	}
 	storeGlamourRenderer(key, renderer)
 	return renderer
 }
@@ -250,7 +260,7 @@ func narrativeStyleConfig(theme tuikit.Theme, roleStyle tuikit.LineStyle) gansi.
 	style.H5.Prefix = ""
 	style.H5.Color = headingHex
 	style.H6.Prefix = ""
-	style.H6.Color = styleForegroundToAnsiPtr(theme.TextStyle())
+	style.H6.Color = headingHex
 
 	// ---------------------------------------------------------------
 	// Lists — bullet marker "• " for unordered, ". " for ordered
@@ -264,7 +274,7 @@ func narrativeStyleConfig(theme tuikit.Theme, roleStyle tuikit.LineStyle) gansi.
 	// ---------------------------------------------------------------
 	// Strong / Emphasis / Strikethrough
 	// ---------------------------------------------------------------
-	style.Strong.Color = bodyHex
+	style.Strong.Color = headingHex
 	style.Strong.Bold = boolPtr(true)
 	style.Emph.Color = bodyHex
 	style.Emph.Italic = boolPtr(true)
@@ -420,6 +430,7 @@ func themeRenderCacheKey(theme tuikit.Theme) string {
 		themeColorCacheKey(theme.Accent),
 		themeColorCacheKey(theme.Focus),
 		themeColorCacheKey(theme.LinkFg),
+		themeColorCacheKey(theme.HeadingFg),
 		themeColorCacheKey(theme.CodeFg),
 		themeColorCacheKey(theme.CodeBg),
 		themeColorCacheKey(theme.CodeBlockFg),

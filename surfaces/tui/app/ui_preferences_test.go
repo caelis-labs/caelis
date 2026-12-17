@@ -105,9 +105,8 @@ func TestThemePreferencesConfirmationAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wantBg := colorprofile.ANSI256.Convert(reopened.theme.AppBg)
-	if cell := screen.CellAt(0, 0); cell == nil || !colorInSet(cell.Style.Bg, []color.Color{wantBg}) {
-		t.Fatal("loaded theme did not repaint the physical frame")
+	if cell := screen.CellAt(0, 0); cell == nil || cell.Style.Bg != nil || before == after {
+		t.Fatal("loaded Latte should retheme local surfaces and inherit the light terminal perimeter")
 	}
 }
 
