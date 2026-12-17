@@ -371,6 +371,7 @@ type Model struct {
 	sessionRead          sessionReadState
 	clipboardImageKey    string
 	clipboardHintUntil   time.Time
+	terminalPasteSeq     uint64
 	cancelClipboardProbe context.CancelFunc
 	paste                *clipboardPaste
 	preparing            []*imagePreparation
