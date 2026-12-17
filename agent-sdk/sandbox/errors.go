@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -18,6 +19,10 @@ var ErrCommandOutputLimit = errors.New("sandbox command output budget exceeded")
 // ErrSessionExitPending reports a termination request whose process-tree exit
 // is still being observed by the original Session.
 var ErrSessionExitPending = errors.New("sandbox process tree exit is awaiting confirmation")
+
+// ErrFilePolicyDenied distinguishes a sandbox file rule from OS permission
+// failures. Both retain errors.Is(err, os.ErrPermission) semantics.
+var ErrFilePolicyDenied = fmt.Errorf("sandbox filesystem: %w", os.ErrPermission)
 
 const SandboxPermissionDeniedMessage = "Sandbox permission denied. Narrow the path or operation first. If still required, retry THIS SAME command once with sandbox_permissions=require_escalated and a justification that cites this failure. Do not escalate later similar commands by habit."
 const HostExecutionRequiresApprovalMessage = "Host execution requires approval. If still required, retry THIS SAME command once with sandbox_permissions=require_escalated and a non-empty justification. Do not escalate later similar commands by habit."

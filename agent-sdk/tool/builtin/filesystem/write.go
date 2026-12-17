@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,7 +101,14 @@ func createWorkspaceParentDirs(fsys sandbox.FileSystem, target string) error {
 	if parent == "." || parent == target || parent == cwd {
 		return nil
 	}
-	return mkdirer.MkdirAll(parent, 0o755)
+	// Existing parents require no write authority. A workspace-relative
+	// name can resolve through a link into an approved external directory.
+	if _, err := fsys.Stat(parent); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return mutationError("stat", parent, err)
+	}
+	return mutationError("mkdir", parent, mkdirer.MkdirAll(parent, 0o755))
 }
 
 func lineCount(text string) int {

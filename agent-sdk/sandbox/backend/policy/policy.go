@@ -30,7 +30,10 @@ type Policy struct {
 	GitProtectionRoots []string
 	// WriteOverrides are request-scoped grants used to reopen one matching
 	// protected path without disabling the semantic protection globally.
-	WriteOverrides   []string
+	WriteOverrides []string
+	// FileWrites binds logical to physical paths for this invocation only.
+	// These are neither writable roots nor overrides of read-only paths.
+	FileWrites       map[string]string
 	HiddenRoots      []string
 	ReadOnlySubpaths []string
 }
@@ -72,10 +75,14 @@ func Default(cfg sandbox.Config, constraints sandbox.Constraints) Policy {
 		if limits.ReadPaths != nil {
 			limits.ReadPaths = append([]string{}, limits.ReadPaths...)
 		}
-		return Policy{
+		p := Policy{
 			Type: TypeWorkspaceWrite, ResourceLimits: &limits, NetworkAccess: limits.Network != sandbox.NetworkDisabled,
 			WritableRoots: limits.WritePaths, GitProtectionRoots: cfg.WritableRoots, ReadOnlySubpaths: cfg.ReadOnlySubpaths,
 		}
+		// An explicit ceiling cannot be widened. File approvals still bind
+		// the invocation to the reviewed targets within that ceiling.
+		applyPathRules(&p, constraints.PathRules)
+		return p
 	}
 
 	p := Policy{
@@ -135,7 +142,15 @@ func applyPathRules(p *Policy, rules []sandbox.PathRule) {
 			continue
 		}
 		switch rule.Access {
+		case sandbox.PathAccessWriteFile:
+			if p.FileWrites == nil {
+				p.FileWrites = make(map[string]string)
+			}
+			p.FileWrites[path] = rule.Physical
 		case sandbox.PathAccessReadWrite:
+			if p.ResourceLimits != nil {
+				continue
+			}
 			p.WritableRoots = append(p.WritableRoots, path)
 			p.WriteOverrides = append(p.WriteOverrides, path)
 		case sandbox.PathAccessHidden:

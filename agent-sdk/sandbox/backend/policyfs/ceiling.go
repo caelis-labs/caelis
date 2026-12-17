@@ -1,6 +1,7 @@
 package policyfs
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,10 +12,14 @@ import (
 
 // openPhysicalParent opens each already resolved component relative to the
 // preceding directory handle. Check the identity before accepting each handle
-// so a replaced component cannot redirect an approved read.
-func openPhysicalParent(path string) (*os.Root, string, error) {
+// so a replaced component cannot redirect an approved operation.
+func (f *policyFileSystem) openPhysicalParent(path string) (*os.Root, string, error) {
 	volumeRoot := filepath.VolumeName(path) + string(filepath.Separator)
-	parent, err := os.OpenRoot(volumeRoot)
+	openRoot := os.OpenRoot
+	if f.native != nil {
+		openRoot = f.native.OpenRoot
+	}
+	parent, err := openRoot(volumeRoot)
 	if err != nil {
 		return nil, "", err
 	}
@@ -35,7 +40,7 @@ func openPhysicalParent(path string) (*os.Root, string, error) {
 func physicalInfo(parent *os.Root, name string) (os.FileInfo, error) {
 	info, err := parent.Lstat(name)
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, permissionError("read", name, "resolved path changed")
+		return nil, permissionError("read", "resolved path changed")
 	}
 	return info, err
 }
@@ -50,40 +55,57 @@ func openPhysicalDirectory(parent *os.Root, name string) (*os.Root, error) {
 		return nil, err
 	}
 	after, err := next.Stat(".")
-	if err != nil || !os.SameFile(before, after) {
+	if err != nil {
 		_ = next.Close()
-		return nil, permissionError("read", name, "resolved directory changed")
+		return nil, err
+	}
+	if !os.SameFile(before, after) {
+		_ = next.Close()
+		return nil, permissionError("read", "resolved directory changed")
 	}
 	return next, nil
 }
 
-func openPhysicalFile(path string) (*os.File, error) {
-	parent, name, err := openPhysicalParent(path)
+func (f *policyFileSystem) openPhysicalFile(path string) (*os.File, error) {
+	return f.openRegularPhysicalFile(path, os.O_RDONLY, 0)
+}
+
+// Delay truncation until the opened handle matches the checked regular file.
+// Exclusive creation refuses a link or file that appeared after the lookup.
+func (f *policyFileSystem) openRegularPhysicalFile(path string, flags int, perm os.FileMode) (*os.File, error) {
+	parent, name, err := f.openPhysicalParent(path)
 	if err != nil {
 		return nil, err
 	}
 	defer parent.Close()
 	before, err := physicalInfo(parent, name)
+	if errors.Is(err, os.ErrNotExist) && flags&os.O_CREATE != 0 {
+		return parent.OpenFile(name, flags|os.O_EXCL|ceilingOpenFlags, perm.Perm())
+	}
 	if err != nil {
 		return nil, err
 	}
 	if !before.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: not a regular file", fs.ErrInvalid)
 	}
-	file, err := parent.OpenFile(name, os.O_RDONLY|ceilingOpenFlags, 0)
+	file, err := parent.OpenFile(name, flags&^os.O_CREATE|ceilingOpenFlags, 0)
 	if err != nil {
 		return nil, err
 	}
 	after, err := file.Stat()
-	if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) {
+	if err != nil {
 		_ = file.Close()
-		return nil, permissionError("read", name, "resolved file changed")
+		return nil, err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(before, after) {
+		_ = file.Close()
+		return nil, permissionError("read", "resolved file changed")
 	}
 	return file, nil
 }
 
 func (f *policyFileSystem) readPhysicalDir(path, target string, policy readPolicy) ([]os.DirEntry, error) {
-	parent, name, err := openPhysicalParent(target)
+	parent, name, err := f.openPhysicalParent(target)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +151,7 @@ func (w ceilingWalk) Open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openPhysicalFile(target)
+	return w.fsys.openPhysicalFile(target)
 }
 
 func (w ceilingWalk) Stat(name string) (fs.FileInfo, error) {

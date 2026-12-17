@@ -622,6 +622,10 @@ func (h hostFS) Open(path string) (*os.File, error) {
 	return openRegularFile(path)
 }
 
+// OpenRoot lets policyfs anchor operations on physical paths without
+// assuming that an arbitrary sandbox.FileSystem uses the native filesystem.
+func (h hostFS) OpenRoot(path string) (*os.Root, error) { return os.OpenRoot(path) }
+
 func (h hostFS) ReadDir(path string) ([]os.DirEntry, error) { return os.ReadDir(path) }
 
 func (h hostFS) Stat(path string) (os.FileInfo, error) { return os.Stat(path) }
