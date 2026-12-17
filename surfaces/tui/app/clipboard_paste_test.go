@@ -1,6 +1,7 @@
 package tuiapp
 
 import (
+	"context"
 	"errors"
 	"image"
 	"os"
@@ -27,7 +28,7 @@ func TestClipboardPasteSlowReader(t *testing.T) {
 		{"child", windowsImageKey, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := writeClipboardTempImage(t, ".png", encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 32, 16))))
+			data := encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 32, 16)))
 			m := NewModel(Config{NoColor: true, NoAnimation: true})
 			m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
 			var child *paneTestClient
@@ -42,68 +43,72 @@ func TestClipboardPasteSlowReader(t *testing.T) {
 			}
 			started, release := make(chan struct{}), make(chan struct{})
 			m.cfg.ReadClipboardText = func() (string, error) { return "", nil }
-			m.cfg.PasteClipboardImage = func() ([]string, string, error) {
+			m.cfg.Context = t.Context()
+			m.cfg.systemClipboardImages = func(ctx context.Context, notify func(string)) (clipboardImage, error) {
 				close(started)
-				<-release
-				return []string{path}, path, nil
+				notify("1")
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return clipboardImage{}, ctx.Err()
+				}
+				return clipboardImage{key: "1", data: data}, nil
 			}
 			m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-			returned := make(chan tea.Cmd, 1)
-			go func() {
-				_, cmd := m.Update(tc.key)
-				returned <- cmd
-			}()
-			var read tea.Cmd
-			select {
-			case <-started:
-				close(release)
-				<-returned
-				t.Fatalf("%s: Model.Update entered the blocked image reader before returning", tc.key.String())
-			case read = <-returned:
-				if read == nil {
-					t.Fatal("missing paste command")
-				}
-			}
+			start := time.Now()
+			_, read := m.Update(tc.key)
 			result := make(chan tea.Msg, 1)
 			go func() { result <- read() }()
+			<-started
+			var watch tea.Cmd
 			select {
-			case <-started:
-			case <-result:
-				t.Fatal("command returned without reading the image")
+			case msg := <-result:
+				_, watch = m.Update(msg)
+			case <-time.After(3 * time.Second):
+				t.Fatal("placeholder waited for image data")
 			}
-			m.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
-			m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
-			_, repeat := m.Update(tc.key)
-			_, enter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-			pendingFrame := m.View().Content
-			frame := ansi.Strip(pendingFrame)
-			close(release)
-			done := <-result
-			if repeat != nil || enter != nil || len(m.pendingQueue) != 0 || len(m.submissionDispatches) != 0 || !strings.Contains(frame, "ab") || !strings.Contains(frame, "Pasting") {
-				t.Fatalf("pending paste admitted another read/send or blocked editing:\n%s", frame)
-			}
-			m.Update(done)
+			first := m.View().Content
+			elapsed := time.Since(start)
 			held := tc.key
 			held.IsRepeat = true
 			if _, cmd := m.Update(held); cmd != nil || m.paste != nil {
-				t.Fatal("key repeat started another read")
+				t.Fatal("repeat started another read")
 			}
-			completeFrame := m.View().Content
-			if !tc.pane {
-				updates := renderFullscreenFramesForTest(t, m.width, m.height, pendingFrame, completeFrame)
-				assertPhysicalFullscreenFrame(t, m.width, m.height, pendingFrame, updates[:1])
-				assertPhysicalFullscreenFrame(t, m.width, m.height, completeFrame, updates)
-			}
-			if !strings.Contains(ansi.Strip(completeFrame), "[image #1]") {
-				t.Fatal("image not rendered")
-			}
+			m.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
+			start = time.Now()
 			_, send := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			sentFrame := m.View().Content
+			t.Logf("blocked image: key to placeholder frame %v; Enter to sent frame %v", elapsed, time.Since(start))
+			if send == nil || len(sent) != 0 || (!tc.pane && (!m.turnRunning() || len(m.pendingQueue) != 1 || m.textarea.Value() != "")) || (tc.pane && (len(child.requests) > 0 || m.subagentOutputOverlay.editor.Value() != "")) {
+				t.Fatalf("send not accepted before preparation: %s", ansi.Strip(sentFrame))
+			}
+			if !tc.pane {
+				updates := renderFullscreenFramesForTest(t, m.width, m.height, first, sentFrame)
+				assertPhysicalFullscreenFrame(t, m.width, m.height, first, updates[:1])
+				assertPhysicalFullscreenFrame(t, m.width, m.height, sentFrame, updates)
+			}
+			if !strings.Contains(ansi.Strip(first), "[image #1]") || strings.Contains(first+sentFrame, "Pasting") || (!tc.pane && !strings.Contains(ansi.Strip(sentFrame), "[image #1]")) {
+				t.Fatalf("wrong preview: %s / %s", ansi.Strip(first), ansi.Strip(sentFrame))
+			}
+			m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+			close(release)
+			runTeaCmds(t, m, watch)
+			if !tc.pane {
+				dispatch := submissionDispatchMessageForTest(t, send)
+				_, send = m.Update(dispatch)
+				if _, dup := m.Update(dispatch); dup != nil {
+					t.Fatal("duplicate dispatch")
+				}
+			}
 			runTeaCmds(t, m, send)
+			if !tc.pane && m.textarea.Value() != "c" {
+				t.Fatal("lost next draft")
+			}
 			if tc.pane {
 				if len(child.requests) != 1 || len(child.requests[0].ContentParts) != 3 || len(sent) != 0 {
 					t.Fatalf("wrong child submission: %+v", child.requests)
 				}
-			} else if len(sent) != 1 || sent[0].Text != "ab" || len(sent[0].Attachments) != 1 || sent[0].Attachments[0].Name != path || sent[0].Attachments[0].Offset != 1 {
+			} else if len(sent) != 1 || sent[0].Text != "ab" || len(sent[0].Attachments) != 1 || sent[0].Attachments[0].Name == "" || sent[0].Attachments[0].Offset != 1 {
 				t.Fatalf("wrong submission: %+v", sent)
 			}
 		})

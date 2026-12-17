@@ -20,8 +20,9 @@ const (
 // Attachment describes one inline attachment token in the composer.
 // Offset is measured in rune positions within Text.
 type Attachment struct {
-	Name   string
-	Offset int
+	preparation *imagePreparation
+	Name        string
+	Offset      int
 }
 
 // Submission is the structured payload emitted by the composer.
@@ -48,11 +49,11 @@ func cloneAttachments(items []Attachment) []Attachment {
 	out := make([]Attachment, 0, len(items))
 	for _, item := range items {
 		name := strings.TrimSpace(item.Name)
-		if name == "" {
+		if name == "" && item.preparation == nil {
 			continue
 		}
 		offset := max(item.Offset, 0)
-		out = append(out, Attachment{Name: name, Offset: offset})
+		out = append(out, Attachment{Name: name, Offset: offset, preparation: item.preparation})
 	}
 	if len(out) == 0 {
 		return nil

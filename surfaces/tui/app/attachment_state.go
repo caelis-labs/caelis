@@ -87,14 +87,15 @@ func cloneInputAttachments(items []inputAttachment) []inputAttachment {
 			})
 		default:
 			name := strings.TrimSpace(item.Name)
-			if name == "" {
+			if name == "" && item.preparation == nil {
 				continue
 			}
 			out = append(out, inputAttachment{
-				ID:     item.ID,
-				Kind:   attachmentKindImage,
-				Name:   name,
-				Offset: offset,
+				ID:          item.ID,
+				Kind:        attachmentKindImage,
+				Name:        name,
+				preparation: item.preparation,
+				Offset:      offset,
 			})
 		}
 	}
@@ -126,7 +127,7 @@ func isPasteAttachment(item inputAttachment) bool {
 }
 
 func isFileAttachment(item inputAttachment) bool {
-	return item.Kind == attachmentKindImage && strings.TrimSpace(item.Name) != ""
+	return item.Kind == attachmentKindImage && (item.preparation != nil || strings.TrimSpace(item.Name) != "")
 }
 
 func attachmentNamesFromTokens(items []inputAttachment) []string {
@@ -138,7 +139,9 @@ func attachmentNamesFromTokens(items []inputAttachment) []string {
 		if !isFileAttachment(item) {
 			continue
 		}
-		names = append(names, strings.TrimSpace(item.Name))
+		if item.Name != "" {
+			names = append(names, strings.TrimSpace(item.Name))
+		}
 	}
 	if len(names) == 0 {
 		return nil
@@ -288,23 +291,25 @@ func nextPromptAttachmentIdentity(value string, attachments []inputAttachment) (
 	return allocAttachmentID(), attachmentSentinelLegacy
 }
 
-func (m *Model) insertAttachmentsAtCursor(names []string) {
+func (m *Model) insertAttachmentsAtCursor(names []string) { m.insertClipboardAttachments(names, nil) }
+func (m *Model) insertClipboardAttachments(names []string, job *imagePreparation) {
 	if len(names) == 0 {
 		return
 	}
 	for _, name := range names {
 		name = strings.TrimSpace(name)
-		if name == "" {
+		if name == "" && job == nil {
 			continue
 		}
 		id, sentinel := m.nextAttachmentIdentity()
 		offset := m.textareaCursorIndex()
 		m.textarea.InsertString(string(sentinel))
 		m.inputAttachments = append(m.inputAttachments, inputAttachment{
-			ID:     id,
-			Kind:   attachmentKindImage,
-			Name:   name,
-			Offset: offset,
+			ID:          id,
+			preparation: job,
+			Kind:        attachmentKindImage,
+			Name:        name,
+			Offset:      offset,
 		})
 	}
 	m.reconcileAttachmentsWithValue()
@@ -512,10 +517,11 @@ func expandPastesRemapImages(value string, attachments []inputAttachment) (strin
 		}
 		if isFileAttachment(item) {
 			images = append(images, inputAttachment{
-				ID:     item.ID,
-				Kind:   attachmentKindImage,
-				Name:   item.Name,
-				Offset: len([]rune(out.String())),
+				ID:          item.ID,
+				Kind:        attachmentKindImage,
+				Name:        item.Name,
+				preparation: item.preparation,
+				Offset:      len([]rune(out.String())),
 			})
 		}
 	}
@@ -564,7 +570,7 @@ func inputAttachmentsToSubmission(items []inputAttachment) []Attachment {
 		if !isFileAttachment(item) {
 			continue
 		}
-		out = append(out, Attachment{Name: item.Name, Offset: item.Offset})
+		out = append(out, Attachment{Name: item.Name, Offset: item.Offset, preparation: item.preparation})
 	}
 	if len(out) == 0 {
 		return nil
@@ -579,9 +585,10 @@ func attachmentsToInputAttachments(items []Attachment) []inputAttachment {
 	out := make([]inputAttachment, 0, len(items))
 	for _, item := range cloneAttachments(items) {
 		out = append(out, inputAttachment{
-			Kind:   attachmentKindImage,
-			Name:   item.Name,
-			Offset: item.Offset,
+			Kind:        attachmentKindImage,
+			Name:        item.Name,
+			preparation: item.preparation,
+			Offset:      item.Offset,
 		})
 	}
 	return out

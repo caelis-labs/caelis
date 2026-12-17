@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -38,8 +39,31 @@ func windowsHasFormat(format uintptr) bool {
 	return ok != 0
 }
 
-func hasWindowsClipboardImage() bool {
-	return windowsHasFormat(windowsBitmap) || windowsHasFormat(windowsPNGFormat())
+const windowsFileDrop = 15 // CF_HDROP
+
+func windowsClipboardKey() string {
+	seq, _, _ := clipboardUser.NewProc("GetClipboardSequenceNumber").Call()
+	return strconv.FormatUint(uint64(seq), 10)
+}
+
+// The HDROP is owned by the clipboard. Copy the single path while open,
+// without calling DragFinish or opening the file.
+func windowsDroppedImage(handle uintptr) clipboardImage {
+	query := windows.NewLazySystemDLL("shell32.dll").NewProc("DragQueryFileW")
+	count, _, _ := query.Call(handle, 0xffffffff, 0, 0)
+	if count != 1 {
+		return clipboardImage{}
+	}
+	n, _, _ := query.Call(handle, 0, 0, 0)
+	if n == 0 || n > 32767 {
+		return clipboardImage{}
+	}
+	path := make([]uint16, n+1)
+	copied, _, _ := query.Call(handle, 0, uintptr(unsafe.Pointer(&path[0])), n+1)
+	if copied != n {
+		return clipboardImage{}
+	}
+	return windowsClipboardFile(windowsClipboardKey(), windows.UTF16ToString(path))
 }
 
 // A delayed-rendering clipboard owner can block GetClipboardData in user32.
@@ -104,7 +128,7 @@ func copyWindowsClipboardData(handle uintptr) ([]byte, error) {
 	if size == 0 {
 		return nil, windowsClipboardCallError("GlobalSize", err)
 	}
-	if size > clipboardImageMaxPixels*4+(1<<20) {
+	if size > clipboardMaxTransfer {
 		return nil, errors.New("clipboard data exceeds the resource limit")
 	}
 	ptr, _, err := windowsGlobalLockProc.Call(handle)
@@ -133,51 +157,76 @@ func readWindowsClipboardText(ctx context.Context) (string, error) {
 	return strings.TrimRight(windows.UTF16ToString(units), "\r\n"), nil
 }
 
-func pasteNativeWindowsImage(ctx context.Context) ([]string, string, error) {
+func readNativeWindowsImage(ctx context.Context, recognized func(string)) (clipboardImage, error) {
 	ctx, cancel := context.WithTimeout(ctx, clipboardImageCommandTimeout)
 	defer cancel()
-	var data []byte
+	paste := recognized != nil
+	var src clipboardImage
 	var bitmap *image.NRGBA
 	err := withWindowsClipboard(ctx, func() error {
-		var err error
-		data, err = windowsClipboardBytes(windowsPNGFormat())
-		if len(data) > 0 || !windowsHasFormat(windowsBitmap) {
-			return err
+		pngFormat := windowsPNGFormat()
+		if !windowsHasFormat(pngFormat) && !windowsHasFormat(windowsBitmap) {
+			if !windowsHasFormat(windowsFileDrop) {
+				return nil
+			}
+			handle, _, err := clipboardGetData.Call(windowsFileDrop)
+			if handle == 0 {
+				return windowsClipboardCallError("GetClipboardData", err)
+			}
+			src = windowsDroppedImage(handle)
+			return nil
 		}
-		handle, _, callErr := clipboardGetData.Call(windowsBitmap)
-		if handle == 0 {
-			return windowsClipboardCallError("GetClipboardData", callErr)
+		src.key = windowsClipboardKey()
+		if paste {
+			recognized(src.key)
+			var err error
+			src.data, err = windowsClipboardBytes(pngFormat)
+			if len(src.data) == 0 {
+				if !windowsHasFormat(windowsBitmap) {
+					return err
+				}
+				handle, _, callErr := clipboardGetData.Call(windowsBitmap)
+				if handle == 0 {
+					return windowsClipboardCallError("GetClipboardData", callErr)
+				}
+				bitmap, err = readWindowsBitmap(handle)
+				if err != nil {
+					return err
+				}
+			}
 		}
-		bitmap, err = readWindowsBitmap(handle)
-		return err
+		return nil
 	})
 	if err != nil {
-		return nil, "", err
+		return clipboardImage{}, err
 	}
-	return saveWindowsClipboardImage(ctx, data, bitmap)
+	if paste && src.key != "" && src.path == "" {
+		src.data, err = encodeWindowsClipboardImage(ctx, src.data, bitmap)
+	}
+	return src, err
 }
 
-func saveWindowsClipboardImage(ctx context.Context, data []byte, bitmap *image.NRGBA) ([]string, string, error) {
+func encodeWindowsClipboardImage(ctx context.Context, data []byte, bitmap *image.NRGBA) ([]byte, error) {
 	var img image.Image
 	if len(data) > 0 {
 		cfg, err := png.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
-			return nil, "", errors.New("invalid clipboard PNG")
+			return nil, errors.New("invalid clipboard PNG")
 		}
 		if clipboardImageExceedsDecodeBudget(cfg.Width, cfg.Height) {
-			return nil, "", errClipboardImageResourceLimit
+			return nil, errClipboardImageResourceLimit
 		}
 		src := bytes.NewReader(data)
 		img, err = png.Decode(src)
 		if err != nil {
-			return nil, "", errors.New("invalid clipboard PNG")
+			return nil, errors.New("invalid clipboard PNG")
 		}
 		// GlobalSize is the allocation size. Never attach padding after IEND.
 		data = data[:len(data)-src.Len()]
 	} else if bitmap != nil {
 		img = bitmap
 	} else {
-		return nil, "", nil
+		return nil, nil
 	}
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	if max(width, height) > clipboardImageMaxLongEdge {
@@ -193,14 +242,14 @@ func saveWindowsClipboardImage(ctx context.Context, data []byte, bitmap *image.N
 		var buf bytes.Buffer
 		enc := png.Encoder{CompressionLevel: png.BestSpeed}
 		if err := enc.Encode(&buf, img); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		data = buf.Bytes()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return writeClipboardImageBytes(data, "image/png")
+	return data, nil
 }
 
 // Ask GDI to convert palettes, masks and bottom-up bitmaps to top-down

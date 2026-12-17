@@ -53,9 +53,7 @@ func (m *Model) buildHintText() string {
 	if m.wizardOverlay != nil {
 		return ""
 	}
-	if m.paste != nil && m.paste.pane == nil && m.activePrompt == nil {
-		return m.theme.HelpHintTextStyle().Render(clipboardPasteHint)
-	}
+
 	// Show hint message if set.
 	if h := strings.TrimSpace(m.hint); h != "" {
 		if h == sessionHistoryLoadingHint && (m.sessionSwitchPending || m.sessionHistory != nil) {

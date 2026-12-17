@@ -12,6 +12,12 @@ const windowsClipboardScript = `
 $ErrorActionPreference = 'Stop'
 [Console]::Error.WriteLine('load Windows Forms')
 Add-Type -AssemblyName System.Windows.Forms
+$paste = $%t
+function Send-Header([string]$kind) {
+  Add-Type -TypeDefinition 'public static class Clip { [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'
+  $header = [Text.Encoding]::UTF8.GetBytes(([Clip]::GetClipboardSequenceNumber().ToString() + [char]10 + $kind + [char]10))
+  [Console]::OpenStandardOutput().Write($header, 0, $header.Length)
+}
 [Console]::Error.WriteLine('load System.Drawing')
 Add-Type -AssemblyName System.Drawing
 for ($attempt = 0; ; $attempt++) {
@@ -20,10 +26,29 @@ for ($attempt = 0; ; $attempt++) {
     $data = [System.Windows.Forms.Clipboard]::GetDataObject()
     [Console]::Error.WriteLine('check format')
     $format = [System.Windows.Forms.DataFormats]::Bitmap
-    if ($null -eq $data -or !$data.GetDataPresent($format, $true)) {
-      [Console]::Error.WriteLine('collect result')
+    if ($null -eq $data) { exit 0 }
+    if ($data.GetDataPresent('PNG', $false)) {
+      Send-Header 'image'
+      if (!$paste) { exit 0 }
+      $png = $data.GetData('PNG', $false)
+      if ($png -is [IO.MemoryStream]) {
+        $png.WriteTo([Console]::OpenStandardOutput())
+        exit 0
+      }
+    }
+    if (!$data.GetDataPresent($format, $true)) {
+      if ($data.GetDataPresent('FileDrop', $false)) {
+        $paths = $data.GetData('FileDrop', $false)
+        if ($paths.Length -eq 1) {
+          $bytes = [Text.Encoding]::UTF8.GetBytes($paths[0])
+          Send-Header 'file'
+          [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+        }
+      }
       exit 0
     }
+    if (!$data.GetDataPresent('PNG', $false)) { Send-Header 'image' }
+    if (!$paste) { exit 0 }
     [Console]::Error.WriteLine('get image')
     $image = $data.GetData($format, $true)
     if ($null -eq $image) { throw 'Image unavailable' }
@@ -54,23 +79,37 @@ try {
 [Console]::Error.WriteLine('collect result')
 `
 
-func windowsClipboardImageCommand() clipboardCommand {
-	script := fmt.Sprintf(windowsClipboardScript, clipboardImageMaxPixels)
+func windowsClipboardImageCommand(paste bool) clipboardCommand {
+	script := fmt.Sprintf(windowsClipboardScript, paste, clipboardImageMaxPixels)
 	return clipboardCommand{
 		name:    "powershell.exe",
 		args:    []string{"-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", script},
 		label:   "Windows clipboard image reader",
 		timeout: clipboardImageCommandTimeout,
 		stage:   windowsClipboardStage,
+		limit:   clipboardMaxTransfer,
 	}
 }
 
-func pasteWindowsClipboardImage(ctx context.Context) ([]string, string, error) {
-	out, err := runClipboardOutputCommand(ctx, windowsClipboardImageCommand())
+func readWSLClipboardImage(ctx context.Context, recognized func(string)) (clipboardImage, error) {
+	paste := recognized != nil
+	cmd := windowsClipboardImageCommand(paste)
+	cmd.onImage = recognized
+	out, err := runClipboardOutputCommand(ctx, cmd)
 	if err != nil {
-		return nil, "", err
+		return clipboardImage{}, err
 	}
-	return writeClipboardImageBytes(out, "image/png")
+	src, err := parseClipboardOutput(out)
+	if err != nil || !paste || src.path == "" {
+		return src, err
+	}
+	recognized(src.key)
+	path, err := runClipboardOutputCommand(ctx, clipboardCommand{name: "wslpath", args: []string{"-u", src.path}, label: "WSL path conversion", limit: 1 << 16})
+	src.path = strings.TrimRight(string(path), "\r\n")
+	if src.path == "" || !strings.HasPrefix(src.path, "/") || strings.HasPrefix(src.path, "//") {
+		return src, errClipboardImageRead
+	}
+	return src, err
 }
 
 // Only accept our markers. PowerShell error records can include arguments,

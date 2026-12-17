@@ -180,7 +180,7 @@ func TestClipboardCommandHelperProcess(t *testing.T) {
 }
 
 func TestWindowsClipboardImageTimeoutRedactsDiagnostics(t *testing.T) {
-	cmd := windowsClipboardImageCommand()
+	cmd := windowsClipboardImageCommand(true)
 	for _, tc := range []struct{ stderr, stage string }{
 		{"private path or script", "start PowerShell"},
 		{"load Windows Forms\r\nopen clipboard\r\nget image\r\nsensitive text", "get image"},

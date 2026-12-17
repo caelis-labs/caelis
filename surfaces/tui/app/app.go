@@ -238,6 +238,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	defer func() {
 		if next, ok := model.(*Model); ok {
 			next.checkClipboardTarget()
+			next.checkImagePreparations()
 			if read := next.scheduleSessionRead(); read != nil {
 				command = tea.Batch(command, read)
 			}
@@ -505,11 +506,12 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 		return m.handleMouse(typed)
 
+	case preparedImageMsg:
+		return m, m.finishImagePreparation(typed.job)
 	case clipboardPasteResult:
 		return m, m.finishClipboardPaste(typed)
 	case clipboardImageAvailableMsg:
-		m.cancelClipboardProbe = nil
-		m.clipboardImageAvailable = bool(typed)
+		m.observeClipboardImage(typed)
 		return m, nil
 
 	case tea.FocusMsg:

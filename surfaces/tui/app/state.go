@@ -169,7 +169,7 @@ type Config struct {
 	SlashArgComplete       func(context.Context, string, string, int) ([]SlashArgCandidate, error)
 	ReadClipboardText      func() (string, error) // Clipboard readers run in commands and may outlive cancellation.
 	WriteClipboardText     func(string) error
-	systemClipboardImages  bool
+	systemClipboardImages  clipboardImageReader
 	HasClipboardImage      func() bool
 	PasteClipboardImage    func() ([]string, string, error) // Second result is the generated temporary image, if any.
 	ClearAttachments       func() []string
@@ -310,13 +310,14 @@ const (
 
 // inputAttachment is metadata for a sentinel rune in the textarea value.
 // Each token has a stable ID encoded into a Private-Use sentinel so deletes
-// mid-list cannot rebind the wrong payload. Images use Name; pastes use Content.
+// mid-list cannot rebind the wrong payload. Images share a preparation until Name is available. Pastes use Content.
 type inputAttachment struct {
-	ID      uint32
-	Kind    attachmentKind
-	Name    string
-	Offset  int    // rune index of the sentinel in the textarea value
-	Content string // full paste body when Kind == attachmentKindPaste
+	preparation *imagePreparation
+	ID          uint32
+	Kind        attachmentKind
+	Name        string
+	Offset      int    // rune index of the sentinel in the textarea value
+	Content     string // full paste body when Kind == attachmentKindPaste
 }
 
 type planEntryState struct {
@@ -359,14 +360,16 @@ type Model struct {
 	keys                 appKeyMap
 	help                 help.Model
 
-	width                   int
-	height                  int
-	focused                 bool
-	sessionRead             sessionReadState
-	clipboardImageAvailable bool
-	cancelClipboardProbe    context.CancelFunc
-	paste                   *clipboardPaste
-	nextClipboardProbe      time.Time
+	width                int
+	height               int
+	focused              bool
+	sessionRead          sessionReadState
+	clipboardImageKey    string
+	clipboardHintUntil   time.Time
+	cancelClipboardProbe context.CancelFunc
+	paste                *clipboardPaste
+	preparing            []*imagePreparation
+	nextClipboardProbe   time.Time
 
 	terminalResponseGuardUntil time.Time
 	terminalResponsePending    string

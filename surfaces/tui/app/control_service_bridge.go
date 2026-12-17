@@ -522,7 +522,9 @@ func ConfigFromControlService(service ControlServices, sender *ProgramSender, ba
 		base.WriteClipboardText = defaultWriteClipboardText
 	}
 
-	base.systemClipboardImages = base.PasteClipboardImage == nil
+	if base.PasteClipboardImage == nil {
+		base.systemClipboardImages = readClipboardImage
+	}
 
 	return base
 }
