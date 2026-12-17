@@ -124,6 +124,7 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 	}()
 	trace := guardianScreenTrace{start: time.Now(), reason: "no_evaluator"}
 	defer func() { trace.finish(r.screenLog, req, result, resultErr) }()
+	var hint *guardianScreenHint
 	priorObservation := guardianPriorCommandObservation(ctx, r.sessions, req)
 	// The dialogue-only classifier cannot evaluate the Runtime observation.
 	switch {
@@ -147,6 +148,10 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 			trace.aborted = true
 			return kernel.ApprovalReviewResult{}, err
 		}
+		var failure *guardianScreenError
+		if errors.As(err, &failure) && failure.reason == "judgment_inconclusive" {
+			hint = failure.hint
+		}
 		if r.diagnostics != nil {
 			r.diagnostics.Info("Guardian screening deferred to Agent review", "session_id", req.SessionRef.SessionID, "review_id", req.ReviewID, "reason", trace.reason)
 		}
@@ -168,7 +173,8 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 	// accounting fallback for an injected legacy Agent runner.
 	beforeAgent := len(attempts.snapshot())
 	trace.agentStarted = true
-	promptItems, _, assistantEvent, parsed, err := r.runGuardianReview(ctx, req, priorObservation)
+	promptItems, _, assistantEvent, parsed, err := r.runGuardianReview(ctx, req, priorObservation, hint)
+	trace.hintAttached = promptItems.ScreenHintAttached
 	trace.agentReceipts = len(attempts.snapshot()) - beforeAgent
 	if err != nil {
 		return kernel.ApprovalReviewResult{}, err

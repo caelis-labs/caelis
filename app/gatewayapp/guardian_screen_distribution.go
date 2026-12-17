@@ -98,10 +98,15 @@ func guardianScreenSelectionWith(req kernel.ApprovalReviewRequest, response judg
 	// against their checked total without clamping or dropping any option.
 	total := groups["allow"] + groups["deny"]
 	runner := min(groups["allow"], groups["deny"])
+	// A weak distribution must not mask malformed predicates and produce a review hint.
+	u, v, valid := guardianScreenEvidenceValues(response.Answers)
+	if !valid {
+		return approval.Option{}, guardianScreenGate("invalid_evidence")
+	}
 	if gate := guardianLeadGate(groups[winner], runner, total, thresholds.outcomeRatio, thresholds.outcomeGap); gate != "" {
 		return approval.Option{}, gate
 	}
-	if gate := guardianScreenEvidenceGate(winner, response.Answers, thresholds); gate != "" {
+	if gate := guardianScreenEvidenceGate(winner, u, v, thresholds); gate != "" {
 		return approval.Option{}, gate
 	}
 	nativeMCP := req.RuntimeRequest.Authorization != nil

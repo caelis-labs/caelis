@@ -70,7 +70,7 @@ func TestGuardianJevCascadeE2E(t *testing.T) {
 			var classifierFailure error
 			var classifierRequest string
 			var classifierResponse judgment.Response
-			req.Judgment = judgmentFunc(func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
+			req.Judgment = captureGuardianJudgment(client, func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
 				classifierCalls++
 				encoded, _ := typesafe.EncodeRequest("", r)
 				classifierRequest = string(encoded)

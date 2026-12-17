@@ -326,6 +326,20 @@ set contains a pending-signoff regression, and the validation set is independent
 Use `TestGuardianScreenLunaSurvivesReloadAlongsideResponsesAndJev` for the local
 discovery, persistence, binding and request-path check with a stub transport.
 
+`TestGuardianScreenWorkloads` reconstructs synthetic MCP and Host approvals
+through the product policy and file approvals through external ACP fixtures.
+It verifies the paired baseline and selected System One request hashes and
+rescoring of the recorded distributions without a provider. In
+`app/gatewayapp/testdata/guardian_jev_workloads.jsonl`, `i` indexes
+`guardian_workloads.jsonl` from zero. Variant `base` uses the full questions,
+`a` the compact questions. Variants `b` through `e` are tuning comparisons only.
+A row without a distribution represents an approval skipped before inference.
+Keep stress cases separate, count only correct direct options and report both
+all approvals and screened subsets. `TestGuardianScreenWorkloadBudgets`
+checks input eligibility only. `TestGuardianScreenHintRecordedReviewPairs`
+compares the same scripted reviews with and without a checklist. Its token
+estimates and local timings cannot measure a real Agent's accuracy or cost.
+
 `TestGuardianJevCascadeE2E` uses `CAELIS_JEV_CASCADE_E2E=1`, the same Jev
 provider selection, and `CAELIS_GUARDIAN_E2E_MODEL` (a saved generative alias) to
 exercise the approval reviewer with real Jev and Agent providers. It records the

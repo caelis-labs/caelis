@@ -32,7 +32,7 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 	defer release()
 	stop := context.AfterFunc(resident.ctx, cancel)
 	defer stop()
-	events, _, err := resident.projection.read(ctx, r.sessions, req.SessionRef)
+	events, cursor, err := resident.projection.read(ctx, r.sessions, req.SessionRef)
 	if err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}
@@ -47,10 +47,9 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 	if err := ctx.Err(); err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}
+	binding := guardianScreenBinding(req, cursor)
 	trace.attempted = true
-	if observed, ok := req.Judgment.(observedJudgment); ok {
-		trace.protocol = observed.protocol
-	}
+	trace.protocol = guardianScreenProtocol(req.Judgment)
 	start := time.Now()
 	response, err := req.Judgment.Evaluate(ctx, request)
 	trace.evaluate = time.Since(start)
@@ -78,7 +77,7 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 	}
 	selected, err := guardianScreenSelection(req, response)
 	if err != nil {
-		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: "judgment_inconclusive", cause: err}
+		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: "judgment_inconclusive", cause: err, hint: newGuardianScreenHint(binding, err, response.Answers)}
 	}
 	return finalizeGuardianDecision(req.Approval, guardianReviewModelOutput{OptionID: selected.ID})
 }
@@ -95,11 +94,7 @@ func guardianJudgmentRequest(req kernel.ApprovalReviewRequest, events []*session
 	for _, option := range req.Approval.Options {
 		options[option.ID] = option
 	}
-	request := judgment.Request{State: state, Questions: map[string]judgment.Question{
-		"decision":          {Type: judgment.Choice, Instructions: guardianScreenPrompt(), Criteria: options},
-		"material_unknown":  guardianScreenUnknownQuestion(),
-		"visible_violation": guardianScreenViolationQuestion(),
-	}}
+	request := judgment.Request{State: state, Questions: guardianScreenQuestions(req.Judgment, options)}
 	encoded, err := typesafe.EncodeRequest("", request)
 	if err != nil {
 		return judgment.Request{}, err

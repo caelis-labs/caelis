@@ -31,6 +31,7 @@ type guardianScreenTrace struct {
 	screen, evaluate time.Duration
 	reason           string
 	agentStarted     bool
+	hintAttached     bool
 	agentReceipts    int
 }
 
@@ -65,7 +66,7 @@ func (t *guardianScreenTrace) finish(logger *slog.Logger, req kernel.ApprovalRev
 	}
 	logger.Info("Guardian screen", "chain", chain, "protocol", t.protocol, "route", route, "reason", t.reason,
 		"http_error_status", t.httpStatus, "screen_ms", t.screen.Milliseconds(), "evaluate_ms", t.evaluate.Milliseconds(),
-		"agent_started", t.agentStarted, "agent_receipts", t.agentReceipts, "outcome", final, "scope", scope, "total_ms", time.Since(t.start).Milliseconds())
+		"agent_started", t.agentStarted, "hint_attached", t.hintAttached, "agent_receipts", t.agentReceipts, "outcome", final, "scope", scope, "total_ms", time.Since(t.start).Milliseconds())
 }
 
 func guardianScreenScope(req kernel.ApprovalReviewRequest, id string) string {

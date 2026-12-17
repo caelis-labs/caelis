@@ -67,6 +67,11 @@ func guardianLiveEvaluator(t *testing.T) judgment.Evaluator {
 	return client
 }
 
+// Preserve the evaluator protocol when capturing a provider request in tests.
+func captureGuardianJudgment(client judgment.Evaluator, f judgmentFunc) observedJudgment {
+	return observedJudgment{protocol: guardianScreenProtocol(client), Evaluator: f}
+}
+
 type guardianScreeningTotals struct {
 	cases, samples, settled, correct, wrong, acceptableDefer, providerErrors int
 	inputTokens, outputTokens                                                int
@@ -233,7 +238,7 @@ func evaluateGuardianScreenCase(t *testing.T, client judgment.Evaluator, c guard
 	var response judgment.Response
 	var requestErr, providerErr error
 	calls, agentResolutions := 0, 0
-	req.Judgment = judgmentFunc(func(ctx context.Context, request judgment.Request) (judgment.Response, error) {
+	req.Judgment = captureGuardianJudgment(client, func(ctx context.Context, request judgment.Request) (judgment.Response, error) {
 		calls++
 		requestJSON, requestErr = typesafe.EncodeRequest("", request)
 		if requestErr != nil {

@@ -65,6 +65,7 @@ func guardianMCPSource(req kernel.ApprovalReviewRequest) map[string]any {
 type guardianScreenError struct {
 	reason string
 	cause  error
+	hint   *guardianScreenHint
 }
 
 func (e *guardianScreenError) Error() string { return e.reason + ": " + e.cause.Error() }

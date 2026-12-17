@@ -64,11 +64,16 @@ func TestGuardianScreenDiagnosticsLinkReviewWithoutContent(t *testing.T) {
 		var row struct {
 			HTTPStatus                           int `json:"http_error_status"`
 			Chain, Route, Reason, Outcome, Scope string
+			HintAttached                         bool `json:"hint_attached"`
 			AgentStarted                         bool `json:"agent_started"`
 			Receipts                             int  `json:"agent_receipts"`
 		}
 		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &row); err != nil {
 			t.Fatal(err)
+		}
+		wantHint := tc.route == "deferred" && tc.failure == nil
+		if row.HintAttached != wantHint {
+			t.Errorf("hint_attached=%v for %s", row.HintAttached, tc.reason)
 		}
 		if (row.HTTPStatus == 429) != (tc.reason == "http_error") {
 			t.Errorf("unexpected status %d for %s", row.HTTPStatus, tc.reason)

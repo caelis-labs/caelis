@@ -101,7 +101,7 @@ func TestGuardianSessionJevReplay(t *testing.T) {
 		calls, requestBytes, userMessages := 0, 0, 0
 		var metricsErr error
 		var response judgment.Response
-		req.Judgment = judgmentFunc(func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
+		req.Judgment = captureGuardianJudgment(client, func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
 			calls++
 			totalCalls++
 			encoded, _ := typesafe.EncodeRequest("", r)
