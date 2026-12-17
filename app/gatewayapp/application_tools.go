@@ -63,11 +63,12 @@ func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprof
 	var guidance string
 	if profile.HasToolSet(sessionprofile.ToolSetCollaboration) {
 		children := r.composition.applicationChildren
-		collaborationTools, err := children.tools(ctx)
+		identity := r.composition.spawnedCollaboratorIdentity(ctx, children.active)
+		collaborationTools, err := children.tools(ctx, identity)
 		if err != nil {
 			return nil, "", err
 		}
-		guidance = r.composition.collaborationInstructions(ctx, children.active, collaborationTools)
+		guidance = collaborationInstructions(children.active, identity, collaborationTools)
 		tools = append(tools, collaborationTools...)
 	}
 	if mcpSource, ok := capabilities.source.(applicationMCPSource); ok {

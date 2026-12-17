@@ -175,7 +175,7 @@ func TestChildActivitySidecarFinalSurvivesModelContextRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := r.StartSubagentWithOptions(t.Context(), active.SessionRef, "helper", "inspect", "test", StartSubagentOptions{})
+	started, err := r.StartSubagentWithOptions(t.Context(), active.SessionRef, "reviewer", "inspect", "slash_review", StartSubagentOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +196,8 @@ func TestChildActivitySidecarFinalSurvivesModelContextRoundTrip(t *testing.T) {
 	if err := observer.ObserveTaskOutput(t.Context(), childUsageOutput(200000, 8000, "gauge-model-only")); err != nil {
 		t.Fatal(err)
 	}
+	finishChildActivity(t, completion, "follow-up sidecar final")
+	// Duplicate producer acknowledgement must not deliver the review twice.
 	finishChildActivity(t, completion, "follow-up sidecar final")
 	wantTask := assertChildContextUsage(t, r, task, 200000, 8000, "gauge-model-only")
 	assertSubagentSagaModelRoundTrip(t, sessions, active.SessionRef)
