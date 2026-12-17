@@ -33,7 +33,7 @@ func TestNativeClipboardBitmap(t *testing.T) {
 func TestWindowsClipboardCancelledBeforeOpen(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := readNativeWindowsImage(ctx, true); !errors.Is(err, context.Canceled) {
+	if _, err := readNativeWindowsImage(ctx, func(string) {}); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if _, err := readWindowsClipboardText(ctx); !errors.Is(err, context.Canceled) {

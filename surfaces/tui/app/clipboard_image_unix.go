@@ -8,23 +8,23 @@ import (
 
 // Prefer an explicit image representation. A file manager may also advertise
 // text/plain, which belongs to the text fallback, never to the file reader.
-func readLinuxClipboardImage(ctx context.Context, paste bool) (clipboardImage, error) {
+func readLinuxClipboardImage(ctx context.Context, recognized func(string)) (clipboardImage, error) {
 	reader := "xclip"
 	targets := []string{"-selection", "clipboard", "-t", "TARGETS", "-o"}
 	if clipboardGetenv("WAYLAND_DISPLAY") != "" && commandAvailable("wl-paste") {
 		reader = "wl-paste"
 		targets = []string{"--list-types"}
 	}
-	run := func(args []string, limit int) ([]byte, error) {
-		return runClipboardOutputCommand(ctx, clipboardCommand{name: reader, args: args, label: reader + " clipboard reader", timeout: clipboardImageCommandTimeout, limit: limit})
+	run := func(args []string, limit int, onData func()) ([]byte, error) {
+		return runClipboardOutputCommand(ctx, clipboardCommand{onData: onData, name: reader, args: args, label: reader + " clipboard reader", timeout: clipboardImageCommandTimeout, limit: limit})
 	}
-	get := func(target string, limit int) ([]byte, error) {
+	get := func(target string, limit int, onData func()) ([]byte, error) {
 		if reader == "wl-paste" {
-			return run([]string{"--type", target, "--no-newline"}, limit)
+			return run([]string{"--type", target, "--no-newline"}, limit, onData)
 		}
-		return run([]string{"-selection", "clipboard", "-t", target, "-o"}, limit)
+		return run([]string{"-selection", "clipboard", "-t", target, "-o"}, limit, onData)
 	}
-	raw, err := run(targets, 1<<16)
+	raw, err := run(targets, 1<<16, nil)
 	if err != nil {
 		return clipboardImage{}, err
 	}
@@ -35,7 +35,7 @@ func readLinuxClipboardImage(ctx context.Context, paste bool) (clipboardImage, e
 			continue
 		}
 		if !strings.HasPrefix(target, "image/") {
-			raw, err := get(formats[i], 1<<16)
+			raw, err := get(formats[i], 1<<16, nil)
 			if err != nil {
 				return clipboardImage{}, err
 			}
@@ -47,14 +47,29 @@ func readLinuxClipboardImage(ctx context.Context, paste bool) (clipboardImage, e
 		mime := formats[i]
 		slices.Sort(formats)
 		src := clipboardImage{key: strings.Join(formats, " ")}
+		var timestamp []byte
 		if reader == "xclip" && slices.Contains(formats, "TIMESTAMP") {
-			stamp, err := get("TIMESTAMP", 128)
+			stamp, err := get("TIMESTAMP", 128, nil)
 			if err == nil {
+				timestamp = stamp
 				src.key += string(stamp)
 			}
 		}
-		if paste {
-			src.data, err = get(mime, clipboardMaxTransfer)
+		if recognized != nil {
+			// Without a revision, announce only once the single data
+			// transfer has begun. Never re-open the selection for binding.
+			announce := func() { recognized(src.key) }
+			if len(timestamp) > 0 {
+				announce()
+				announce = nil
+			}
+			src.data, err = get(mime, clipboardMaxTransfer, announce)
+			if err == nil && len(timestamp) > 0 {
+				current, e := get("TIMESTAMP", 128, nil)
+				if e != nil || !slices.Equal(timestamp, current) {
+					return clipboardImage{}, errClipboardImageRead
+				}
+			}
 		}
 		return src, err
 	}

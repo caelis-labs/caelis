@@ -157,9 +157,10 @@ func readWindowsClipboardText(ctx context.Context) (string, error) {
 	return strings.TrimRight(windows.UTF16ToString(units), "\r\n"), nil
 }
 
-func readNativeWindowsImage(ctx context.Context, paste bool) (clipboardImage, error) {
+func readNativeWindowsImage(ctx context.Context, recognized func(string)) (clipboardImage, error) {
 	ctx, cancel := context.WithTimeout(ctx, clipboardImageCommandTimeout)
 	defer cancel()
+	paste := recognized != nil
 	var src clipboardImage
 	var bitmap *image.NRGBA
 	err := withWindowsClipboard(ctx, func() error {
@@ -175,7 +176,9 @@ func readNativeWindowsImage(ctx context.Context, paste bool) (clipboardImage, er
 			src = windowsDroppedImage(handle)
 			return nil
 		}
+		src.key = windowsClipboardKey()
 		if paste {
+			recognized(src.key)
 			var err error
 			src.data, err = windowsClipboardBytes(pngFormat)
 			if len(src.data) == 0 {
@@ -192,7 +195,6 @@ func readNativeWindowsImage(ctx context.Context, paste bool) (clipboardImage, er
 				}
 			}
 		}
-		src.key = windowsClipboardKey()
 		return nil
 	})
 	if err != nil {

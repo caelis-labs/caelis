@@ -18,9 +18,12 @@ function run(argv) {
     }
     for (const type of ['public.png', 'public.jpeg', 'com.compuserve.gif', 'org.webmproject.webp', 'public.tiff', 'com.microsoft.bmp']) {
         if (types.indexOf(type) < 0) continue
-        if (argv[0] === 'probe') return send('image')
+        send('image')
+        if (argv[0] === 'probe') return
         const data = board.dataForType(type)
-        if (data.length) return send('image', data)
+        if (board.changeCount !== revision || !data.length) throw Error("Selection changed")
+        stdout.writeData(data)
+        return
     }
     if (types.indexOf('public.file-url') >= 0 && Number(board.pasteboardItems.count) === 1) {
         return send('url', board.dataForType('public.file-url'))
@@ -37,8 +40,10 @@ func macClipboardCommand(paste bool, board string) clipboardCommand {
 		label: "macOS clipboard image reader", timeout: clipboardImageCommandTimeout, limit: clipboardMaxTransfer}
 }
 
-func readMacClipboardImage(ctx context.Context, paste bool, board string) (clipboardImage, error) {
-	out, err := runClipboardOutputCommand(ctx, macClipboardCommand(paste, board))
+func readMacClipboardImage(ctx context.Context, recognized func(string), board string) (clipboardImage, error) {
+	cmd := macClipboardCommand(recognized != nil, board)
+	cmd.onImage = recognized
+	out, err := runClipboardOutputCommand(ctx, cmd)
 	if err != nil {
 		return clipboardImage{}, err
 	}

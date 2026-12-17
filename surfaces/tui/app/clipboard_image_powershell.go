@@ -28,10 +28,10 @@ for ($attempt = 0; ; $attempt++) {
     $format = [System.Windows.Forms.DataFormats]::Bitmap
     if ($null -eq $data) { exit 0 }
     if ($data.GetDataPresent('PNG', $false)) {
-      if (!$paste) { Send-Header 'image'; exit 0 }
+      Send-Header 'image'
+      if (!$paste) { exit 0 }
       $png = $data.GetData('PNG', $false)
       if ($png -is [IO.MemoryStream]) {
-        Send-Header 'image'
         $png.WriteTo([Console]::OpenStandardOutput())
         exit 0
       }
@@ -47,7 +47,8 @@ for ($attempt = 0; ; $attempt++) {
       }
       exit 0
     }
-    if (!$paste) { Send-Header 'image'; exit 0 }
+    if (!$data.GetDataPresent('PNG', $false)) { Send-Header 'image' }
+    if (!$paste) { exit 0 }
     [Console]::Error.WriteLine('get image')
     $image = $data.GetData($format, $true)
     if ($null -eq $image) { throw 'Image unavailable' }
@@ -68,7 +69,6 @@ try {
   try {
     $image.Save($buffer, [System.Drawing.Imaging.ImageFormat]::Png)
     [Console]::Error.WriteLine('transfer PNG')
-    Send-Header 'image'
     $buffer.WriteTo([Console]::OpenStandardOutput())
   } finally {
     $buffer.Dispose()
@@ -91,8 +91,11 @@ func windowsClipboardImageCommand(paste bool) clipboardCommand {
 	}
 }
 
-func readWSLClipboardImage(ctx context.Context, paste bool) (clipboardImage, error) {
-	out, err := runClipboardOutputCommand(ctx, windowsClipboardImageCommand(paste))
+func readWSLClipboardImage(ctx context.Context, recognized func(string)) (clipboardImage, error) {
+	paste := recognized != nil
+	cmd := windowsClipboardImageCommand(paste)
+	cmd.onImage = recognized
+	out, err := runClipboardOutputCommand(ctx, cmd)
 	if err != nil {
 		return clipboardImage{}, err
 	}
@@ -100,6 +103,7 @@ func readWSLClipboardImage(ctx context.Context, paste bool) (clipboardImage, err
 	if err != nil || !paste || src.path == "" {
 		return src, err
 	}
+	recognized(src.key)
 	path, err := runClipboardOutputCommand(ctx, clipboardCommand{name: "wslpath", args: []string{"-u", src.path}, label: "WSL path conversion", limit: 1 << 16})
 	src.path = strings.TrimRight(string(path), "\r\n")
 	if src.path == "" || !strings.HasPrefix(src.path, "/") || strings.HasPrefix(src.path, "//") {

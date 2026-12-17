@@ -19,7 +19,7 @@ func (state *subagentOutputOverlayState) reconcileEditorAttachments() {
 func (state *subagentOutputOverlayState) insertClipboardPaste(r clipboardPasteResult) {
 	for _, name := range r.names {
 		id, _ := nextPromptAttachmentIdentity(state.editor.Value(), state.attachments)
-		item := inputAttachment{ID: id, Name: name, Kind: attachmentKindImage, Offset: promptTextareaCursorIndex(state.editor)}
+		item := inputAttachment{ID: id, Name: name, preparation: r.job, Kind: attachmentKindImage, Offset: promptTextareaCursorIndex(state.editor)}
 		state.editor.InsertString(string(item.sentinelRune()))
 		state.attachments = append(state.attachments, item)
 	}

@@ -79,6 +79,9 @@ func (m *Model) handlePaneEditorKey(msg tea.KeyMsg) tea.Cmd {
 		state.historyIndex = -1
 		return nil
 	case k.Code == tea.KeyEscape:
+		if m.paste == nil && m.cancelDraftImage(state) {
+			return nil
+		}
 		m.cancelClipboardPaste()
 		m.clearSubagentOutputSelection()
 		return nil
@@ -87,6 +90,7 @@ func (m *Model) handlePaneEditorKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case k.Code == tea.KeyEnter && k.Mod&tea.ModShift == 0 && k.Mod&tea.ModAlt == 0:
 		if m.paste != nil {
+			m.paste.send = true
 			return nil
 		}
 		return m.submitPanePrompt()

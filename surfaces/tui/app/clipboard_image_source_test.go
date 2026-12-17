@@ -81,9 +81,9 @@ func TestClipboardHintLifetime(t *testing.T) {
 		m.keys = defaultKeyMapForPlatform("darwin", false)
 		key := "first"
 		reads := 0
-		m.cfg.systemClipboardImages = func(_ context.Context, paste bool) (clipboardImage, error) {
+		m.cfg.systemClipboardImages = func(_ context.Context, notify func(string)) (clipboardImage, error) {
 			src := clipboardImage{key: key}
-			if paste {
+			if notify != nil {
 				reads++
 				src.data = encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 2, 3)))
 			}
@@ -115,7 +115,7 @@ func TestClipboardHintLifetime(t *testing.T) {
 		stale := probe()
 		for i := 1; i <= 2; i++ {
 			_, cmd := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
-			m.Update(cmd())
+			runTeaCmds(t, m, cmd)
 			if len(m.inputAttachments) != i || reads != i {
 				t.Fatal("lost repeated paste")
 			}
@@ -149,7 +149,7 @@ func TestClipboardPasteFeedbackAndText(t *testing.T) {
 			m, _ = newPaneTestModel(t)
 		}
 		m.keys = defaultKeyMapForPlatform("darwin", false)
-		m.cfg.systemClipboardImages = func(context.Context, bool) (clipboardImage, error) { return clipboardImage{}, nil }
+		m.cfg.systemClipboardImages = func(context.Context, func(string)) (clipboardImage, error) { return clipboardImage{}, nil }
 		text := ""
 		m.cfg.ReadClipboardText = func() (string, error) { return text, nil }
 		paste := func() {
@@ -181,18 +181,19 @@ func TestClipboardPaneImageHintAndSubmission(t *testing.T) {
 	m.keys = defaultKeyMapForPlatform("darwin", false)
 	data := encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 4, 5)))
 	original := writeClipboardTempImage(t, ".png", data)
-	m.cfg.systemClipboardImages = func(context.Context, bool) (clipboardImage, error) { return clipboardFile("1", original), nil }
+	m.cfg.systemClipboardImages = func(context.Context, func(string)) (clipboardImage, error) { return clipboardFile("1", original), nil }
 	m.Update(m.probeClipboardImage()())
 	if frame := ansi.Strip(m.View().Content); strings.Count(frame, "ctrl+v paste image") != 1 {
 		t.Fatalf("missing or duplicated pane hint:\n%s", frame)
 	}
 	_, cmd := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
-	m.Update(cmd())
+	_, watch := m.Update(cmd())
 	frame := ansi.Strip(m.View().Content)
 	state := m.subagentOutputOverlay
 	if strings.Contains(frame, "paste image") || !strings.Contains(frame, "[image #1]") || len(state.attachments) != 1 || len(m.inputAttachments) > 0 {
 		t.Fatalf("incorrect pane attachment:\n%s", frame)
 	}
+	runTeaCmds(t, m, watch)
 	temp := state.attachments[0].Name
 	if temp == original {
 		t.Fatal("source used as temp")

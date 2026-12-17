@@ -21,16 +21,20 @@ type clipboardImage struct {
 	data []byte
 }
 
-func readClipboardImage(ctx context.Context, paste bool) (clipboardImage, error) {
+// A nil callback probes metadata only. Explicit reads can announce the
+// selection before returning its bytes, without a second clipboard lookup.
+type clipboardImageReader func(context.Context, func(string)) (clipboardImage, error)
+
+func readClipboardImage(ctx context.Context, recognized func(string)) (clipboardImage, error) {
 	switch {
 	case clipboardGOOS == "windows":
-		return readNativeWindowsImage(ctx, paste)
+		return readNativeWindowsImage(ctx, recognized)
 	case isWSL():
-		return readWSLClipboardImage(ctx, paste)
+		return readWSLClipboardImage(ctx, recognized)
 	case clipboardGOOS == "darwin":
-		return readMacClipboardImage(ctx, paste, "")
+		return readMacClipboardImage(ctx, recognized, "")
 	case clipboardGOOS == "linux":
-		return readLinuxClipboardImage(ctx, paste)
+		return readLinuxClipboardImage(ctx, recognized)
 	default:
 		return clipboardImage{}, errors.New("clipboard unavailable")
 	}

@@ -653,8 +653,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.Send) {
+			m.paste.send = true
 			return m, nil
 		}
+	}
+	if key.Matches(msg, m.keys.Back) && m.cancelDraftImage(nil) {
+		return m, nil
 	}
 	m.refreshCompletionOverlaysBeforeAccept(msg)
 	if handled, cmd := m.handleActiveCompletionKey(msg); handled {
@@ -1419,6 +1423,7 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		localID = m.allocateSubmissionID()
 	}
 	attachments = cloneAttachments(attachments)
+	submitImages(attachments)
 	operationID := opts.operationID
 	switch mode {
 	case SubmissionModeOverlay:
@@ -1543,6 +1548,16 @@ func (m *Model) resolveSubmission(execLine string, alreadyRunning bool) resolved
 	uiMode := m.submissionModeForLine(execLine)
 	canSubmitNow := true
 	if alreadyRunning && uiMode != SubmissionModeOverlay && !isSessionSelectionLine(execLine) {
+		// A provisional image submission has no Turn to steer yet.
+		for _, pending := range m.pendingQueue {
+			if pending.initial && pending.state == pendingPromptDispatchScheduled {
+				for _, item := range pending.attachments {
+					if item.preparation != nil {
+						return resolveSubmissionModes(uiMode, true, false)
+					}
+				}
+			}
+		}
 		if service, ok := m.cfg.ControlService.(interface{ RunningPromptTarget() appserver.TurnTarget }); ok {
 			target := service.RunningPromptTarget()
 			resolved := resolveSubmissionModes(uiMode, alreadyRunning, target.HandleID != "" && target.RunID != "" && target.TurnID != "")

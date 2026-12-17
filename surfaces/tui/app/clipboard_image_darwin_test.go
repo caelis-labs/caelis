@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -39,7 +40,7 @@ function run(argv) {
 		}
 	}
 	defer set()
-	src := image.NewNRGBA(image.Rect(0, 0, 6, 3))
+	src := image.NewNRGBA(image.Rect(0, 0, 2304, 1152))
 	png := encodePNG(t, src)
 	path := filepath.Join(dir, "测试 a #1.png")
 	uri := (&url.URL{Scheme: "file", Path: path}).String()
@@ -59,7 +60,7 @@ function run(argv) {
 				t.Fatal(err)
 			}
 			set(tc.kind, fixturePath)
-			probe, err := readMacClipboardImage(t.Context(), false, board)
+			probe, err := readMacClipboardImage(t.Context(), nil, board)
 			if err != nil || probe.key == "" || len(probe.data) > 0 {
 				t.Fatalf("probe: %+v %v", probe, err)
 			}
@@ -74,26 +75,30 @@ function run(argv) {
 			m := NewModel(Config{NoColor: true, NoAnimation: true})
 			m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 			m.cfg.ReadClipboardText = func() (string, error) { t.Fatal("image fell through to text"); return "", nil }
-			m.cfg.systemClipboardImages = func(ctx context.Context, paste bool) (clipboardImage, error) {
-				return readMacClipboardImage(ctx, paste, board)
+			m.cfg.systemClipboardImages = func(ctx context.Context, notify func(string)) (clipboardImage, error) {
+				return readMacClipboardImage(ctx, notify, board)
 			}
 			m.Update(m.probeClipboardImage()())
 			if !strings.Contains(ansi.Strip(m.View().Content), "ctrl+v paste image") {
 				t.Fatal("missing paste hint")
 			}
+			start := time.Now()
 			_, cmd := m.Update(tea.KeyPressMsg{Code: 'v', Mod: tea.ModCtrl})
-			m.Update(cmd())
+			_, watch := m.Update(cmd())
 			frame := ansi.Strip(m.View().Content)
+			elapsed := time.Since(start)
 			if len(m.inputAttachments) != 1 || m.clipboardImageKey != probe.key || strings.Contains(frame, "paste image") || !strings.Contains(frame, "[image #1]") {
 				t.Fatalf("paste frame:\n%s", frame)
 			}
+			runTeaCmds(t, m, watch)
+			t.Logf("named pasteboard: key to placeholder frame %v; ready %v", elapsed, time.Since(start))
 			temp := m.inputAttachments[0].Name
 			if temp == path {
 				t.Fatal("attachment used user file")
 			}
 			cleanupPath(t, temp)
 			cfg, format := decodeConfig(t, temp)
-			if cfg.Width != 6 || cfg.Height != 3 || (format != "png" && format != "jpeg") {
+			if cfg.Width != 2048 || cfg.Height != 1024 || (format != "png" && format != "jpeg") {
 				t.Fatalf("image %v %s", cfg, format)
 			}
 		})

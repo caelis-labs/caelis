@@ -20,6 +20,8 @@ import (
 )
 
 type clipboardCommand struct {
+	onData  func()
+	onImage func(string)
 	name    string
 	args    []string
 	label   string
@@ -185,6 +187,8 @@ func runClipboardOutputCommand(parent context.Context, spec clipboardCommand) ([
 	cmd.Stderr = &stderr
 	var out clipboardBuffer
 	out.limit = spec.limit
+	out.onImage = spec.onImage
+	out.onData = spec.onData
 	cmd.Stdout = &out
 	err := cmd.Run()
 	if out.exceeded {
@@ -203,6 +207,8 @@ func runClipboardOutputCommand(parent context.Context, spec clipboardCommand) ([
 const clipboardMaxTransfer = clipboardImageMaxPixels*4 + (1 << 20)
 
 type clipboardBuffer struct {
+	onData   func()
+	onImage  func(string)
 	buf      bytes.Buffer
 	limit    int
 	exceeded bool
@@ -213,7 +219,21 @@ func (b *clipboardBuffer) Write(data []byte) (int, error) {
 		b.exceeded = true
 		return 0, errClipboardImageResourceLimit
 	}
-	return b.buf.Write(data)
+	if len(data) > 0 && b.onData != nil {
+		b.onData()
+		b.onData = nil
+	}
+	n, err := b.buf.Write(data)
+	// macOS and WSL stream a two-line header before the binary payload.
+	if b.onImage != nil {
+		if key, kind, ok := bytes.Cut(b.buf.Bytes(), []byte("\n")); ok && bytes.Contains(kind, []byte("\n")) {
+			if bytes.HasPrefix(kind, []byte("image\n")) {
+				b.onImage(string(key))
+			}
+			b.onImage = nil
+		}
+	}
+	return n, err
 }
 
 func clipboardCommandTimeoutFor(spec clipboardCommand) time.Duration {

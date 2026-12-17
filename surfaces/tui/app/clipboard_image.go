@@ -38,7 +38,7 @@ func (m *Model) probeClipboardImage() tea.Cmd {
 		msg := clipboardImageAvailableMsg{ctx: ctx}
 		if ctx.Err() == nil {
 			if probe == nil {
-				src, err := system(ctx, false)
+				src, err := system(ctx, nil)
 				msg.key, msg.err = src.key, err
 			} else if probe() {
 				msg.key = "image"

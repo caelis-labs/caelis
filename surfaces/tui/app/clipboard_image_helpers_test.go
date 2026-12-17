@@ -57,14 +57,18 @@ printf '%s\n' "$IMAGE"
 			data := encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 2, 3)))
 			for _, mime := range []string{"text/uri-list", "image/png"} {
 				t.Setenv("TYPE", mime)
-				probe, err := readClipboardImage(t.Context(), false)
+				probe, err := readClipboardImage(t.Context(), nil)
 				if err != nil || probe.key == "" || len(probe.data) != 0 {
 					t.Fatalf("probe %s: %+v %v", mime, probe, err)
 				}
 				if err := os.WriteFile(file, data, 0600); err != nil {
 					t.Fatal(err)
 				}
-				src, err := readClipboardImage(t.Context(), true)
+				var key string
+				src, err := readClipboardImage(t.Context(), func(selection string) { key = selection })
+				if mime == "image/png" && key != probe.key {
+					t.Fatalf("missing early image recognition: %q", key)
+				}
 				if err != nil || src.key != probe.key {
 					t.Fatalf("paste %s: %+v %v", mime, src, err)
 				}

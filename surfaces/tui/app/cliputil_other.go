@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-func readNativeWindowsImage(context.Context, bool) (clipboardImage, error) {
+func readNativeWindowsImage(context.Context, func(string)) (clipboardImage, error) {
 	return clipboardImage{}, errClipboardImageRead
 }
 func readWindowsClipboardText(context.Context) (string, error) {

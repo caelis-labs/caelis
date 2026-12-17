@@ -4,6 +4,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/caelis-labs/caelis/control/appserver"
 )
 
 const (
@@ -13,6 +14,7 @@ const (
 )
 
 type submissionDispatchMsg struct {
+	imageErr       error
 	submission     Submission
 	turnGeneration uint64
 }
@@ -31,8 +33,11 @@ func (m *Model) scheduleSubmissionDispatch(submission Submission) tea.Cmd {
 	m.registerSubmissionDispatch(submission, turnGeneration)
 	delay := submissionRenderDelay(m.cfg.RenderFPS)
 	return tea.Tick(delay, func(time.Time) tea.Msg {
+		ready := cloneSubmission(submission)
+		err := bindImages(ready.Attachments)
 		return submissionDispatchMsg{
-			submission:     cloneSubmission(submission),
+			imageErr:       err,
+			submission:     ready,
 			turnGeneration: turnGeneration,
 		}
 	})
@@ -72,7 +77,16 @@ func (m *Model) revokeSubmissionDispatchesForTurn(turnGeneration uint64) {
 			continue
 		}
 		delete(m.submissionDispatches, localID)
-		m.pendingQueue.removeLocalID(localID)
+		pending, _ := m.pendingQueue.removeLocalID(localID)
+		for _, item := range pending.attachments {
+			if job := item.preparation; job != nil {
+				select {
+				case <-job.done: // Preserve ready files for history.
+				default:
+					job.cancel()
+				}
+			}
+		}
 		m.markViewportStructureDirty()
 	}
 }
@@ -125,6 +139,17 @@ func (m *Model) handleSubmissionDispatch(msg submissionDispatchMsg) (tea.Model, 
 			operationID: submission.OperationID, localID: submission.localID, execLine: submission.Text, displayLine: submission.DisplayText,
 			attachments: submission.Attachments, deferUntilIdle: true,
 		})
+		return m, nil
+	}
+	if msg.imageErr != nil {
+		// Nothing reached Control. Reject only this preview and let any
+		// independent follow-up take the normal idle queue path.
+		m.handleFailedSubmission(submission, appserver.OutcomeRejected)
+		m.commitLine(terminalErrorLine(msg.imageErr))
+		if submission.Mode == SubmissionModeDefault && msg.turnGeneration == m.liveTurn.generation && !m.liveTurn.observed {
+			return m, m.finishLiveTurn(time.Now(), false, nil)
+		}
+		m.syncViewportContent()
 		return m, nil
 	}
 	if submission.Mode != SubmissionModeActiveTurn {
