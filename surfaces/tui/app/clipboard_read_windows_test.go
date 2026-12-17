@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"testing"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -32,7 +33,7 @@ func TestNativeClipboardBitmap(t *testing.T) {
 func TestWindowsClipboardCancelledBeforeOpen(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := pasteNativeWindowsImage(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := readNativeWindowsImage(ctx, true); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if _, err := readWindowsClipboardText(ctx); !errors.Is(err, context.Canceled) {
@@ -64,7 +65,11 @@ func TestWindowsClipboardPNGAllocation(t *testing.T) {
 	if err != nil || len(data) < raw.Len()+17 {
 		t.Fatalf("copy failed: bytes=%d err=%v", len(data), err)
 	}
-	paths, path, err := saveWindowsClipboardImage(t.Context(), data, nil)
+	payload, err := encodeWindowsClipboardImage(t.Context(), data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, path, err := writeClipboardImageBytes(payload)
 	if err != nil || len(paths) != 1 || paths[0] != path {
 		t.Fatalf("paste failed: %v", err)
 	}
@@ -73,14 +78,18 @@ func TestWindowsClipboardPNGAllocation(t *testing.T) {
 	if err != nil || !bytes.Equal(body, raw.Bytes()) {
 		t.Fatalf("PNG changed or leaked padding: %v", err)
 	}
-	if _, _, err := saveWindowsClipboardImage(t.Context(), data[:raw.Len()-1], nil); err == nil {
+	if _, err := encodeWindowsClipboardImage(t.Context(), data[:raw.Len()-1], nil); err == nil {
 		t.Fatal("truncated PNG accepted")
 	}
 }
 
 func TestWindowsClipboardScalesBeforeWriting(t *testing.T) {
 	bitmap := image.NewNRGBA(image.Rect(0, 0, 4096, 2))
-	_, path, err := saveWindowsClipboardImage(t.Context(), nil, bitmap)
+	payload, err := encodeWindowsClipboardImage(t.Context(), nil, bitmap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, path, err := writeClipboardImageBytes(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +101,33 @@ func TestWindowsClipboardScalesBeforeWriting(t *testing.T) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width != clipboardImageMaxLongEdge || cfg.Height != 1 {
 		t.Fatalf("dimensions=%dx%d, err=%v", cfg.Width, cfg.Height, err)
+	}
+}
+
+// Exercise shell32 with a synthetic Unicode DROPFILES allocation. The test
+// never opens the system clipboard or transfers ownership to the shell.
+func TestWindowsClipboardFileDrop(t *testing.T) {
+	for _, tc := range []struct{ paths, want string }{
+		{"C:\\测试 a.PNG", "C:\\测试 a.PNG"},
+		{"C:\\a.png\x00C:\\b.png", ""},
+		{"C:\\notes.txt", ""},
+		{"\\\\server\\share\\a.png", ""},
+	} {
+		words := append([]uint16{20, 0, 0, 0, 0, 0, 0, 0, 1, 0}, utf16.Encode([]rune(tc.paths+"\x00\x00"))...)
+		size := uintptr(2 * len(words))
+		handle, _, err := windowsGlobalAllocProc.Call(windowsGlobalMoveable|windowsGlobalZeroInit, size)
+		if handle == 0 {
+			t.Fatal(err)
+		}
+		defer func() { _, _, _ = windowsGlobalFreeProc.Call(handle) }()
+		ptr, _, err := windowsGlobalLockProc.Call(handle)
+		if ptr == 0 {
+			t.Fatal(err)
+		}
+		_, _, _ = windowsRtlMoveMemoryProc.Call(ptr, uintptr(unsafe.Pointer(&words[0])), size)
+		_, _, _ = windowsGlobalUnlockProc.Call(handle)
+		if got := windowsDroppedImage(handle); got.path != tc.want {
+			t.Errorf("path=%q want %q", got.path, tc.want)
+		}
 	}
 }

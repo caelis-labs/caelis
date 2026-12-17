@@ -508,8 +508,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	case clipboardPasteResult:
 		return m, m.finishClipboardPaste(typed)
 	case clipboardImageAvailableMsg:
-		m.cancelClipboardProbe = nil
-		m.clipboardImageAvailable = bool(typed)
+		m.observeClipboardImage(typed)
 		return m, nil
 
 	case tea.FocusMsg:

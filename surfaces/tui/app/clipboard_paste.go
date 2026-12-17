@@ -2,10 +2,12 @@ package tuiapp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -24,6 +26,7 @@ type clipboardPaste struct {
 
 type clipboardPasteResult struct {
 	request *clipboardPaste
+	key     string
 	text    string
 	names   []string
 	err     error
@@ -56,6 +59,7 @@ func (m *Model) startClipboardPaste(msg tea.KeyMsg, pane *subagentOutputOverlayS
 	}
 	if m.cancelClipboardProbe != nil {
 		m.cancelClipboardProbe()
+		m.cancelClipboardProbe = nil
 	}
 	sender := m.cfg.ProgramSender
 	ctx, cancel := context.WithCancel(sender.observationContext(m.cfg.Context))
@@ -67,9 +71,7 @@ func (m *Model) startClipboardPaste(msg tea.KeyMsg, pane *subagentOutputOverlayS
 	if readText == nil {
 		readText = func() (string, error) { return defaultReadClipboardText(ctx) }
 	}
-	if readImage == nil && m.cfg.systemClipboardImages {
-		readImage = func() ([]string, string, error) { return defaultPasteClipboardImage(ctx) }
-	}
+	system := m.cfg.systemClipboardImages
 	return func() tea.Msg {
 		r := clipboardPasteResult{request: p}
 		if sender != nil {
@@ -87,18 +89,36 @@ func (m *Model) startClipboardPaste(msg tea.KeyMsg, pane *subagentOutputOverlayS
 				return r
 			}
 		}
-		if readImage != nil {
-			names, path, err := readImage()
-			if path != "" {
-				keepClipboardImage(ctx, sender, path, err == nil && slices.Contains(names, path))
+		var path string
+		switch {
+		case readImage != nil:
+			r.key = "image"
+			r.names, path, r.err = readImage()
+		case system != nil:
+			src, err := system(ctx, true)
+			r.key = src.key
+			// An unavailable helper must not prevent text paste (e.g. xsel only).
+			// Once an image is identified, never substitute its text representation.
+			if src.key != "" {
+				if err != nil {
+					r.err = errClipboardImageRead
+					return r
+				}
+				r.names, path, r.err = src.attach(ctx)
 			}
-			if len(names) > 0 || err != nil {
-				r.names, r.err, r.text = names, err, ""
-				return r
-			}
+		}
+		if path != "" {
+			keepClipboardImage(ctx, sender, path, r.err == nil && slices.Contains(r.names, path))
+		}
+		if len(r.names) > 0 || (r.err != nil && r.key != "") {
+			r.text = ""
+			return r
 		}
 		if imageFirst && ctx.Err() == nil {
 			r.text, r.err = readText()
+		}
+		if (system != nil || readImage != nil) && r.text == "" {
+			r.err = errors.New("copy one image or text and try again")
 		}
 		return r
 	}
@@ -147,6 +167,10 @@ func (m *Model) finishClipboardPaste(r clipboardPasteResult) tea.Cmd {
 			return nil
 		}
 		return m.reportClipboardError("paste", r.err)
+	}
+	if len(r.names) > 0 {
+		m.clipboardImageKey = r.key
+		m.clipboardHintUntil = time.Time{}
 	}
 	if p.pane != nil {
 		if strings.HasPrefix(p.pane.inputStatus, "Paste failed: ") {

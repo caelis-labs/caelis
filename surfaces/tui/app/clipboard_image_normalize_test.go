@@ -203,24 +203,12 @@ func TestNormalizeClipboardImageRewritesLargeGIFAsPNG(t *testing.T) {
 	}
 }
 
-func TestNormalizeClipboardImageLeavesUndecodableWebPUnchanged(t *testing.T) {
-	data := []byte("RIFF\x08\x00\x00\x00WEBPVP8 ")
-	path := writeClipboardTempImage(t, ".webp", data)
-
-	got, err := normalizeClipboardImageFile(path)
-	if err != nil {
-		t.Fatalf("normalizeClipboardImageFile: %v", err)
+func TestClipboardImageRejectsUndecodableWebP(t *testing.T) {
+	path := writeClipboardTempImage(t, ".webp", []byte("RIFF\x08\x00\x00\x00WEBPVP8 "))
+	if _, err := finalizeClipboardImage(path); !errors.Is(err, errClipboardImageRead) {
+		t.Fatalf("invalid WebP: %v", err)
 	}
-	if got != path {
-		t.Fatalf("rewrote undecodable WebP: %q -> %q", path, got)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(data, after) {
-		t.Fatal("rewrote undecodable WebP bytes")
-	}
+	requireClipboardFileGone(t, path)
 }
 
 func TestNormalizeClipboardImageRejectsOversizedDecodedDimensions(t *testing.T) {
@@ -300,7 +288,7 @@ func TestWriteClipboardImageBytesNormalizesOversizedPNG(t *testing.T) {
 	// whose real clock is precise enough to hide the Windows failure.
 	synctest.Test(t, func(t *testing.T) {
 		src := opaqueImage(t, 2300, 100, color.NRGBA{R: 12, G: 24, B: 48, A: 255})
-		names, path, err := writeClipboardImageBytes(encodePNG(t, src), "image/png")
+		names, path, err := writeClipboardImageBytes(encodePNG(t, src))
 		if err != nil {
 			t.Fatalf("writeClipboardImageBytes: %v", err)
 		}

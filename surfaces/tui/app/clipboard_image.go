@@ -1,9 +1,11 @@
 package tuiapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,179 +13,72 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/caelis-labs/caelis/control/appserver"
 )
 
 const clipboardImageCommandTimeout = 8 * time.Second
 
-type clipboardImageAvailableMsg bool
+const clipboardHintDuration = 4 * time.Second
+
+type clipboardImageAvailableMsg struct {
+	ctx context.Context
+	key string
+	err error
+}
 
 func (m *Model) probeClipboardImage() tea.Cmd {
-	probe := m.cfg.HasClipboardImage
-	if (probe == nil && !m.cfg.systemClipboardImages) || !m.focused || m.cancelClipboardProbe != nil || m.paste != nil || time.Now().Before(m.nextClipboardProbe) {
+	probe, system := m.cfg.HasClipboardImage, m.cfg.systemClipboardImages
+	if (probe == nil && system == nil) || !m.focused || m.cancelClipboardProbe != nil || m.paste != nil || time.Now().Before(m.nextClipboardProbe) {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(contextOrBackground(m.cfg.Context))
 	m.cancelClipboardProbe = cancel
 	m.nextClipboardProbe = time.Now().Add(5 * time.Second)
 	return func() tea.Msg {
-		defer cancel()
-		if ctx.Err() != nil {
-			return clipboardImageAvailableMsg(false)
+		msg := clipboardImageAvailableMsg{ctx: ctx}
+		if ctx.Err() == nil {
+			if probe == nil {
+				src, err := system(ctx, false)
+				msg.key, msg.err = src.key, err
+			} else if probe() {
+				msg.key = "image"
+			}
 		}
-		if probe == nil {
-			return clipboardImageAvailableMsg(defaultHasClipboardImage(ctx))
-		}
-		return clipboardImageAvailableMsg(probe())
+		return msg
+	}
+}
+
+func (m *Model) observeClipboardImage(msg clipboardImageAvailableMsg) {
+	if msg.ctx.Err() != nil {
+		return
+	}
+	m.cancelClipboardProbe()
+	m.cancelClipboardProbe = nil
+	if msg.err == nil && msg.key != m.clipboardImageKey {
+		m.clipboardImageKey = msg.key
+		m.clipboardHintUntil = time.Now().Add(clipboardHintDuration)
 	}
 }
 
 func (m *Model) clipboardImageHint() string {
-	if !m.clipboardImageAvailable || !m.focused || (!m.cfg.systemClipboardImages && m.cfg.PasteClipboardImage == nil) {
+	if m.clipboardImageKey == "" || !time.Now().Before(m.clipboardHintUntil) || !m.focused || (m.cfg.systemClipboardImages == nil && m.cfg.PasteClipboardImage == nil) {
 		return ""
 	}
 	return m.theme.HelpHintTextStyle().Render(m.keys.ImagePaste.Help().Key + " paste image")
 }
 
-// Check advertised formats only. Materialize the image on an explicit paste.
-func defaultHasClipboardImage(ctx context.Context) bool {
-	var cmd clipboardCommand
-	switch {
-	case clipboardGOOS == "windows":
-		return ctx.Err() == nil && hasWindowsClipboardImage()
-	case isWSL():
-		cmd = clipboardCommand{name: "powershell.exe", args: []string{"-NoProfile", "-NonInteractive", "-STA", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::ContainsImage()"}}
-	case clipboardGOOS == "darwin":
-		cmd = clipboardCommand{name: "osascript", args: []string{"-e", "return (clipboard info for «class PNGf») is not {}"}}
-	case clipboardGOOS == "linux":
-		_, mime := linuxClipboardImageFormat(ctx)
-		return mime != ""
-	default:
-		return false
+func writeClipboardImageBytes(data []byte) ([]string, string, error) {
+	if len(data) > clipboardMaxTransfer {
+		return nil, "", errClipboardImageResourceLimit
 	}
-	cmd.label = "clipboard image format reader"
-	cmd.timeout = clipboardCommandTimeout
-	out, err := runClipboardOutputCommand(ctx, cmd)
-	return err == nil && strings.EqualFold(strings.TrimSpace(string(out)), "true")
-}
-
-func defaultPasteClipboardImage(ctx context.Context) ([]string, string, error) {
-	switch {
-	case clipboardGOOS == "windows":
-		return pasteNativeWindowsImage(ctx)
-	case isWSL():
-		return pasteWindowsClipboardImage(ctx)
-	case clipboardGOOS == "darwin":
-		return pasteMacClipboardImage(ctx)
-	case clipboardGOOS == "linux":
-		return pasteLinuxClipboardImage(ctx)
-	default:
-		return nil, "", fmt.Errorf("clipboard image paste is unsupported on %s", clipboardGOOS)
-	}
-}
-
-func pasteMacClipboardImage(ctx context.Context) ([]string, string, error) {
-	file, err := createClipboardImageFile(".png")
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, "", err
+		return nil, "", errClipboardImageRead
 	}
-	path := file.Name()
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return nil, "", err
+	if clipboardImageExceedsDecodeBudget(cfg.Width, cfg.Height) {
+		return nil, "", errClipboardImageResourceLimit
 	}
-	const script = `
-on run argv
-  set outPath to item 1 of argv
-  try
-    set pngData to the clipboard as «class PNGf»
-  on error
-    return ""
-  end try
-  set outFile to POSIX file outPath
-  set fileRef to open for access outFile with write permission
-  try
-    set eof of fileRef to 0
-    write pngData to fileRef
-  on error errMsg number errNum
-    close access fileRef
-    error errMsg number errNum
-  end try
-  close access fileRef
-  return outPath
-end run
-`
-	out, err := runClipboardOutputCommand(ctx, clipboardCommand{name: "osascript", args: []string{"-e", script, path}, label: "macOS clipboard image reader", timeout: clipboardImageCommandTimeout})
-	if err != nil {
-		_ = os.Remove(path)
-		return nil, "", err
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		_ = os.Remove(path)
-		return nil, "", nil
-	}
-	return finalizeClipboardImageResult(path)
-}
-
-func linuxClipboardImageFormat(ctx context.Context) (string, string) {
-	if clipboardGetenv("WAYLAND_DISPLAY") != "" && commandAvailable("wl-paste") {
-		return "wl-paste", firstClipboardImageMime(wlPasteTargets(ctx))
-	}
-	if commandAvailable("xclip") {
-		return "xclip", firstClipboardImageMime(xclipTargets(ctx))
-	}
-	return "", ""
-}
-
-func pasteLinuxClipboardImage(ctx context.Context) ([]string, string, error) {
-	reader, mime := linuxClipboardImageFormat(ctx)
-	if reader == "" {
-		return nil, "", fmt.Errorf("clipboard image paste requires wl-paste or xclip")
-	}
-	if mime == "" {
-		return nil, "", nil
-	}
-	args := []string{"--type", mime, "--no-newline"}
-	if reader == "xclip" {
-		args = []string{"-selection", "clipboard", "-t", mime, "-o"}
-	}
-	out, err := runClipboardOutputCommand(ctx, clipboardCommand{name: reader, args: args, label: reader + " clipboard image reader", timeout: clipboardImageCommandTimeout})
-	if err != nil {
-		return nil, "", err
-	}
-	return writeClipboardImageBytes(out, mime)
-}
-
-func wlPasteTargets(ctx context.Context) (string, error) {
-	out, err := runClipboardOutputCommand(ctx, clipboardCommand{name: "wl-paste", args: []string{"--list-types"}, label: "Wayland clipboard target reader", timeout: clipboardImageCommandTimeout})
-	return string(out), err
-}
-
-func xclipTargets(ctx context.Context) (string, error) {
-	out, err := runClipboardOutputCommand(ctx, clipboardCommand{name: "xclip", args: []string{"-selection", "clipboard", "-t", "TARGETS", "-o"}, label: "X11 clipboard target reader", timeout: clipboardImageCommandTimeout})
-	return string(out), err
-}
-
-func firstClipboardImageMime(raw string, err error) string {
-	if err != nil {
-		return ""
-	}
-	available := map[string]struct{}{}
-	for _, line := range strings.Fields(raw) {
-		available[strings.ToLower(strings.TrimSpace(line))] = struct{}{}
-	}
-	for _, mimeType := range []string{"image/png", "image/jpeg", "image/webp", "image/gif"} {
-		if _, ok := available[mimeType]; ok {
-			return mimeType
-		}
-	}
-	return ""
-}
-
-func writeClipboardImageBytes(data []byte, mimeType string) ([]string, string, error) {
-	if len(data) == 0 {
-		return nil, "", nil
-	}
-	file, err := createClipboardImageFile(imageExtensionForMime(mimeType))
+	file, err := createClipboardImageFile(clipboardImageExtension(format))
 	if err != nil {
 		return nil, "", err
 	}
@@ -197,7 +92,16 @@ func writeClipboardImageBytes(data []byte, mimeType string) ([]string, string, e
 		}
 		return nil, "", clipboardFileError("close temporary image", closeErr)
 	}
-	return finalizeClipboardImageResult(path)
+	names, path, err := finalizeClipboardImageResult(path)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() > appserver.MaxPromptImageBytes {
+		_ = os.Remove(path)
+		return nil, "", errClipboardImageResourceLimit
+	}
+	return names, path, nil
 }
 
 // createClipboardImageFile reserves a unique file even when consecutive calls
@@ -226,19 +130,6 @@ func clipboardFileError(stage string, err error) error {
 		err = pathErr.Err
 	}
 	return fmt.Errorf("%s: %w", stage, err)
-}
-
-func imageExtensionForMime(mimeType string) string {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case "image/jpeg", "image/jpg":
-		return ".jpg"
-	case "image/webp":
-		return ".webp"
-	case "image/gif":
-		return ".gif"
-	default:
-		return ".png"
-	}
 }
 
 func commandAvailable(name string) bool {

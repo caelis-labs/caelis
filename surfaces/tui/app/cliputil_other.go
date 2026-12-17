@@ -7,9 +7,8 @@ import (
 	"fmt"
 )
 
-func hasWindowsClipboardImage() bool { return false }
-func pasteNativeWindowsImage(context.Context) ([]string, string, error) {
-	return nil, "", fmt.Errorf("cannot read the Windows clipboard on %s", clipboardGOOS)
+func readNativeWindowsImage(context.Context, bool) (clipboardImage, error) {
+	return clipboardImage{}, errClipboardImageRead
 }
 func readWindowsClipboardText(context.Context) (string, error) {
 	return "", fmt.Errorf("cannot read the Windows clipboard on %s", clipboardGOOS)

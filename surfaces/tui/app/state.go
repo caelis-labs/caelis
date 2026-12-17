@@ -169,7 +169,7 @@ type Config struct {
 	SlashArgComplete       func(context.Context, string, string, int) ([]SlashArgCandidate, error)
 	ReadClipboardText      func() (string, error) // Clipboard readers run in commands and may outlive cancellation.
 	WriteClipboardText     func(string) error
-	systemClipboardImages  bool
+	systemClipboardImages  func(context.Context, bool) (clipboardImage, error)
 	HasClipboardImage      func() bool
 	PasteClipboardImage    func() ([]string, string, error) // Second result is the generated temporary image, if any.
 	ClearAttachments       func() []string
@@ -359,14 +359,15 @@ type Model struct {
 	keys                 appKeyMap
 	help                 help.Model
 
-	width                   int
-	height                  int
-	focused                 bool
-	sessionRead             sessionReadState
-	clipboardImageAvailable bool
-	cancelClipboardProbe    context.CancelFunc
-	paste                   *clipboardPaste
-	nextClipboardProbe      time.Time
+	width                int
+	height               int
+	focused              bool
+	sessionRead          sessionReadState
+	clipboardImageKey    string
+	clipboardHintUntil   time.Time
+	cancelClipboardProbe context.CancelFunc
+	paste                *clipboardPaste
+	nextClipboardProbe   time.Time
 
 	terminalResponseGuardUntil time.Time
 	terminalResponsePending    string
