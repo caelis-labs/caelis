@@ -165,13 +165,12 @@ func runClipboardCommand(spec clipboardCommand, input string) error {
 	cmd := exec.CommandContext(ctx, spec.name, spec.args...)
 	winproc.ConfigureHiddenConsole(cmd)
 	cmd.Stdin = strings.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	stderr, err := runClipboardWriter(cmd)
+	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return formatClipboardCommandError(spec, stderr.String(), fmt.Errorf("timed out after %s", timeout))
+			err = fmt.Errorf("timed out after %s", timeout)
 		}
-		return formatClipboardCommandError(spec, stderr.String(), err)
+		return formatClipboardCommandError(spec, stderr, err)
 	}
 	return nil
 }
