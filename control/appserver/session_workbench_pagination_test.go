@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -163,4 +164,50 @@ func (f *workbenchPaginationFixture) recordResult(id string) uint64 {
 		f.t.Fatal(err)
 	}
 	return result.Seq
+}
+
+func TestSessionPinsFollowVisibleDirectoryAndPrincipal(t *testing.T) {
+	f := newWorkbenchPaginationFixture(t)
+	ctx := t.Context()
+	client, err := BindSessionClient(f.client, f.principal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.Initialize(ctx)
+	if err != nil || !slices.Contains(info.Capabilities, CapabilitySessionPins) {
+		t.Fatalf("pins not advertised: %+v %v", info, err)
+	}
+	pins := client.(SessionPinClient)
+	for _, id := range []string{"foreign", "0-managed", "missing"} {
+		if err := pins.SetSessionPinned(ctx, id, true); !errorcode.Is(err, errorcode.PermissionDenied) {
+			t.Fatalf("pin %s: %v", id, err)
+		}
+	}
+	for _, id := range []string{"a", "b", "a"} {
+		if err := pins.SetSessionPinned(ctx, id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := SessionWorkbenchRequest{Limit: 1, UpdatedOrder: true, RefreshIDs: []string{"b", "0-managed", "foreign"}}
+	f.active = []string{"c"}
+	page, err := client.(SessionWorkbenchClient).ListSessionWorkbench(ctx, req)
+	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].SessionID != "a" || len(page.Refreshed) != 1 || page.Refreshed[0].SessionID != "b" ||
+		page.Sessions[0].PinOrder == 0 || page.Refreshed[0].PinOrder <= page.Sessions[0].PinOrder {
+		t.Fatalf("pin order/visibility: %+v %v", page, err)
+	}
+	req.Cursor = page.NextCursor
+	f.active = []string{"b"}
+	next, err := f.client.ListSessionWorkbench(ctx, f.principal, req)
+	if err != nil || len(next.Sessions) != 1 || next.Sessions[0].SessionID != "b" || !next.Sessions[0].Active {
+		t.Fatalf("activity interrupted update order: %+v %v", next, err)
+	}
+	other, err := f.client.ListSessionWorkbench(ctx, Principal{ID: "other", Roles: []string{"admin"}}, SessionWorkbenchRequest{Limit: 10})
+	if err != nil || len(other.Sessions) == 0 {
+		t.Fatalf("admin: %+v %v", other, err)
+	}
+	for _, row := range other.Sessions {
+		if row.PinOrder != 0 || row.SessionID == "0-managed" {
+			t.Fatalf("leaked scoped pin or hidden Session: %+v", row)
+		}
+	}
 }

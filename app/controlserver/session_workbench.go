@@ -28,7 +28,7 @@ func (s *Server) sessionWorkbenchRoutes() {
 			}
 		}
 		page, err := workbench.ListSessionWorkbench(r.Context(), principal, appserver.SessionWorkbenchRequest{
-			Cursor: query.Get("cursor"), Limit: limit, RefreshIDs: query["refresh_id"],
+			UpdatedOrder: query.Get("order") == "updated", Cursor: query.Get("cursor"), Limit: limit, RefreshIDs: query["refresh_id"],
 		})
 		writeJSONResult(w, page, err)
 	})
@@ -47,4 +47,24 @@ func (s *Server) sessionWorkbenchRoutes() {
 		}
 		writeJSONResult(w, struct{}{}, nil)
 	})
+	if pins, ok := workbench.(appserver.SessionPinService); ok {
+		s.mux.HandleFunc("PUT "+apiPrefix+"/sessions/{session_id}/pin", func(w http.ResponseWriter, r *http.Request) {
+			principal, ok := s.requirePrincipal(w, r)
+			if !ok {
+				return
+			}
+			var body struct {
+				Pinned *bool `json:"pinned"`
+			}
+			if !decodeBody(w, r, &body) {
+				return
+			}
+			if body.Pinned == nil {
+				writeError(w, http.StatusBadRequest, "pinned is required")
+				return
+			}
+			err := pins.SetSessionPinned(r.Context(), principal, r.PathValue("session_id"), *body.Pinned)
+			writeJSONResult(w, struct{}{}, err)
+		})
+	}
 }

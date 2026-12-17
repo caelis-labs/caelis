@@ -135,6 +135,7 @@ type Config struct {
 	AppName                string
 	Version                string
 	Workspace              string
+	WorkspaceKey           string // Launch workspace key, paired with the initial Workspace path.
 	ModelAlias             string
 	ShowWelcomeCard        bool
 	WelcomeNotice          string // Optional product announcement; empty uses the default command hint.
@@ -166,6 +167,7 @@ type Config struct {
 	SkillComplete          func(string, int) ([]CompletionCandidate, error)
 	ListSessions           func(context.Context) ([]ResumeCandidate, error)
 	SessionWorkbench       func(context.Context, appserver.SessionWorkbenchRequest) (appserver.SessionWorkbenchPage, error)
+	SetSessionPinned       func(context.Context, string, bool) error
 	AcknowledgeSessionRead func(context.Context, string, appserver.SessionReadReceipt) error
 	SlashArgComplete       func(context.Context, string, string, int) ([]SlashArgCandidate, error)
 	ReadClipboardText      func() (string, error) // Clipboard readers run in commands and may outlive cancellation.
@@ -209,6 +211,7 @@ type ResumeCandidate struct {
 	Model        string
 	Workspace    string
 	WorkspaceKey string
+	PinOrder     uint64
 	Unread       bool
 	Failed       bool
 	Age          string

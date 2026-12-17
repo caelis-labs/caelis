@@ -17,6 +17,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/taskstream"
@@ -100,7 +101,8 @@ func newModelWithTheme(cfg Config, theme tuikit.Theme) *Model {
 			historyIndex: -1,
 		},
 		OverlayState: OverlayState{
-			palette: palette,
+			launchWorkspace: session.WorkspaceRef{Key: cfg.WorkspaceKey, CWD: cfg.Workspace},
+			palette:         palette,
 		},
 		selectionStart:           textSelectionPoint{line: -1, col: -1},
 		selectionEnd:             textSelectionPoint{line: -1, col: -1},
@@ -366,11 +368,13 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			}
 		}
 		return m, tea.Batch(commitCmd, m.beginStatusRefreshCmd())
+	case sessionPinResultMsg:
+		return m, m.finishSessionPin(typed)
 	case sessionPickerResultMsg:
 		return m, m.applySessionPickerResult(typed)
 	case sessionPickerRefreshMsg:
 		if m.sessionPicker != nil && m.sessionPicker.request == typed.request && m.sessionPicker.refresh == typed.refresh {
-			return m, m.loadSessionPicker("")
+			return m, m.loadSessionPicker()
 		}
 		return m, nil
 	case taskStreamOpenedMsg:

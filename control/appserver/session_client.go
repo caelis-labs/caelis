@@ -72,6 +72,9 @@ func (c *boundSessionClient) Initialize(ctx context.Context) (ServerInfo, error)
 	}
 	if service, ok := c.service.(SessionWorkbenchService); ok && service.HasSessionWorkbench() {
 		info.Capabilities = append(info.Capabilities, CapabilitySessionWorkbench)
+		if _, ok := service.(SessionPinService); ok {
+			info.Capabilities = append(info.Capabilities, CapabilitySessionPins)
+		}
 	}
 	return info, nil
 }

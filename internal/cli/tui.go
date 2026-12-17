@@ -85,6 +85,7 @@ func runTUI(
 		AppName:             "CAELIS",
 		Version:             version.String(),
 		Workspace:           workspaceDir,
+		WorkspaceKey:        workspaceKey,
 		ModelAlias:          modelText,
 		ShowWelcomeCard:     true,
 		FullAccessMode:      options.DangerouslySkipPermissions,

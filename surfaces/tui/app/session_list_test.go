@@ -19,8 +19,8 @@ func TestSessionPickerListsWithoutInspectingSessions(t *testing.T) {
 	if got := service.inspections.Load(); got != 0 {
 		t.Fatalf("listing inspected %d Sessions, want only the directory request", got)
 	}
-	if len(m.sessionPicker.rows) != 200 {
-		t.Fatalf("listed %d rows, want 200", len(m.sessionPicker.rows))
+	if len(m.sessionPicker.catalog) != 200 {
+		t.Fatalf("listed %d rows, want 200", len(m.sessionPicker.catalog))
 	}
 	frame := m.View().Content
 	if plain := ansi.Strip(frame); strings.Contains(plain, "Loading sessions") || !strings.Contains(plain, "Earlier work 000") || !strings.Contains(plain, "Active") {

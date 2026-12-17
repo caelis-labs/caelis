@@ -41,3 +41,17 @@ func (a *SessionClientAdapter) AcknowledgeSessionRead(ctx context.Context, id st
 	}
 	return nil
 }
+
+// SetSessionPinned requires Host support. Older peers can still list and
+// resume Sessions without accepting a pin they cannot persist.
+func (a *SessionClientAdapter) SetSessionPinned(ctx context.Context, id string, pinned bool) error {
+	info, err := a.sessionClient.Initialize(ctx)
+	if err != nil {
+		return err
+	}
+	client, ok := a.sessionClient.(appserver.SessionPinClient)
+	if !ok || !slices.Contains(info.Capabilities, appserver.CapabilitySessionPins) {
+		return errorcode.New(errorcode.Unsupported, "Session pins unavailable on this Host")
+	}
+	return client.SetSessionPinned(ctx, id, pinned)
+}

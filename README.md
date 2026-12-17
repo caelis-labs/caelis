@@ -128,16 +128,17 @@ single-process operation.
 accepted work running. See [Shared Workers](docs/shared-workers.md) for Bot
 creation, concurrent steering, approval decisions and reconnect examples.
 
-In the TUI, `/resume` or `Ctrl+O` opens the Session list, with active Sessions
-marked `running`. Selecting a Session changes the view while its work continues
+In the TUI, `/resume` or `Ctrl+O` opens the [Sessions workbench](surfaces/tui/README.md).
+Use Left/Right to switch panes, `p` to pin, Tab for history, and `/` to search
+across workspaces. Opening a Session changes the view while its work continues
 on the Host. Each terminal can observe the same Session, see later Turns, send
-prompts, and answer approvals. The first valid approval answer takes effect;
-the other observers close that approval when its result arrives.
+prompts, and answer approvals. The first valid approval answer takes effect.
+Other observers close that approval when its result arrives.
 
 `/quit` (also `/exit`), `Ctrl+D`, or two presses of `Ctrl+C` close the TUI without
 cancelling an accepted Turn. Press `Esc` in the Session workspace to interrupt
-the current Turn; inside the Session list, `Esc` closes the list. Continued work
-after terminal exit requires a managed or remote Host. An `-embedded` Host ends
+the current Turn. Inside the list, `Esc` clears search or closes the list.
+Continued work after terminal exit requires a managed or remote Host. An `-embedded` Host ends
 with its owning process. Reattaching from another terminal requires the same
 Host and data root.
 

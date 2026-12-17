@@ -13,6 +13,9 @@ import (
 // ListSessionWorkbench reads one cross-workspace overview page.
 func (c *Client) ListSessionWorkbench(ctx context.Context, request appserver.SessionWorkbenchRequest) (appserver.SessionWorkbenchPage, error) {
 	query := make(url.Values)
+	if request.UpdatedOrder {
+		query.Set("order", "updated")
+	}
 	if request.Cursor != "" {
 		query.Set("cursor", request.Cursor)
 	}
@@ -52,3 +55,16 @@ func (c *Client) AcknowledgeSessionRead(ctx context.Context, sessionID string, r
 }
 
 var _ appserver.SessionWorkbenchClient = (*Client)(nil)
+
+// SetSessionPinned sets the authenticated user's pin without touching history.
+func (c *Client) SetSessionPinned(ctx context.Context, sessionID string, pinned bool) error {
+	id, err := remotePathID("session", sessionID)
+	if err != nil {
+		return err
+	}
+	response, err := c.do(ctx, http.MethodPut, "/sessions/"+id+"/pin", nil, map[string]bool{"pinned": pinned}, nil)
+	if err != nil {
+		return err
+	}
+	return response.Body.Close()
+}
