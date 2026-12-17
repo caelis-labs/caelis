@@ -13,10 +13,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
-type constraintAwareFileSystemRuntime interface {
-	FileSystemFor(sandbox.Constraints) sandbox.FileSystem
-}
-
 func runtimeOrDefault(runtime sandbox.Runtime) (sandbox.Runtime, error) {
 	if runtime == nil {
 		return nil, fmt.Errorf("sandbox runtime is required")
@@ -28,13 +24,11 @@ func fileSystemFromRuntime(runtime sandbox.Runtime, meta map[string]any) sandbox
 	if runtime == nil {
 		return nil
 	}
-	constraints, _, _ := sandboxmeta.DecodeConstraints(meta)
-	if provider, ok := runtime.(constraintAwareFileSystemRuntime); ok {
-		if fsys := provider.FileSystemFor(constraints); fsys != nil {
-			return fsys
-		}
+	constraints, _, err := sandboxmeta.DecodeConstraints(meta)
+	if err != nil {
+		return nil
 	}
-	return runtime.FileSystem()
+	return runtime.FileSystemFor(constraints)
 }
 
 func normalizePathWithFS(fsys sandbox.FileSystem, value string) (string, error) {

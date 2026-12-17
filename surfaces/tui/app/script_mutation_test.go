@@ -77,3 +77,42 @@ func TestScriptMutationRowsUseFinalDiffCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestFailedApprovedEditsShowFullSystemError(t *testing.T) {
+	for _, name := range []string{"Write", "Patch"} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/script=%t", name, nested), func(t *testing.T) {
+				path := "/external/" + strings.Repeat("directory/", 30) + "ally-keyboard.desktop"
+				diagnostic := "write " + path + ": openat ally-keyboard.desktop: permission denied"
+				var events []*session.Event
+				start := &session.Event{Type: session.EventTypeToolCall, SessionID: "fixture", Visibility: session.VisibilityMirror, Tool: &session.EventTool{ID: name, Name: name, Status: "pending", Input: map[string]any{"path": path}}}
+				if nested {
+					events = consecutiveScriptEvents()[:1]
+					start.Tool.Parent = &session.EventParentTool{CallID: "script1", Name: "js_exec"}
+				}
+				end := session.CloneEvent(start)
+				end.Type = session.EventTypeToolResult
+				end.Tool.Status = "failed"
+				end.Tool.Error = diagnostic
+				if !nested {
+					end.Tool.Output = map[string]any{"error": diagnostic, "error_code": "permission_denied"}
+				}
+				events = append(events, start, end)
+				if nested {
+					events = append(events, consecutiveScriptEvents()[5])
+				}
+				m, block := groupedCanonicalModel(t, events, "main", true)
+				block.(*MainACPTurnBlock).AddApprovalReviewEvent(name, name, "ally-keyboard.desktop", "approved", "")
+				rows := block.Render(m.blockRenderContext(65))
+				visible := joinRenderedVisible(rows)
+				var text strings.Builder
+				for _, row := range rows {
+					text.WriteString(strings.TrimLeft(row.Plain, " └"))
+				}
+				if !strings.Contains(visible, "Edit ally-keyboard.desktop failed [approved]") || !strings.Contains(text.String(), diagnostic) || strings.Contains(visible, "require_escalated") {
+					t.Fatal(visible)
+				}
+			})
+		}
+	}
+}

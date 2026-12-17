@@ -55,7 +55,10 @@ func lockMutation(ctx context.Context, fsys sandbox.FileSystem, path string) (fu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		info, _ := fsys.Stat(path)
+		info, err := fsys.Stat(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, mutationError("stat", path, err)
+		}
 		fileMutations.Lock()
 		active, busy := fileMutations.active[path]
 		if !busy && info != nil {
@@ -109,7 +112,23 @@ func applyFileMutation(ctx context.Context, fsys sandbox.FileSystem, args map[st
 			return fileMutationPlan{}, err
 		}
 	}
-	return plan, fsys.WriteFile(path, []byte(plan.after), plan.mode)
+	return plan, mutationError("write", path, fsys.WriteFile(path, []byte(plan.after), plan.mode))
+}
+
+// An open error alone does not say which part of the edit failed.
+// Keep the OS error (including errno) and add only missing context.
+func mutationError(op, path string, err error) error {
+	if err == nil || errors.Is(err, sandbox.ErrFilePolicyDenied) {
+		return err
+	}
+	var pe *os.PathError
+	if errors.As(err, &pe) && pe.Path == path {
+		if pe.Op == op {
+			return err
+		}
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return fmt.Errorf("%s %s: %w", op, path, err)
 }
 
 func planWriteMutation(fsys sandbox.FileSystem, target string, args map[string]any) (fileMutationPlan, error) {
@@ -138,7 +157,7 @@ func planWriteMutation(fsys sandbox.FileSystem, target string, args map[string]a
 		mode = info.Mode()
 		raw, err := fsys.ReadFile(target)
 		if err != nil {
-			return fileMutationPlan{}, err
+			return fileMutationPlan{}, mutationError("read", target, err)
 		}
 		before = string(raw)
 	case errors.Is(statErr, os.ErrNotExist):
@@ -147,7 +166,7 @@ func planWriteMutation(fsys sandbox.FileSystem, target string, args map[string]a
 		}
 		created = true
 	default:
-		return fileMutationPlan{}, statErr
+		return fileMutationPlan{}, mutationError("stat", target, statErr)
 	}
 	if !revisionsMatchFile(ifRevision, before, info) {
 		return fileMutationPlan{}, staleRevisionError()
@@ -170,7 +189,7 @@ func planPatchMutation(fsys sandbox.FileSystem, target string, args map[string]a
 	fileExists := statErr == nil
 	mode := os.FileMode(0o644)
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return fileMutationPlan{}, statErr
+		return fileMutationPlan{}, mutationError("stat", target, statErr)
 	}
 	if fileExists {
 		if fileInfo.IsDir() {
@@ -187,7 +206,7 @@ func planPatchMutation(fsys sandbox.FileSystem, target string, args map[string]a
 
 	contentRaw, err := fsys.ReadFile(target)
 	if err != nil {
-		return fileMutationPlan{}, err
+		return fileMutationPlan{}, mutationError("read", target, err)
 	}
 	content := string(contentRaw)
 	replacements, err := collectPatchReplacements(content, edits)

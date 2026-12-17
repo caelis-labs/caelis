@@ -2,11 +2,9 @@ package presets
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/policy"
-	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 )
 
@@ -74,32 +72,6 @@ func (r commandSandboxRequest) approvalMetadata(reason string) map[string]any {
 	}
 	if r.Justification != "" {
 		out["justification"] = r.Justification
-	}
-	return out
-}
-
-func mergePathRules(base []sandbox.PathRule, extra []sandbox.PathRule) []sandbox.PathRule {
-	out := sandbox.ClonePathRules(base)
-	for _, rule := range extra {
-		path := filepath.Clean(strings.TrimSpace(rule.Path))
-		if path == "." || path == "" {
-			continue
-		}
-		access := rule.Access
-		if access == "" {
-			continue
-		}
-		exists := false
-		for i := range out {
-			if filepath.Clean(strings.TrimSpace(out[i].Path)) != path {
-				continue
-			}
-			exists = true
-			break
-		}
-		if !exists {
-			out = append(out, sandbox.PathRule{Path: path, Access: access})
-		}
 	}
 	return out
 }
