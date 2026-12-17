@@ -106,11 +106,11 @@ func (s *Store) listFromSessionIndex(req session.ListSessionsRequest) (session.S
 			var path string
 			path, err = s.indexEntryPath(entry)
 			if err == nil {
-				s.pathCache[entry.Session.SessionID] = path
+				s.cachePath(entry.Session.SessionID, path)
 			}
 		}
 		if errors.Is(err, session.ErrUnreadableSession) {
-			delete(s.pathCache, entry.Session.SessionID)
+			s.forgetPath(entry.Session.SessionID)
 		} else if err != nil {
 			return session.SessionList{}, err
 		}

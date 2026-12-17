@@ -176,3 +176,9 @@ func (s *Store) cachePath(id, path string) {
 	defer s.cacheMu.Unlock()
 	s.pathCache[id] = path
 }
+
+func (s *Store) forgetPath(id string) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	delete(s.pathCache, id)
+}
