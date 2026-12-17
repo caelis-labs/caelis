@@ -26,7 +26,7 @@ func TestGuardianScreeningUsesOptionDistributionAndNarrowScope(t *testing.T) {
 		{"rounded group cannot expand permission", screenOptionsOnceAlways(), map[string]float64{"allow_once": .01, "allow_always": 1, "reject_once": 0, "reject_always": 0}, "allow_always", "allow_once", 0, 0},
 		{"excess beyond tolerance", screenOptionsOnceAlways(), map[string]float64{"allow_once": .51, "allow_always": .51, "reject_once": 0, "reject_always": 0}, "allow_always", "", 0, 0},
 		{"reordered misleading names", []approval.Option{{ID: "allow", Name: "Approve", Kind: "reject_once"}, {ID: "b", Kind: "allow_always"}, {ID: "reject", Name: "Deny", Kind: "allow_once"}}, map[string]float64{"allow": .02, "b": .58, "reject": .40}, "b", "reject", 0, 0},
-		{"persistent exact lead", []approval.Option{{ID: "persist", Kind: "allow_always"}, {ID: "no", Kind: "reject_once"}}, map[string]float64{"persist": .98, "no": .02}, "persist", "persist", 0, 0},
+		{"persistent cannot settle even with exact lead", []approval.Option{{ID: "persist", Kind: "allow_always"}, {ID: "no", Kind: "reject_once"}}, map[string]float64{"persist": .98, "no": .02}, "persist", "", 0, 0},
 		{"rounded total without true once", []approval.Option{{ID: "p1", Kind: "allow_always"}, {ID: "p2", Kind: "allow_always"}, {ID: "no", Kind: "reject_once"}}, map[string]float64{"p1": 1, "p2": .01, "no": 0}, "p1", "", 0, 0},
 		{"persistent split is inconclusive", []approval.Option{{ID: "p1", Kind: "allow_always"}, {ID: "p2", Kind: "allow_always"}, {ID: "no", Kind: "reject_once"}}, map[string]float64{"p1": .50, "p2": .48, "no": .02}, "p1", "", 0, 0},
 		{"missing distribution", nil, nil, "allow_once", "", 0, 0},
@@ -65,20 +65,19 @@ func TestGuardianScreeningUsesOptionDistributionAndNarrowScope(t *testing.T) {
 
 func TestGuardianDistributionLeadComparesWholeShape(t *testing.T) {
 	for _, tc := range []struct {
-		values map[string]float64
-		want   bool
+		winner, runner, total float64
+		want                  guardianScreenGate
 	}{
-		{map[string]float64{"a": .98, "b": .02}, true},
-		{map[string]float64{"a": .97, "b": .02, "c": .01}, true},
-		{map[string]float64{"a": .5, "b": .5}, false},
-		{map[string]float64{"a": .95, "b": .05}, false},
-		{map[string]float64{"a": .96, "b": .04}, true},
-		{map[string]float64{"a": .97, "b": .02}, true},
-		{map[string]float64{"a": .99, "b": .02}, true},
-		{map[string]float64{"a": 1}, false},
+		{.98, .02, 1, ""},
+		{.5, .5, 1, "outcome_ratio_and_gap"},
+		{.95, .05, 1, "outcome_ratio"},
+		{.96, .04, 1, ""},
+		{.97, .02, .99, ""},
+		{.99, .02, 1.01, ""},
+		{.99, .03, 1.02, "invalid_total"},
 	} {
-		if got := guardianDistributionDominates(tc.values, "a", 20, .9); got != tc.want {
-			t.Fatalf("%v got=%v", tc.values, got)
+		if got := guardianLeadGate(tc.winner, tc.runner, tc.total, 20, .9); got != tc.want {
+			t.Fatalf("%v got=%v", tc, got)
 		}
 	}
 }

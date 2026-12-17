@@ -46,7 +46,7 @@ func TestGuardianScreenMetricsCountsCanonicalUserMessages(t *testing.T) {
 		guardianProjectEvent(guardianSource(3, session.EventTypeAssistant, "I could run the tests now.")),
 		guardianProjectEvent(guardianSource(4, session.EventTypeUser, "Correction: do not run tests now.")),
 	}
-	request, err := guardianJudgmentRequest(req, events)
+	request, err := guardianChoiceScreen.request(req, events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestGuardianScreenMetricsCountsCanonicalUserMessages(t *testing.T) {
 	}
 
 	// An approval with no user history is a legitimate zero, not schema drift.
-	empty, err := guardianJudgmentRequest(req, nil)
+	empty, err := guardianChoiceScreen.request(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

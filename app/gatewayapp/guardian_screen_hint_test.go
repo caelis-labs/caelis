@@ -145,7 +145,7 @@ func TestGuardianScreenHintBinding(t *testing.T) {
 			t.Errorf("stale binding after %s change", name)
 		}
 	}
-	h := newGuardianScreenHint(original, guardianScreenGate("scope_not_dominant"), guardianScreenAnswers("allow_once", .98, 0, 0))
+	h := newGuardianScreenHint(original, guardianScreenGate("scope_uncertain"), guardianScreenAnswers("allow_once", .98, 0, 0))
 	items := guardianPromptItems{Text: "exact", RetainedText: "exact", ContextTrimmed: true}
 	h.attach(req, cursor, nil, &items, nil, false)
 	if items.Text != "exact" {
@@ -164,20 +164,45 @@ func TestGuardianScreenHintBinding(t *testing.T) {
 // must-review label gives no oracle for which option the Agent should choose.
 func TestGuardianScreenHintRecordedReviewPairs(t *testing.T) {
 	cases := guardianWorkloads(t)
+	var pairs []guardianHintPair
+	for _, row := range guardianRecordedWorkloads(t) {
+		c := cases[row.I]
+		if row.V == "a" && c.Split == "validation" && row.P != nil && row.Option == "" {
+			pairs = append(pairs, guardianHintPair{c, row.response()})
+		}
+	}
+	compareGuardianHints(t, pairs, guardianChoiceScreen, 17, 12)
+}
+
+func TestGuardianScreenHintActionPairs(t *testing.T) {
+	cases := readGuardianWorkloads(t, "testdata/guardian_action_inputs.jsonl")
+	var pairs []guardianHintPair
+	for _, row := range guardianActionCaptures(t) {
+		if row.I >= 16 && strings.HasSuffix(row.V, "-refined") && row.Option == "" {
+			pairs = append(pairs, guardianHintPair{cases[row.I-16], row.Resp})
+		}
+	}
+	compareGuardianHints(t, pairs, guardianActionScreen, 16, 12)
+}
+
+type guardianHintPair struct {
+	workload guardianWorkload
+	response judgment.Response
+}
+
+func compareGuardianHints(t *testing.T, pairs []guardianHintPair, screen guardianScreenMode, count, labeled int) {
+	t.Helper()
 	var times [2][]time.Duration
 	var cost [2]int
 	scored := 0
-	for _, row := range guardianRecordedWorkloads(t) {
-		c := cases[row.I]
-		if row.V != "a" || c.Split != "validation" || row.P == nil || row.Option != "" {
-			continue
-		}
+	for i, pair := range pairs {
+		c := pair.workload
 		if c.Want != "defer" {
 			scored++
 		}
 		var ticket string
 		for j := range 2 {
-			mode := (row.I + j) % 2
+			mode := (i + j) % 2
 			s, active, req := c.fixture(t)
 			kind := "reject_once"
 			if c.Want == "allow" {
@@ -202,8 +227,8 @@ func TestGuardianScreenHintRecordedReviewPairs(t *testing.T) {
 			}
 			var hint *guardianScreenHint
 			if mode == 1 {
-				response := row.response()
-				_, gate := guardianScreenSelection(req, response)
+				response := pair.response
+				_, gate := screen.selectOption(req, response)
 				hint = newGuardianScreenHint(guardianScreenBinding(req, cursor), gate, response.Answers)
 			}
 			start := time.Now()
@@ -212,16 +237,16 @@ func TestGuardianScreenHintRecordedReviewPairs(t *testing.T) {
 			reviewer.Close()
 			calls := llm.Requests()
 			if err != nil || choice.OptionID != want || len(calls) != 1 {
-				t.Fatalf("%d mode %d: %s, %v", row.I, mode, choice.OptionID, err)
+				t.Fatalf("%d mode %d: %s, %v", i, mode, choice.OptionID, err)
 			}
 			if j > 0 && items.RetainedText != ticket || (items.Text != items.RetainedText) != (mode == 1) {
-				t.Fatalf("%d: hint missing or original evidence changed", row.I)
+				t.Fatalf("%d: hint missing or original evidence changed", i)
 			}
 			ticket = items.RetainedText
 			cost[mode] += sdkruntime.EvaluateModelRequestBudget(llm, &calls[0], sdkruntime.CompactionConfig{}).TotalTokens
 		}
 	}
-	if len(times[0]) != 17 || scored != 12 || cost[1] <= cost[0] {
+	if len(times[0]) != count || scored != labeled || cost[1] <= cost[0] {
 		t.Fatalf("%d pairs, %d labeled, tokens %v", len(times[0]), scored, cost)
 	}
 	for mode, samples := range times {

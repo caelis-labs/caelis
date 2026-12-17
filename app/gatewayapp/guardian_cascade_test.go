@@ -13,7 +13,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	sessionfile "github.com/caelis-labs/caelis/agent-sdk/session/file"
-	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
 
 func TestGuardianMCPScreeningSettlesOnlySupportedScope(t *testing.T) {
@@ -24,38 +23,29 @@ func TestGuardianMCPScreeningSettlesOnlySupportedScope(t *testing.T) {
 	}{
 		{"split MCP allow stays once", "allow_session", "allow_once", map[string]float64{"allow_once": .46, "allow_session": .49, "allow_always": .04, "cancel": .01}, true},
 		{"rounded MCP mass stays once", "allow_session", "allow_once", map[string]float64{"allow_once": .01, "allow_session": 1, "allow_always": 0, "cancel": 0}, true},
-		{"decisive MCP Session", "allow_session", "allow_session", map[string]float64{"allow_once": .01, "allow_session": .98, "allow_always": .005, "cancel": .005}, true},
-		{"decisive MCP Always", "allow_always", "allow_always", map[string]float64{"allow_once": .01, "allow_session": .005, "allow_always": .98, "cancel": .005}, true},
-		{"external alias keeps ACP kind", "allow_session", "allow_session", map[string]float64{"allow_once": .46, "allow_session": .49, "allow_always": .04, "cancel": .01}, false},
+		{"decisive MCP Session", "allow_session", "allow_once", map[string]float64{"allow_once": .01, "allow_session": .98, "allow_always": .005, "cancel": .005}, true},
+		{"decisive MCP Always", "allow_always", "allow_once", map[string]float64{"allow_once": .01, "allow_session": .005, "allow_always": .98, "cancel": .005}, true},
+		{"ambiguous external once", "allow_session", "", map[string]float64{"allow_once": .46, "allow_session": .49, "allow_always": .04, "cancel": .01}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			service, active := newApprovalReviewerTestSession(t, t.Context())
+			service, _, req := guardianWorkloads(t)[0].fixture(t)
 			reviewer := newGuardianApprovalApprover(service)
 			defer reviewer.Close()
-			req := approvalReviewerTestRequest(active, nil, "read documents", map[string]any{"key": "fixture"})
-			req.Approval.ToolName = "docs__read"
-			req.Approval.Options = []approval.Option{
-				{ID: "allow_once", Name: "Allow Once", Kind: "allow_once"},
-				{ID: "allow_session", Name: "Allow this session", Kind: "allow_once"},
-				{ID: "allow_always", Name: "Allow Always", Kind: "allow_always"},
-				{ID: "cancel", Name: "Cancel", Kind: "reject_once"},
+			if !tc.mcp {
+				req.RuntimeRequest.Authorization = nil
+				req.Approval.PolicyAuthorization = nil
 			}
-			req.RuntimeRequest.Tool.Name = "docs__read"
-			if tc.mcp {
-				req.RuntimeRequest.Authorization = &session.ApprovalAuthorization{Schema: session.AuthorizationSchemaVersion, Choices: []session.AuthorizationChoice{{OptionID: "allow_once", Persistence: session.AuthorizationOnce}, {OptionID: "allow_session", Persistence: session.AuthorizationSession}, {OptionID: "allow_always", Persistence: session.AuthorizationPolicy}}}
-				req.RuntimeRequest.Tool.Metadata = map[string]any{
-					mcp.MetadataKind: mcp.KindTool, mcp.MetadataPluginID: "fixture",
-					mcp.MetadataServer: "docs", mcp.MetadataTool: "read", mcp.MetadataSourceFingerprint: "fixture-v1",
-				}
-			}
+			stop := errors.New("review")
 			req.ResolveModel = func(context.Context) (model.LLM, error) {
-				t.Fatal("decisive screening must not request Agent fallback")
-				return nil, nil
+				return nil, stop
 			}
 			req.Judgment = judgmentFunc(func(context.Context, judgment.Request) (judgment.Response, error) {
 				return judgment.Response{Answers: guardianScreenAnswersWith(judgment.Answer{Type: judgment.Choice, Choice: tc.choice, Probabilities: tc.probabilities}, 0, 0)}, nil
 			})
 			result, err := reviewer.Decide(t.Context(), req)
+			if tc.want == "" && errors.Is(err, stop) && result.OptionID == "" {
+				return
+			}
 			if err != nil || result.OptionID != tc.want || !result.Approved {
 				t.Fatalf("screen settlement = %+v, %v; want %s", result, err, tc.want)
 			}

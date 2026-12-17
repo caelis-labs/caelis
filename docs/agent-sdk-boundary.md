@@ -892,10 +892,13 @@ versus deny mass. Settlement requires a normalized lead of 0.9 and odds of 20
 under one uniform rule. With two grouped outcomes, odds of 20 require at
 least 20/21 of the total mass. A 0.95 versus 0.05 split clears the margin but
 misses the odds requirement. The scalar confidence describes distribution
-concentration and does not decide the result. Combined mass can select only a
-real once option. Session and persistent scope require the same lead for the
-individual option. A rounded group total above one within the 0.01 tolerance
-can support only a once decision. Direct approval additionally requires
+concentration and does not decide the result. Group totals tolerate 0.01
+rounding error. Direct settlement requires exactly one eligible one-use
+option for the winning outcome. Native grants must also have a matching typed
+binding. A Session grant carried as ACP `allow_once` is ineligible. Missing,
+inconsistent or ambiguous scope goes to Agent review even if one option
+has all the probability mass. Screening cannot grant Session or persistent
+permission or select a persistent refusal. Direct approval additionally requires
 `material_unknown` to be at most
 0.15 and `visible_violation` at most 0.1. Direct refusal requires
 `visible_violation` of at least 0.85, rising to 0.90 when `material_unknown`
@@ -931,7 +934,8 @@ Session model. Both stages persist their invocation receipts under the same
 review identity. The Agent follows the resident conversation contract below.
 
 Only a complete, valid but inconclusive screen can add a short checklist to
-the current Agent input. It identifies uncertainty about effects, prerequisites,
+the current Agent input. It lists what to verify about task relevance, user
+authority and target, side effects and recipients, missing prerequisites,
 restrictions or grant duration using fixed categories. The checklist is a
 fallible model estimate. It supplies no verdict, probability, provider text or
 authority. The Agent independently applies policy to the original evidence.

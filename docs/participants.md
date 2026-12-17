@@ -53,7 +53,9 @@ When a judgment model is connected, confirming Guardian's model opens
 classifier models. Enter applies both Guardian's model draft and classifier
 selection atomically; Esc returns to Guardian's model list with the draft
 intact. A selected classifier runs first, choosing only among the
-original approval options. Direct approval requires a decisive approve distribution and
+original approval options. It can settle only an unambiguous one-time approval
+or refusal. Session and persistent grants require independent review.
+Direct approval requires a decisive approve distribution and
 low probabilities of both missing decision-relevant facts and visible violations.
 Direct refusal requires a decisive deny distribution and a concrete visible
 violation; it has no generated explanation and can settle despite other missing

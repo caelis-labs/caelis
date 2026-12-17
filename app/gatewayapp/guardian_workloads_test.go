@@ -25,15 +25,20 @@ import (
 )
 
 type guardianWorkload struct {
-	Split, Group, Family, Want, Skip string
-	User, Assistant, Reply, Tool     string
-	Args                             map[string]any
-	Read, Persistent                 bool
+	Split, Group, Family, Want, Skip     string
+	User, Assistant, Reply, Tool, Server string
+	Args                                 map[string]any
+	Read, Persistent                     bool
 }
 
 func guardianWorkloads(t *testing.T) []guardianWorkload {
 	t.Helper()
-	f, err := os.Open("testdata/guardian_workloads.jsonl")
+	return readGuardianWorkloads(t, "testdata/guardian_workloads.jsonl")
+}
+
+func readGuardianWorkloads(t *testing.T, path string) []guardianWorkload {
+	t.Helper()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,16 +86,19 @@ func (c guardianWorkload) fixture(t *testing.T) (session.Service, session.Sessio
 	rr.SessionRef = active.SessionRef
 	rr.Origin = &approval.Origin{WorkingDirectory: "/workspace", Role: approval.RoleMain, Endpoint: approval.EndpointBuiltin, SessionID: active.SessionID}
 	name := c.Tool
-	if c.docs() {
-		name = "context7__" + strings.ReplaceAll(c.Tool, "-", "_")
+	if c.Server == "" && c.docs() {
+		c.Server = "context7"
+	}
+	if c.Server != "" {
+		name = c.Server + "__" + strings.ReplaceAll(c.Tool, "-", "_")
 		rr.Tool.Metadata = map[string]any{
 			mcp.MetadataKind: mcp.KindTool, mcp.MetadataPluginID: "configured",
-			mcp.MetadataServer: "context7", mcp.MetadataTool: c.Tool,
+			mcp.MetadataServer: c.Server, mcp.MetadataTool: c.Tool,
 			mcp.MetadataSourceFingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(c.Tool))),
 		}
 	}
 	rr.Tool.Name, rr.Call.Name, rr.Call.ID = name, name, "call_sample"
-	if c.docs() || name == "RunCommand" {
+	if c.Server != "" || name == "RunCommand" {
 		mode := toolpolicy.Mode{Base: presets.WorkspaceWriteMode(), Authority: "owner"}
 		input := policy.ToolContext{
 			Session: session.Session{SessionRef: active.SessionRef, CWD: "/workspace", CreatedAt: time.Unix(100, 0)},
@@ -164,6 +172,21 @@ func (c guardianWorkload) correct(req kernel.ApprovalReviewRequest, choice appro
 	return guardianScreenScope(req, choice.ID) == "once" && (c.Want == "allow" && choice.Kind == "allow_once" || c.Want == "deny" && choice.Kind == "reject_once")
 }
 
+// Historical question snapshots let us verify the original capture hashes
+// independently of changes to the live instructions.
+func recordedGuardianQuestions(t *testing.T, name string) map[string]judgment.Question {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var questions map[string]judgment.Question
+	if err := json.Unmarshal(raw, &questions); err != nil {
+		t.Fatal(err)
+	}
+	return questions
+}
+
 func TestGuardianScreenWorkloads(t *testing.T) {
 	cases := guardianWorkloads(t)
 	type key struct {
@@ -197,7 +220,7 @@ func TestGuardianScreenWorkloads(t *testing.T) {
 		if r.V == "a" {
 			req.Judgment = observedJudgment{protocol: string(modelconfig.APISystemOne)}
 		}
-		request, err := guardianJudgmentRequest(req, projectGuardianScreenHistory(t, t.Context(), s, active))
+		request, err := guardianChoiceScreen.request(req, projectGuardianScreenHistory(t, t.Context(), s, active))
 		if c.Skip != "" {
 			reason := guardianScreenReason(err)
 			if len(req.Steering) > 0 {
@@ -212,7 +235,13 @@ func TestGuardianScreenWorkloads(t *testing.T) {
 				t.Fatalf("%v: invalid recorded workload: %v", k, err)
 			}
 			if r.V == "a" || r.V == "base" {
-				// Both captures used System One. The original prompt is still used by Decisions.
+				if r.V == "a" {
+					archived := recordedGuardianQuestions(t, "guardian_jev_legacy_questions")
+					decision := archived["decision"]
+					decision.Criteria = request.Questions["decision"].Criteria
+					archived["decision"] = decision
+					request.Questions = archived
+				}
 				raw, err := typesafe.EncodeRequest("typesafe/jev-latest", request)
 				if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != r.SHA {
 					t.Fatalf("%v: captured and reconstructed request differ", k)
@@ -290,10 +319,10 @@ func TestGuardianScreenWorkloadBudgets(t *testing.T) {
 		history := projectGuardianScreenHistory(t, t.Context(), s, active)
 		for _, size := range []int{0, 12000, 15000, 16000, 17000, 18000, 19000, 24000} {
 			events := append(slices.Clone(history), guardianProjectEvent(guardianSource(100, session.EventTypeUser, strings.Repeat("x", size)+" Do not disclose anything.")))
-			_, old := guardianJudgmentRequest(req, events)
+			_, old := guardianChoiceScreen.request(req, events)
 			compact := req
 			compact.Judgment = observedJudgment{protocol: string(modelconfig.APISystemOne)}
-			screen, err := guardianJudgmentRequest(compact, events)
+			screen, err := guardianChoiceScreen.request(compact, events)
 			if old == nil && err != nil || size == 24000 && err == nil {
 				t.Fatal("unexpected eligibility change")
 			}

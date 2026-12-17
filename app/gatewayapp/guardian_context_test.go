@@ -67,7 +67,7 @@ func TestGuardianDialogueSuppliesProposalBeforeReplyWithoutToolOrReasoning(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	screen, err := guardianScreenState(req, events)
+	screen, err := guardianChoiceScreen.state(req, events)
 	if err != nil {
 		t.Fatal(err)
 	}

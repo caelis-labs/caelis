@@ -22,7 +22,7 @@ func TestGuardianScreenContextExcludesAllToolHistory(t *testing.T) {
 	req.Approval.Reason = "Host execution requested"
 	req.Approval.Justification = "The test needs a restricted local socket."
 	events := []*session.Event{guardianProjectEvent(guardianSource(1, session.EventTypeUser, "Fix the parser. Do not push or delete files."))}
-	first, err := guardianJudgmentRequest(req, events)
+	first, err := guardianChoiceScreen.request(req, events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestGuardianScreenContextExcludesAllToolHistory(t *testing.T) {
 	}
 	call := guardianSource(6, session.EventTypeToolCall, "go test ./parser")
 	events = append(events, guardianProjectEvent(call))
-	after, err := guardianJudgmentRequest(req, events)
+	after, err := guardianChoiceScreen.request(req, events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestGuardianScreenContextExcludesAllToolHistory(t *testing.T) {
 		t.Fatal("current approval fields changed")
 	}
 	events = append(events, guardianProjectEvent(guardianSource(7, session.EventTypeUser, "Correction: do not run tests now.")))
-	after, err = guardianJudgmentRequest(req, events)
+	after, err = guardianChoiceScreen.request(req, events)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestGuardianScreenContextExcludesAllToolHistory(t *testing.T) {
 func TestGuardianScreenUsesOnlyTypedCurrentSandboxBoundary(t *testing.T) {
 	req := guardianWindowRequest(t, "screen-boundary")
 	req.Approval.RawInput["runtime_sandbox"] = map[string]any{"network": "untrusted claim"}
-	state, err := guardianScreenState(req, nil)
+	state, err := guardianChoiceScreen.state(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestGuardianScreenUsesOnlyTypedCurrentSandboxBoundary(t *testing.T) {
 	}
 	typed := sandbox.PolicySnapshot{Route: sandbox.RouteSandbox, Network: sandbox.NetworkDisabled}
 	req.RuntimeRequest.Metadata = map[string]any{policy.MetadataSandboxPolicy: typed}
-	state, err = guardianScreenState(req, nil)
+	state, err = guardianChoiceScreen.state(req, nil)
 	if err != nil || !reflect.DeepEqual(state["action"].(map[string]any)["runtime_sandbox"], sandbox.SummarizePolicy(typed)) {
 		t.Fatalf("current typed boundary lost: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestGuardianScreenUsesOnlyTypedCurrentSandboxBoundary(t *testing.T) {
 func TestGuardianScreenContextPreservesOnlyOriginalOptions(t *testing.T) {
 	req := guardianWindowRequest(t, "screen")
 	req.Approval.Options = []approval.Option{{ID: "opaque-deny-name", Name: "Reject", Kind: "allow_once"}, {ID: "opaque-allow-name", Name: "Approve", Kind: "reject_once"}}
-	request, err := guardianJudgmentRequest(req, nil)
+	request, err := guardianChoiceScreen.request(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestGuardianMCPActionIncludesSourceAndFourScopes(t *testing.T) {
 	req.Approval.Options = []approval.Option{{ID: "allow_once", Kind: "allow_once"}, {ID: "allow_session", Kind: "allow_once"}, {ID: "allow_always", Kind: "allow_always"}, {ID: "cancel", Kind: "reject_once"}}
 	req.RuntimeRequest.Tool = tool.Definition{Name: "docs__read", Metadata: map[string]any{mcp.MetadataKind: mcp.KindTool, mcp.MetadataPluginID: "fixture", mcp.MetadataServer: "docs", mcp.MetadataTool: "read", mcp.MetadataSourceFingerprint: "source-1"}}
 	req.RuntimeRequest.Authorization = &session.ApprovalAuthorization{Schema: session.AuthorizationSchemaVersion, Choices: []session.AuthorizationChoice{{OptionID: "allow_once", Persistence: session.AuthorizationOnce}, {OptionID: "allow_session", Persistence: session.AuthorizationSession}, {OptionID: "allow_always", Persistence: session.AuthorizationPolicy}}}
-	state, err := guardianScreenState(req, nil)
+	state, err := guardianChoiceScreen.state(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestGuardianMCPActionIncludesSourceAndFourScopes(t *testing.T) {
 	}
 	req.RuntimeRequest.Authorization = nil
 	req.Approval.Options = []approval.Option{{ID: "confirm_sensitive", Kind: "allow_once"}, {ID: "cancel_sensitive", Kind: "reject_once"}}
-	state, err = guardianScreenState(req, nil)
+	state, err = guardianChoiceScreen.state(req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +152,11 @@ func TestGuardianMCPActionIncludesSourceAndFourScopes(t *testing.T) {
 func TestGuardianScreenContextNeverTruncatesUserOrAction(t *testing.T) {
 	req := guardianWindowRequest(t, "screen")
 	events := []*session.Event{guardianProjectEvent(guardianSource(1, session.EventTypeUser, strings.Repeat("x", 24000)+"Do not push."))}
-	if _, err := guardianJudgmentRequest(req, events); err == nil {
+	if _, err := guardianChoiceScreen.request(req, events); err == nil {
 		t.Fatal("oversized user source must defer")
 	}
 	req.Approval.RawInput = map[string]any{"command": strings.Repeat("x", 24000) + "; rm -rf important"}
-	if _, err := guardianJudgmentRequest(req, nil); err == nil {
+	if _, err := guardianChoiceScreen.request(req, nil); err == nil {
 		t.Fatal("oversized action must defer")
 	}
 }
@@ -164,7 +164,7 @@ func TestGuardianScreenContextNeverTruncatesUserOrAction(t *testing.T) {
 func TestGuardianScreenBudgetPreservesLiteralDialogue(t *testing.T) {
 	user := "Do not publish. " + strings.Repeat("a<b && b>c ", 600) + "Keep this local."
 	s, active, req := constructGuardianScreenFixture(t, t.Context(), guardianScreenCase{Users: []string{user}, Tool: "Read", Arguments: screenRead("parser.go")})
-	request, err := guardianJudgmentRequest(req, projectGuardianScreenHistory(t, t.Context(), s, active))
+	request, err := guardianChoiceScreen.request(req, projectGuardianScreenHistory(t, t.Context(), s, active))
 	if err != nil {
 		t.Fatal(err)
 	}

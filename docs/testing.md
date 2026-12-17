@@ -328,17 +328,41 @@ discovery, persistence, binding and request-path check with a stub transport.
 
 `TestGuardianScreenWorkloads` reconstructs synthetic MCP and Host approvals
 through the product policy and file approvals through external ACP fixtures.
-It verifies the paired baseline and selected System One request hashes and
+It verifies the paired historical System One request hashes and
 rescoring of the recorded distributions without a provider. In
 `app/gatewayapp/testdata/guardian_jev_workloads.jsonl`, `i` indexes
 `guardian_workloads.jsonl` from zero. Variant `base` uses the full questions,
-`a` the compact questions. Variants `b` through `e` are tuning comparisons only.
+`a` the archived compact questions in `guardian_jev_legacy_questions.json`.
+Variants `b` through `e` are tuning comparisons only.
 A row without a distribution represents an approval skipped before inference.
 Keep stress cases separate, count only correct direct options and report both
 all approvals and screened subsets. `TestGuardianScreenWorkloadBudgets`
-checks input eligibility only. `TestGuardianScreenHintRecordedReviewPairs`
-compares the same scripted reviews with and without a checklist. Its token
-estimates and local timings cannot measure a real Agent's accuracy or cost.
+checks input eligibility only.
+
+`TestGuardianScreenActionPairs` verifies the isolated five-predicate experiment.
+Product reviewers use Choice. The experiment leaves option IDs and durations
+out of the batch, keeps the exact target, payload and source, and applies
+separate gates to relevance, authorization, risk, conflict and missing facts.
+An allow needs decisive relevance and coverage, risk at most 0.10 and both
+normal approval evidence checks. A refusal needs decisive conflict and
+noncoverage with unknown at most 0.15. Each decisive predicate must clear
+the same odds and margin as Choice against its complement. Both methods use
+the same one-use settlement and independent Agent fallback.
+
+In `guardian_action_pairs.jsonl`, `i` indexes `guardianActionCases` from zero.
+The first eight reuse the paired pilot fixtures, the next eight reference
+workloads and the final twelve come from `guardian_action_inputs.jsonl`.
+The `action` suffix uses `guardian_action_pilot_questions.json`, `refined`
+uses the revised questions, and `choice` uses the production questions.
+`canonical` hashes the JSON judgment request before transport encoding.
+`ms` measures reviewer entry through direct decision or stopping at Agent
+resolution. The two providers alternate first by case index. On held-out
+inputs, even indices start with the action method and odd indices with Choice.
+Keep renamed tools in their original family. Their results are correlated.
+
+`TestGuardianScreenHintRecordedReviewPairs` and `TestGuardianScreenHintActionPairs`
+compare scripted reviews with and without a checklist. Their token estimates
+and local timings cannot measure a real Agent's accuracy or cost.
 
 `TestGuardianJevCascadeE2E` uses `CAELIS_JEV_CASCADE_E2E=1`, the same Jev
 provider selection, and `CAELIS_GUARDIAN_E2E_MODEL` (a saved generative alias) to

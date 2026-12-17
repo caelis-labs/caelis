@@ -40,6 +40,16 @@ func newGuardianScreenHint(binding [sha256.Size]byte, failure error, answers map
 	if !errors.As(failure, &gate) {
 		return nil
 	}
+	if e, ok := guardianActionValues(answers); ok {
+		if gate == "scope_uncertain" {
+			return &guardianScreenHint{binding: binding, reason: "scope_uncertain", check: []string{"grant_duration"}}
+		}
+		checks := e.checks()
+		if len(checks) == 0 || gate != guardianScreenGate("action_"+checks[0]) {
+			return nil
+		}
+		return &guardianScreenHint{binding: binding, reason: "unresolved_dimensions", check: checks}
+	}
 	u, v, valid := guardianScreenEvidenceValues(answers)
 	if !valid {
 		return nil
@@ -48,8 +58,8 @@ func newGuardianScreenHint(binding [sha256.Size]byte, failure error, answers map
 	switch gate {
 	case "outcome_ratio", "outcome_gap", "outcome_ratio_and_gap":
 		hint.reason = "split_judgment"
-		hint.check = append(hint.check, "task_and_effects")
-	case "scope_not_dominant":
+		hint.check = append(hint.check, "task_relevance", "user_authority_and_target", "side_effects_and_recipients")
+	case "scope_uncertain":
 		hint.reason = "scope_uncertain"
 		hint.check = append(hint.check, "grant_duration")
 	case "allow_unknown", "allow_violation", "allow_unknown_and_violation", "deny_violation", "deny_high_unknown_violation":
