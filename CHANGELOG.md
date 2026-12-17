@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.96.0](https://github.com/caelis-labs/caelis/compare/v0.95.1...v0.96.0) (2026-12-17)
+
+
+### Features
+
+* **guardian:** add Luna Decisions and limit direct grants to one use ([#427](https://github.com/caelis-labs/caelis/issues/427)) ([d611fb3](https://github.com/caelis-labs/caelis/commit/d611fb3ddcf5daba74e481389b458f5613ac39c4))
+* **tui:** add a two-pane Sessions workbench with durable pins and global search ([#426](https://github.com/caelis-labs/caelis/issues/426)) ([b507ca5](https://github.com/caelis-labs/caelis/commit/b507ca5b179dc4575b4f4baf348a0bd1f5bdfe63))
+
 ## [0.95.1](https://github.com/caelis-labs/caelis/compare/v0.95.0...v0.95.1) (2026-12-15)
 
 
