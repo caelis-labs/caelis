@@ -101,10 +101,10 @@ func TestGuardianSessionJevReplay(t *testing.T) {
 		calls, requestBytes, userMessages := 0, 0, 0
 		var metricsErr error
 		var response judgment.Response
-		req.Judgment = judgmentFunc(func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
+		req.Judgment = captureGuardianJudgment(client, func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
 			calls++
 			totalCalls++
-			encoded, _ := json.Marshal(r)
+			encoded, _ := typesafe.EncodeRequest("", r)
 			requestBytes = len(encoded)
 			userMessages, metricsErr = guardianScreenMetrics(r)
 			if metricsErr != nil {
@@ -116,7 +116,7 @@ func TestGuardianSessionJevReplay(t *testing.T) {
 		})
 		attempts := &guardianInvocationCollector{}
 		start := time.Now()
-		decision, screenErr := reviewer.runGuardianJudgment(t.Context(), req, attempts)
+		decision, screenErr := reviewer.runGuardianJudgment(t.Context(), req, attempts, &guardianScreenTrace{})
 		if metricsErr != nil {
 			t.Fatalf("approval %d classifier state: %v", event.Seq, metricsErr)
 		}

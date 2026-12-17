@@ -193,6 +193,7 @@ func (a *workspaceConfigAssembler) assembleProfileSnapshot(ctx context.Context, 
 	var approver kernel.ApprovalApprover
 	if sessionprofile.EffectiveApprovalMode(binding.Profile) == string(kernel.ApprovalModeAutoReview) {
 		bundle.Guardian = newApplicationGuardianApprover(sessions, a.deps.authorities.diagnostics)
+		bundle.Guardian.screenLog = a.deps.authorities.guardianScreens
 		approver = bundle.Guardian
 	}
 	bundle.Gateway, err = kernel.New(kernel.Config{

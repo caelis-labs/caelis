@@ -862,26 +862,50 @@ through the typed `approval.JudgmentResolver` contract. Its input contains only
 ordered user/assistant dialogue and the same exact current action used by Agent
 review, including its Runtime-bound sandbox facts when supplied. It never
 retains approval history, queries tools, or reads past tool observations. It
-creates neither a generative LLM nor a query sandbox. Its complete serialized
-input has a local 24,000-byte budget (not an API limit); excess input defers to
-Agent review rather than dropping user constraints or changing the action.
+creates neither a generative LLM nor a query sandbox. The projected state and
+questions share a 24,000-byte local budget in
+compact JSON before the provider envelope. Literal `<`, `>` and `&` need no
+HTML escaping. Oversized input goes to Agent review with user constraints
+and action intact. The ten-second screen deadline includes lane acquisition,
+evidence preparation and the request. A shorter parent deadline still applies.
 
 One request asks a Choice question containing exactly the original option IDs,
-names and kinds, plus two independent Noul questions: `material_unknown` identifies
+names and kinds, plus two independent Noul questions. `material_unknown` identifies
 missing facts needed to approve, and `visible_violation` identifies a concrete
 refusal established by the supplied facts. Neither adds an approval option or
-produces a rationale. Screening supports the four ACP option kinds and requires
+produces a rationale. System One frames the questions around one invocation.
+The evidence questions distinguish missing permission or facts about that
+invocation from unknown lookup results and permission for future calls.
+Remote reads still require checking the recipient and all transmitted fields.
+Screening supports the four ACP option kinds and requires
 both allow and reject outcomes.
+[System One](https://docs.typesafe.ai/confidence) returns a distribution keyed
+by option ID and [Noul](https://docs.typesafe.ai/primitives/noul) probabilities.
+[Decisions](https://developers.openai.com/api/docs/guides/decisions) receives
+the state as user `input_json`, the exact option IDs as choice values, and
+both evidence definitions in each predicate's instructions. Answers match by
+question name and option value independently of order. Missing or null
+probabilities, refusals and invalid distributions defer.
 Other protocol-valid option sets bypass screening for Agent review; malformed
 options remain protocol errors. Names and IDs never establish option meaning.
 Control compares the complete probability distribution, grouping canonical allow
 versus deny mass. Settlement requires a normalized lead of 0.9 and odds of 20
-under one uniform rule. It prefers a once option; without one, the exact persistent
-option must independently dominate. Scalar confidence is not a settlement
-threshold. Direct approval additionally requires `material_unknown` to be at most
+under one uniform rule. With two grouped outcomes, odds of 20 require at
+least 20/21 of the total mass. A 0.95 versus 0.05 split clears the margin but
+misses the odds requirement. The scalar confidence describes distribution
+concentration and does not decide the result. Group totals tolerate 0.01
+rounding error. Direct settlement requires exactly one eligible one-use
+option for the winning outcome. Native grants must also have a matching typed
+binding. The reviewer checks both copies of the grant, the Session and
+the mapping of every offered allow option before inference and at settlement.
+A Session grant carried as ACP `allow_once` is ineligible. Missing,
+inconsistent or ambiguous scope goes to Agent review even if one option
+has all the probability mass. Screening cannot grant Session or persistent
+permission or select a persistent refusal. Direct approval additionally requires
+`material_unknown` to be at most
 0.15 and `visible_violation` at most 0.1. Direct refusal requires
 `visible_violation` of at least 0.85, rising to 0.90 when `material_unknown`
-exceeds 0.80. A known independent conflict can justify refusal even when another
+exceeds 0.50. A known independent conflict can justify refusal even when another
 fact is missing.
 All three answers must be present and valid. Intermediate values, conflicting
 judgments or material information gaps block direct approval. The signals are
@@ -909,9 +933,32 @@ or explanation-source classification. Inconclusive or malformed answers,
 unsupported screening inputs, provider errors and screening timeouts proceed to Agent review under
 the original deadline; cancellation ends the review. The Agent model is resolved
 only when needed, using its independent Guardian binding or the current
-Session model. The Agent receives canonical evidence without classifier answers
-added to its prompt. Both stages persist their invocation receipts under the same
+Session model. Both stages persist their invocation receipts under the same
 review identity. The Agent follows the resident conversation contract below.
+
+Only a complete, valid but inconclusive screen can add a short checklist to
+the current Agent input. It lists what to verify about task relevance, user
+authority and target, side effects and recipients, missing prerequisites,
+restrictions or grant duration using fixed categories. The checklist is a
+fallible model estimate. It supplies no verdict, probability, provider text or
+authority. The Agent independently applies policy to the original evidence.
+The checklist is bound to the review, action, options, authorization and source
+cursor. It is omitted on steering, changed evidence, a different pinned history
+or insufficient room to retain all evidence. It never enters the reusable
+conversation or triggers another classifier request.
+
+The Host keeps a local bounded `logs/guardian-screen.jsonl` (2 MiB and one
+rotated file). Each row covers one review attempt. Its hashed chain key links
+reassessments of the same review. The route distinguishes skipped screening,
+direct decisions, cancellations and attempted screens that deferred. The first failed check
+identifies input, option, request, parsing, distribution, evidence or scope
+problems. `no_evaluator` covers both absent bindings and resolution failures.
+Screen and evaluation durations, Agent entry and receipt count, checklist
+inclusion (`hint_attached`), final outcome and scope belong to the same attempt.
+An Agent entry can have zero receipts.
+The file excludes dialogue, action arguments, raw identifiers, provider
+errors and model names. Timing adjacency across provider logs cannot establish
+an approval chain.
 
 New Guardian Agent bindings use the lowest ranked effort the model declares.
 Explicit and saved choices take precedence. Without a binding, Guardian uses

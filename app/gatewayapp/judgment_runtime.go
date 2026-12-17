@@ -2,7 +2,6 @@ package gatewayapp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/judgment"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/control/modelconfig/typesafe"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 )
 
@@ -46,7 +46,7 @@ func (s *runtimeComposition) boundJudgment(ctx context.Context, handle agentbind
 	if err != nil {
 		return nil, err
 	}
-	return observedJudgment{Evaluator: evaluator, handle: handle, provider: cfg.Provider, diagnostics: s.authorities.diagnostics}, nil
+	return observedJudgment{Evaluator: evaluator, handle: handle, provider: cfg.Provider, protocol: string(cfg.API), diagnostics: s.authorities.diagnostics}, nil
 }
 
 // Evaluation diagnostics contain only request counts, timing and usage. They
@@ -55,14 +55,15 @@ type observedJudgment struct {
 	judgment.Evaluator
 	handle      agentbinding.Handle
 	provider    string
+	protocol    string
 	diagnostics *slog.Logger
 }
 
 func (e observedJudgment) ProviderName() string { return e.provider }
 func (e observedJudgment) Evaluate(ctx context.Context, request judgment.Request) (judgment.Response, error) {
 	requestBytes := 0
-	if e.diagnostics != nil {
-		if raw, err := json.Marshal(request); err == nil {
+	if e.diagnostics != nil && e.diagnostics.Enabled(ctx, slog.LevelInfo) {
+		if raw, err := typesafe.EncodeRequest("", request); err == nil {
 			requestBytes = len(raw)
 		}
 	}

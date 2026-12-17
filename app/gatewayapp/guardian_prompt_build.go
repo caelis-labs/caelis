@@ -26,6 +26,7 @@ type guardianPromptItems struct {
 	UserEvidence           []string
 	ParentCursor           guardianParentCanonicalCursor
 	MandatoryInputTooLarge bool
+	ScreenHintAttached     bool
 	ContextTrimmed         bool
 }
 

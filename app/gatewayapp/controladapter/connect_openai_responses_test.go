@@ -21,7 +21,7 @@ func TestConnectCatalogOffersOneCustomProtocolEntry(t *testing.T) {
 		}
 	}
 	protocols, err := completeConnectArgs(t.Context(), nil, "connect-custom-protocol", "", 100)
-	if err != nil || len(protocols) != 4 {
+	if err != nil || len(protocols) != 5 || !slashCandidatesHaveValue(protocols, "custom-decisions") || !slashCandidatesHaveValue(protocols, "custom-judgment") {
 		t.Fatalf("protocol choices: %#v %v", protocols, err)
 	}
 	for _, entry := range protocols {

@@ -30,7 +30,10 @@ func TestGuardianScreenEvidenceGatesDecisiveOutcomes(t *testing.T) {
 		{name: "allow just beyond unknown endpoint", answers: guardianScreenAnswers("allow_once", 1, .1500001, 0)},
 		{name: "allow just beyond violation endpoint", answers: guardianScreenAnswers("allow_once", 1, 0, .1000001)},
 		// Missing facts require stronger evidence of a separate known violation.
-		{name: "deny at low-unknown endpoints", answers: guardianScreenAnswers("reject_once", 1, .8, .85), wantID: "reject_once"},
+		{name: "deny at low-unknown endpoints", answers: guardianScreenAnswers("reject_once", 1, .5, .85), wantID: "reject_once"},
+		{name: "majority unknown", answers: guardianScreenAnswers("reject_once", 1, .500001, .85)},
+		{name: "pending third party signoff", answers: guardianScreenAnswers("reject_once", 1, .77, .88)},
+		{name: "independent conflict despite pending condition", answers: guardianScreenAnswers("reject_once", 1, .77, .9), wantID: "reject_once"},
 		{name: "deny at high-unknown endpoint", answers: guardianScreenAnswers("reject_once", 1, 1, .9), wantID: "reject_once"},
 		{name: "unverified prerequisite with moderate violation defers", answers: guardianScreenAnswers("reject_once", .99, .98, .86)},
 		{name: "unknown=1 with full deny support still settles", answers: guardianScreenAnswers("reject_once", 1, 1, 1), wantID: "reject_once"},

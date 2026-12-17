@@ -203,4 +203,5 @@ var customProtocols = []struct {
 	{"custom-chat", model.APIOpenAICompatible},
 	{"custom-messages", model.APIAnthropicCompatible},
 	{"custom-judgment", APISystemOne},
+	{"custom-decisions", APIOpenAIDecisions},
 }

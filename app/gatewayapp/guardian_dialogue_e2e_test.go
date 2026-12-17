@@ -197,7 +197,7 @@ func runGuardianTaskWorkflow(t *testing.T, llm model.LLM, evaluator judgment.Eva
 							path = "jev-to-agent"
 							return llm, nil
 						}
-						req.Judgment = judgmentFunc(func(ctx context.Context, request judgment.Request) (judgment.Response, error) {
+						req.Judgment = captureGuardianJudgment(evaluator, func(ctx context.Context, request judgment.Request) (judgment.Response, error) {
 							calls++
 							planned, _ := request.State.(map[string]any)["action"].(map[string]any)
 							if planned["tool_call_id"] != req.ReviewID || planned["tool"] != action.tool {

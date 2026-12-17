@@ -1,7 +1,6 @@
 package gatewayapp
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
@@ -66,16 +65,8 @@ func guardianMCPSource(req kernel.ApprovalReviewRequest) map[string]any {
 type guardianScreenError struct {
 	reason string
 	cause  error
+	hint   *guardianScreenHint
 }
 
 func (e *guardianScreenError) Error() string { return e.reason + ": " + e.cause.Error() }
 func (e *guardianScreenError) Unwrap() error { return e.cause }
-
-// Reasons are fixed labels. Provider errors may contain sensitive response data.
-func guardianScreenReason(err error) string {
-	var failure *guardianScreenError
-	if errors.As(err, &failure) {
-		return failure.reason
-	}
-	return "evidence_unavailable"
-}

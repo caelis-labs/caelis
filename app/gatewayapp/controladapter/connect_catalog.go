@@ -208,7 +208,7 @@ func completeConnectProviders(ctx context.Context, driver *assembler, authSource
 				continue
 			}
 			template, _ = modelconfig.LookupProvider(label)
-		} else if template.API == modelconfig.APISystemOne {
+		} else if modelconfig.IsJudgmentProvider(template.Label) {
 			continue
 		}
 		accountProvider := strings.TrimSpace(string(template.AuthFlow)) != ""
@@ -300,12 +300,17 @@ func completeConnectModels(ctx context.Context, driver *assembler, payload conne
 				continue
 			}
 			api := template.API
-			if includeJudgments && choice.Judgment {
+			name := choice.Model
+			if template.Provider == "magpie" && choice.Judgment && (includeJudgments || modelconfig.IsJudgmentProvider(template.Label)) {
 				api = modelconfig.APISystemOne
+				if choice.EndpointID == modelconfig.NormalizeEndpointID("magpie", "", choice.BaseURL, modelconfig.APIOpenAIDecisions) {
+					api = modelconfig.APIOpenAIDecisions
+					name = modelconfig.MagpieLunaDecisions
+				}
 			}
 			endpointID := modelconfig.NormalizeEndpointID(template.Provider, "", firstNonEmpty(payload.BaseURL, template.DefaultBaseURL), api)
 			if modelconfig.NormalizeEndpointID(choice.Provider, choice.EndpointID, choice.BaseURL, "") == endpointID {
-				connected[strings.ToLower(strings.TrimSpace(choice.Model))] = true
+				connected[strings.ToLower(strings.TrimSpace(name))] = true
 			}
 		}
 	}
