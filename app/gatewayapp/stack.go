@@ -556,6 +556,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 				storeDir:                storeDir,
 				sandboxHostAuthorityDir: strings.TrimSpace(cfg.SandboxHostAuthorityDir),
 				diagnostics:             runtimeDiagnostics,
+				guardianScreens:         newGuardianScreenLogger(storeDir),
 				configMigration:         configStore.MigrationReport(),
 				fenceOwnerID:            fenceOwnerID,
 				idleGeneration:          idleGeneration,

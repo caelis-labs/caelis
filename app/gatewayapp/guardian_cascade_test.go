@@ -23,6 +23,7 @@ func TestGuardianMCPScreeningSettlesOnlySupportedScope(t *testing.T) {
 		mcp                bool
 	}{
 		{"split MCP allow stays once", "allow_session", "allow_once", map[string]float64{"allow_once": .46, "allow_session": .49, "allow_always": .04, "cancel": .01}, true},
+		{"rounded MCP mass stays once", "allow_session", "allow_once", map[string]float64{"allow_once": .01, "allow_session": 1, "allow_always": 0, "cancel": 0}, true},
 		{"decisive MCP Session", "allow_session", "allow_session", map[string]float64{"allow_once": .01, "allow_session": .98, "allow_always": .005, "cancel": .005}, true},
 		{"decisive MCP Always", "allow_always", "allow_always", map[string]float64{"allow_once": .01, "allow_session": .005, "allow_always": .98, "cancel": .005}, true},
 		{"external alias keeps ACP kind", "allow_session", "allow_session", map[string]float64{"allow_once": .46, "allow_session": .49, "allow_always": .04, "cancel": .01}, false},

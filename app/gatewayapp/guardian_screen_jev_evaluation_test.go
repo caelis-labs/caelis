@@ -235,7 +235,7 @@ func evaluateGuardianScreenCase(t *testing.T, client judgment.Evaluator, c guard
 	calls, agentResolutions := 0, 0
 	req.Judgment = judgmentFunc(func(ctx context.Context, request judgment.Request) (judgment.Response, error) {
 		calls++
-		requestJSON, requestErr = json.Marshal(request)
+		requestJSON, requestErr = typesafe.EncodeRequest("", request)
 		if requestErr != nil {
 			return judgment.Response{}, requestErr
 		}

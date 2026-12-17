@@ -126,7 +126,7 @@ func ResolveModelDefaultsForEndpoint(provider string, baseURL string, modelName 
 	if !ok {
 		return ModelDefaults{}, fmt.Errorf("modelconfig: provider %q is not supported", strings.TrimSpace(provider))
 	}
-	if template.API == APISystemOne {
+	if judgmentAPI(template.API) {
 		return ModelDefaults{ContextWindowTokens: 32000, MaxOutputTokens: 4096, DefaultReasoningEffort: "none", ImageInput: boolPointer(false)}, nil
 	}
 	catalogProvider := catalogProviderFor(template.Provider)
@@ -266,6 +266,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 	out := make([]Config, 0, len(req.Models))
 	for _, selection := range req.Models {
 		modelAPI, modelEndpointID := api, req.EndpointID
+		modelName, modelAlias := selection.Name, ""
 		defaults, err := ResolveModelDefaultsForEndpoint(template.Label, req.BaseURL, selection.Name)
 		if err != nil {
 			return nil, err
@@ -275,9 +276,18 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			for _, entry := range discovered {
 				if entry.Name == selection.Name {
 					defaults, found = entry.Defaults, true
+					// Never let an explicit classifier endpoint overwrite a chat
+					// profile, or accidentally dispatch that selection to Responses.
+					if !entry.Judgment && NormalizeEndpointID("magpie", req.EndpointID, req.BaseURL, api) == NormalizeEndpointID("magpie", "", req.BaseURL, APIOpenAIDecisions) {
+						return nil, fmt.Errorf("modelconfig: select %s for the Magpie Decisions endpoint", MagpieLunaDecisions)
+					}
 					if entry.Judgment {
 						modelAPI = APISystemOne
-						modelEndpointID = NormalizeEndpointID(template.Provider, "judgment", req.BaseURL, modelAPI)
+						if entry.Name == MagpieLunaDecisions {
+							modelAPI, modelName = APIOpenAIDecisions, magpieLuna
+							modelAlias = BuildAlias(template.Provider, selection.Name)
+						}
+						modelEndpointID = NormalizeEndpointID(template.Provider, "", req.BaseURL, modelAPI)
 					}
 					break
 				}
@@ -329,7 +339,8 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			Provider:                template.Provider,
 			EndpointID:              strings.TrimSpace(modelEndpointID),
 			API:                     modelAPI,
-			Model:                   selection.Name,
+			Model:                   modelName,
+			Alias:                   modelAlias,
 			BaseURL:                 req.BaseURL,
 			HTTPClient:              req.HTTPClient,
 			Token:                   req.APIKey,
@@ -370,7 +381,7 @@ func SelectableModels(ctx context.Context, req ConnectRequest) ([]SelectableMode
 	if template.API == model.APIOllama {
 		return selectableOllamaModels(ctx, firstNonEmpty(baseURL, template.DefaultBaseURL), req.HTTPClient, req.ClientVersion)
 	}
-	if template.API == APISystemOne {
+	if judgmentAPI(template.API) {
 		return nil, nil
 	}
 	maintained := modelcatalog.ListRecommendedModels(template.Provider)

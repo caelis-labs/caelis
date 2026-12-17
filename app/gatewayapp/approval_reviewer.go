@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
@@ -26,6 +27,7 @@ type guardianApprovalReviewer struct {
 	systemAgents  systemManagedAgentRunner
 	conversations *guardianConversationManager
 	diagnostics   *slog.Logger
+	screenLog     *slog.Logger
 	accountingMu  sync.Mutex
 	accounting    map[string]approvalReviewAccounting
 	reviews       sync.WaitGroup
@@ -120,21 +122,33 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 			}
 		}
 	}()
+	trace := guardianScreenTrace{start: time.Now(), reason: "no_evaluator"}
+	defer func() { trace.finish(r.screenLog, req, result, resultErr) }()
 	priorObservation := guardianPriorCommandObservation(ctx, r.sessions, req)
 	// The dialogue-only classifier cannot evaluate the Runtime observation.
-	if req.Judgment != nil && priorObservation == nil && len(req.Steering) == 0 {
-		decision, err := r.runGuardianJudgment(ctx, req, attempts)
+	switch {
+	case priorObservation != nil:
+		trace.reason = "prior_observation"
+	case len(req.Steering) > 0:
+		trace.reason = "steering"
+	case req.Judgment != nil:
+		decision, err := r.runGuardianJudgment(ctx, req, attempts, &trace)
+		trace.screen = time.Since(trace.start)
+		trace.reason = guardianScreenReason(err)
 		if ctx.Err() != nil {
+			trace.reason = guardianScreenReason(ctx.Err())
+			trace.aborted = true
 			return kernel.ApprovalReviewResult{}, ctx.Err()
 		}
 		if err == nil {
 			return decision, nil
 		}
 		if errors.Is(err, context.Canceled) {
+			trace.aborted = true
 			return kernel.ApprovalReviewResult{}, err
 		}
 		if r.diagnostics != nil {
-			r.diagnostics.Info("Guardian screening deferred to Agent review", "session_id", req.SessionRef.SessionID, "review_id", req.ReviewID, "reason", guardianScreenReason(err))
+			r.diagnostics.Info("Guardian screening deferred to Agent review", "session_id", req.SessionRef.SessionID, "review_id", req.ReviewID, "reason", trace.reason)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -153,7 +167,9 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 	// Only Agent receipts count here: a screening receipt cannot suppress the
 	// accounting fallback for an injected legacy Agent runner.
 	beforeAgent := len(attempts.snapshot())
+	trace.agentStarted = true
 	promptItems, _, assistantEvent, parsed, err := r.runGuardianReview(ctx, req, priorObservation)
+	trace.agentReceipts = len(attempts.snapshot()) - beforeAgent
 	if err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}
@@ -162,7 +178,7 @@ func (r *guardianApprovalReviewer) decide(ctx context.Context, req kernel.Approv
 	}
 	// Compatibility for injected legacy runners that do not emit receipts. Drop
 	// this fallback when every supported system-agent runner uses model.Generate.
-	if len(attempts.snapshot()) == beforeAgent {
+	if trace.agentReceipts == 0 {
 		r.storeApprovalReviewAccounting(approvalAccountingKey(req), approvalReviewAccountingFromEvent(assistantEvent))
 	}
 	return finalizeGuardianDecision(req.Approval, parsed)

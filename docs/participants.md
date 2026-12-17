@@ -62,10 +62,12 @@ answers, an oversized input, or a provider failure continue to Agent review with
 the same approval deadline. Protocol-valid options whose kinds are not
 supported by screening go directly to the Agent; option names and IDs are never
 guessed. The Agent supplies a reason when its review rejects the action.
-Screening uses only user messages and the current approval ticket with its exact
-action. It receives no historical tool observations and never waits for Tasks.
-Diagnostics distinguish input-budget, option-eligibility, provider, and
-inconclusive-judgment fallbacks without recording request content. Changing or disabling screening preserves the Agent model selection. See [Guardian's evidence contract](agent-sdk-boundary.md#guardian-evidence-and-context).
+Screening uses ordered user and assistant dialogue with the exact current
+action. Assistant prose provides context only. Screening receives no historical
+tool observations and never waits for Tasks. [Model connections](model-connections.md#custom-and-retained-configuration)
+describe System One and Decisions selection. Local diagnostics distinguish
+skipped screening, failed requests, distribution, evidence and scope checks
+without recording request content. Changing or disabling screening preserves the Agent model selection. See [Guardian's evidence contract](agent-sdk-boundary.md#guardian-evidence-and-context).
 
 `/team` takes no arguments and opens the configuration picker above the composer.
 The TUI accepts `/subagent` as an alias and shows one `/team (subagent)` entry.

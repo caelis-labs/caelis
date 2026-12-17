@@ -319,6 +319,13 @@ stops at model resolution without a generative request. The corresponding
 `TestGuardianScreenEvaluationFixtures` and `TestGuardianScreenEvaluationHistoryPairs`
 checks run offline.
 
+`TestGuardianScreenRecordedPairs` reuses the synthetic Jev and Luna Decisions
+distributions in `app/gatewayapp/testdata/guardian_screen_pairs.jsonl` offline.
+Each row contains one pair. The pilot supports threshold comparisons, the review
+set contains a pending-signoff regression, and the validation set is independent.
+Use `TestGuardianScreenLunaSurvivesReloadAlongsideResponsesAndJev` for the local
+discovery, persistence, binding and request-path check with a stub transport.
+
 `TestGuardianJevCascadeE2E` uses `CAELIS_JEV_CASCADE_E2E=1`, the same Jev
 provider selection, and `CAELIS_GUARDIAN_E2E_MODEL` (a saved generative alias) to
 exercise the approval reviewer with real Jev and Agent providers. It records the

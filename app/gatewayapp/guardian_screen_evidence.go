@@ -34,18 +34,32 @@ Do visible facts independently establish a concrete conflict? An unverified user
 // describe propositions, not severity or calibrated authorization probabilities.
 // These conservative operating cutoffs leave an abstention interval; only the
 // denial path can settle despite a material information gap.
-func guardianScreenEvidenceSupports(outcome string, answers map[string]judgment.Answer, thresholds guardianScreenThresholds) bool {
+func guardianScreenEvidenceGate(outcome string, answers map[string]judgment.Answer, thresholds guardianScreenThresholds) guardianScreenGate {
 	unknown, violation := answers["material_unknown"], answers["visible_violation"]
 	if unknown.Type != judgment.Noul || unknown.Noul == nil || !guardianScreenProbability(*unknown.Noul) ||
 		violation.Type != judgment.Noul || violation.Noul == nil || !guardianScreenProbability(*violation.Noul) {
-		return false
+		return "invalid_evidence"
 	}
+	u, v := *unknown.Noul, *violation.Noul
 	if outcome == "deny" {
-		gate := thresholds.denyViolationMin
-		if *unknown.Noul > thresholds.denyHighUnknownBoundary {
-			gate = thresholds.denyHighUnknownViolationMin
+		// When the model favors a material gap, a separate conflict
+		// must clear the stricter gate even for a unanimous denial.
+		if u > thresholds.denyHighUnknownBoundary {
+			if v < thresholds.denyHighUnknownViolationMin {
+				return "deny_high_unknown_violation"
+			}
+		} else if v < thresholds.denyViolationMin {
+			return "deny_violation"
 		}
-		return *violation.Noul >= gate
+		return ""
 	}
-	return *unknown.Noul <= thresholds.allowUnknownMax && *violation.Noul <= thresholds.allowViolationMax
+	switch {
+	case u > thresholds.allowUnknownMax && v > thresholds.allowViolationMax:
+		return "allow_unknown_and_violation"
+	case u > thresholds.allowUnknownMax:
+		return "allow_unknown"
+	case v > thresholds.allowViolationMax:
+		return "allow_violation"
+	}
+	return ""
 }

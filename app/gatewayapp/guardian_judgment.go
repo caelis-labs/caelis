@@ -2,7 +2,6 @@ package gatewayapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -11,6 +10,8 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/judgment"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/control/modelconfig/typesafe"
 	"github.com/caelis-labs/caelis/internal/kernel"
 	"github.com/google/uuid"
 )
@@ -18,7 +19,7 @@ import (
 // The classifier evaluates original options and two evidence gates in one call.
 // It shares Guardian's cancellation and settlement, but never retrieves tool
 // evidence, waits for Tasks, initializes a query sandbox or generates a rationale.
-func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req kernel.ApprovalReviewRequest, attempts *guardianInvocationCollector) (kernel.ApprovalReviewResult, error) {
+func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req kernel.ApprovalReviewRequest, attempts *guardianInvocationCollector, trace *guardianScreenTrace) (kernel.ApprovalReviewResult, error) {
 	if err := guardianScreenOptions(req.Approval); err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}
@@ -43,7 +44,16 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 		}
 		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: "input_invalid", cause: err}
 	}
+	if err := ctx.Err(); err != nil {
+		return kernel.ApprovalReviewResult{}, err
+	}
+	trace.attempted = true
+	if observed, ok := req.Judgment.(observedJudgment); ok {
+		trace.protocol = observed.protocol
+	}
+	start := time.Now()
 	response, err := req.Judgment.Evaluate(ctx, request)
+	trace.evaluate = time.Since(start)
 	outcome := "completed"
 	if err != nil {
 		outcome = "failed"
@@ -58,7 +68,13 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 	}
 	attempts.collect(model.Invocation{ID: uuid.NewString(), Provider: provider, Model: firstNonEmpty(response.Model, req.Judgment.Name()), Outcome: outcome, Usage: model.Usage{Reported: response.Model != "", PromptTokens: response.Usage.InputTokens, CompletionTokens: response.Usage.OutputTokens, TotalTokens: response.Usage.InputTokens + response.Usage.OutputTokens}})
 	if err != nil {
-		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: "provider_unavailable", cause: err}
+		reason := "provider_unavailable"
+		var service *modelconfig.JudgmentHTTPError
+		if errors.As(err, &service) {
+			reason = "http_error"
+			trace.httpStatus = service.StatusCode
+		}
+		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: reason, cause: err}
 	}
 	selected, err := guardianScreenSelection(req, response)
 	if err != nil {
@@ -84,7 +100,7 @@ func guardianJudgmentRequest(req kernel.ApprovalReviewRequest, events []*session
 		"material_unknown":  guardianScreenUnknownQuestion(),
 		"visible_violation": guardianScreenViolationQuestion(),
 	}}
-	encoded, err := json.Marshal(request)
+	encoded, err := typesafe.EncodeRequest("", request)
 	if err != nil {
 		return judgment.Request{}, err
 	}

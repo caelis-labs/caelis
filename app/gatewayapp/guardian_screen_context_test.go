@@ -160,3 +160,20 @@ func TestGuardianScreenContextNeverTruncatesUserOrAction(t *testing.T) {
 		t.Fatal("oversized action must defer")
 	}
 }
+
+func TestGuardianScreenBudgetPreservesLiteralDialogue(t *testing.T) {
+	user := "Do not publish. " + strings.Repeat("a<b && b>c ", 600) + "Keep this local."
+	s, active, req := constructGuardianScreenFixture(t, t.Context(), guardianScreenCase{Users: []string{user}, Tool: "Read", Arguments: screenRead("parser.go")})
+	request, err := guardianJudgmentRequest(req, projectGuardianScreenHistory(t, t.Context(), s, active))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil || len(encoded) <= 24000 {
+		t.Fatalf("fixture does not exercise escape inflation: %d %v", len(encoded), err)
+	}
+	dialogue := request.State.(map[string]any)["conversation"].([]guardianDialogueMessage)
+	if len(dialogue) != 1 || dialogue[0].Text != "User message [seq=1]:\n"+user {
+		t.Fatal("lost user constraints")
+	}
+}

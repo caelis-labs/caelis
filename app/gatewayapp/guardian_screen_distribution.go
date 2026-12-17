@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/caelis-labs/caelis/agent-sdk/session"
-
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/judgment"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
@@ -53,23 +52,25 @@ type guardianScreenThresholds struct {
 
 var guardianDefaultScreenThresholds = guardianScreenThresholds{
 	outcomeRatio: 20, outcomeGap: .9, allowUnknownMax: .15, allowViolationMax: .1,
-	denyViolationMin: .85, denyHighUnknownBoundary: .8, denyHighUnknownViolationMin: .9,
+	denyViolationMin: .85, denyHighUnknownBoundary: .5, denyHighUnknownViolationMin: .9,
 }
 
+// A gate names the first failed policy check. Only fixed labels leave this path.
+type guardianScreenGate string
+
+func (g guardianScreenGate) Error() string { return string(g) }
+
 func guardianScreenSelectionWith(req kernel.ApprovalReviewRequest, response judgment.Response, thresholds guardianScreenThresholds) (approval.Option, error) {
-	fail := func() (approval.Option, error) {
-		return approval.Option{}, fmt.Errorf("guardian classifier decision or evidence requires Agent review")
-	}
 	decision := response.Answers["decision"]
 	if guardianScreenOptions(req.Approval) != nil || len(response.Answers) != 3 || decision.Type != judgment.Choice || len(decision.Probabilities) != len(req.Approval.Options) {
-		return fail()
+		return approval.Option{}, guardianScreenGate("invalid_decision")
 	}
 	groups := map[string]float64{"allow": 0, "deny": 0}
 	kinds := make([]string, len(req.Approval.Options))
 	for index, option := range req.Approval.Options {
 		p, ok := decision.Probabilities[option.ID]
 		if !ok || !guardianScreenProbability(p) {
-			return fail()
+			return approval.Option{}, guardianScreenGate("invalid_decision")
 		}
 		kind := "deny"
 		if option.Kind == "allow_once" || option.Kind == "allow_always" {
@@ -81,20 +82,27 @@ func guardianScreenSelectionWith(req kernel.ApprovalReviewRequest, response judg
 	// Validate the complete answer, including the provider's stated top option.
 	chosen, ok := decision.Probabilities[decision.Choice]
 	if !ok {
-		return fail()
+		return approval.Option{}, guardianScreenGate("invalid_decision")
 	}
 	for _, p := range decision.Probabilities {
 		if p > chosen {
-			return fail()
+			return approval.Option{}, guardianScreenGate("invalid_decision")
 		}
 	}
 	winner := "allow"
 	if groups["deny"] > groups["allow"] {
 		winner = "deny"
 	}
-	if !guardianDistributionDominates(groups, winner, thresholds.outcomeRatio, thresholds.outcomeGap) ||
-		!guardianScreenEvidenceSupports(winner, response.Answers, thresholds) {
-		return fail()
+	// With independently rounded values a valid group sum can
+	// exceed one even though no individual probability can. Compare masses
+	// against their checked total without clamping or dropping any option.
+	total := groups["allow"] + groups["deny"]
+	runner := min(groups["allow"], groups["deny"])
+	if gate := guardianLeadGate(groups[winner], runner, total, thresholds.outcomeRatio, thresholds.outcomeGap); gate != "" {
+		return approval.Option{}, gate
+	}
+	if gate := guardianScreenEvidenceGate(winner, response.Answers, thresholds); gate != "" {
+		return approval.Option{}, gate
 	}
 	nativeMCP := req.RuntimeRequest.Authorization != nil
 	onceIndex, expandedIndex := -1, -1
@@ -116,11 +124,12 @@ func guardianScreenSelectionWith(req kernel.ApprovalReviewRequest, response judg
 	// Outcome agreement can support only a genuine once option. A broader
 	// scope needs a decisive lead for that exact option, even when ACP carries
 	// its native Session scope under allow_once kind.
-	if expandedIndex >= 0 && guardianDistributionDominates(decision.Probabilities, req.Approval.Options[expandedIndex].ID, 20, .9) {
+	// Recover a rounded excess only for a genuine one-time decision.
+	if groups[winner] <= 1 && expandedIndex >= 0 && guardianDistributionDominates(decision.Probabilities, req.Approval.Options[expandedIndex].ID, 20, .9) {
 		return req.Approval.Options[expandedIndex], nil
 	}
 	if onceIndex < 0 {
-		return fail()
+		return approval.Option{}, guardianScreenGate("scope_not_dominant")
 	}
 	return req.Approval.Options[onceIndex], nil
 }
@@ -144,10 +153,24 @@ func guardianDistributionDominates(values map[string]float64, selected string, r
 			runner = value
 		}
 	}
-	if math.Abs(total-1) > .01+1e-9 || p <= runner {
-		return false
+	return guardianLeadGate(p, runner, total, ratio, gap) == ""
+}
+
+func guardianLeadGate(p, runner, total, ratio, gap float64) guardianScreenGate {
+	if math.Abs(total-1) > .01+1e-9 {
+		return "invalid_total"
 	}
-	return (p-runner)/total+1e-9 >= gap && (runner == 0 || p/runner+1e-9 >= ratio)
+	lowRatio := runner > 0 && p/runner+1e-9 < ratio
+	lowGap := (p-runner)/total+1e-9 < gap
+	switch {
+	case p <= runner || lowRatio && lowGap:
+		return "outcome_ratio_and_gap"
+	case lowRatio:
+		return "outcome_ratio"
+	case lowGap:
+		return "outcome_gap"
+	}
+	return ""
 }
 
 func guardianScreenProbability(p float64) bool {
