@@ -44,12 +44,25 @@ commands with arguments remain available.
 
 `/resume` and Ctrl+O open the full-screen Sessions workbench, including during
 a running turn. Left Arrow also opens it from the main conversation when the
-composer is empty. The workbench groups visible Sessions by workspace. Up/Down
-selects, Enter or Right Arrow opens, and Esc returns to the conversation.
-Scrolling down to the last loaded Session loads the next page when available.
-`n` starts a fresh conversation in the highlighted Session's workspace, or the
-current workspace when the list is empty. Switching observation preserves Session
-drafts and leaves running work on the Host.
+composer is empty. The left pane lists all workspaces, global pins, the launch
+workspace and other visible workspaces in order of latest activity. The launch
+workspace opens by default. Recent shows its pinned Sessions followed by up to
+eight other Sessions in update order. Tab switches between Recent and the
+complete history. Unread results keep their place in that order.
+
+Use Left/Right to switch panes and Up/Down or the mouse wheel to select. Narrow
+terminals show the focused pane. Enter on a workspace focuses its Sessions.
+Enter on a Session or a click on its title opens it. Press `p` or click the star
+to pin or unpin it. The Host saves [pins](../../docs/control-client-schema.md#sessions-workbench)
+for the current user. The most recently pinned Session stays first even as
+others receive updates.
+
+Press `/` to search titles, workspace paths and Session IDs across all visible
+workspaces. Down or Enter moves from the search box to results. Esc clears
+search and restores the previous scope. Esc outside search closes the list.
+Use `r` to refresh after a failed read. Press `n` to start a conversation in
+the highlighted workspace or the selected Session's workspace. Switching
+observation preserves drafts and leaves running work on the Host.
 
 Active Sessions have a live Turn, approval wait, or running Task. Ready Sessions
 have unread results. Failed identifies a confirmed failed main Turn. The unread

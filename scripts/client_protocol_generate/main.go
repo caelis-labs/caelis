@@ -106,8 +106,8 @@ func validateSpec(spec openAPISpec) error {
 	if spec.OpenAPI != "3.1.0" {
 		return fmt.Errorf("openapi version = %q, want 3.1.0", spec.OpenAPI)
 	}
-	if len(operationIDs(spec)) != 115 {
-		return fmt.Errorf("operation count = %d, want 115", len(operationIDs(spec)))
+	if len(operationIDs(spec)) != 116 {
+		return fmt.Errorf("operation count = %d, want 116", len(operationIDs(spec)))
 	}
 	required := []string{
 		"CreateSessionRequest", "CloseSessionRequest", "SessionInterruptRequest", "CompactSessionRequest", "PromptRequest", "SteerRequest", "CancelRequest",

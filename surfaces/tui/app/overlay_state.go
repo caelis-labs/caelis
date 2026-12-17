@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/list"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
 // OverlayState groups all overlay-related state: BTW drawer, prompt modal,
@@ -20,6 +21,8 @@ type OverlayState struct {
 	btwOverlay   *btwOverlayState
 	btwDismissed bool
 
+	launchWorkspace    session.WorkspaceRef
+	sessionPinPending  bool
 	sessionPicker      *sessionPickerState
 	sessionPickerSeq   uint64
 	wizardOverlay      *wizardOverlayState

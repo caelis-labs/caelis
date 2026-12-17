@@ -1152,14 +1152,17 @@ func terminalColorReportState(text string) terminalResponseFragmentMatch {
 }
 
 func (m *Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
+	if state := m.sessionPicker; state != nil {
+		if state.editing {
+			state.search(state.query + sessionPickerLabel(msg.Content))
+		}
+		return m, nil
+	}
 	if m.activePrompt != nil {
 		return m, m.handlePromptPaste(msg)
 	}
 	if m.wizardOverlay != nil {
 		return m, m.handleWizardOverlayPaste(msg)
-	}
-	if m.sessionPicker != nil {
-		return m, nil
 	}
 	if m.subagentOverlay != nil {
 		return m, m.handleSubagentOverlayPaste(msg)

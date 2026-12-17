@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -279,4 +280,67 @@ func workbenchReplayPositions(t *testing.T, ctx context.Context, client appserve
 	}
 	t.Fatalf("replay ended before sync: %v", result.Subscription.Err())
 	return 0, 0
+}
+
+func TestSessionWorkbenchHTTPPinsSurviveRestartWithoutChangingHistory(t *testing.T) {
+	ctx := t.Context()
+	workspace := t.TempDir()
+	cfg := Config{AppName: "caelis", UserID: "owner", StoreDir: t.TempDir(), WorkspaceKey: "a", WorkspaceCWD: workspace}
+	open := func() (*Stack, appserver.SessionClient) {
+		t.Helper()
+		stack, err := newGatewayAppTestStack(t, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stack, newWorkspaceRuntimeHTTPClient(t, stack, "owner")
+	}
+	stack, client := open()
+	info, err := client.Initialize(ctx)
+	if err != nil || !slices.Contains(info.Capabilities, appserver.CapabilitySessionPins) {
+		t.Fatalf("initialize: %+v %v", info, err)
+	}
+	a := createWorkspaceRuntimeTestSession(t, client, "create-pin-a", "pin-a", "a", workspace)
+	b := createWorkspaceRuntimeTestSession(t, client, "create-pin-b", "pin-b", "a", workspace)
+	directory := func() []appserver.SessionWorkbenchRow {
+		t.Helper()
+		page, err := client.(appserver.SessionWorkbenchClient).ListSessionWorkbench(ctx, appserver.SessionWorkbenchRequest{UpdatedOrder: true})
+		if err != nil || len(page.Sessions) != 2 {
+			t.Fatalf("directory: %+v %v", page, err)
+		}
+		return page.Sessions
+	}
+	before := directory()
+	for _, id := range []string{a, b, a} {
+		if err := client.(appserver.SessionPinClient).SetSessionPinned(ctx, id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	foreign := newWorkspaceRuntimeHTTPClient(t, stack, "another-user").(appserver.SessionPinClient)
+	if err := foreign.SetSessionPinned(ctx, a, false); !errorcode.Is(err, errorcode.PermissionDenied) {
+		t.Fatalf("foreign unpin: %v", err)
+	}
+	if err := stack.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, client = open()
+	after := directory()
+	order := map[string]uint64{}
+	for i, row := range after {
+		order[row.SessionID] = row.PinOrder
+		row.PinOrder = 0
+		if row != before[i] {
+			t.Fatalf("pin modified Session: %+v -> %+v", before[i], row)
+		}
+	}
+	if order[a] == 0 || order[b] <= order[a] {
+		t.Fatalf("lost pin order across Host restart: %v", order)
+	}
+	if err := client.(appserver.SessionPinClient).SetSessionPinned(ctx, a, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range directory() {
+		if row.SessionID == a && row.PinOrder != 0 || row.SessionID == b && row.PinOrder != order[b] {
+			t.Fatalf("unpin changed wrong Session: %+v", row)
+		}
+	}
 }

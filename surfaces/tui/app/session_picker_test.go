@@ -3,7 +3,7 @@ package tuiapp
 import (
 	"context"
 	"fmt"
-	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +110,7 @@ func TestSessionPickerKeyboardSelectionAttachesSelectedSession(t *testing.T) {
 		open, selectRow tea.KeyMsg
 	}{
 		{open: keyPress("ctrl+o"), selectRow: keyPress("enter")},
-		{open: tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft}), selectRow: tea.KeyPressMsg(tea.Key{Code: tea.KeyRight})},
+		{open: tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft}), selectRow: tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})},
 	} {
 		t.Run(keys.open.String(), func(t *testing.T) {
 			var submitted []Submission
@@ -125,6 +125,9 @@ func TestSessionPickerKeyboardSelectionAttachesSelectedSession(t *testing.T) {
 			}
 			model.Update(load())
 			model.Update(keyPress("down"))
+			if _, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyRight})); cmd != nil || model.sessionPicker == nil {
+				t.Fatal("right arrow opened a Session instead of focusing the list")
+			}
 			_, attach := model.Update(keys.selectRow)
 			if attach == nil || model.sessionPicker != nil {
 				t.Fatal("shortcut did not close the picker and schedule attachment")
@@ -153,7 +156,7 @@ func TestSessionPickerMouseSelectionAttachesSelectedSession(t *testing.T) {
 	if y < 0 {
 		t.Fatal("Session workbench did not cache the second visible row")
 	}
-	point := tea.Mouse{X: sessionPickerInset + 1, Y: y, Button: tea.MouseLeft}
+	point := tea.Mouse{X: model.sessionPicker.layout.rightX + 6, Y: y, Button: tea.MouseLeft}
 	updated, cmd := model.handleMouse(tea.MouseClickMsg(point))
 	model = updated.(*Model)
 	if cmd != nil || model.sessionPicker == nil || model.sessionPicker.index != 1 {
@@ -232,30 +235,30 @@ func TestSessionPickerResponsiveWidthAndRightAlignedAges(t *testing.T) {
 		{SessionID: "session-two", Prompt: "Summary\nfrom prompt", UpdatedAt: now.Add(-90 * time.Minute)},
 		{SessionID: "session-three", UpdatedAt: now.Add(-5*24*time.Hour - time.Hour)},
 	}
-	for _, width := range []int{24, 36, 80, 180, 240} {
+	for _, width := range []int{24, 36, 65, 66, 80, 180, 240} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			model := newSessionPickerTestModel(t, width, 24, rows, nil)
 			model.currentSessionID = rows[0].SessionID
 			openSessionPickerForTest(t, model)
 			frame := model.View().Content
 			state := model.sessionPicker
-			if width < 118 && state.listWidth != width || width >= 118 && state.listWidth >= width {
-				t.Fatalf("unexpected Session workbench list width %d at %d columns", state.listWidth, width)
+			if (state.layout.leftWidth > 0) != (width >= 66) {
+				t.Fatalf("unexpected Session workbench layout at %d columns", width)
 			}
 			lines := strings.Split(ansi.Strip(frame), "\n")
-			inset := sessionPickerInset
+			start := state.layout.rightX
 			for i, age := range []string{"1m", "1h", "5d"} {
-				line := sliceByDisplayColumns(lines[sessionPickerScreenRow(state, i)], inset, state.listWidth-inset)
+				line := sliceByDisplayColumns(lines[sessionPickerScreenRow(state, i)], start, start+state.layout.rightWidth)
 				if !strings.HasSuffix(line, "  "+age) {
 					t.Fatalf("row %d age not right aligned: %q", i, line)
 				}
 				if width >= 80 && i == 0 && !strings.Contains(line, "Active") {
 					t.Fatalf("row omitted Session status: %q", line)
 				}
-				if i == 0 && !strings.HasPrefix(line, "›  会") {
+				if i == 0 && !strings.HasPrefix(line, "›☆   会") {
 					t.Fatalf("title not left aligned: %q", line)
 				}
-				if i == 1 && width >= 36 && !strings.HasPrefix(line, "   Summary") {
+				if i == 1 && width >= 36 && !strings.HasPrefix(line, "     Summary from prompt") {
 					t.Fatalf("prompt fallback not left aligned: %q", line)
 				}
 			}
@@ -291,36 +294,36 @@ func TestSessionPickerHoverKeepsVisibleRowsStationary(t *testing.T) {
 		t.Fatal("Session picker did not request terminal hover events")
 	}
 	frames := []string{model.View().Content}
-	if strings.TrimSpace(strings.Split(ansi.Strip(frames[0]), "\n")[sessionPickerTop]) != "caelis" ||
-		model.sessionPicker.offset == 0 || sessionPickerScreenRow(model.sessionPicker, 16) < 0 {
-		t.Fatal("opening on a current Session below the fold must keep its workspace heading and selection visible")
+	if len(model.sessionPicker.rows) != 8 || model.sessionPicker.selectionID() != rows[0].SessionID {
+		t.Fatal("an older current Session displaced a recent Session")
 	}
+	model.Update(keyPress("tab"))
 	model.Update(keyPress("end"))
 	frames = append(frames, model.View().Content)
 	state := model.sessionPicker
 	start := state.offset
-	visible := state.visible
+	visible := slices.Clone(state.layout.hits)
 	if start == 0 {
 		t.Fatal("End did not scroll the Session list")
 	}
-	first := state.lines[start].row
+	first := state.offset - 1
 	for _, row := range []int{first, first + 2, first + 1} {
 		y := sessionPickerScreenRow(state, row)
-		_, cmd := model.Update(tea.MouseMotionMsg{X: sessionPickerInset + 1, Y: y})
+		_, cmd := model.Update(tea.MouseMotionMsg{X: model.sessionPicker.layout.rightX + 6, Y: y})
 		if cmd != nil || model.sessionPicker == nil || model.sessionPicker.index != row {
 			t.Fatalf("hover did not select row %d without attaching", row)
 		}
 		frames = append(frames, model.View().Content)
-		if model.sessionPicker.offset != start || !maps.Equal(visible, state.visible) {
+		if model.sessionPicker.offset != start || !slices.Equal(visible, state.layout.hits) {
 			t.Fatal("hover moved the visible Session rows")
 		}
 		line := strings.Split(ansi.Strip(frames[len(frames)-1]), "\n")[y]
-		if !strings.Contains(line, "›  "+rows[row].Title) {
+		if !strings.Contains(line, "›☆   "+rows[row].Title) {
 			t.Fatalf("hover selection was not rendered: %q", line)
 		}
 	}
 	selected := model.sessionPicker.index
-	for _, x := range []int{sessionPickerInset - 1, state.listWidth - sessionPickerInset} {
+	for _, x := range []int{state.layout.rightX - 1, state.layout.rightX + state.layout.rightWidth} {
 		model.Update(tea.MouseMotionMsg{X: x, Y: sessionPickerScreenRow(state, first)})
 		if model.sessionPicker.index != selected {
 			t.Fatalf("hover on border/outside at x=%d changed selection", x)
@@ -345,14 +348,15 @@ func TestSessionPickerScrollKeepsSelectionVisible(t *testing.T) {
 	}
 	model := newSessionPickerTestModel(t, 100, 16, rows, nil)
 	openSessionPickerForTest(t, model)
+	model.Update(keyPress("tab"))
 	model.View()
 	for _, tt := range []struct {
 		key   string
 		index int
 	}{
-		{key: "pgdown", index: 11},
-		{key: "pgdown", index: 22},
-		{key: "pgup", index: 11},
+		{key: "pgdown", index: 10},
+		{key: "pgdown", index: 20},
+		{key: "pgup", index: 10},
 		{key: "home", index: 0},
 		{key: "end", index: 29},
 		{key: "up", index: 28},
@@ -367,7 +371,7 @@ func TestSessionPickerScrollKeepsSelectionVisible(t *testing.T) {
 	model.Update(keyPress("home"))
 	model.View()
 	for i := 1; i <= 10; i++ {
-		model.Update(tea.MouseWheelMsg{X: sessionPickerInset + 1, Y: sessionPickerScreenRow(model.sessionPicker, model.sessionPicker.index), Button: tea.MouseWheelDown})
+		model.Update(tea.MouseWheelMsg{X: model.sessionPicker.layout.rightX + 6, Y: sessionPickerScreenRow(model.sessionPicker, model.sessionPicker.index), Button: tea.MouseWheelDown})
 		model.View()
 		if model.sessionPicker.index != i || sessionPickerScreenRow(model.sessionPicker, i) < 0 {
 			t.Fatalf("wheel: row %d not selected and visible", i)
@@ -387,7 +391,7 @@ func TestSessionPickerMouseReleaseRequiresSameSession(t *testing.T) {
 			model := newSessionPickerTestModel(t, 100, 24, rows, nil)
 			openSessionPickerForTest(t, model)
 			model.View()
-			point := tea.Mouse{X: sessionPickerInset + 1, Y: sessionPickerScreenRow(model.sessionPicker, 0), Button: tea.MouseLeft}
+			point := tea.Mouse{X: model.sessionPicker.layout.rightX + 6, Y: sessionPickerScreenRow(model.sessionPicker, 0), Button: tea.MouseLeft}
 			model.Update(tea.MouseClickMsg(point))
 			switch target {
 			case "other row":
@@ -397,7 +401,7 @@ func TestSessionPickerMouseReleaseRequiresSameSession(t *testing.T) {
 			case "border":
 				point.X = sessionPickerInset - 1
 			case "reordered row":
-				model.Update(sessionPickerResultMsg{request: model.sessionPicker.request, rows: []ResumeCandidate{rows[1], rows[0]}})
+				model.Update(sessionPickerResultMsg{request: model.sessionPicker.request, refresh: model.sessionPicker.refresh, rows: []ResumeCandidate{rows[1], rows[0]}})
 				model.View()
 			}
 			model.Update(tea.MouseMotionMsg(point))
@@ -411,9 +415,9 @@ func TestSessionPickerMouseReleaseRequiresSameSession(t *testing.T) {
 }
 
 func sessionPickerScreenRow(state *sessionPickerState, index int) int {
-	for y, row := range state.visible {
-		if row == index {
-			return y
+	for _, hit := range state.layout.hits {
+		if hit.action == "open" && hit.index == index {
+			return hit.y
 		}
 	}
 	return -1

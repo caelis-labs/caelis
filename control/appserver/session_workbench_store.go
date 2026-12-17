@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS session_workbench_results (
     outcome_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS session_workbench_results_owner ON session_workbench_results(owner_id, result_seq);
+CREATE TABLE IF NOT EXISTS session_workbench_pins (
+    pin_order INTEGER PRIMARY KEY AUTOINCREMENT,
+    principal_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    UNIQUE(principal_id, session_id)
+);
 CREATE TABLE IF NOT EXISTS session_workbench_reads (
     principal_id TEXT NOT NULL,
     session_id TEXT NOT NULL,
@@ -136,8 +142,9 @@ WHERE r.result_seq > COALESCE(s.through_seq, 0)`
 }
 
 type sessionWorkbenchState struct {
-	unread bool
-	failed bool
+	pinOrder uint64
+	unread   bool
+	failed   bool
 }
 
 func (s *SessionWorkbenchStore) states(ctx context.Context, principal string, ids []string) (map[string]sessionWorkbenchState, error) {
@@ -149,11 +156,13 @@ func (s *SessionWorkbenchStore) states(ctx context.Context, principal string, id
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT r.session_id, r.result_seq > COALESCE(s.through_seq, 0), r.failed
-FROM session_workbench_results AS r
-LEFT JOIN session_workbench_reads AS s ON s.session_id = r.session_id AND s.principal_id = ?
-WHERE r.session_id IN (SELECT value FROM json_each(?))
-`, principal, string(encoded))
+SELECT ids.value, COALESCE(r.result_seq, 0) > COALESCE(s.through_seq, 0),
+       COALESCE(r.failed, 0), COALESCE(p.pin_order, 0)
+FROM json_each(?) AS ids
+LEFT JOIN session_workbench_results AS r ON r.session_id = ids.value
+LEFT JOIN session_workbench_reads AS s ON s.session_id = ids.value AND s.principal_id = ?
+LEFT JOIN session_workbench_pins AS p ON p.session_id = ids.value AND p.principal_id = ?
+`, string(encoded), principal, principal)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +171,7 @@ WHERE r.session_id IN (SELECT value FROM json_each(?))
 	for rows.Next() {
 		var id string
 		var state sessionWorkbenchState
-		if err := rows.Scan(&id, &state.unread, &state.failed); err != nil {
+		if err := rows.Scan(&id, &state.unread, &state.failed, &state.pinOrder); err != nil {
 			return nil, err
 		}
 		states[id] = state

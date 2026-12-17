@@ -321,3 +321,29 @@ func TestNamespaceDrainUnderContention(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionDirectoryConcurrentPointRead(t *testing.T) {
+	ctx := t.Context()
+	store := NewStore(Config{RootDir: t.TempDir()})
+	active, err := store.StartSession(ctx, session.StartSessionRequest{AppName: "app", UserID: "owner", PreferredSessionID: "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Workbench refreshes share a Store with approval recovery and live turns.
+	// A namespace scan and a point read must share the path cache safely.
+	start := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		<-start
+		_, err := store.PendingApprovalsForSession(ctx, active.SessionRef)
+		done <- err
+	}()
+	close(start)
+	page, err := store.ListSessions(ctx, session.ListSessionsRequest{Limit: 1})
+	if pointErr := <-done; pointErr != nil {
+		t.Fatal(pointErr)
+	}
+	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].SessionID != active.SessionID {
+		t.Fatalf("directory: %+v, %v", page, err)
+	}
+}

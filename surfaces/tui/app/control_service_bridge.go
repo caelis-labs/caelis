@@ -454,6 +454,9 @@ func ConfigFromControlService(service ControlServices, sender *ProgramSender, ba
 	if base.ListSessions == nil {
 		base.ListSessions = sessionListLoader(service)
 	}
+	if pins, ok := service.(appserver.SessionPinClient); ok {
+		base.SetSessionPinned = pins.SetSessionPinned
+	}
 	if workbench, ok := service.(appserver.SessionWorkbenchClient); ok {
 		base.SessionWorkbench = workbench.ListSessionWorkbench
 		base.AcknowledgeSessionRead = workbench.AcknowledgeSessionRead

@@ -151,7 +151,7 @@ func TestProductSessionWorkbenchWorkerActivity(t *testing.T) {
 		for title, want := range map[string]string{"Worker": workerStatus, "Control": controlStatus} {
 			found := false
 			for line := range strings.SplitSeq(frame, "\n") {
-				text, _, _ := strings.Cut(line, "│")
+				_, text, _ := strings.Cut(line, "│")
 				if strings.Contains(text, title) {
 					t.Logf("%s: %s", phase, strings.TrimSpace(text))
 					found = strings.Contains(text, want)
