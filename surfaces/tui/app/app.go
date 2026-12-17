@@ -471,6 +471,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, m.requestTerminalBackgroundCmd()
 
 	case tea.BackgroundColorMsg:
+		if m.backgroundOwned {
+			return m, nil
+		}
 		m.terminalBg = typed.Color
 		m.terminalDark = typed.IsDark()
 		m.resolveSelectedTheme()
@@ -681,7 +684,7 @@ func newSandboxProgressBar(theme tuikit.Theme) progress.Model {
 }
 
 func (m *Model) requestTerminalBackgroundCmd() tea.Cmd {
-	if m == nil || m.noColor {
+	if m == nil || m.noColor || m.backgroundOwned {
 		return nil
 	}
 	m.armTerminalResponseGuard()

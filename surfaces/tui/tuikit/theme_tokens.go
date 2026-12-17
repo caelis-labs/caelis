@@ -200,7 +200,7 @@ func resolveTokens(t Theme) Tokens {
 		ToolOutputMeta: metadata,
 
 		// Markdown / prose
-		MarkdownHeading:    fgStyle(t.TextPrimary).Bold(true),
+		MarkdownHeading:    fgStyle(firstColor(t.HeadingFg, t.TextPrimary)).Bold(true),
 		MarkdownLink:       fgStyle(t.LinkFg).Underline(true),
 		MarkdownInlineCode: fgStyle(t.CodeFg),
 		MarkdownCodeBlock:  withBg(fgStyle(t.CodeBlockFg), t.CodeBlockBg),

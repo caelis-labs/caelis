@@ -80,6 +80,16 @@ func PaintLineBackground(line string, width int, background color.Color) string 
 // relying on an outer ANSI background surviving resets from nested styles.
 // Explicit cell backgrounds remain authoritative.
 func paintBlockBackground(block string, width int, background color.Color) string {
+	return paintSurface(block, width, background, nil)
+}
+
+// PaintCodeBlock tints the first cell instead of inserting a copyable
+// border or shifting source columns. Explicit token backgrounds win.
+func PaintCodeBlock(block string, width int, background, edge color.Color) string {
+	return paintSurface(block, width, background, edge)
+}
+
+func paintSurface(block string, width int, background, edge color.Color) string {
 	if width <= 0 || background == nil {
 		return block
 	}
@@ -97,6 +107,9 @@ func paintBlockBackground(block string, width int, background color.Color) strin
 			cell := screen.CellAt(x, y)
 			if cell != nil && cell.Style.Bg == nil {
 				cell.Style.Bg = background
+				if x == 0 && edge != nil {
+					cell.Style.Bg = edge
+				}
 			}
 		}
 	}

@@ -4,6 +4,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/caelis-labs/caelis/control/uipreferences"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
@@ -177,4 +180,32 @@ func (m *Model) closeThemePickerForProfileChange() {
 			m.finishPrompt("", nil)
 		}
 	}
+}
+
+// Keep the sampled terminal color separate from temporary theme colors.
+// Focus and resize must never feed our own OSC 11 back into auto selection.
+func (m *Model) backgroundView(content string) tea.View {
+	bg := m.theme.AppBg
+	frame := tea.NewView(content)
+	if bg != nil && m.cfg.SyncBackground && m.terminalBg != nil && m.colorProfile == colorprofile.TrueColor && !m.noColor {
+		m.backgroundOwned = true
+		frame.BackgroundColor = bg
+	} else {
+		if m.backgroundOwned {
+			frame.BackgroundColor = m.terminalBg
+		}
+		if bg != nil && !m.theme.CanInheritBackground() {
+			frame.Content = tuikit.PaintLineBackground(content, m.width, bg)
+		}
+	}
+	return frame
+}
+
+// BackgroundRestoreSequence restores even a preexisting dynamic color after
+// Bubble Tea's OSC 111 reset (which only restores the configured default).
+func (m *Model) BackgroundRestoreSequence() string {
+	if !m.backgroundOwned {
+		return ""
+	}
+	return ansi.SetBackgroundColor(*colorToAnsiPtr(m.terminalBg))
 }

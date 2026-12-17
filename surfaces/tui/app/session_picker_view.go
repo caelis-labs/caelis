@@ -21,9 +21,9 @@ const (
 
 func (m *Model) sessionPickerView(start time.Time) tea.View {
 	m.frameTopTrim = 0
-	content := tuikit.PaintLineBackground(m.renderSessionPicker(), m.width, m.theme.AppBg)
+	content := m.renderSessionPicker()
 	m.observeRender(time.Since(start), len(content), "sessions")
-	view := tea.NewView(content)
+	view := m.backgroundView(content)
 	view.AltScreen, view.ReportFocus = true, true
 	view.MouseMode = tea.MouseModeAllMotion
 	view.WindowTitle = m.windowTitle()

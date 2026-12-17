@@ -123,6 +123,7 @@ const (
 )
 
 type Config struct {
+	SyncBackground         bool // Direct terminal with OSC 11 support and exit restoration.
 	controllerConfig       map[string]controlprompt.ControllerConfigCommand
 	controllerEpoch        string
 	Experimental           appserver.ExperimentalClient
@@ -352,6 +353,7 @@ type Model struct {
 	themeCacheKey        string
 	themeName            string
 	terminalBg           color.Color
+	backgroundOwned      bool
 	terminalDark         bool
 	themePicker          *themePickerState
 	noColor              bool
