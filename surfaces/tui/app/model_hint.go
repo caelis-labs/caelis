@@ -124,3 +124,15 @@ func (m *Model) visibleHintIndex() int {
 	}
 	return best
 }
+
+// The timer only explains how to resynchronize. A pause inside a paste
+// never permits later bytes to run as keyboard shortcuts.
+const terminalPasteHint = "Still pasting… If stuck, paste one character to discard both pastes."
+
+type terminalPasteWaitMsg uint64
+
+func (m *Model) waitForTerminalPaste() tea.Cmd {
+	m.terminalPasteSeq++
+	seq := m.terminalPasteSeq
+	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return terminalPasteWaitMsg(seq) })
+}

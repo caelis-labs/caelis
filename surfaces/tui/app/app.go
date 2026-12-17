@@ -636,6 +636,17 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 		return m, nil
 
+	case tea.PasteStartMsg:
+		return m, m.waitForTerminalPaste()
+	case terminalPasteWaitMsg:
+		if uint64(typed) == m.terminalPasteSeq {
+			return m, m.showHint(terminalPasteHint, hintOptions{priority: HintPriorityHigh})
+		}
+		return m, nil
+	case tea.PasteEndMsg:
+		m.terminalPasteSeq++
+		m.removeHintsByText(terminalPasteHint)
+		return m, nil
 	case tea.PasteMsg:
 		now := time.Now()
 		m.diag.LastInputAt = now

@@ -146,8 +146,10 @@ func startTUIUpdateCheck(ctx context.Context, storeDir string, sender *tuiapp.Pr
 }
 
 func tuiProgramOptions(stdin io.Reader, stdout io.Writer, ctx context.Context, fps int) []tea.ProgramOption {
+	input, filter := terminalPasteInput(stdin)
 	options := []tea.ProgramOption{
-		tea.WithInput(stdin),
+		tea.WithInput(input),
+		tea.WithFilter(filter),
 		tea.WithOutput(stdout),
 		tea.WithContext(ctx),
 	}
