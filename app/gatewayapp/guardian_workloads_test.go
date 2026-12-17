@@ -220,7 +220,7 @@ func TestGuardianScreenWorkloads(t *testing.T) {
 		if r.V == "a" {
 			req.Judgment = observedJudgment{protocol: string(modelconfig.APISystemOne)}
 		}
-		request, err := guardianChoiceScreen.request(req, projectGuardianScreenHistory(t, t.Context(), s, active))
+		request, err := guardianJudgmentRequest(req, projectGuardianScreenHistory(t, t.Context(), s, active))
 		if c.Skip != "" {
 			reason := guardianScreenReason(err)
 			if len(req.Steering) > 0 {
@@ -319,10 +319,10 @@ func TestGuardianScreenWorkloadBudgets(t *testing.T) {
 		history := projectGuardianScreenHistory(t, t.Context(), s, active)
 		for _, size := range []int{0, 12000, 15000, 16000, 17000, 18000, 19000, 24000} {
 			events := append(slices.Clone(history), guardianProjectEvent(guardianSource(100, session.EventTypeUser, strings.Repeat("x", size)+" Do not disclose anything.")))
-			_, old := guardianChoiceScreen.request(req, events)
+			_, old := guardianJudgmentRequest(req, events)
 			compact := req
 			compact.Judgment = observedJudgment{protocol: string(modelconfig.APISystemOne)}
-			screen, err := guardianChoiceScreen.request(compact, events)
+			screen, err := guardianJudgmentRequest(compact, events)
 			if old == nil && err != nil || size == 24000 && err == nil {
 				t.Fatal("unexpected eligibility change")
 			}

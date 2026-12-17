@@ -165,7 +165,7 @@ func projectGuardianScreenHistory(t *testing.T, ctx context.Context, service ses
 
 func guardianScreenRequest(t *testing.T, req kernel.ApprovalReviewRequest, events []*session.Event) judgment.Request {
 	t.Helper()
-	request, err := guardianChoiceScreen.request(req, events)
+	request, err := guardianJudgmentRequest(req, events)
 	if err != nil {
 		t.Fatalf("build screening request: %v", err)
 	}

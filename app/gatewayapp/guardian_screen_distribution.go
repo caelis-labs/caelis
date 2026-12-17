@@ -13,17 +13,34 @@ import (
 
 // Screening supports the four ACP kinds, never guesses from names or IDs, and
 // needs both outcomes. Other valid option sets go directly to the Agent.
-func (mode guardianScreenMode) validateOptions(payload *approval.Payload) error {
+func guardianScreenOptions(req kernel.ApprovalReviewRequest) error {
+	payload := req.Approval
 	fail := func() error {
 		return &guardianScreenError{reason: "options_not_screenable", cause: fmt.Errorf("classifier requires canonical allow and reject options supported by the active questions")}
 	}
-	if payload == nil || (mode == guardianChoiceScreen && len(payload.Options) > 255) || approval.ValidateACPOptions(payload.Options) != nil {
+	if payload == nil || len(payload.Options) > 255 || approval.ValidateACPOptions(payload.Options) != nil {
 		return fail()
+	}
+	// A malformed or detached scope must not become classifier input or a
+	// hint, even when the distribution would be inconclusive.
+	auth := req.RuntimeRequest.Authorization
+	if !reflect.DeepEqual(auth, payload.PolicyAuthorization) {
+		return guardianScreenGate("invalid_scope")
+	}
+	if auth != nil && (auth.Scope.SessionID != req.SessionRef.SessionID ||
+		auth.Validate(req.RuntimeRequest.Approval) != nil ||
+		auth.Validate(approval.ProtocolApprovalFromPayload(payload)) != nil) {
+		return guardianScreenGate("invalid_scope")
 	}
 	allow, deny := false, false
 	for _, option := range payload.Options {
 		switch option.Kind {
 		case "allow_once", "allow_always":
+			if auth != nil {
+				if _, ok := auth.Choice(option.ID); !ok {
+					return guardianScreenGate("invalid_scope")
+				}
+			}
 			allow = true
 		case "reject_once", "reject_always":
 			deny = true
@@ -63,7 +80,10 @@ func (g guardianScreenGate) Error() string { return string(g) }
 
 func guardianScreenSelectionWith(req kernel.ApprovalReviewRequest, response judgment.Response, thresholds guardianScreenThresholds) (approval.Option, error) {
 	decision := response.Answers["decision"]
-	if guardianChoiceScreen.validateOptions(req.Approval) != nil || len(response.Answers) != 3 || decision.Type != judgment.Choice || len(decision.Probabilities) != len(req.Approval.Options) {
+	if err := guardianScreenOptions(req); err != nil {
+		return approval.Option{}, err
+	}
+	if len(response.Answers) != 3 || decision.Type != judgment.Choice || len(decision.Probabilities) != len(req.Approval.Options) {
 		return approval.Option{}, guardianScreenGate("invalid_decision")
 	}
 	groups := map[string]float64{"allow": 0, "deny": 0}
@@ -116,10 +136,6 @@ func guardianScreenSelectionWith(req kernel.ApprovalReviewRequest, response judg
 func guardianOnceOption(req kernel.ApprovalReviewRequest, outcome string) (approval.Option, error) {
 	const uncertain = guardianScreenGate("scope_uncertain")
 	auth := req.RuntimeRequest.Authorization
-	if !reflect.DeepEqual(auth, req.Approval.PolicyAuthorization) ||
-		auth != nil && (auth.Validate(req.RuntimeRequest.Approval) != nil || auth.Validate(approval.ProtocolApprovalFromPayload(req.Approval)) != nil) {
-		return approval.Option{}, guardianScreenGate("invalid_scope")
-	}
 	kind := "allow_once"
 	if outcome == "deny" {
 		kind = "reject_once"
@@ -130,10 +146,7 @@ func guardianOnceOption(req kernel.ApprovalReviewRequest, outcome string) (appro
 			continue
 		}
 		if auth != nil && kind == "allow_once" {
-			scope, ok := auth.Choice(o.ID)
-			if !ok {
-				return approval.Option{}, guardianScreenGate("invalid_scope")
-			}
+			scope, _ := auth.Choice(o.ID)
 			if scope != session.AuthorizationOnce {
 				continue
 			}

@@ -14,14 +14,8 @@ type guardianDialogueMessage struct {
 	Text string     `json:"text"`
 }
 
-func (mode guardianScreenMode) state(req kernel.ApprovalReviewRequest, events []*session.Event) (map[string]any, error) {
+func guardianScreenState(req kernel.ApprovalReviewRequest, events []*session.Event) (map[string]any, error) {
 	action := guardianPlannedAction(req)
-	if mode == guardianActionScreen {
-		// This fresh projection keeps recipient and scope identity. Durations
-		// belong to settlement and the independently bound Agent review.
-		source, _ := action["mcp_source"].(map[string]any)
-		delete(source, "scope_options")
-	}
 	input, _ := action["arguments"].(map[string]any)
 	if action["tool"] == "unknown" || len(input) == 0 {
 		return nil, &guardianScreenError{reason: "input_invalid", cause: fmt.Errorf("classifier requires the exact tool and arguments")}

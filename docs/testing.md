@@ -339,30 +339,28 @@ Keep stress cases separate, count only correct direct options and report both
 all approvals and screened subsets. `TestGuardianScreenWorkloadBudgets`
 checks input eligibility only.
 
-`TestGuardianScreenActionPairs` verifies the isolated five-predicate experiment.
-Product reviewers use Choice. The experiment leaves option IDs and durations
-out of the batch, keeps the exact target, payload and source, and applies
-separate gates to relevance, authorization, risk, conflict and missing facts.
-An allow needs decisive relevance and coverage, risk at most 0.10 and both
-normal approval evidence checks. A refusal needs decisive conflict and
-noncoverage with unknown at most 0.15. Each decisive predicate must clear
-the same odds and margin as Choice against its complement. Both methods use
-the same one-use settlement and independent Agent fallback.
+`TestGuardianScreenAcceptance` rebuilds a separate labeled set from
+`guardian_acceptance.jsonl` and scores `guardian_acceptance_receipts.jsonl`.
+Each row indexes an input from zero. The two protocols alternate first by
+index. The canonical hash covers the entire JSON judgment request before
+transport encoding. An empty hash identifies a skip before inference.
+Milliseconds cover reviewer entry through a direct decision or the stop at
+Agent resolution. Keep daily and stress results separate, include skipped
+approvals in the daily denominator and check the selected permission scope.
+The two calls on the same library task are correlated.
 
-In `guardian_action_pairs.jsonl`, `i` indexes `guardianActionCases` from zero.
-The first eight reuse the paired pilot fixtures, the next eight reference
-workloads and the final twelve come from `guardian_action_inputs.jsonl`.
-The `action` suffix uses `guardian_action_pilot_questions.json`, `refined`
-uses the revised questions, and `choice` uses the production questions.
-`canonical` hashes the JSON judgment request before transport encoding.
-`ms` measures reviewer entry through direct decision or stopping at Agent
-resolution. The two providers alternate first by case index. On held-out
-inputs, even indices start with the action method and odd indices with Choice.
-Keep renamed tools in their original family. Their results are correlated.
+`guardian_comparison.jsonl` contains development observations only. Its
+`case` names a screen fixture or the family/tool from
+`guardian_action_inputs.jsonl`. The variant suffix identifies original
+options (`choice`), just the two one-use options (`once`), or an action
+judgment with covered, conflict and review outcomes (`layer`). Each row
+includes a canonical request hash, distribution, unknown and violation estimates, selected
+option or first failed check, milliseconds and reported token counts. Only
+the original option protocol runs in the product.
 
-`TestGuardianScreenHintRecordedReviewPairs` and `TestGuardianScreenHintActionPairs`
-compare scripted reviews with and without a checklist. Their token estimates
-and local timings cannot measure a real Agent's accuracy or cost.
+`TestGuardianScreenHintRecordedReviewPairs` and the acceptance test compare
+scripted reviews with and without a checklist. Their token estimates and
+local timings cannot measure a real Agent's accuracy or cost.
 
 `TestGuardianJevCascadeE2E` uses `CAELIS_JEV_CASCADE_E2E=1`, the same Jev
 provider selection, and `CAELIS_GUARDIAN_E2E_MODEL` (a saved generative alias) to

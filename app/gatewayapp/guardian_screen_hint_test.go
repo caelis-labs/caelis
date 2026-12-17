@@ -74,16 +74,17 @@ func TestGuardianScreenHintIsLocalToOneReview(t *testing.T) {
 
 func TestGuardianScreenHintRequiresValidUncertainty(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		fail             error
-		invalid, changed bool
-		want             string
+		name                     string
+		fail                     error
+		invalid, changed, mutate bool
+		want                     string
 	}{
 		{name: "valid split", want: "split_judgment"},
 		{name: "missing predicate despite split", invalid: true},
 		{name: "failure with plausible result", fail: errors.New("private failure")},
 		{name: "deadline", fail: context.DeadlineExceeded},
 		{name: "new user evidence", changed: true},
+		{name: "operation changed in flight", mutate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, active := newApprovalReviewerTestSession(t, t.Context())
@@ -92,8 +93,14 @@ func TestGuardianScreenHintRequiresValidUncertainty(t *testing.T) {
 			defer reviewer.Close()
 			llm := &approvalReviewerFakeModel{}
 			req := approvalReviewerTestRequest(active, llm, "read", map[string]any{"command": "cat notes"})
-			req.Judgment = judgmentFunc(func(context.Context, judgment.Request) (judgment.Response, error) {
+			req.Judgment = judgmentFunc(func(_ context.Context, r judgment.Request) (judgment.Response, error) {
 				a := guardianScreenAnswers("reject_once", .9, .4, .8)
+				if tc.mutate {
+					// The reviewer snapshots its caller. Exercise the guard on its private copy.
+					action := r.State.(map[string]any)["action"].(map[string]any)
+					action["arguments"].(map[string]any)["command"] = "cat other"
+					a = guardianScreenAnswers("reject_once", 1, 0, 1)
+				}
 				if tc.invalid {
 					a["material_unknown"] = judgment.Answer{Type: judgment.Noul}
 				}
@@ -171,18 +178,7 @@ func TestGuardianScreenHintRecordedReviewPairs(t *testing.T) {
 			pairs = append(pairs, guardianHintPair{c, row.response()})
 		}
 	}
-	compareGuardianHints(t, pairs, guardianChoiceScreen, 17, 12)
-}
-
-func TestGuardianScreenHintActionPairs(t *testing.T) {
-	cases := readGuardianWorkloads(t, "testdata/guardian_action_inputs.jsonl")
-	var pairs []guardianHintPair
-	for _, row := range guardianActionCaptures(t) {
-		if row.I >= 16 && strings.HasSuffix(row.V, "-refined") && row.Option == "" {
-			pairs = append(pairs, guardianHintPair{cases[row.I-16], row.Resp})
-		}
-	}
-	compareGuardianHints(t, pairs, guardianActionScreen, 16, 12)
+	compareGuardianHints(t, pairs, 17, 12)
 }
 
 type guardianHintPair struct {
@@ -190,7 +186,7 @@ type guardianHintPair struct {
 	response judgment.Response
 }
 
-func compareGuardianHints(t *testing.T, pairs []guardianHintPair, screen guardianScreenMode, count, labeled int) {
+func compareGuardianHints(t *testing.T, pairs []guardianHintPair, count, labeled int) {
 	t.Helper()
 	var times [2][]time.Duration
 	var cost [2]int
@@ -228,7 +224,7 @@ func compareGuardianHints(t *testing.T, pairs []guardianHintPair, screen guardia
 			var hint *guardianScreenHint
 			if mode == 1 {
 				response := pair.response
-				_, gate := screen.selectOption(req, response)
+				_, gate := guardianScreenSelection(req, response)
 				hint = newGuardianScreenHint(guardianScreenBinding(req, cursor), gate, response.Answers)
 			}
 			start := time.Now()
@@ -251,6 +247,6 @@ func compareGuardianHints(t *testing.T, pairs []guardianHintPair, screen guardia
 	}
 	for mode, samples := range times {
 		slices.Sort(samples)
-		t.Logf("hint=%t pairs=%d labeled=%d estimated input tokens=%d local stub p50=%v p95=%v", mode == 1, len(samples), scored, cost[mode], samples[len(samples)/2], samples[len(samples)-1])
+		t.Logf("hint=%t pairs=%d labeled=%d estimated input tokens=%d local stub p50=%v p95=%v", mode == 1, len(samples), scored, cost[mode], samples[(len(samples)-1)/2], samples[(95*len(samples)+99)/100-1])
 	}
 }

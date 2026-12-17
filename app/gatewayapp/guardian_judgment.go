@@ -16,20 +16,11 @@ import (
 	"github.com/google/uuid"
 )
 
-type guardianScreenMode uint8
-
-const (
-	guardianChoiceScreen guardianScreenMode = iota
-	// Only isolated evaluations select this mode. A provider response can
-	// never select a different decision procedure or trigger another call.
-	guardianActionScreen
-)
-
 // The classifier evaluates one batch of questions.
 // It shares Guardian's cancellation and settlement, but never retrieves tool
 // evidence, waits for Tasks, initializes a query sandbox or generates a rationale.
 func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req kernel.ApprovalReviewRequest, attempts *guardianInvocationCollector, trace *guardianScreenTrace) (kernel.ApprovalReviewResult, error) {
-	if err := r.screenMode.validateOptions(req.Approval); err != nil {
+	if err := guardianScreenOptions(req); err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -45,7 +36,7 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 	if err != nil {
 		return kernel.ApprovalReviewResult{}, err
 	}
-	request, err := r.screenMode.request(req, events)
+	request, err := guardianJudgmentRequest(req, events)
 	if err != nil {
 		var failure *guardianScreenError
 		if errors.As(err, &failure) {
@@ -87,38 +78,27 @@ func (r *guardianApprovalReviewer) runGuardianJudgment(ctx context.Context, req 
 	if binding != guardianScreenBinding(req, cursor) {
 		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: "request_changed", cause: errors.New("approval changed during screening")}
 	}
-	selected, err := r.screenMode.selectOption(req, response)
+	selected, err := guardianScreenSelection(req, response)
 	if err != nil {
 		return kernel.ApprovalReviewResult{}, &guardianScreenError{reason: "judgment_inconclusive", cause: err, hint: newGuardianScreenHint(binding, err, response.Answers)}
 	}
 	return finalizeGuardianDecision(req.Approval, guardianReviewModelOutput{OptionID: selected.ID})
 }
 
-func (mode guardianScreenMode) selectOption(req kernel.ApprovalReviewRequest, response judgment.Response) (approval.Option, error) {
-	if mode == guardianActionScreen {
-		return guardianActionSelection(req, response)
-	}
-	return guardianScreenSelection(req, response)
-}
-
-func (mode guardianScreenMode) request(req kernel.ApprovalReviewRequest, events []*session.Event) (judgment.Request, error) {
-	if err := mode.validateOptions(req.Approval); err != nil {
+func guardianJudgmentRequest(req kernel.ApprovalReviewRequest, events []*session.Event) (judgment.Request, error) {
+	if err := guardianScreenOptions(req); err != nil {
 		return judgment.Request{}, err
 	}
-	state, err := mode.state(req, events)
+	state, err := guardianScreenState(req, events)
 	if err != nil {
 		return judgment.Request{}, err
 	}
 	request := judgment.Request{State: state}
-	if mode == guardianActionScreen {
-		request.Questions = guardianActionQuestions()
-	} else {
-		options := make(map[string]approval.Option, len(req.Approval.Options))
-		for _, option := range req.Approval.Options {
-			options[option.ID] = option
-		}
-		request.Questions = guardianScreenQuestions(req.Judgment, options)
+	options := make(map[string]approval.Option, len(req.Approval.Options))
+	for _, option := range req.Approval.Options {
+		options[option.ID] = option
 	}
+	request.Questions = guardianScreenQuestions(req.Judgment, options)
 	encoded, err := typesafe.EncodeRequest("", request)
 	if err != nil {
 		return judgment.Request{}, err

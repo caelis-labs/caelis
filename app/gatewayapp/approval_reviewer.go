@@ -28,7 +28,6 @@ type guardianApprovalReviewer struct {
 	conversations *guardianConversationManager
 	diagnostics   *slog.Logger
 	screenLog     *slog.Logger
-	screenMode    guardianScreenMode
 	accountingMu  sync.Mutex
 	accounting    map[string]approvalReviewAccounting
 	reviews       sync.WaitGroup

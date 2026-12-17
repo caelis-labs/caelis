@@ -862,7 +862,8 @@ through the typed `approval.JudgmentResolver` contract. Its input contains only
 ordered user/assistant dialogue and the same exact current action used by Agent
 review, including its Runtime-bound sandbox facts when supplied. It never
 retains approval history, queries tools, or reads past tool observations. It
-creates neither a generative LLM nor a query sandbox. The projected state and questions share a 24,000-byte local budget in
+creates neither a generative LLM nor a query sandbox. The projected state and
+questions share a 24,000-byte local budget in
 compact JSON before the provider envelope. Literal `<`, `>` and `&` need no
 HTML escaping. Oversized input goes to Agent review with user constraints
 and action intact. The ten-second screen deadline includes lane acquisition,
@@ -895,7 +896,9 @@ misses the odds requirement. The scalar confidence describes distribution
 concentration and does not decide the result. Group totals tolerate 0.01
 rounding error. Direct settlement requires exactly one eligible one-use
 option for the winning outcome. Native grants must also have a matching typed
-binding. A Session grant carried as ACP `allow_once` is ineligible. Missing,
+binding. The reviewer checks both copies of the grant, the Session and
+the mapping of every offered allow option before inference and at settlement.
+A Session grant carried as ACP `allow_once` is ineligible. Missing,
 inconsistent or ambiguous scope goes to Agent review even if one option
 has all the probability mass. Screening cannot grant Session or persistent
 permission or select a persistent refusal. Direct approval additionally requires

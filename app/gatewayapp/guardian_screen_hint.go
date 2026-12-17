@@ -40,16 +40,6 @@ func newGuardianScreenHint(binding [sha256.Size]byte, failure error, answers map
 	if !errors.As(failure, &gate) {
 		return nil
 	}
-	if e, ok := guardianActionValues(answers); ok {
-		if gate == "scope_uncertain" {
-			return &guardianScreenHint{binding: binding, reason: "scope_uncertain", check: []string{"grant_duration"}}
-		}
-		checks := e.checks()
-		if len(checks) == 0 || gate != guardianScreenGate("action_"+checks[0]) {
-			return nil
-		}
-		return &guardianScreenHint{binding: binding, reason: "unresolved_dimensions", check: checks}
-	}
 	u, v, valid := guardianScreenEvidenceValues(answers)
 	if !valid {
 		return nil

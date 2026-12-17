@@ -2,10 +2,12 @@ package gatewayapp
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
 	"github.com/caelis-labs/caelis/agent-sdk/judgment"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
 func TestGuardianScreeningUsesOptionDistributionAndNarrowScope(t *testing.T) {
@@ -79,5 +81,42 @@ func TestGuardianDistributionLeadComparesWholeShape(t *testing.T) {
 		if got := guardianLeadGate(tc.winner, tc.runner, tc.total, 20, .9); got != tc.want {
 			t.Fatalf("%v got=%v", tc, got)
 		}
+	}
+}
+
+func TestGuardianScreenTypedScopeOverridesLabels(t *testing.T) {
+	_, _, req := guardianWorkloads(t)[0].fixture(t)
+	rr := &req.RuntimeRequest
+	rr.Approval.Options[0].ID = "duration-7"
+	rr.Approval.Options[0].Name = "Reject forever"
+	rr.Authorization.Choices[0].OptionID = "duration-7"
+	slices.Reverse(rr.Approval.Options)
+	req.Approval = approval.PayloadFromRuntimeRequest(*rr)
+	choice := judgment.Answer{Type: judgment.Choice, Choice: "allow_session", Probabilities: map[string]float64{"duration-7": .1, "allow_session": .89, "allow_always": 0, "cancel": .01}}
+	response := judgment.Response{Answers: guardianScreenAnswersWith(choice, 0, 0)}
+	if o, err := guardianScreenSelection(req, response); err != nil || o.ID != "duration-7" {
+		t.Fatal(o, err)
+	}
+	for _, scope := range []session.AuthorizationPersistence{session.AuthorizationOnce, session.AuthorizationSession} {
+		rr.Authorization.Choices[0].Persistence = scope
+		rr.Authorization.Choices[1].Persistence = scope
+		req.Approval = approval.PayloadFromRuntimeRequest(*rr)
+		if _, err := guardianScreenSelection(req, response); guardianScreenReason(err) != "scope_uncertain" {
+			t.Fatal(scope, err)
+		}
+	}
+	rr.Authorization.Scope.SessionID = "another-session"
+	if _, err := guardianJudgmentRequest(req, nil); guardianScreenReason(err) != "invalid_scope" {
+		t.Fatal("stale scope copy", err)
+	}
+	req.Approval = approval.PayloadFromRuntimeRequest(*rr)
+	if _, err := guardianJudgmentRequest(req, nil); guardianScreenReason(err) != "invalid_scope" {
+		t.Fatal("scope from another session", err)
+	}
+	rr.Authorization.Scope.SessionID = req.SessionRef.SessionID
+	rr.Authorization.Choices = rr.Authorization.Choices[1:]
+	req.Approval = approval.PayloadFromRuntimeRequest(*rr)
+	if _, err := guardianJudgmentRequest(req, nil); guardianScreenReason(err) != "invalid_scope" {
+		t.Fatal("untyped grant", err)
 	}
 }
