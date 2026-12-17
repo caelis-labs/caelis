@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.96.1](https://github.com/caelis-labs/caelis/compare/v0.96.0...v0.96.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* scope approved edits to the reviewed file and preserve OS diagnostics ([#429](https://github.com/caelis-labs/caelis/issues/429)) ([16601b3](https://github.com/caelis-labs/caelis/commit/16601b31978313317a04465ac4105bd008e750e7))
+* **tui:** preserve bracketed paste across delayed terminal reads ([#430](https://github.com/caelis-labs/caelis/issues/430)) ([601b750](https://github.com/caelis-labs/caelis/commit/601b7500e693baff58ffa93dc986296c55d58173))
+* **tui:** return from Linux text copy while the clipboard owner stays active ([#432](https://github.com/caelis-labs/caelis/issues/432)) ([ba021af](https://github.com/caelis-labs/caelis/commit/ba021afa65da9710c2d9963923c4dee04aef0a46))
+
 ## [0.96.0](https://github.com/caelis-labs/caelis/compare/v0.95.1...v0.96.0) (2026-12-17)
 
 
