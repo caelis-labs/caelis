@@ -147,19 +147,7 @@ func (bundle desktopWorldRelease) materialize(ctx context.Context, storeDir stri
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
-	if err := bundle.archive.walk(func(rel string, mode fs.FileMode, src io.Reader) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		dest := filepath.Join(tmp, rel)
-		if mode.IsDir() {
-			return os.MkdirAll(dest, 0o700)
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-			return err
-		}
-		return extractBuiltinEntry(src, mode, dest)
-	}); err != nil {
+	if err := bundle.archive.extract(ctx, tmp, extractBuiltinEntry); err != nil {
 		return "", err
 	}
 	if err := verifyDesktopWorldBundle(tmp, bundle.files); err != nil {

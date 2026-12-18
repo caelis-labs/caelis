@@ -5,12 +5,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 type builtinArchive struct {
@@ -92,4 +95,51 @@ func (a builtinArchive) walk(visit func(string, fs.FileMode, io.Reader) error) e
 		return fmt.Errorf("unsupported builtin archive format: %s", a.name)
 	}
 	return nil
+}
+
+// Cold startup installs hundreds of small files into one private staging
+// tree. Keep archive reads serial, overlap independent writes and join them
+// before verification, publication or cleanup. Stream large entries directly.
+func (a builtinArchive) extract(ctx context.Context, tmp string, write func(io.Reader, fs.FileMode, string) error) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var writers sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	err := a.walk(func(rel string, mode fs.FileMode, src io.Reader) error {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		dest := filepath.Join(tmp, rel)
+		if mode.IsDir() {
+			return os.MkdirAll(dest, 0o700)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			return err
+		}
+		const small = 64 << 10
+		data, err := io.ReadAll(io.LimitReader(src, small+1))
+		if err != nil {
+			return err
+		}
+		if len(data) > small {
+			return write(io.MultiReader(bytes.NewReader(data), src), mode, dest)
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+		writers.Go(func() {
+			defer func() { <-slots }()
+			if err := write(bytes.NewReader(data), mode, dest); err != nil {
+				cancel(err)
+			}
+		})
+		return nil
+	})
+	if err != nil {
+		cancel(err)
+	}
+	writers.Wait()
+	return context.Cause(ctx)
 }
