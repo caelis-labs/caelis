@@ -44,10 +44,15 @@ return {content:contents.data.content, marker:"BOT_FILE_" + "SOURCE"};
 		},
 		scripts: map[string]string{
 			"BOT_BIND": `
-const savedProfileTools = {Read, WebSearch, RunCommand, PublishArtifact};
+const savedProfileTools = {Read, WebSearch, RunCommand};
 for (const name of [...Object.keys(savedProfileTools), "ViewImage"]) {
   if ((await tools.search({name})).name !== name || typeof tools.native[name] !== "function")
     throw Error("missing selected tool: " + name);
+}
+for (const name of ["ReadResource", "PublishArtifact"]) {
+  if (typeof globalThis[name] !== "undefined" || typeof tools.native[name] !== "undefined" ||
+      (await tools.search({name})).code !== "not_found" || (await tools.call(name, {})).code !== "not_found")
+    throw Error("retired tool was installed: " + name);
 }
 if (typeof ListThreads !== "undefined" || typeof Plan !== "undefined")
   throw Error("unselected tool was installed");
@@ -87,7 +92,7 @@ return "BOT_STALE_" + "BLOCKED";
 	profile.Execution = "workspace-write"
 	profile.Permissions.Mode = "danger-full-access"
 	profile.Workspace.CWD = workspace
-	profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetWeb, sessionprofile.ToolSetShell, sessionprofile.ToolSetArtifacts}
+	profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetWeb, sessionprofile.ToolSetShell}
 	created, err := client.CreateSession(ctx, appserver.CreateSessionRequest{
 		WriteBase: appserver.WriteBase{OperationID: "bot-tool-sets-create"}, Profile: &profile,
 	})
@@ -100,7 +105,7 @@ return "BOT_STALE_" + "BLOCKED";
 		t.Fatal(err)
 	}
 	defer feed.Subscription.Close()
-	botTools := []string{"Glob", "Grep", "Patch", "PublishArtifact", "Read", "ReadResource", "RunCommand", "Skill", "Task", "ViewImage", "WebFetch", "WebSearch", "Write", "js_exec"}
+	botTools := []string{"Glob", "Grep", "Patch", "Read", "RunCommand", "Skill", "Task", "ViewImage", "WebFetch", "WebSearch", "Write", "js_exec"}
 	promptAtomicCapabilityClientWithMCPApproval(t, ctx, client, sid, "bot-file", "BOT_FILE", "")
 	checkProfileToolRequest(t, provider.lastRequest(), botTools, false, "BOT_FILE_SOURCE", "PROFILE_READ_OK")
 	checkProfileFileSource(t, provider.lastRequest(), true)
@@ -135,7 +140,7 @@ return "BOT_STALE_" + "BLOCKED";
 	}
 	promptAtomicCapabilityClientWithMCPApproval(t, ctx, client, legacy.SessionID, "legacy-workspace-tools", "BASIC", "")
 	checkProfileToolRequest(t, provider.lastRequest(), []string{
-		"ListThreads", "PublishArtifact", "Read", "ReadMessages", "ReadResource", "ReadThread", "RunCommand", "SendMessage", "Skill", "StartThread", "Task", "WaitThread", "js_exec",
+		"ListThreads", "Read", "ReadMessages", "ReadThread", "RunCommand", "SendMessage", "Skill", "StartThread", "Task", "WaitThread", "js_exec",
 	}, true)
 	checkProfileFileSource(t, provider.lastRequest(), false)
 }
@@ -362,6 +367,11 @@ await savedListThreads({});
 return "TOOL_SETS_" + "ENABLED";
 `,
 		"SETS_OFF": `
+for (const name of ["ReadResource", "PublishArtifact"]) {
+  if (typeof globalThis[name] !== "undefined" || typeof tools.native[name] !== "undefined" ||
+      (await tools.search({name})).code !== "not_found" || (await tools.call(name, {})).code !== "not_found")
+    throw Error("retired tool was installed: " + name);
+}
 if (typeof ListThreads !== "undefined" || typeof tools.native.ListThreads !== "undefined")
   throw Error("collaboration binding survived");
 const page = await tools.search({query:"ListThreads"});
@@ -378,6 +388,11 @@ if (!await absent(() => savedListThreads({})) ||
 return "TOOL_SETS_" + "DISABLED";
 `,
 		"SETS_REOPENED": `
+for (const name of ["ReadResource", "PublishArtifact"]) {
+  if (typeof globalThis[name] !== "undefined" || typeof tools.native[name] !== "undefined" ||
+      (await tools.search({name})).code !== "not_found" || (await tools.call(name, {})).code !== "not_found")
+    throw Error("retired tool was installed: " + name);
+}
 if (typeof ListThreads !== "undefined") throw Error("collaboration was restored");
 await tools.search({name:"documents__lookup"});
 const document = await tools.call("documents__lookup",{});

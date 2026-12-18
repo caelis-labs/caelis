@@ -6,6 +6,7 @@ package sessionprofile
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
@@ -185,6 +186,7 @@ func (c *Configuration) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*c = Configuration(value)
+	c.Profile.dropRetiredToolSets()
 	return nil
 }
 
@@ -337,6 +339,24 @@ type Binding struct {
 	CreationRevision *uint64        `json:"creation_revision,omitempty"`
 	Archived         bool           `json:"archived"`
 	Child            *ChildRelation `json:"child,omitempty"`
+}
+
+// UnmarshalJSON reads historical creation records without changing their digest.
+func (b *Binding) UnmarshalJSON(raw []byte) error {
+	type alias Binding
+	var value alias
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	*b = Binding(value)
+	b.Profile.dropRetiredToolSets()
+	return nil
+}
+
+// Only stored bindings and configuration snapshots can predate native file
+// delivery. Keep an explicit empty selection until those records age out.
+func (p *Profile) dropRetiredToolSets() {
+	p.ToolSets = slices.DeleteFunc(p.ToolSets, func(set ToolSet) bool { return set == "artifacts" })
 }
 
 // ChildRelation is a Host-admitted profile child, never caller-selected

@@ -8,8 +8,6 @@ const (
 	CapabilityNativeExecution           = "session-native-execution-v1"
 	CapabilityWorkspaceBinding          = "session-workspace-binding-v1"
 	CapabilityBackgroundActivation      = "session-background-activation-v1"
-	CapabilityResourceTransfer          = "session-resource-transfer-v1"
-	CapabilityMediaResources            = "session-media-resources-v1"
 	CapabilityNativePlugins             = "session-native-plugins-v1"
 	CapabilityNativePluginConfiguration = "native-session-plugin-configuration-v1"
 	CapabilityAtomicCapabilities        = "session-atomic-capabilities-v1"

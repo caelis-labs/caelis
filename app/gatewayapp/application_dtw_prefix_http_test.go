@@ -74,7 +74,7 @@ func TestApplicationDesktopWorldPrefixOnColdAndRestoredSessionHTTP(t *testing.T)
 				profile.Workspace.CWD = workspace
 				profile.Execution = "workspace-write"
 				profile.Permissions.Mode = "danger-full-access"
-				profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetWeb, sessionprofile.ToolSetShell, sessionprofile.ToolSetArtifacts, sessionprofile.ToolSetComputerUse}
+				profile.ToolSets = []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetWeb, sessionprofile.ToolSetShell, sessionprofile.ToolSetComputerUse}
 				profile.MCPServers = []sessionprofile.MCPServer{{Name: "other", Transport: mcp.TransportStreamableHTTP, URL: other.URL}}
 				result, err := client.CreateSession(ctx, appserver.CreateSessionRequest{
 					WriteBase: appserver.WriteBase{OperationID: "dtw-create"}, Profile: &profile,
@@ -194,7 +194,7 @@ func TestApplicationDesktopWorldPrefixOnColdAndRestoredSessionHTTP(t *testing.T)
 			available := phase != "unavailable"
 			if names["dtw__apps"] != available || names["dtw__exec"] != available ||
 				names["other__apps"] || names["other__exec"] || names["StartThread"] || names["Plan"] ||
-				!names["RunCommand"] || !names["Read"] || !names["WebFetch"] || !names["PublishArtifact"] {
+				!names["RunCommand"] || !names["Read"] || !names["WebFetch"] || names["PublishArtifact"] || names["ReadResource"] {
 				t.Fatalf("initial tools for %s = %v", phase, names)
 			}
 			if available {

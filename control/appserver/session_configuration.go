@@ -57,14 +57,6 @@ func (s *CommandService) withTransactionReceipt(ctx context.Context, intent Oper
 			if result.BackgroundGrant.SessionID != intent.SessionID {
 				return ErrOperationConflict
 			}
-		case ActionSessionResource:
-			result.SessionResource = new(sessionprofile.Resource)
-			if err := json.Unmarshal(raw, result.SessionResource); err != nil {
-				return err
-			}
-			if result.SessionResource.SessionID != intent.SessionID {
-				return ErrOperationConflict
-			}
 		default:
 			return ErrOperationConflict
 		}

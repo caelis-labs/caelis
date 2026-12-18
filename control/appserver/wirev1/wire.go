@@ -146,8 +146,6 @@ func marshalWireValueUnchecked(value any) ([]byte, error) {
 		return marshalWriteRequest(typed, typed.ExpectedRevision)
 	case appserver.RevokeSessionBackgroundGrantRequest:
 		return marshalWriteRequest(typed, typed.ExpectedRevision)
-	case appserver.SessionResourceRequest:
-		return marshalWriteRequest(typed, typed.ExpectedRevision)
 	case sessionprofile.Binding:
 		fields, err := marshalObject(typed)
 		if err != nil {

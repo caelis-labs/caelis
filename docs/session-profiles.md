@@ -29,8 +29,7 @@ Task, terminal, participant and approval routes.
 Explicit profiles require `session-profiles-v1`. Optional functions advertise
 `session-hot-configuration-v1`, `session-native-execution-v1`,
 `session-workspace-binding-v1`, `session-background-activation-v1`,
-`session-resource-transfer-v1`, `session-model-capabilities-v1`,
-`session-media-resources-v1`,
+`session-model-capabilities-v1`,
 `session-guardian-review-v1`, `runtime-agent-team-v1`, and
 `session-atomic-capabilities-v1`. Hosts that enforce
 [pinned MCP source consent](#pinned-mcp-source-consent) also advertise
@@ -55,8 +54,7 @@ Paths below are relative to `/api/control/v1`:
 | Original command result | `GET /operations/{operation_id}` |
 | Background authorization | `GET/POST /sessions/{session_id}/background-grants`; `GET .../{grant_id}`; `POST .../{grant_id}/revoke` |
 | Historical callback receipts | `GET /sessions/{session_id}/tool-calls` and `GET .../{call_id}` |
-| Immutable resource upload | `POST /sessions/{session_id}/resources` |
-| Resource descriptor and bytes | `GET /sessions/{session_id}/resources/{resource_id}` and `/content` |
+| Historical resource content | `GET /sessions/{session_id}/resources/{resource_id}/content` |
 
 There are no `/application/*` routes. Old application credentials are not accepted.
 Background revocation uses a stable operation ID.
@@ -69,9 +67,9 @@ also use `If-Match` where specified. IDs are shared across actions for one
 principal. A different payload, target or action under a retained ID conflicts.
 
 The common Control ledger records intent before dispatch and the original result
-afterward. Configuration, resource and background-grant mutations commit their
+afterward. Configuration and background-grant mutations commit their
 domain change and command receipt in one SQLite transaction. Their typed results
-are `CommandResult.configuration`, `.session_resource` and `.background_grant`.
+are `CommandResult.configuration` and `.background_grant`.
 A no-op also returns a retained receipt. Creation, native execution and closure
 retain their original Session/Turn identities and conservative unknown outcomes
 when durable completion cannot be proven.
@@ -175,7 +173,7 @@ and before effects; redirection cannot expand a bound directory.
 `tool_sets` selects optional sets of model tools. Omission on creation
 preserves the existing defaults. Both execution modes enable `collaboration`
 and the Desktop World selection (`computer_use`) by default.
-`workspace-write` also enables `fs`, `shell`, and `artifacts`.
+`workspace-write` also enables `fs` and `shell`.
 An empty array clears the optional sets, and a nonempty array adds the named
 sets. Core rejects unknown sets, duplicates, and null.
 
@@ -185,7 +183,6 @@ sets. Core rejects unknown sets, duplicates, and null.
 | `shell` | `RunCommand` | `workspace-write` |
 | `web` | `WebFetch` and `WebSearch` | Both |
 | `planning` | `Plan` | Both |
-| `artifacts` | `ReadResource` and `PublishArtifact` | `workspace-write` |
 | `collaboration` | Participant discovery, reading, messaging, waiting, and `StartThread` for the root Session | Both |
 | `computer_use` | Core-selected Desktop World package, its Skill and its direct `apps` and `exec` tools on supported builds | Both |
 
@@ -210,11 +207,11 @@ or endpoint without native search returns an unavailable result. `WebFetch`
 uses the SDK public URL policy. Direct and scripted `Plan` calls update the
 same Turn plan, which clears when the Turn finishes.
 
-A client can select workspace files, web, shell, artifacts and Desktop World
+A client can select workspace files, web, shell and Desktop World
 with this profile fragment:
 
 ```json
-{"tool_sets":["fs","web","shell","artifacts","computer_use"]}
+{"tool_sets":["fs","web","shell","computer_use"]}
 ```
 
 This selection omits the Core collaboration tools and instructions.
@@ -223,7 +220,7 @@ World package, its Skill and its MCP directory from that Session. Other MCP
 and Skill sources keep their own selection and discovery rules. Code Mode
 uses the same optional tools offered to the model, alongside its MCP catalog.
 Collaboration guidance follows the assembled collaboration tools. Control
-clients use their existing participant and resource APIs independently of the
+clients use their existing participant APIs independently of the
 model tool sets. All tools use their existing approval and sandbox policy.
 
 Native command/file execution uses the SDK Runtime lifecycle. Closing that
@@ -545,20 +542,23 @@ The Session codec retains historical callback result layout markers for replay,
 including typed text, media and the original receipt. Keep profile and receipt
 readers until the supported upgrade floor excludes callback-writing Hosts.
 
-## Resources
+## Files and retained content
 
-Uploads retain immutable bytes, descriptor, SHA-256, size and original expiry.
-The common upload receipt preserves the original descriptor even after expiry;
-recovery does not renew it. Reads verify Session/resource identity, size and hash.
-Expiry prevents fresh byte reads but does not erase already delivered snapshots.
-The existing opaque `application-resource:app-resource-...` URI representation is
-stored content, not an Application protocol endpoint or credential namespace.
+Use native file tools within the Session's permitted paths. A client can stage
+an input file and provide its path or send supported images as typed prompt
+content. For delivery, link the output file in the reply. Clients own file
+access checks and any copies they retain.
 
-Native ReadResource/PublishArtifact use the same resource owner and bounded
-workspace file handling. Paths and symlinks cannot escape the bound artifact
-workspace. The public content response transfers base64 bytes; clients must
-verify integrity. Closing a Session retains immutable history/resources. Resource
-deletion and arbitrary outside-workspace publication are not supported.
+Only stored bindings and configuration snapshots discard the retired
+`artifacts` selection on read. An explicit empty list stays empty. New profiles
+and patches reject the retired name. No Store rewrite is required.
+
+While historical messages reference Session resources, the original owner
+can retrieve unexpired content by ID, including after closure. Control checks
+ownership, size, expiry and SHA-256. Clients verify the returned descriptor
+and bytes. Original command receipts retain `session_resource` descriptors.
+The opaque `application-resource:` links in old callback results convey no
+access rights.
 
 ## Persistence compatibility
 

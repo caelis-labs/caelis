@@ -25,7 +25,7 @@ script after recovery.
 A loopback synthetic Responses provider drives real Host processes and SQLite
 Stores. The public probe verifies initialization, common-owner ordinary and
 explicit-profile Sessions, configuration CAS and original command receipts,
-native Code Mode execution, immutable resource bytes, background grants and
+native Code Mode execution, background grants and
 SSE transcript recovery. Restarts use a different Host working directory and
 verify the original Session workspace, controller, creation digest, and retry
 result. A fresh Turn verifies that history and the completed tool result

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/wirev1/generated"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
@@ -24,7 +23,6 @@ func TestApplicationContentFixturesConformToOpenAPI(t *testing.T) {
 		{"application-result-legacy-text.json", "SessionToolCallResult"},
 		{"application-result-content-v1.json", "SessionToolCallResult"},
 		{"application-result-empty-structured.json", "SessionToolCallResult"},
-		{"application-resource-expiring.json", "SessionResourceRequest"},
 		{"application-resource-expiring-descriptor.json", "SessionResource"},
 	} {
 		t.Run(fixture.file, func(t *testing.T) {
@@ -34,13 +32,6 @@ func TestApplicationContentFixturesConformToOpenAPI(t *testing.T) {
 			}
 			if err := openAPIValidator(t, fixture.schema).Validate(decodeJSONWithNumbers(t, raw)); err != nil {
 				t.Fatalf("%s: %v", fixture.file, err)
-			}
-			if fixture.schema == "SessionResourceRequest" {
-				var request generated.SessionResourceRequest
-				if err := json.Unmarshal(raw, &request); err != nil || request.ExpiresAt == nil || !request.ExpiresAt.Equal(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)) {
-					t.Fatalf("generated Go lost resource request expiration: %#v, %v", request, err)
-				}
-				return
 			}
 			if fixture.schema == "SessionResource" {
 				var resource generated.SessionResource
@@ -89,7 +80,6 @@ func TestApplicationContentSchemaRejectsInvalidFormatsAndBlocks(t *testing.T) {
 		{"file-uri", "SessionToolCallResult", `{"outcome":"succeeded","result_format":"content-v1","content":[{"type":"resource_link","uri":"file:///tmp/a.png","name":"a.png","mimeType":"image/png","sha256":"` + strings.Repeat("a", 64) + `"}]}`},
 		{"too-many-blocks", "SessionToolCallResult", `{"outcome":"succeeded","result_format":"content-v1","content":[` + strings.Repeat(`{"type":"text","text":"x"},`, 64) + `{"type":"text","text":"x"}]}`},
 		{"text-block-over-model-budget", "SessionToolCallResult", `{"outcome":"succeeded","result_format":"content-v1","content":[{"type":"text","text":"` + strings.Repeat("x", 32769) + `"}]}`},
-		{"invalid-expiry", "SessionResourceRequest", `{"operation_id":"upload-1","name":"image.png","media_type":"image/png","data":"YQ==","sha256":"` + strings.Repeat("a", 64) + `","expires_at":123}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,10 +97,6 @@ func TestApplicationContentAndExpiryProductionWireConforms(t *testing.T) {
 		Size: 1, SHA256: strings.Repeat("a", 64), ExpiresAt: &expiry,
 	}
 	validateWireValue(t, "SessionResource", resource)
-	validateWireValue(t, "SessionResourceRequest", appserver.SessionResourceRequest{
-		WriteBase: appserver.WriteBase{OperationID: "upload-image-1"}, Name: "chart.png", MediaType: "image/png", Data: []byte("a"),
-		SHA256: strings.Repeat("a", 64), ExpiresAt: &expiry,
-	})
 	validateWireValue(t, "SessionToolDefinition", sessionprofile.ToolDefinition{
 		Name: "ExampleLookup", Description: "Look up value", InputSchema: map[string]any{"type": "object"},
 		ResultFormat: "content-v1", OutputSchema: map[string]any{"type": "object"},

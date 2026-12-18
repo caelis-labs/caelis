@@ -22,8 +22,7 @@ const CapabilitySessionProfileChildren = "session-profile-children-v1"
 // permissions and current execution state.
 func (s *SessionProfileService) Capabilities() []string {
 	out := []string{
-		sessionprofile.Capability, sessionprofile.CapabilityResourceTransfer,
-		sessionprofile.CapabilityMediaResources,
+		sessionprofile.Capability,
 		sessionprofile.CapabilityBackgroundActivation, CapabilityTurnSteering, CapabilitySessionProfileControl,
 		CapabilityExecutionConfiguration,
 	}
