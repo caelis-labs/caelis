@@ -467,7 +467,7 @@ type approvalModeResolver interface {
 
 func (g *Gateway) currentApprovalMode(ctx context.Context, ref session.SessionRef) (ApprovalMode, error) {
 	if g != nil {
-		if resolver, ok := g.resolver.(approvalModeResolver); ok {
+		if resolver := g.approvalScope; resolver != nil {
 			mode, err := resolver.ResolveApprovalMode(ctx, ref)
 			if err != nil {
 				return "", err

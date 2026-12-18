@@ -277,7 +277,7 @@ func TestGuardianDeepSeekConnectionEfforts(t *testing.T) {
 			if err != nil || created.Outcome != appserver.OutcomeCommitted {
 				t.Fatal(created, err)
 			}
-			app := activateSessionRuntime(t, stack, created.SessionID).instance.applicationResolver
+			app := activateSessionRuntime(t, stack, created.SessionID).instance
 			check := func(path string, llm model.LLM, thinking, effort string) {
 				t.Helper()
 				// Stop at the serialized request with a terminal synthetic response.
@@ -299,7 +299,7 @@ func TestGuardianDeepSeekConnectionEfforts(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("Session", native, tc.thinking, tc.effort)
-			review, err := app.ResolveApprovalModel(ctx, session.SessionRef{SessionID: created.SessionID})
+			review, err := app.gateway.Resolver().ResolveApprovalModel(ctx, session.SessionRef{SessionID: created.SessionID})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,11 +309,11 @@ func TestGuardianDeepSeekConnectionEfforts(t *testing.T) {
 				t.Fatalf("main effort=%q err=%v", main.ReasoningEffort, err)
 			}
 			check("Session main", main.Model, "enabled", "high")
-			current, err := s.authorities.sessionProfiles.Configuration(ctx, app.binding.Scope, created.SessionID)
+			current, err := s.authorities.sessionProfiles.Configuration(ctx, app.revisions.binding.Scope, created.SessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			appMain, err := app.resolveProfileModel(ctx, current.Profile)
+			appMain, err := app.revisions.resolveProfileModel(ctx, current.Profile)
 			if err != nil || appMain.ReasoningEffort != "high" {
 				t.Fatalf("Application main effort=%q err=%v", appMain.ReasoningEffort, err)
 			}

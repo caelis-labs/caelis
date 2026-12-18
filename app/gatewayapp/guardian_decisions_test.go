@@ -174,7 +174,7 @@ func TestGuardianScreenLunaSurvivesReloadAlongsideResponsesAndJev(t *testing.T) 
 	}
 	s, _, req := constructGuardianScreenFixture(t, t.Context(), guardianScreenCase{Users: []string{"Read parser.go."}, Tool: "Read", Arguments: screenRead("parser.go"), Options: screenOptionsOpaqueIDs()})
 	req.Judgment = evaluator
-	reviewer := newApplicationGuardianApprover(s)
+	reviewer := newScopedGuardianApprover(s)
 	defer reviewer.Close()
 	result, err := reviewer.Decide(t.Context(), req)
 	if err != nil || !result.Approved || result.OptionID != "opaque-a" || calls != 1 || chatCalls != 1 || jevCalls != 0 {

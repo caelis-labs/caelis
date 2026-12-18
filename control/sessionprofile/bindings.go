@@ -22,8 +22,8 @@ var mcpServerName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 // ValidateProfile validates the executable fields of a current or stored profile.
 // Legacy callback definitions are inert and retained as configuration evidence.
 func ValidateProfile(p Profile) error {
-	if !validID(p.Version) || !validID(p.Model) || !validID(p.ToolsVersion) {
-		return fmt.Errorf("%w: explicit profile version, model and tools_version required", ErrInvalid)
+	if !validID(p.Version) || !validID(p.Model) || (p.ToolsVersion != "" && !validID(p.ToolsVersion)) {
+		return fmt.Errorf("%w: explicit profile version and model required", ErrInvalid)
 	}
 	if p.Execution != "tools-only" && p.Execution != "workspace-write" {
 		return fmt.Errorf("%w: execution must be tools-only or workspace-write", ErrInvalid)
@@ -37,8 +37,8 @@ func ValidateProfile(p Profile) error {
 	if err := sandbox.ValidateExecutionConfig(p.ExecutionConfig); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-	if p.Inherit.CWDInstructions || p.Inherit.WorkspaceMemory {
-		return fmt.Errorf("%w: workspace instructions and memory inheritance are unavailable", ErrUnsupported)
+	if p.Inherit.WorkspaceMemory {
+		return fmt.Errorf("%w: workspace memory inheritance are unavailable", ErrUnsupported)
 	}
 	if p.Workspace.CWD != "" && (!filepath.IsAbs(p.Workspace.CWD) || strings.TrimSpace(p.Workspace.CWD) != p.Workspace.CWD) {
 		return fmt.Errorf("%w: workspace cwd must be an absolute path", ErrInvalid)

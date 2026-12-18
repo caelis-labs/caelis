@@ -3,6 +3,8 @@ package gatewayapp
 import (
 	"context"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/plan"
 	skilltool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/skill"
@@ -13,15 +15,13 @@ import (
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
-// tools assembles one desired revision for both provider requests and the
-// Runtime's Code Mode directory. MCP and Skill sources are selected separately.
-func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprofile.Profile, capabilities *applicationCapabilities) ([]tool.Tool, string, error) {
-	store := r.composition.authorities.sessionProfiles
+// sessionTools selects the same SDK definitions for all Session configurations.
+func sessionTools(exec sandbox.Runtime, profile sessionprofile.Profile, resolveSkills func(context.Context) (skill.Catalog, error), revisions *sessionRevisions) ([]tool.Tool, error) {
 	var tools []tool.Tool
 	if selected := profile.WorkspaceToolSelection(); len(selected) != 0 {
-		native, err := newApplicationNativeTools(r.execution, selected)
+		native, err := workspaceTools(exec, selected)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		tools = append(tools, native...)
 	}
@@ -42,33 +42,21 @@ func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprof
 	if !hasTask {
 		tools = append(tools, tasktool.New())
 	}
-	tools = append(tools, applicationLeasedTool{
-		Tool: skilltool.New(skilltool.Config{ResolveCatalog: r.liveSkillCatalog}), store: store, scope: r.binding.Scope,
-	})
+	var loader tool.Tool = skilltool.New(skilltool.Config{ResolveCatalog: resolveSkills})
+	if revisions != nil {
+		loader = scopedTool{Tool: loader, store: revisions.composition.authorities.sessionProfiles, scope: revisions.binding.Scope}
+	}
+	tools = append(tools, loader)
 	if profile.HasToolSet(sessionprofile.ToolSetWeb) {
 		fetch, err := web.NewFetch(web.FetchConfig{})
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
 		tools = append(tools, web.NewSearch(), fetch)
 	}
 	if profile.HasToolSet(sessionprofile.ToolSetPlanning) {
 		tools = append(tools, plan.New())
 	}
-	var guidance string
-	if profile.HasToolSet(sessionprofile.ToolSetCollaboration) {
-		children := r.composition.applicationChildren
-		identity := r.composition.spawnedCollaboratorIdentity(ctx, children.active)
-		collaborationTools, err := children.tools(ctx, identity)
-		if err != nil {
-			return nil, "", err
-		}
-		guidance = collaborationInstructions(children.active, identity, collaborationTools)
-		tools = append(tools, collaborationTools...)
-	}
-	if mcpSource, ok := capabilities.source.(applicationMCPSource); ok {
-		tools = append(tools, mcpSource.PrefixTools()...)
-	}
 	enableDesktopWorldJSONOutput(tools)
-	return tools, guidance, nil
+	return tools, nil
 }

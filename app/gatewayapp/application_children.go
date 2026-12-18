@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
-	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/spawn"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/appserver"
@@ -152,7 +152,7 @@ func (c *applicationChildren) selfPlacement(ctx context.Context) (placement.Plac
 	if err != nil {
 		return placement.Placement{}, err
 	}
-	configured, err := applicationModelConfig(lookup, configuration.Profile)
+	configured, err := selectedModelConfig(lookup, configuration.Profile)
 	if err != nil {
 		return placement.Placement{}, err
 	}
@@ -271,42 +271,32 @@ func (c *applicationChildren) resolve(ctx context.Context, parent taskapi.SpawnC
 		SessionOptions: caelisModelSessionOptions(configured, frozen.ReasoningEffort, frozen.ServiceTier)}, nil
 }
 
-func (c *applicationChildren) tools(ctx context.Context, identity collaboratorIdentity) ([]tool.Tool, error) {
-	result := c.composition.collaborationTools(c.active, identity)
-	if sessionvisibility.IsSpawnedSubagentSession(c.active) {
-		return c.leaseTools(result), nil
-	}
-	spawnTool, err := c.spawnTool(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return append(c.leaseTools(result), spawnTool), nil
-}
-
-func (c *applicationChildren) spawnTool(ctx context.Context) (spawn.Tool, error) {
+func (c *applicationChildren) spawnTargets(ctx context.Context) ([]taskapi.DelegationAgent, map[string]taskapi.Target, error) {
 	handles, err := c.handles(ctx)
 	if err != nil {
-		return spawn.Tool{}, err
+		return nil, nil, err
 	}
-	agents := make([]taskapi.DelegationAgent, 0, len(handles))
+	snapshot, _, err := c.snapshot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	agents := delegationAgentsForBindings(snapshot.placement.Bindings, true)
 	targets := make(map[string]taskapi.Target, len(handles))
 	for _, handle := range handles {
 		frozen, err := c.placement(ctx, agentbinding.Handle(handle))
 		if err != nil {
-			return spawn.Tool{}, err
+			return nil, nil, err
 		}
-		agents = append(agents, taskapi.DelegationAgent{Name: handle, Description: "Independent child using this Application profile"})
+
 		targets[handle] = taskapi.Target{Selector: handle, Placement: frozen}
 	}
-	return spawn.NewWithTargets(agents, targets).WithAdmission(func(ctx context.Context) error {
-		_, err := c.source(ctx)
-		return err
-	}), nil
+	agents = slices.DeleteFunc(agents, func(a taskapi.DelegationAgent) bool { _, ok := targets[a.Name]; return !ok })
+	return agents, targets, nil
 }
 
 func (c *applicationChildren) leaseTools(tools []tool.Tool) []tool.Tool {
 	for i, item := range tools {
-		tools[i] = applicationChildTool{Tool: applicationLeasedTool{Tool: item, store: c.composition.authorities.sessionProfiles, scope: c.binding.Scope}, owner: c}
+		tools[i] = applicationChildTool{Tool: scopedTool{Tool: item, store: c.composition.authorities.sessionProfiles, scope: c.binding.Scope}, owner: c}
 	}
 	return tools
 }

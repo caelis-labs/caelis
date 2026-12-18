@@ -12,6 +12,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
+	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/experimental"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -65,21 +66,18 @@ func (a *workspaceConfigAssembler) assembleSnapshot(
 		return nil, fmt.Errorf("gatewayapp: retired product Session is read-only")
 	}
 	binding, err := a.deps.authorities.sessionProfiles.BindingForActiveSession(ctx, active)
-	if err == nil {
-		return a.assembleProfileSnapshot(ctx, active, binding, activity, sessions)
-	}
-	if !errors.Is(err, sessionprofile.ErrNotFound) {
+	if err != nil && !errors.Is(err, sessionprofile.ErrNotFound) {
 		return nil, err
 	}
-	return a.assembleHostSnapshot(ctx, active, activity, sessions)
+	if binding.Archived {
+		return nil, appserver.ErrSessionClosed
+	}
+	return a.activate(ctx, active, activity, sessions, binding)
 }
 
-func (a *workspaceConfigAssembler) assembleHostSnapshot(
-	ctx context.Context,
-	active session.Session,
-	activity sessionRuntimeActivity,
-	sessions session.ManagedService,
-) (*sessionRuntimeInstance, error) {
+// activate consumes an already-authorized binding. Read-only inspection of
+// unbound history may also need a detached Host snapshot.
+func (a *workspaceConfigAssembler) activate(ctx context.Context, active session.Session, activity sessionRuntimeActivity, sessions session.ManagedService, binding sessionprofile.Binding) (*sessionRuntimeInstance, error) {
 	deps := a.deps
 	authorities := deps.authorities
 	workspace, err := canonicalSessionWorkspace(active)
@@ -94,20 +92,30 @@ func (a *workspaceConfigAssembler) assembleHostSnapshot(
 	runtimeConfig := process.runtime
 	runtimeConfig.Experimental = experimental.Complete(doc.Experimental)
 	sandboxConfig := sandboxpolicy.MergeConfig(doc.Sandbox, process.sandboxOverride)
-	securityPosture := resolveProcessSecurityPosture(runtimeConfig)
-	if securityPosture.RequiredSandboxBackend != "" {
-		sandboxConfig.RequestedType = string(securityPosture.RequiredSandboxBackend)
+	explicit := binding.SessionID != ""
+	if explicit {
+		// Never import process overrides or the Host child credential into a
+		// Session whose execution authority was fixed at creation.
+		profile := binding.Profile
+		runtimeConfig = stackRuntimeConfig{ContextWindow: process.runtime.ContextWindow, SkillDirs: process.runtime.SkillDirs, Experimental: runtimeConfig.Experimental, SystemPrompt: process.runtime.SystemPrompt}
+		runtimeConfig.ApprovalMode = sessionprofile.EffectiveApprovalMode(profile)
+		runtimeConfig.PolicyProfile = sessionPolicyMode(profile)
+
+		process.childControlTokenFile = ""
+		sandboxConfig = SandboxConfig{}
+		if !profile.Inherit.CWDInstructions {
+			runtimeConfig.SystemPrompt = ""
+		}
+	} else {
+		posture := resolveProcessSecurityPosture(runtimeConfig)
+		if posture.RequiredSandboxBackend != "" {
+			sandboxConfig.RequestedType = string(posture.RequiredSandboxBackend)
+		}
+		runtimeConfig.Model, err = resolveRuntimeProfile(doc.ModelProfiles, lookup, runtimeConfig.ModelProfileID, runtimeConfig.ModelProfileEffort)
+		if err != nil {
+			return nil, err
+		}
 	}
-	runtimeModel, err := resolveRuntimeProfile(
-		doc.ModelProfiles,
-		lookup,
-		runtimeConfig.ModelProfileID,
-		runtimeConfig.ModelProfileEffort,
-	)
-	if err != nil {
-		return nil, err
-	}
-	runtimeConfig.Model = runtimeModel
 	placement := newPlacementSnapshot(doc)
 	if err := controlplacement.ValidateSnapshot(placement.placement); err != nil {
 		return nil, err
@@ -135,6 +143,16 @@ func (a *workspaceConfigAssembler) assembleHostSnapshot(
 			runtimeTaskChanged: activity.taskChanged,
 			taskCommitted:      activity.taskCommitted,
 		},
+	}
+	if explicit {
+		current := func(ctx context.Context) (AppConfig, *modelLookup, error) {
+			return a.loadRuntimeModelSnapshot(ctx, active)
+		}
+		instance.applicationChildren = &applicationChildren{composition: &instance.runtimeComposition, binding: binding, active: active, mainModelSnapshot: current}
+		instance.revisions = &sessionRevisions{composition: &instance.runtimeComposition, binding: binding, modelLookup: func(ctx context.Context) (*modelLookup, error) {
+			_, lookup, err := current(ctx)
+			return lookup, err
+		}}
 	}
 	if err := instance.buildInitialGatewayRuntime(ctx); err != nil {
 		return nil, fmt.Errorf(

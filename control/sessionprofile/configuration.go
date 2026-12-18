@@ -248,7 +248,7 @@ func (s *Store) RecordControllerPrompt(ctx context.Context, scope Scope, session
 func (s *Store) recordRequest(ctx context.Context, scope Scope, session string, request RequestConfiguration, controller bool) error {
 	validTurn := validID(request.TurnID) && request.JobID == ""
 	validJob := validID(request.JobID) && request.TurnID == ""
-	if request.Revision == 0 || !validID(request.RequestID) || (!validTurn && !validJob) || !validID(request.Model) || !validID(request.ToolsVersion) {
+	if request.Revision == 0 || !validID(request.RequestID) || (!validTurn && !validJob) || !validID(request.Model) || (request.ToolsVersion != "" && !validID(request.ToolsVersion)) {
 		return ErrInvalid
 	}
 	s.mu.Lock()

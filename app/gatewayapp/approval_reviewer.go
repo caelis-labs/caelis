@@ -58,14 +58,14 @@ func newGuardianApprovalReviewer(service session.Service) kernel.ApprovalReviewe
 }
 
 func newGuardianApprovalApprover(service session.Service, diagnostics ...*slog.Logger) *guardianApprovalReviewer {
-	reviewer := newApplicationGuardianApprover(service, diagnostics...)
+	reviewer := newScopedGuardianApprover(service, diagnostics...)
 	reviewer.queryTools = true
 	return reviewer
 }
 
-// newApplicationGuardianApprover uses the same Guardian decision and Session
+// newScopedGuardianApprover uses the same Guardian decision and Session
 // evidence path, without granting ambient filesystem, shell or network queries.
-func newApplicationGuardianApprover(service session.Service, diagnostics ...*slog.Logger) *guardianApprovalReviewer {
+func newScopedGuardianApprover(service session.Service, diagnostics ...*slog.Logger) *guardianApprovalReviewer {
 	var logger *slog.Logger
 	if len(diagnostics) > 0 {
 		logger = diagnostics[0]

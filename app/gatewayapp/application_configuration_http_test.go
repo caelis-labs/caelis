@@ -158,9 +158,13 @@ func assertRevisionPrefix(t *testing.T, body map[string]any, actual, model, effo
 		t.Fatalf("model-facing tools = %v, want %v", names, want)
 	}
 	guidance := collaboration.ControllerInstructions(definitions)
-	remainder, hasCollaboration := strings.CutPrefix(strings.TrimSpace(actual), guidance)
-	if guidance == "" || !hasCollaboration || strings.Count(actual, guidance) != 1 {
-		t.Fatalf("expected one collaboration block for the offered tools: %q", actual)
+	system, rest, ok := strings.Cut(actual, "</system_instructions>")
+	if !ok || !strings.HasPrefix(system, "<system_instructions>\n## Identity") || guidance == "" || !strings.Contains(system, "## Collaboration\n\n"+guidance) || strings.Count(actual, guidance) != 1 {
+		t.Fatal("expected one collaboration block for the offered tools inside the shared system instructions")
+	}
+	environment, remainder, ok := strings.Cut(strings.TrimSpace(rest), "</environment_context>")
+	if !ok || !strings.HasPrefix(environment, "<environment_context>") || !strings.Contains(environment, "<sandbox_policy>") || strings.Contains(actual, "<user_custom_instructions>") {
+		t.Fatal("expected shared execution context without user instructions")
 	}
 	before, after, hasGuidance := strings.Cut(remainder, codemode.Guidance)
 	isSkillSection := func(text string) bool {

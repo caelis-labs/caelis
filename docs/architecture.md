@@ -9,6 +9,27 @@ Presentation Surfaces -> Control -> Agent Runtime / SDK
 Physical package movement is not an architecture goal. Ownership follows
 semantics, and each capability has one authoritative data path.
 
+## Session assembly
+
+The TUI adapter and Control HTTP submit to the same Host. An ordinary Session
+(including a native Bot Worker) derives its defaults from the Host. A Session
+created with a profile (including a Bot resident) supplies explicit selections,
+an immutable execution boundary and a revision owner. Both become
+`effectiveSessionConfig` in `app/gatewayapp/reconfigure.go`. One builder installs
+the sandbox, policy, Skill catalog, MCP source, prompt, tool selection, ACP
+control plane, Runtime, Guardian, kernel AssemblyResolver and Gateway.
+
+The resolver consumes an admitted revision for each unsent request when one
+is present. This keeps updates, revocation and request receipts at the
+authority boundary. AgentSpec construction and provider request composition are
+shared. Only a grant on the originating Session authorizes private extensions.
+Child targets and approval queries stay inside their own creation authority.
+
+`TestSessionAssemblyParityHTTP` compares serialized first and continuation
+requests after a real workspace read through the TUI adapter and both HTTP
+creation forms. The [Session contract](session-profiles.md) describes the
+configuration defaults and lifecycle.
+
 ## Layers
 
 | Layer | Owns | Must not own |

@@ -92,7 +92,7 @@ func TestLocalHostStartsWithBrokenOptionalExtensions(t *testing.T) {
 			t.Fatalf("Plugin Skill list includes broken Skill: %+v", info.Skills)
 		}
 	}
-	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), stack.composition.sandbox, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatalf("future Runtime plan: %v", err)
 	}

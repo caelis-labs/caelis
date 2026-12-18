@@ -696,7 +696,7 @@ func TestLoadGatewayBuildPlanSkipsInvalidPluginWithoutMutatingStack(t *testing.T
 	candidate := configureMalformedPlugin(t, stack)
 
 	sandboxCfg := stack.composition.sandbox
-	plan, err := stack.composition.loadGatewayBuildPlan(sandboxCfg, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), sandboxCfg, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,12 +732,12 @@ func TestLoadGatewayBuildPlanSkipsInvalidPluginWithoutMutatingStack(t *testing.T
 
 func TestBuildGatewayRuntimeSurvivesMCPFailure(t *testing.T) {
 	stack, _ := newLocalStateTestStack(t)
-	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), stack.composition.sandbox, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan.Plugins.MCPServerSpecs = []plugin.MCPServerSpec{{PluginID: "broken", Name: "server", Transport: plugin.MCPTransportStdio}}
-	bundle, err := stack.composition.buildGatewayRuntime(plan)
+	bundle, err := stack.composition.buildGatewayRuntime(t.Context(), plan)
 	if err != nil {
 		t.Fatalf("MCP failure prevented Runtime startup: %v", err)
 	}
@@ -787,11 +787,11 @@ func TestInstallGatewayRuntimeBundleRejectsRuntimeReplacementAndClosesBundle(t *
 		}
 	}()
 
-	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), stack.composition.sandbox, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatalf("loadGatewayBuildPlan() error = %v", err)
 	}
-	bundle, err := stack.composition.buildGatewayRuntime(plan)
+	bundle, err := stack.composition.buildGatewayRuntime(t.Context(), plan)
 	if err != nil {
 		t.Fatalf("buildGatewayRuntime() error = %v", err)
 	}

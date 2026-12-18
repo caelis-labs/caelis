@@ -16,11 +16,11 @@ import (
 // its sandbox, provider, MCP service or execution Runtime.
 func (a *workspaceConfigAssembler) assembleObservationSnapshot(ctx context.Context, active session.Session, sessions session.ManagedService) (*sessionRuntimeInstance, error) {
 	if sessionvisibility.IsRetiredSession(active) {
-		return a.assembleSnapshot(ctx, active, sessionRuntimeActivity{}, sessions)
+		return a.activate(ctx, active, sessionRuntimeActivity{}, sessions, sessionprofile.Binding{})
 	}
 	binding, err := a.deps.authorities.sessionProfiles.BindingForActiveSession(ctx, active)
 	if errors.Is(err, sessionprofile.ErrNotFound) {
-		return a.assembleHostSnapshot(ctx, active, sessionRuntimeActivity{}, sessions)
+		return a.activate(ctx, active, sessionRuntimeActivity{}, sessions, sessionprofile.Binding{})
 	}
 	if err != nil {
 		return nil, err
@@ -33,7 +33,7 @@ func (a *workspaceConfigAssembler) assembleObservationSnapshot(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
-	mode := applicationPolicyMode(binding.Profile)
+	mode := sessionPolicyMode(binding.Profile)
 	backend := "none"
 	if binding.Profile.Execution == "workspace-write" {
 		selected := sandbox.Backend("")
@@ -68,7 +68,7 @@ func (s *runtimeComposition) applicationRuntimeState(ctx context.Context, bindin
 		return SessionRuntimeState{
 			ModelID: configuration.Profile.Model, ModelAlias: configuration.Profile.Model,
 			ReasoningEffort: configuration.Profile.ReasoningEffort, FastMode: configuration.Profile.ServiceTier == "priority",
-			SessionMode: sessionprofile.EffectiveApprovalMode(binding.Profile), PolicyProfile: applicationPolicyMode(binding.Profile),
+			SessionMode: sessionprofile.EffectiveApprovalMode(binding.Profile), PolicyProfile: sessionPolicyMode(binding.Profile),
 		}, nil
 	}
 	doc, err := s.authorities.store.LoadContext(ctx)
@@ -79,11 +79,11 @@ func (s *runtimeComposition) applicationRuntimeState(ctx context.Context, bindin
 	if err != nil {
 		return SessionRuntimeState{}, err
 	}
-	configured, err := applicationModelConfig(lookup, configuration.Profile)
+	configured, err := selectedModelConfig(lookup, configuration.Profile)
 	if err != nil {
 		return SessionRuntimeState{}, err
 	}
-	mode := applicationPolicyMode(binding.Profile)
+	mode := sessionPolicyMode(binding.Profile)
 	return SessionRuntimeState{ModelID: configured.ID, ModelAlias: configured.Alias,
 		ReasoningEffort: configured.ReasoningEffort, FastMode: configuration.Profile.ServiceTier == "priority",
 		SessionMode: sessionprofile.EffectiveApprovalMode(binding.Profile), PolicyProfile: mode}, nil
@@ -111,6 +111,6 @@ func (s *runtimeComposition) applicationCompletionSkills() (skill.Catalog, bool)
 	if err != nil {
 		return skill.Catalog{}, true
 	}
-	catalog, _, _ := s.applicationSkills(configuration.Profile, contributions.SkillBundles...)
+	catalog, _, _ := s.sessionSkills(configuration.Profile, contributions.SkillBundles...)
 	return catalog, true
 }

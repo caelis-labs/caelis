@@ -3,14 +3,15 @@ package gatewayapp
 import (
 	"context"
 	"encoding/json"
+	"testing"
+	"time"
+
 	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/policy/presets"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/control/toolpolicy"
-	"testing"
-	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 )
@@ -33,7 +34,7 @@ func TestDefaultProfilesRejectSpoofedDTW(t *testing.T) {
 					profile.Permissions.Mode = "danger-full-access"
 				}
 				var err error
-				base, mode, err = applicationPolicyRegistry(profile)
+				base, mode, err = sessionPolicyRegistry(profile)
 				if err != nil {
 					t.Fatal(err)
 				}

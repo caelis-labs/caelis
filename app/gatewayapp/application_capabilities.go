@@ -20,10 +20,8 @@ import (
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
-// applicationCapabilities belongs to one admitted configuration revision. The
-// ordinary and application paths share SDK MCP/Skill mechanics and the same
-// Runtime; only Control's explicit selection and lifetime differ.
-type applicationCapabilities struct {
+// sessionCapabilities belongs to one admitted revision of the Session.
+type sessionCapabilities struct {
 	skillBundles []skill.PluginBundle
 	skills       []sessionprofile.SkillStatus
 	plugins      []sessionprofile.PluginStatus
@@ -33,7 +31,7 @@ type applicationCapabilities struct {
 type applicationMCPSource struct {
 	manager   *mcp.Manager
 	selection uint64
-	resolver  *applicationTurnResolver
+	resolver  *sessionRevisions
 }
 
 // CheckSearchScope checks the durable profile before using the resident graph.
@@ -94,7 +92,7 @@ func (t applicationMCPTool) Call(ctx context.Context, call tool.Call) (tool.Resu
 // New calls require a graph for the latest committed revision. Checking the
 // applied revision rather than the request's original revision lets an
 // unchanged binding continue after a successful reload.
-func (r *applicationTurnResolver) checkAppliedMCPConfiguration(ctx context.Context, selection uint64) error {
+func (r *sessionRevisions) checkAppliedMCPConfiguration(ctx context.Context, selection uint64) error {
 	r.capabilitiesMu.Lock()
 	revision, closed := r.desiredRevision, r.capabilitiesClosed || selection != r.mcpSelection
 	r.capabilitiesMu.Unlock()
@@ -217,7 +215,7 @@ func applicationSkillWarning(err error) string {
 	return "selected Skill metadata is invalid or unreadable"
 }
 
-func (s *runtimeComposition) applicationSkills(profile sessionprofile.Profile, bundles ...skill.PluginBundle) (skill.Catalog, []sessionprofile.SkillStatus, error) {
+func (s *runtimeComposition) sessionSkills(profile sessionprofile.Profile, bundles ...skill.PluginBundle) (skill.Catalog, []sessionprofile.SkillStatus, error) {
 	catalog, statuses, err := assembleApplicationSkills(profile, false, bundles...)
 	if err != nil {
 		return catalog, statuses, err
@@ -249,13 +247,13 @@ func applicationMCPSpecs(profile sessionprofile.Profile) []mcp.ServerSpec {
 	return specs
 }
 
-func (r *applicationTurnResolver) capabilitiesFor(ctx context.Context, configuration sessionprofile.Configuration) (*applicationCapabilities, error) {
+func (r *sessionRevisions) capabilitiesFor(ctx context.Context, configuration sessionprofile.Configuration) (*sessionCapabilities, error) {
 	r.capabilitiesMu.Lock()
 	defer r.capabilitiesMu.Unlock()
 	return r.reconcileCapabilitiesLocked(ctx, configuration)
 }
 
-func (r *applicationTurnResolver) currentCapabilities(ctx context.Context) (sessionprofile.Configuration, *applicationCapabilities, error) {
+func (r *sessionRevisions) currentCapabilities(ctx context.Context) (sessionprofile.Configuration, *sessionCapabilities, error) {
 	for {
 		configuration, err := r.composition.authorities.sessionProfiles.Configuration(ctx, r.binding.Scope, r.binding.SessionID)
 		if err != nil {
@@ -271,7 +269,7 @@ func (r *applicationTurnResolver) currentCapabilities(ctx context.Context) (sess
 	}
 }
 
-func (r *applicationTurnResolver) reconcileCapabilitiesLocked(ctx context.Context, configuration sessionprofile.Configuration) (*applicationCapabilities, error) {
+func (r *sessionRevisions) reconcileCapabilitiesLocked(ctx context.Context, configuration sessionprofile.Configuration) (*sessionCapabilities, error) {
 	if r.capabilitiesClosed {
 		return nil, fmt.Errorf("application capabilities are closed")
 	}
@@ -288,11 +286,11 @@ func (r *applicationTurnResolver) reconcileCapabilitiesLocked(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	_, skills, err := r.composition.applicationSkills(configuration.Profile, contributions.SkillBundles...)
+	_, skills, err := r.composition.sessionSkills(configuration.Profile, contributions.SkillBundles...)
 	if err != nil {
 		return nil, err
 	}
-	assembled := &applicationCapabilities{skillBundles: contributions.SkillBundles, skills: skills}
+	assembled := &sessionCapabilities{skillBundles: contributions.SkillBundles, skills: skills}
 	r.composition.reportPluginFailures(contributions)
 	for _, source := range contributions.Sources {
 		assembled.plugins = append(assembled.plugins, pluginSourceStatus(source))
@@ -305,12 +303,12 @@ func (r *applicationTurnResolver) reconcileCapabilitiesLocked(ctx context.Contex
 	return assembled, nil
 }
 
-func (r *applicationTurnResolver) liveSkillCatalog(ctx context.Context) (skill.Catalog, error) {
+func (r *sessionRevisions) liveSkillCatalog(ctx context.Context) (skill.Catalog, error) {
 	configuration, capabilities, err := r.currentCapabilities(ctx)
 	if err != nil {
 		return skill.Catalog{}, err
 	}
-	catalog, statuses, err := r.composition.applicationSkills(configuration.Profile, capabilities.skillBundles...)
+	catalog, statuses, err := r.composition.sessionSkills(configuration.Profile, capabilities.skillBundles...)
 	if err != nil {
 		return skill.Catalog{}, err
 	}
@@ -322,7 +320,7 @@ func (r *applicationTurnResolver) liveSkillCatalog(ctx context.Context) (skill.C
 	return catalog, nil
 }
 
-func (r *applicationTurnResolver) reconcileMCPLocked(ctx context.Context, configuration sessionprofile.Configuration, contributions plugin.Contributions) error {
+func (r *sessionRevisions) reconcileMCPLocked(ctx context.Context, configuration sessionprofile.Configuration, contributions plugin.Contributions) error {
 	if isACPModelProfile(configuration.Profile.Model) {
 		previous := r.mcpManager
 		r.mcpManager = nil
@@ -352,9 +350,7 @@ func (r *applicationTurnResolver) reconcileMCPLocked(ctx context.Context, config
 			return err
 		}
 	}
-	manager, err := r.composition.configureMCP(ctx, r.mcpManager, func(configured []mcp.ServerSpec) ([]mcp.ServerSpec, error) {
-		return overlayApplicationMCP(configured, declared), nil
-	}, inherited, r.composition.mcpFailureNotifier())
+	manager, err := r.composition.configureSessionMCP(ctx, r.mcpManager, inherited, nil, declared)
 	if err != nil {
 		return err
 	}
@@ -385,7 +381,7 @@ func (r *applicationTurnResolver) reconcileMCPLocked(ctx context.Context, config
 	return nil
 }
 
-func (r *applicationTurnResolver) sourceConsents(sessionID, server string) []sessionprofile.MCPSourceConsent {
+func (r *sessionRevisions) sourceConsents(sessionID, server string) []sessionprofile.MCPSourceConsent {
 	r.capabilitiesMu.Lock()
 	defer r.capabilitiesMu.Unlock()
 	if r.capabilitiesClosed || r.failedMCPRevision != 0 || sessionID != r.binding.SessionID {
@@ -394,7 +390,7 @@ func (r *applicationTurnResolver) sourceConsents(sessionID, server string) []ses
 	return r.mcpConsents[server]
 }
 
-func (r *applicationTurnResolver) bindApplicationMCP(capabilities *applicationCapabilities) {
+func (r *sessionRevisions) bindApplicationMCP(capabilities *sessionCapabilities) {
 	capabilities.source = applicationMCPSource{manager: r.mcpManager, selection: r.mcpSelection, resolver: r}
 }
 
@@ -417,7 +413,7 @@ func overlayApplicationMCP(inherited, declared []mcp.ServerSpec) []mcp.ServerSpe
 	return combined
 }
 
-func (r *applicationTurnResolver) configurationCommitted(ctx context.Context, configuration sessionprofile.Configuration) {
+func (r *sessionRevisions) configurationCommitted(ctx context.Context, configuration sessionprofile.Configuration) {
 	r.capabilitiesMu.Lock()
 	defer r.capabilitiesMu.Unlock()
 	if r.capabilitiesClosed || configuration.Revision <= r.desiredRevision {
@@ -431,7 +427,7 @@ func (r *applicationTurnResolver) configurationCommitted(ctx context.Context, co
 	}
 }
 
-func (r *applicationTurnResolver) reloadProfileMCPLocked(ctx context.Context, configuration sessionprofile.Configuration) error {
+func (r *sessionRevisions) reloadProfileMCPLocked(ctx context.Context, configuration sessionprofile.Configuration) error {
 	if r.capabilitiesClosed {
 		return fmt.Errorf("application capabilities are closed")
 	}
@@ -451,7 +447,7 @@ func (r *applicationTurnResolver) reloadProfileMCPLocked(ctx context.Context, co
 	return nil
 }
 
-func (r *applicationTurnResolver) closeCapabilities() {
+func (r *sessionRevisions) closeCapabilities() {
 	r.capabilitiesMu.Lock()
 	r.capabilitiesClosed = true
 	manager := r.mcpManager
@@ -461,7 +457,7 @@ func (r *applicationTurnResolver) closeCapabilities() {
 	_ = manager.Close()
 }
 
-func (r *applicationTurnResolver) capabilityStatus(revision uint64) sessionprofile.MCPStatus {
+func (r *sessionRevisions) capabilityStatus(revision uint64) sessionprofile.MCPStatus {
 	r.capabilitiesMu.Lock()
 	defer r.capabilitiesMu.Unlock()
 	if revision != r.desiredRevision {
@@ -500,7 +496,7 @@ func applicationMCPServerStatus(info mcp.MCPServerInfo) sessionprofile.MCPServer
 }
 
 // Refresh an already-applied directory, or reconcile the current profile.
-func (r *applicationTurnResolver) refreshMCPTools(ctx context.Context, pluginID, serverName string) error {
+func (r *sessionRevisions) refreshMCPTools(ctx context.Context, pluginID, serverName string) error {
 	store := r.composition.authorities.sessionProfiles
 	if err := store.CheckActive(ctx, r.binding.Scope); err != nil {
 		return err

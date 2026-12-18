@@ -52,7 +52,20 @@ type ModelLookup interface {
 	ResolveModel(context.Context, string, int) (ModelResolution, error)
 }
 
+// RequestSelection supplies replaceable request inputs and their revision
+// guard. The resolver owns prompt, tool and request construction.
+type RequestSelection struct {
+	Model    ModelResolution
+	Tools    []tool.Tool
+	Augment  ToolAugmenter
+	Snapshot agent.ModelRequestSnapshot
+}
+
 type AssemblyResolverConfig struct {
+	AdmitTurn           func(context.Context, TurnIntent) error
+	SelectRequest       func(context.Context) (RequestSelection, error)
+	ControllerAdmission func(context.Context, TurnIntent) (*agent.ControllerPromptAdmission, error)
+
 	Sessions          session.StateReader
 	Assembly          assembly.ResolvedAssembly
 	DefaultModelAlias string
@@ -126,47 +139,96 @@ func (r *AssemblyResolver) SetModelLookup(lookup ModelLookup, defaultAlias strin
 }
 
 func (r *AssemblyResolver) ResolveTurn(ctx context.Context, intent TurnIntent) (ResolvedTurn, error) {
-	state, err := r.snapshotState(ctx, intent.SessionRef)
-	if err != nil {
-		return ResolvedTurn{}, err
+	cfg := r.snapshot()
+	if cfg.AdmitTurn != nil {
+		if err := cfg.AdmitTurn(ctx, intent); err != nil {
+			return ResolvedTurn{}, err
+		}
 	}
-	snap := r.snapshot()
-	if snap.ModelLookup == nil {
-		return ResolvedTurn{}, fmt.Errorf("gateway: model lookup is required")
-	}
-	alias := resolveModelAliasWith(snap.ModelLookup, snap.DefaultModelAlias, state, intent.ModelHint)
-	modelResolution, err := snap.ModelLookup.ResolveModel(ctx, alias, snap.ContextWindow)
-	if err != nil {
-		return ResolvedTurn{}, err
-	}
-	return snap.assembleTurn(ctx, intent, state, modelResolution)
+	return r.resolve(ctx, cfg, intent, false)
+}
+
+// ResolveCompaction samples the same request inputs without admitting a user turn.
+func (r *AssemblyResolver) ResolveCompaction(ctx context.Context, ref session.SessionRef) (ResolvedTurn, error) {
+	return r.resolve(ctx, r.snapshot(), TurnIntent{SessionRef: ref}, false)
 }
 
 func (r *AssemblyResolver) ResolveControllerTurn(ctx context.Context, intent TurnIntent) (ResolvedTurn, error) {
+	return r.resolve(ctx, r.snapshot(), intent, true)
+}
+
+func (r *AssemblyResolver) resolve(ctx context.Context, cfg AssemblyResolverConfig, intent TurnIntent, controller bool) (ResolvedTurn, error) {
 	state, err := r.snapshotState(ctx, intent.SessionRef)
 	if err != nil {
 		return ResolvedTurn{}, err
 	}
-	return r.snapshot().assembleTurn(ctx, intent, state, ModelResolution{})
-}
-
-func (cfg AssemblyResolverConfig) assembleTurn(ctx context.Context, intent TurnIntent, state map[string]any, resolution ModelResolution) (ResolvedTurn, error) {
-	spec, err := resolveAgentSpecWith(ctx, cfg, intent, state, resolution)
-	if err != nil {
-		return ResolvedTurn{}, err
+	var guard *agent.ControllerPromptAdmission
+	if controller && cfg.ControllerAdmission != nil {
+		guard, err = cfg.ControllerAdmission(ctx, intent)
+		if err != nil {
+			return ResolvedTurn{}, err
+		}
+	}
+	var spec agent.AgentSpec
+	if guard == nil {
+		spec, _, err = cfg.requestSpec(ctx, intent, state, controller)
+		if err != nil {
+			return ResolvedTurn{}, err
+		}
+		if !controller && cfg.SelectRequest != nil {
+			spec.ResolveModelRequest = func(ctx context.Context) (agent.ModelRequestSnapshot, error) {
+				next, snapshot, err := cfg.requestSpec(ctx, intent, state, false)
+				if err != nil {
+					return agent.ModelRequestSnapshot{}, err
+				}
+				snapshot.Model, snapshot.Tools, snapshot.DeferredTools = next.Model, next.Tools, next.DeferredTools
+				snapshot.Request = next.Request
+				snapshot.Reasoning.Effort = stringMetadata(next.Metadata, "reasoning_effort")
+				if prompt := stringMetadata(next.Metadata, "system_prompt"); prompt != "" {
+					snapshot.Instructions = []model.Part{model.NewTextPart(prompt)}
+				}
+				return snapshot, nil
+			}
+		}
 	}
 	return ResolvedTurn{
 		RunRequest: agent.RunRequest{
-			SessionRef:   intent.SessionRef,
-			InputKind:    intent.InputKind,
-			Input:        intent.Input,
-			DisplayInput: strings.TrimSpace(intent.DisplayInput),
-			ContentParts: append([]model.ContentPart(nil), intent.ContentParts...),
-			Inputs:       agent.CloneAgentCommunicationInputs(intent.Inputs),
-			InputActor:   session.CloneActorRef(intent.InputActor),
-			AgentSpec:    spec,
+			SessionRef:       intent.SessionRef,
+			InputKind:        intent.InputKind,
+			Input:            intent.Input,
+			DisplayInput:     strings.TrimSpace(intent.DisplayInput),
+			ContentParts:     append([]model.ContentPart(nil), intent.ContentParts...),
+			Inputs:           agent.CloneAgentCommunicationInputs(intent.Inputs),
+			InputActor:       session.CloneActorRef(intent.InputActor),
+			AgentSpec:        spec,
+			ControllerPrompt: guard,
 		},
 	}, nil
+}
+
+func (cfg AssemblyResolverConfig) requestSpec(ctx context.Context, intent TurnIntent, state map[string]any, controller bool) (agent.AgentSpec, agent.ModelRequestSnapshot, error) {
+	var selection RequestSelection
+	var err error
+	switch {
+	case controller:
+	case cfg.SelectRequest != nil:
+		selection, err = cfg.SelectRequest(ctx)
+		cfg.Tools, cfg.ToolAugmenter = selection.Tools, selection.Augment
+		// Durable host selectors must never override an admitted revision.
+		state = session.CloneState(state)
+		delete(state, StateCurrentModelAlias)
+		delete(state, StateCurrentReasoningEffort)
+		delete(state, StateCurrentModelFastMode)
+		delete(state, StateCurrentPolicyProfile)
+	default:
+		alias := resolveModelAliasWith(cfg.ModelLookup, cfg.DefaultModelAlias, state, intent.ModelHint)
+		selection.Model, err = cfg.ModelLookup.ResolveModel(ctx, alias, cfg.ContextWindow)
+	}
+	if err != nil {
+		return agent.AgentSpec{}, agent.ModelRequestSnapshot{}, err
+	}
+	spec, err := resolveAgentSpecWith(ctx, cfg, intent, state, selection.Model)
+	return spec, selection.Snapshot, err
 }
 
 // ResolveApprovalModel resolves the configured approval-review model, falling

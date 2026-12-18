@@ -38,6 +38,7 @@ type Config struct {
 	// ExecutionValidator is injected by Control to validate the final assembled
 	// request after surface defaults are applied and before Runtime starts.
 	ExecutionValidator  ExecutionRequirementsValidator
+	ApprovalScope       approvalModeResolver
 	DefaultApprovalMode ApprovalMode
 	// ApprovalApprover is the canonical automatic-approval authority.
 	ApprovalApprover approval.Approver
@@ -60,6 +61,7 @@ type Gateway struct {
 	resolver             TurnResolver
 	request              RequestPolicy
 	executionValidator   ExecutionRequirementsValidator
+	approvalScope        approvalModeResolver
 	defaultApprovalMode  ApprovalMode
 	approvalApprover     approval.Approver
 	approvalReviewer     ApprovalReviewer
@@ -135,6 +137,7 @@ func New(cfg Config) (*Gateway, error) {
 		resolver:             cfg.Resolver,
 		request:              cfg.RequestPolicy,
 		executionValidator:   cfg.ExecutionValidator,
+		approvalScope:        cfg.ApprovalScope,
 		defaultApprovalMode:  NormalizeApprovalMode(string(cfg.DefaultApprovalMode)),
 		approvalApprover:     cfg.ApprovalApprover,
 		approvalReviewer:     cfg.ApprovalReviewer,

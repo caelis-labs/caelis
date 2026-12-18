@@ -3,6 +3,7 @@ package sessionprofile
 // Focused capabilities let an application negotiate functionality without
 // destructive Session creation probes. They do not grant execution authority.
 const (
+	CapabilitySessionAssembly           = "session-assembly-v1"
 	CapabilityModelCapabilities         = "session-model-capabilities-v1"
 	CapabilityHotConfiguration          = "session-hot-configuration-v1"
 	CapabilityNativeExecution           = "session-native-execution-v1"

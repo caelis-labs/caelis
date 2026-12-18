@@ -20,7 +20,7 @@ func TestApplicationNativeToolSelectionPreservesSDKOrder(t *testing.T) {
 		{"subset", []string{"js_exec", "Task", "RunCommand", "Read"}, []string{"Read", "RunCommand", "Task", "js_exec"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tools, err := newApplicationNativeTools(&applicationExecutionRuntime{}, test.selection)
+			tools, err := workspaceTools(&applicationExecutionRuntime{}, test.selection)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -42,9 +42,8 @@ func TestApplicationNativeToolSelectionPreservesSDKOrder(t *testing.T) {
 }
 
 func TestApplicationWorkspaceToolSetsAssembleIndependently(t *testing.T) {
-	resolver := applicationTurnResolver{
+	resolver := sessionRevisions{
 		composition: &runtimeComposition{},
-		execution:   &applicationExecutionRuntime{},
 	}
 	for _, tc := range []struct {
 		name       string
@@ -61,9 +60,9 @@ func TestApplicationWorkspaceToolSetsAssembleIndependently(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := sessionprofile.Profile{Execution: "workspace-write", ToolSets: tc.sets, NativeTools: tc.native}
-			tools, guidance, err := resolver.tools(t.Context(), profile, &applicationCapabilities{})
-			if err != nil || guidance != "" {
-				t.Fatalf("tools = %v, guidance = %q, err = %v", tools, guidance, err)
+			tools, err := sessionTools(&applicationExecutionRuntime{}, profile, resolver.liveSkillCatalog, &resolver)
+			if err != nil {
+				t.Fatal(err)
 			}
 			var names []string
 			for _, entry := range tools {

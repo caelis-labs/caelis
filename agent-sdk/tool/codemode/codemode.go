@@ -424,3 +424,14 @@ func (t *Tool) ReadSource(call tool.Call, limit int) (Source, error) {
 	source.SHA256 = hex.EncodeToString(sum[:])
 	return source, nil
 }
+
+// WithCatalog joins static and revisioned instructions using the same boundary.
+func WithCatalog(prompt, catalog string) string {
+	if prompt == "" {
+		return catalog
+	}
+	if catalog == "" {
+		return prompt
+	}
+	return prompt + "\n\n" + catalog
+}

@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/spawn"
+	"github.com/caelis-labs/caelis/app/gatewayapp/internal/skilldiscovery"
 	"github.com/caelis-labs/caelis/control/collaboration"
 	"github.com/caelis-labs/caelis/internal/testenv"
 )
@@ -53,6 +55,7 @@ func TestBuildSystemPromptIncludesPromptAssets(t *testing.T) {
 
 	prompt := mustBuildPrompt(t, Config{
 		AppName:      "CAELIS",
+		Catalog:      skill.NewCatalog(skilldiscovery.DiscoverMetaRequest(skill.DiscoverRequest{WorkspaceDir: workspace})),
 		WorkspaceDir: workspace,
 		SandboxPolicy: sandbox.PolicySnapshot{
 			Route:            sandbox.RouteSandbox,
