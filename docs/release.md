@@ -80,6 +80,21 @@ and limit live acceptance to the exercised models, adapter, and request paths;
 a successful priority request does not establish latency, billing, or GUI and
 distribution acceptance.
 
+### Upgrading to 0.97.0
+
+Version 0.96.1 was the last release that wrote Session resources through the
+upload route or `PublishArtifact`. Starting with 0.97.0, remove `artifacts` from
+new profiles and patches. Stage inputs within the Session's permitted paths
+and deliver output files through native file tools. Existing owners can still
+read their unexpired resources and original receipts. Keep those readers until
+the supported upgrade floor excludes the last writer.
+
+Clients that depend on explicit tool selection should check for
+`session-assembly-v1` and `session-profile-tool-sets-v1` before sending changes.
+TUI, ordinary API Sessions and explicit profiles now share native assembly and
+resolution. Select tools, MCP servers and Skills for the intended Session.
+Do not copy private resident grants to Workers.
+
 ## Gate model
 
 Do not download release artifacts to verify hashes. Use existing caches, CI
