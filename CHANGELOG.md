@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.97.0](https://github.com/caelis-labs/caelis/compare/v0.96.1...v0.97.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* All native Sessions now share one runtime and resolver. Remove artifacts from profile tool sets. Use permitted files instead of resource uploads and PublishArtifact. Version 0.96.1 was the last writer. Version 0.97.0 keeps owner reads and original receipts.
+
+### Bug Fixes
+
+* bump built-in Desktop World to v0.7.3 ([#434](https://github.com/caelis-labs/caelis/issues/434)) ([da6b28a](https://github.com/caelis-labs/caelis/commit/da6b28aa51db93d849f9dc713f007aebbdb8908e))
+
+
+### Documentation
+
+* explain the unified Session upgrade and removal of resource writes ([#441](https://github.com/caelis-labs/caelis/issues/441)) ([950b9db](https://github.com/caelis-labs/caelis/commit/950b9db9765a66ff5f5598731d28ea505cbbcfb0))
+
 ## [0.96.1](https://github.com/caelis-labs/caelis/compare/v0.96.0...v0.96.1) (2026-12-17)
 
 
