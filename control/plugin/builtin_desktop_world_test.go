@@ -58,6 +58,7 @@ func fixtureRelease(t *testing.T) desktopWorldRelease {
 func TestProductDesktopWorldPackageAndHostPaths(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		t.Setenv("DISPLAY", ":41")
+		t.Setenv("DTW_X11_SESSION", "c42")
 		t.Setenv("XAUTHORITY", "/fixture/Xauthority")
 		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/fixture/bus")
 		t.Setenv("CAELIS_TEST_PRIVATE_ENV", "keep out of MCP")
@@ -88,7 +89,7 @@ func TestProductDesktopWorldPackageAndHostPaths(t *testing.T) {
 	}
 	if runtime.GOOS == "linux" && (!a.CleanEnvironment || a.Env["DISPLAY"] != ":41" ||
 		a.Env["XAUTHORITY"] != "/fixture/Xauthority" || a.Env["DBUS_SESSION_BUS_ADDRESS"] != "unix:path=/fixture/bus" ||
-		a.Env["CAELIS_TEST_PRIVATE_ENV"] != "") {
+		a.Env["DTW_X11_SESSION"] != "c42" || a.Env["CAELIS_TEST_PRIVATE_ENV"] != "") {
 		t.Fatal("Linux builtin did not retain the clean environment and forward the X11 session")
 	}
 }

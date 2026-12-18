@@ -30,6 +30,15 @@ are unsupported. The bundled service receives the Host's desktop session
 environment through its clean MCP launch. Start the Host from the desktop
 session it should use.
 
+For a TTY Host with a bundled DTW that supports explicit X11 selection,
+set `DTW_X11_SESSION` to the chosen local logind session ID **when starting
+the Host**. Only the embedded Linux service receives this variable. DTW
+validates the same user's active, unlocked X11 login and obtains the matching
+authorization environment. See [Linux X11 setup](https://github.com/caelis-labs/desktop-world/blob/main/docs/linux-x11-validation.md).
+DTW 0.7.2 ignores the selector and still requires a graphical launch.
+Restart the owning Host and start a new Session after changing the selection.
+Attaching another client to a running Host keeps the original environment.
+
 The existing parser supplies MCP and the Skill from the same package. Main
 Sessions, native Workers, and profiles that omit `tool_sets` retain the
 default selection. An application profile with explicit `tool_sets` must

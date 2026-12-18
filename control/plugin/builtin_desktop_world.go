@@ -288,7 +288,7 @@ func (bundle desktopWorldRelease) contributions(paths RuntimePaths) (Contributio
 					spec.Env = make(map[string]string)
 				}
 				for _, key := range []string{
-					"DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY",
+					"DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DTW_X11_SESSION",
 					"DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_HOME", "XDG_DATA_DIRS",
 				} {
 					if value, ok := os.LookupEnv(key); ok {
