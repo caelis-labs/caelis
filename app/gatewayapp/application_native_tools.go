@@ -1,7 +1,6 @@
 package gatewayapp
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
@@ -33,17 +32,4 @@ func newApplicationNativeTools(exec *applicationExecutionRuntime, nativeTools []
 		}
 	}
 	return result, nil
-}
-
-type applicationBoundResourceTool struct {
-	tool.Tool
-	runtime *applicationExecutionRuntime
-}
-
-func (t applicationBoundResourceTool) Call(ctx context.Context, call tool.Call) (tool.Result, error) {
-	// Approval can resume after the Session or workspace binding has closed.
-	if err := t.runtime.checkActive(ctx); err != nil {
-		return tool.Result{}, err
-	}
-	return t.Tool.Call(ctx, call)
 }

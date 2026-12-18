@@ -32,7 +32,6 @@ func TestCommonSessionProfileAndReceiptWireContract(t *testing.T) {
 		t.Fatalf("profile round trip = %+v, %v", decodedCreate, err)
 	}
 	resource := sessionprofile.Resource{ID: "resource", SessionID: "session", Name: "text", MediaType: "text/plain", Size: 5, SHA256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}
-	validateWireValue(t, "SessionResourceRequest", appserver.SessionResourceRequest{WriteBase: appserver.WriteBase{OperationID: "upload", SessionID: "session"}, Name: resource.Name, MediaType: resource.MediaType, Data: []byte("hello"), SHA256: resource.SHA256})
 	receipt.Configuration = nil
 	receipt.SessionResource = &resource
 	validateWireValue(t, "CommandResult", receipt)

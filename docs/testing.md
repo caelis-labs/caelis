@@ -142,7 +142,7 @@ that fail if no tests match. Implicit vet remains enabled. Tests use at most two
 packages concurrently with a five-minute package timeout. A build of all packages uses `CGO_ENABLED=0`, matching the release configuration.
 
 The gate also enables `CAELIS_TEST_APPLICATION_NATIVE=1` for application and
-shared Worker HTTP acceptance: native file/PowerShell effects, resource transfer,
+shared Worker HTTP acceptance: native file/PowerShell effects, tool selection,
 creation-bound execution configuration, directory redirection rejection, manual
 and Guardian approvals, and receipt recovery. Provider responses are deterministic;
 these checks exercise real Windows processes without live model requests.

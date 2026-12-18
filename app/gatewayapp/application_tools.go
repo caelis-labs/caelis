@@ -25,11 +25,6 @@ func (r *applicationTurnResolver) tools(ctx context.Context, profile sessionprof
 		}
 		tools = append(tools, native...)
 	}
-	if profile.HasToolSet(sessionprofile.ToolSetArtifacts) {
-		for _, resource := range newApplicationResourceTools(store, r.binding, r.composition.workspace.CWD) {
-			tools = append(tools, applicationBoundResourceTool{Tool: resource, runtime: r.execution})
-		}
-	}
 	var hasCodeMode, hasTask bool
 	for _, entry := range tools {
 		switch entry.Definition().Name {

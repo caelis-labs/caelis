@@ -57,7 +57,6 @@ func TestApplicationWorkspaceToolSetsAssembleIndependently(t *testing.T) {
 		{"fs", []sessionprofile.ToolSet{sessionprofile.ToolSetFS}, []string{"RunCommand", "js_exec", "Read"}, []string{"Read", "js_exec", "Task", "Skill"}, true},
 		{"fs without file source", []sessionprofile.ToolSet{sessionprofile.ToolSetFS}, []string{"Read"}, []string{"Read", "js_exec", "Task", "Skill"}, false},
 		{"shell", []sessionprofile.ToolSet{sessionprofile.ToolSetShell}, []string{"RunCommand", "js_exec", "Read"}, []string{"RunCommand", "js_exec", "Task", "Skill"}, false},
-		{"artifacts", []sessionprofile.ToolSet{sessionprofile.ToolSetArtifacts}, []string{"RunCommand", "js_exec"}, []string{"ReadResource", "PublishArtifact", "js_exec", "Task", "Skill"}, false},
 		{"web and planning with legacy filter", []sessionprofile.ToolSet{sessionprofile.ToolSetWeb, sessionprofile.ToolSetPlanning}, []string{}, []string{"js_exec", "Task", "Skill", "WebSearch", "WebFetch", "Plan"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

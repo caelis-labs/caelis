@@ -18,8 +18,6 @@ export GOFLAGS
 else
 BASH ?= bash
 PYTHON ?= python3
-# application_resources_unix_test.go is only built on Unix.
-PRODUCT_PROFILE_UNIX = TestApplicationArtifactFIFOReplacementDoesNotBlockDrain|
 endif
 EVAL_REGRESSION_SELECTOR ?= ^TestRegression
 TUI_GOLDEN_SELECTOR ?= ^(TestExperimentalRenderedGoldenAndTerminal|TestTeamCellFocusRenderedFrames|TestRegressionACPEventstreamToolCallFrame120x32)$$
@@ -35,7 +33,7 @@ PRODUCT_SUBAGENT_SELECTOR ?= ^(TestRunnerActionSummaryKeepsFinalizingIntentAcros
 PRODUCT_CONTROL_CLIENT_SELECTOR ?= ^(TestStateServiceDoesNotStarveWhileSessionRevisionChanges|TestStateServiceReconnectSucceedsDuringContinuousPublish)$$
 PRODUCT_WIRE_SELECTOR ?= ^TestEveryProductionEnvelopeVariantConformsToOpenAPI$$
 PRODUCT_DIAGNOSTICS_SELECTOR ?= ^(TestRuntimeDiagnosticsLoggerWritesPrivateJSONLFile|TestBoundedDiagnosticWriterKeepsOneSizeBoundedBackup)$$
-PRODUCT_PROFILE_SELECTOR ?= ^(TestApplicationHostHTTPA01A02A03A09A10|TestSessionRuntimeClosurePreventsDelayedNativeEffects|TestApplicationResourceBridgeRoundTrip|$(PRODUCT_PROFILE_UNIX)TestDormantSessionRuntimeStateHasNoLiveHandleWithoutActivation|TestApplicationPromptDuringIndependentSessionCommitHTTP)$$
+PRODUCT_PROFILE_SELECTOR ?= ^(TestApplicationHostHTTPA01A02A03A09A10|TestSessionRuntimeClosurePreventsDelayedNativeEffects|TestApplicationProfileBotToolSetsReachProviderAndCodeModeHTTP|TestDormantSessionRuntimeStateHasNoLiveHandleWithoutActivation|TestApplicationPromptDuringIndependentSessionCommitHTTP)$$
 # Local and sandboxed runs reuse a stable repository cache. CI keeps its
 # standard cache paths so runner-level cache integrations remain effective.
 ifeq ($(strip $(CI)),)

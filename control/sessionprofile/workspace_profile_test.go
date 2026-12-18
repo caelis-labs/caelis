@@ -40,9 +40,7 @@ func TestApplicationWorkspaceAndPermissionsProfileValidation(t *testing.T) {
 		{"duplicate tool set", func(p *Profile) { p.ToolSets = []ToolSet{ToolSetCollaboration, ToolSetCollaboration} }},
 		{"fs without workspace", func(p *Profile) { p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetFS} }},
 		{"shell without workspace", func(p *Profile) { p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetShell} }},
-		{"artifacts without workspace", func(p *Profile) {
-			p.Execution, p.NativeTools, p.ToolSets = "tools-only", nil, []ToolSet{ToolSetArtifacts}
-		}},
+		{"retired artifacts group", func(p *Profile) { p.ToolSets = []ToolSet{"artifacts"} }},
 		{"obsolete native group", func(p *Profile) { p.ToolSets = []ToolSet{"native"} }},
 		{"obsolete resources group", func(p *Profile) { p.ToolSets = []ToolSet{"resources"} }},
 		{"implicit minimal group", func(p *Profile) { p.ToolSets = []ToolSet{"minimal"} }},
@@ -65,18 +63,18 @@ func TestApplicationWorkspaceAndPermissionsProfileValidation(t *testing.T) {
 }
 
 func TestProfileToolSetPresenceAndDefaults(t *testing.T) {
-	sets := []ToolSet{ToolSetFS, ToolSetShell, ToolSetWeb, ToolSetPlanning, ToolSetArtifacts, ToolSetCollaboration, ToolSetComputerUse}
+	sets := []ToolSet{ToolSetFS, ToolSetShell, ToolSetWeb, ToolSetPlanning, ToolSetCollaboration, ToolSetComputerUse}
 	for _, tc := range []struct {
 		mode string
 		raw  string
-		want [7]bool
+		want [6]bool
 	}{
-		{"workspace-write", `{}`, [7]bool{true, true, false, false, true, true, true}},
-		{"tools-only", `{}`, [7]bool{false, false, false, false, false, true, true}},
-		{"workspace-write", `{"tool_sets":[]}`, [7]bool{}},
-		{"workspace-write", `{"tool_sets":["fs","web","shell","artifacts"]}`, [7]bool{true, true, true, false, true, false, false}},
-		{"tools-only", `{"tool_sets":["web","planning"]}`, [7]bool{false, false, true, true, false, false, false}},
-		{"tools-only", `{"tool_sets":["computer_use"]}`, [7]bool{false, false, false, false, false, false, true}},
+		{"workspace-write", `{}`, [6]bool{true, true, false, false, true, true}},
+		{"tools-only", `{}`, [6]bool{false, false, false, false, true, true}},
+		{"workspace-write", `{"tool_sets":[]}`, [6]bool{}},
+		{"workspace-write", `{"tool_sets":["fs","web","shell"]}`, [6]bool{true, true, true, false, false, false}},
+		{"tools-only", `{"tool_sets":["web","planning"]}`, [6]bool{false, false, true, true, false, false}},
+		{"tools-only", `{"tool_sets":["computer_use"]}`, [6]bool{false, false, false, false, false, true}},
 	} {
 		p := Profile{Version: "v1", Model: "configured", ToolsVersion: "v1", Execution: tc.mode}
 		var selection Profile

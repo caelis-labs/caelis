@@ -95,7 +95,6 @@ func knownWireFields(raw []byte, target any) ([]byte, error) {
 		*appserver.CompactSessionRequest, *appserver.RefreshMCPToolsRequest,
 		*appserver.PromptRequest, *appserver.SteerRequest, *appserver.CancelRequest,
 		*appserver.ResolveApprovalRequest,
-		*appserver.SessionResourceRequest,
 		*appserver.CreateSessionBackgroundGrantRequest, *appserver.RevokeSessionBackgroundGrantRequest,
 		*sessionprofile.BackgroundGrantRequest,
 		*sessionprofile.UpdateConfigurationRequest, *appserver.UpdateSessionConfigurationRequest,

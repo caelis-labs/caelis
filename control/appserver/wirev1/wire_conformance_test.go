@@ -579,7 +579,6 @@ func TestApplicationRequestAndResponseJSONConformsToOpenAPI(t *testing.T) {
 		"SessionBackgroundGrant":              grant,
 		"SessionBackgroundGrantList":          []sessionprofile.BackgroundGrant{grant},
 		"CreateSessionBackgroundGrantRequest": sessionprofile.BackgroundGrantRequest{OperationID: "grant-op", Source: "authorized-timer-42", AuthorizationOperationID: "user-opt-in-42"},
-		"SessionResourceRequest":              appserver.SessionResourceRequest{WriteBase: base, Name: "report", MediaType: "text/plain", Data: []byte("hello"), SHA256: resource.SHA256},
 		"SessionResource":                     resource,
 		"SessionResourceContent":              appserver.SessionResourceContent{Resource: resource, Data: []byte("hello")},
 	} {
