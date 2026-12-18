@@ -16,7 +16,7 @@ import (
 )
 
 func TestApplicationACPPreparationKeepsExternalSessionOptions(t *testing.T) {
-	resolver := &applicationTurnResolver{}
+	resolver := &sessionRevisions{}
 	cfg := controlassembly.AgentConfig{
 		SessionOptions: agents.SessionOptions{
 			ModelID: "gemini-4-hydrogen", ReasoningEffortConfigID: "thought_level",

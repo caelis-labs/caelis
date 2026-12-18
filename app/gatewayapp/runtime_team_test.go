@@ -79,7 +79,7 @@ func TestRuntimeTeamRevisionAcrossActivatedSessions(t *testing.T) {
 	type active struct {
 		composition *runtimeComposition
 		native      *kernel.AssemblyResolver
-		application *applicationTurnResolver
+		application *kernel.AssemblyResolver
 		children    *applicationChildren
 		ref         session.SessionRef
 	}
@@ -102,7 +102,11 @@ func TestRuntimeTeamRevisionAcrossActivatedSessions(t *testing.T) {
 			t.Fatal("Team role consulted independent main-model snapshot")
 			return AppConfig{}, nil, nil
 		}}
-		sessions = append(sessions, active{composition: &instance.runtimeComposition, native: native, application: &applicationTurnResolver{composition: &instance.runtimeComposition, binding: binding}, children: children, ref: session.SessionRef{SessionID: id}})
+		scoped, err := kernel.NewAssemblyResolver(kernel.AssemblyResolverConfig{Sessions: guardianModelState{alias: alias}, ModelLookup: instance.lookup, ApprovalConfigurationSnapshot: instance.captureTeamSnapshot, ApprovalModelResolver: instance.sessionGuardianModel(0, &sessionRevisions{composition: &instance.runtimeComposition, binding: binding})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, active{composition: &instance.runtimeComposition, native: native, application: scoped, children: children, ref: session.SessionRef{SessionID: id}})
 	}
 	handles := []agentbinding.Handle{agentbinding.HandleBreeze, agentbinding.HandleOrbit, agentbinding.HandleZenith, agentbinding.HandleGuardian}
 	assertRequest := func(want, effort, speed string) {

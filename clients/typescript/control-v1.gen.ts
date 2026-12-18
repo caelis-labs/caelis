@@ -1727,7 +1727,7 @@ export interface SessionFeedDelivery {
 }
 
 export interface SessionInheritance {
-  cwd_instructions?: false;
+  cwd_instructions?: boolean;
   mcp?: boolean;
   skills?: boolean;
   workspace_memory?: false;
@@ -1905,7 +1905,7 @@ export interface SessionProfile {
   skill_roots?: Array<string>;
   tool_sets?: Array<SessionProfileToolSet>;
   tools?: Array<SessionToolDefinition>;
-  tools_version: string;
+  tools_version?: string;
   version: string;
   workspace?: SessionWorkspace;
   [key: string]: JSONValue;

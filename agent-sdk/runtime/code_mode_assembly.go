@@ -52,7 +52,11 @@ func (r *Runtime) bindRequestTools(ctx context.Context, active session.Session, 
 	}
 	if snapshot != nil {
 		if catalog, _ := spec.Metadata[codemode.MetadataCatalog].(string); catalog != "" {
-			snapshot.Instructions = append(snapshot.Instructions, model.NewTextPart(catalog))
+			if len(snapshot.Instructions) == 1 && snapshot.Instructions[0].Kind == model.PartKindText && snapshot.Instructions[0].Text != nil {
+				snapshot.Instructions = []model.Part{model.NewTextPart(codemode.WithCatalog(snapshot.Instructions[0].Text.Text, catalog))}
+			} else {
+				snapshot.Instructions = append(snapshot.Instructions, model.NewTextPart(catalog))
+			}
 		}
 	}
 	if discovery != nil {

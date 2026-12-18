@@ -72,7 +72,7 @@ func reservedMCPNamespace(spec sdkmcp.ServerSpec) string {
 // A serving Host routes execution to Session Runtimes. Its process-default
 // composition has no MCP view. Direct embedded callers can still execute with
 // the process-default Runtime and retain its configured startup selection.
-func (s *runtimeComposition) configureNativeMCP(ctx context.Context, configured, plugins []sdkmcp.ServerSpec) (*sdkmcp.Manager, error) {
+func (s *runtimeComposition) configureSessionMCP(ctx context.Context, manager *sdkmcp.Manager, configured, plugins, overrides []sdkmcp.ServerSpec) (*sdkmcp.Manager, error) {
 	var startupNames map[string]bool
 	if s.process != nil && s.process.sessionScopedMCP {
 		return nil, nil
@@ -83,11 +83,16 @@ func (s *runtimeComposition) configureNativeMCP(ctx context.Context, configured,
 			startupNames[spec.Name] = true
 		}
 	}
-	return s.configureMCP(ctx, nil, func(current []sdkmcp.ServerSpec) ([]sdkmcp.ServerSpec, error) {
+	return s.configureMCP(ctx, manager, func(current []sdkmcp.ServerSpec) ([]sdkmcp.ServerSpec, error) {
 		if startupNames != nil {
 			current = slices.DeleteFunc(slices.Clone(current), func(spec sdkmcp.ServerSpec) bool {
 				return !startupNames[spec.Name]
 			})
+		}
+		// Authorized Session declarations shadow inherited namespaces. Host
+		// packages instead join the catalog and are checked for collisions.
+		if len(overrides) > 0 {
+			current = overlayApplicationMCP(current, overrides)
 		}
 		return mergeRuntimeMCPSpecs(current, plugins)
 	}, configured, s.mcpFailureNotifier())

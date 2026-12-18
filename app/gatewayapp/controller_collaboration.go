@@ -9,6 +9,7 @@ import (
 	acp "github.com/caelis-labs/acp-go-sdk"
 	sdkplacement "github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/spawn"
 	"github.com/caelis-labs/caelis/control/collaboration"
@@ -158,7 +159,7 @@ func (b *collaborationBackend) Start(ctx context.Context, identity collaboration
 // Discovery and execution use the same activation-scoped delegation catalog.
 func (s *runtimeComposition) controllerSpawnTool(ctx context.Context, frozen sdkplacement.Placement) (spawn.Tool, error) {
 	if s.applicationChildren != nil {
-		return s.applicationChildren.spawnTool(ctx)
+		return s.sessionSpawnTool(ctx, placement.SessionContext{})
 	}
 	selected := placement.SessionContext{ProfileID: frozen.ProfileID, Effort: frozen.ReasoningEffort}
 	snapshot, err := s.placementSnapshot(ctx)
@@ -168,9 +169,25 @@ func (s *runtimeComposition) controllerSpawnTool(ctx context.Context, frozen sdk
 	if profile, ok := modelprofile.Lookup(snapshot.placement.Profiles, selected.ProfileID); ok {
 		selected.Speed = profile.SelectedSpeed(frozen)
 	}
-	agents, targets, err := s.delegationSpawnConfiguration(selected)
+	return s.sessionSpawnTool(ctx, selected)
+}
+
+func (s *runtimeComposition) sessionSpawnTool(ctx context.Context, selected placement.SessionContext) (spawn.Tool, error) {
+	var agents []task.DelegationAgent
+	var targets map[string]task.Target
+	var err error
+	scope := s.applicationChildren
+	if scope != nil {
+		agents, targets, err = scope.spawnTargets(ctx)
+	} else {
+		agents, targets, err = s.delegationSpawnConfiguration(selected)
+	}
 	if err != nil {
 		return spawn.Tool{}, err
 	}
-	return spawn.NewWithTargets(agents, targets), nil
+	start := spawn.NewWithTargets(agents, targets)
+	if scope != nil {
+		start = start.WithAdmission(func(ctx context.Context) error { _, err := scope.source(ctx); return err })
+	}
+	return start, nil
 }

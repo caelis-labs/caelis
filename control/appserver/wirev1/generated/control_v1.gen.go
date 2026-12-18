@@ -1884,7 +1884,7 @@ type SessionProfile struct {
 	SkillRoots      []string                `json:"skill_roots,omitempty"`
 	ToolSets        []SessionProfileToolSet `json:"tool_sets,omitzero"`
 	Tools           []SessionToolDefinition `json:"tools,omitempty"`
-	ToolsVersion    string                  `json:"tools_version"`
+	ToolsVersion    *string                 `json:"tools_version,omitempty"`
 	Version         string                  `json:"version"`
 	Workspace       *SessionWorkspace       `json:"workspace,omitempty"`
 }

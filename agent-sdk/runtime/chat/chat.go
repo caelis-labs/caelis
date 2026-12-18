@@ -117,7 +117,7 @@ func (f Factory) NewAgent(_ context.Context, spec agent.AgentSpec) (agent.Agent,
 		systemPrompt = strings.TrimSpace(f.SystemPrompt)
 	}
 	if catalog, _ := spec.Metadata[codemode.MetadataCatalog].(string); catalog != "" {
-		systemPrompt += "\n\n" + catalog
+		systemPrompt = codemode.WithCatalog(systemPrompt, catalog)
 	}
 	chatAgent, err := NewWithTools(spec.Name, spec.Model, spec.Tools, systemPrompt)
 	if err != nil {

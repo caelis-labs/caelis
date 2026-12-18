@@ -3,7 +3,6 @@ package gatewayapp
 import (
 	"context"
 
-	"github.com/caelis-labs/caelis/agent-sdk/judgment"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/agentbinding"
@@ -14,30 +13,34 @@ import (
 
 // Approval mode remains an execution boundary; model selection belongs to the
 // Runtime Team, not the legacy reviewer retained in immutable creation evidence.
-func (r *applicationTurnResolver) ResolveApprovalMode(_ context.Context, ref session.SessionRef) (kernel.ApprovalMode, error) {
+func (r *sessionRevisions) ResolveApprovalMode(_ context.Context, ref session.SessionRef) (kernel.ApprovalMode, error) {
 	if ref.SessionID != r.binding.SessionID {
 		return "", sessionprofile.ErrUnauthorized
 	}
 	return kernel.ApprovalMode(sessionprofile.EffectiveApprovalMode(r.binding.Profile)), nil
 }
 
-func (r *applicationTurnResolver) ResolveApprovalModel(ctx context.Context, ref session.SessionRef) (model.LLM, error) {
-	if ref.SessionID != r.binding.SessionID {
-		return nil, sessionprofile.ErrUnauthorized
+// The team selection has precedence for every Session. Only the fallback
+// model source differs when the main model belongs to an admitted revision.
+func (s *runtimeComposition) sessionGuardianModel(window int, r *sessionRevisions) func(context.Context, session.SessionRef) (model.LLM, bool, error) {
+	return func(ctx context.Context, ref session.SessionRef) (model.LLM, bool, error) {
+		if r != nil && ref.SessionID != r.binding.SessionID {
+			return nil, false, sessionprofile.ErrUnauthorized
+		}
+		resolved, bound, err := s.resolveGuardianAgentModel(ctx, window)
+		if err != nil || bound || r == nil {
+			return resolved, bound, err
+		}
+		configuration, err := s.authorities.sessionProfiles.Configuration(ctx, r.binding.Scope, ref.SessionID)
+		if err != nil {
+			return nil, false, err
+		}
+		main, err := r.resolveProfileModel(ctx, configuration.Profile)
+		if err != nil {
+			return nil, false, err
+		}
+		return guardianSessionModel(main), true, nil
 	}
-	resolved, bound, err := r.composition.resolveGuardianAgentModel(ctx, r.composition.activeRuntime.ContextWindow)
-	if err != nil || bound {
-		return resolved, err
-	}
-	configuration, err := r.composition.authorities.sessionProfiles.Configuration(ctx, r.binding.Scope, ref.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	main, err := r.resolveProfileModel(ctx, configuration.Profile)
-	if err != nil {
-		return nil, err
-	}
-	return guardianSessionModel(main), nil
 }
 
 func (s *runtimeComposition) applicationReviewerState(ctx context.Context, profile sessionprofile.Profile) (sessionprofile.ReviewerState, error) {
@@ -61,7 +64,7 @@ func (s *runtimeComposition) applicationReviewerState(ctx context.Context, profi
 		selected = sessionprofile.Profile{Model: placement.Model, ReasoningEffort: placement.ReasoningEffort, ServiceTier: placement.ServiceTier}
 	}
 	out.Reviewer = &sessionprofile.Reviewer{Kind: "guardian", Model: selected.Model}
-	configured, err := applicationModelConfig(snapshot.lookup, selected)
+	configured, err := selectedModelConfig(snapshot.lookup, selected)
 	if err == nil {
 		_, err = snapshot.lookup.ResolveModelConfig(ctx, configured, s.activeRuntime.ContextWindow)
 	}
@@ -81,18 +84,4 @@ func unavailableReviewerState(ctx context.Context, out sessionprofile.ReviewerSt
 	out.Status = "unavailable"
 	out.Reason = "Runtime Guardian model is unavailable; no automatic approval can be granted"
 	return out, nil
-}
-
-func (r *applicationTurnResolver) SnapshotApprovalConfiguration(ctx context.Context, ref session.SessionRef) (context.Context, error) {
-	if ref.SessionID != r.binding.SessionID {
-		return nil, sessionprofile.ErrUnauthorized
-	}
-	return r.composition.captureTeamSnapshot(ctx)
-}
-
-func (r *applicationTurnResolver) ResolveApprovalJudgment(ctx context.Context, ref session.SessionRef) (judgment.Evaluator, error) {
-	if ref.SessionID != r.binding.SessionID {
-		return nil, sessionprofile.ErrUnauthorized
-	}
-	return r.composition.boundJudgment(ctx, agentbinding.HandleGuardianScreen)
 }

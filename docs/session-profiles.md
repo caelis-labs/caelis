@@ -151,17 +151,26 @@ Existing Sessions retain their stored workspace and controller, including
 profiles created under `<Store>/applications/<sessionID>`. Control recognizes
 legacy managed markers when resolving child visibility and detecting incomplete
 bindings. New explicit profiles use the creation digest and authorized profile
-binding to select the Runtime. Inspect, reconnect and listing omit legacy
+binding to recover their configuration and execution grants. Inspect, reconnect and listing omit legacy
 activation markers for ordinary root Sessions.
 Reopen and retries keep the original Session ID, creation digest and receipt.
 
-Creation requires `version`, `model`, `tools_version` and `execution`. It may
+Creation requires `version`, `model` and `execution`. It may
 select MCP servers, Skill directories, workspace access, permissions and
 process configuration. Core owns native request guidance. Clients can put
 task-specific constraints in the ordinary user prompt, for example in a short
 labeled section before the user's input. The section has user-message authority.
 A Bot can provide private memory through an explicit MCP or Skill integration.
 Control owns history, tools, approvals, sandbox policy and recovery.
+
+With `session-assembly-v1` all native Sessions use one Runtime builder and
+one AssemblyResolver. For explicit creation, `inherit.cwd_instructions` opts
+into the configured user prompt and global and workspace AGENTS.md. It defaults
+to false. Ordinary Sessions include those instructions and select all six
+optional tool sets. Select those sets explicitly and match the model, effort,
+speed, workspace, permissions and package selections to reproduce that input.
+A set such as `planning` only selects a tool. It never selects a different
+builder. Platform availability and execution authority still apply.
 
 `execution: tools-only` exposes selected extensions and coordination tools without native
 file/command tools. `workspace-write` uses the ordinary native sandbox and
@@ -240,11 +249,10 @@ descriptions follow the normal compaction boundary. Workspace,
 execution and permissions cannot be changed through a patch. The legacy reviewer
 field is retained as immutable creation evidence and cannot be patched.
 
-For compatibility, create with `tools_version` and either omit `tools` or send
-`"tools": []`. To upgrade a stored profile, submit `tools: []`, the desired
-`tools_version`, and any MCP selections in the same configuration CAS. The old
-catalog is inert even before the update. Its original creation and historical
-revisions remain readable. Nonempty `tools` is rejected in new writes.
+Omit `tools_version` and `tools` on new Sessions. Callback dispatch is retired.
+Old catalog identities and receipts remain readable. A configuration CAS may
+clear the inert catalog with `tools: []` alongside its MCP replacement.
+Nonempty catalogs are rejected on writes.
 
 Configuration revision is separate from native history revision. The immutable
 creation profile/revision remains evidence; `configuration.profile` is the sole

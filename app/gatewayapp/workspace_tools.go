@@ -3,14 +3,15 @@ package gatewayapp
 import (
 	"fmt"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
-func newApplicationNativeTools(exec *applicationExecutionRuntime, nativeTools []string) ([]tool.Tool, error) {
+func workspaceTools(exec sandbox.Runtime, nativeTools []string) ([]tool.Tool, error) {
 	if exec == nil {
-		return nil, fmt.Errorf("gatewayapp: application native execution is unavailable")
+		return nil, fmt.Errorf("gatewayapp: workspace execution is unavailable")
 	}
 	if nativeTools == nil {
 		nativeTools = sessionprofile.NativeToolNames()

@@ -89,7 +89,7 @@ func TestLoadGatewayBuildPlanDoesNotSampleUntrustedProjectMCP(t *testing.T) {
 		t.Fatalf("write project .mcp.json: %v", err)
 	}
 
-	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), stack.composition.sandbox, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatalf("loadGatewayBuildPlan() error = %v", err)
 	}
@@ -124,7 +124,7 @@ func TestWorkspaceTrustCommandEnablesProjectMCPOnLaterAssembly(t *testing.T) {
 		t.Fatalf("SetWorkspaceTrust() = (%#v, %v)", result, err)
 	}
 
-	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), stack.composition.sandbox, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatalf("loadGatewayBuildPlan() error = %v", err)
 	}
@@ -162,7 +162,7 @@ func TestUntrustedWorkspaceDoesNotParseProjectMCP(t *testing.T) {
 		t.Fatalf("CompareAndSave() error = %v", err)
 	}
 
-	plan, err := stack.composition.loadGatewayBuildPlan(stack.composition.sandbox, stack.composition.activeRuntime)
+	plan, err := stack.composition.loadGatewayBuildPlan(t.Context(), stack.composition.sandbox, stack.composition.activeRuntime)
 	if err != nil {
 		t.Fatalf("loadGatewayBuildPlan() parsed untrusted project MCP: %v", err)
 	}

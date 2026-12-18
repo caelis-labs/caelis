@@ -42,7 +42,7 @@ func TestApplicationGuardianUsesOnlyOwnDialogueAndExactActionWithoutQueryTools(t
 	}
 
 	llm := &approvalReviewerFakeModel{responses: []string{`{"option_id":"allow_once"}`}}
-	reviewer := newApplicationGuardianApprover(service)
+	reviewer := newScopedGuardianApprover(service)
 	defer reviewer.Close()
 	// An enabled main-agent network must not become a reviewer query grant.
 	reviewer.queryNetwork = sandbox.NetworkEnabled

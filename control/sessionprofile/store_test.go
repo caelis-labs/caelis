@@ -107,7 +107,7 @@ func TestA05ProfileRejectsInheritedAndIncompleteAuthority(t *testing.T) {
 	}{
 		{"version", func(p *Profile) { p.Version = "" }, ErrInvalid},
 		{"model", func(p *Profile) { p.Model = "" }, ErrInvalid},
-		{"tools-version", func(p *Profile) { p.ToolsVersion = "" }, ErrInvalid},
+		{"tools-version", func(p *Profile) { p.ToolsVersion = " " }, ErrInvalid},
 		{"execution", func(p *Profile) { p.Execution = "" }, ErrInvalid},
 		{"all-inheritance", func(p *Profile) { p.Inherit = Inheritance{true, true, true, true} }, ErrUnsupported},
 	}

@@ -1,6 +1,7 @@
 package gatewayapp
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -29,7 +30,12 @@ func TestTurnUsesEffectiveSandboxRootsAndNetwork(t *testing.T) {
 	}
 	metadata := turn.RunRequest.AgentSpec.Metadata
 	roots, _ := metadata[policyapi.MetadataWritableRoots].([]string)
-	if !slices.Equal(roots, []string{workspace, configured}) || metadata["policy_network_enabled"] != false {
+	// The Session CWD is canonical even when TMPDIR uses a symlink.
+	canonical, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(roots, []string{canonical, configured}) || metadata["policy_network_enabled"] != false {
 		t.Fatalf("turn roots = %v, network = %v", roots, metadata["policy_network_enabled"])
 	}
 }

@@ -15,7 +15,7 @@ import (
 
 func TestGuardianScreenDiagnosticsLinkReviewWithoutContent(t *testing.T) {
 	s, active := newApprovalReviewerTestSession(t, t.Context())
-	reviewer := newApplicationGuardianApprover(s)
+	reviewer := newScopedGuardianApprover(s)
 	defer reviewer.Close()
 	dir := t.TempDir()
 	reviewer.screenLog = newGuardianScreenLogger(dir)

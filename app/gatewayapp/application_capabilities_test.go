@@ -88,7 +88,7 @@ func TestApplicationCommittedMCPRemovalFailsClosedWhenReloadFails(t *testing.T) 
 		t.Fatal(err)
 	}
 	composition := &runtimeComposition{authorities: stack.composition.authorities, workspace: stack.composition.workspace}
-	resolver := &applicationTurnResolver{composition: composition, binding: binding}
+	resolver := &sessionRevisions{composition: composition, binding: binding}
 	defer resolver.closeCapabilities()
 	_, previous, err := resolver.currentCapabilities(ctx)
 	if err != nil {

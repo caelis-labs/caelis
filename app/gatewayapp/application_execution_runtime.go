@@ -43,42 +43,61 @@ type applicationExecutionRuntime struct {
 }
 
 func newApplicationExecutionRuntime(cwd, storeDir, authorityDir string, profile sessionprofile.Profile, execution *sandbox.ExecutionConfig) (*applicationExecutionRuntime, error) {
-	if err := validateApplicationExecutionPlatform("workspace-write"); err != nil {
-		return nil, err
-	}
-	if err := validateApplicationDirectory(cwd); err != nil {
-		return nil, err
-	}
-	for _, entry := range profile.Workspace.Access {
-		if err := validateApplicationDirectory(entry.Path); err != nil {
-			return nil, err
-		}
-	}
-	securedCWD := filepath.Clean(cwd)
-	writable, access, err := applicationWorkspaceAccess(profile.Workspace.Access, securedCWD)
+	cfg := sandbox.Config{CWD: cwd, StateDir: storeDir, HostAuthorityDir: authorityDir, Execution: execution, BaseEnv: runtimeCommandEnvironment()}
+	rt, _, err := newSessionSandbox(cfg, "", &profile)
 	if err != nil {
 		return nil, err
 	}
-	backend := sandbox.Backend("")
-	if profile.Permissions.Mode == "danger-full-access" {
-		backend = sandbox.BackendHost
+	bound, ok := rt.(*applicationExecutionRuntime)
+	if !ok {
+		return nil, errors.New("workspace execution is unavailable")
+	}
+	return bound, nil
+}
+
+// newSessionSandbox builds a single platform runtime. A creation-bound scope
+// additionally pins canonical directories and checks them before effects.
+func newSessionSandbox(cfg sandbox.Config, backend sandbox.Backend, bound *sessionprofile.Profile) (sandbox.Runtime, sandbox.Config, error) {
+	var access []string
+	if bound != nil {
+		if err := validateApplicationExecutionPlatform(bound.Execution); err != nil {
+			return nil, cfg, err
+		}
+		if bound.Execution == "tools-only" {
+			cfg.WritableRoots = nil
+			return nil, cfg, nil
+		}
+		if err := validateApplicationDirectory(cfg.CWD); err != nil {
+			return nil, cfg, err
+		}
+		for _, entry := range bound.Workspace.Access {
+			if err := validateApplicationDirectory(entry.Path); err != nil {
+				return nil, cfg, err
+			}
+		}
+		cfg.CWD = filepath.Clean(cfg.CWD)
+		var err error
+		cfg.WritableRoots, access, err = applicationWorkspaceAccess(bound.Workspace.Access, cfg.CWD)
+		if err != nil {
+			return nil, cfg, err
+		}
+		if bound.Permissions.Mode == "danger-full-access" {
+			backend = sandbox.BackendHost
+		}
 	}
 	route, err := sandboxrouter.Current(backend)
 	if err != nil {
-		return nil, err
+		return nil, cfg, err
 	}
-	// Ordinary native policy: ambient reads and normal approval-based Host
-	// escalation. CWD and explicitly selected read-write directories are the
-	// default write grants; read-only directories add no write authority.
-	rt, err := sandbox.New(route.Configure(sandbox.Config{CWD: securedCWD, StateDir: storeDir,
-		HostAuthorityDir: authorityDir,
-		Execution:        execution, BaseEnv: runtimeCommandEnvironment(),
-		WritableRoots: writable,
-	}))
+	cfg = route.Configure(cfg)
+	rt, err := sandbox.New(cfg)
 	if err != nil {
-		return nil, err
+		return nil, cfg, err
 	}
-	return &applicationExecutionRuntime{Runtime: rt, cwd: securedCWD, access: access, fullAccess: backend == sandbox.BackendHost}, nil
+	if bound != nil {
+		rt = &applicationExecutionRuntime{Runtime: rt, cwd: cfg.CWD, access: access, fullAccess: backend == sandbox.BackendHost}
+	}
+	return rt, cfg, nil
 }
 
 // validateApplicationDirectory rejects redirection of a creation-bound canonical

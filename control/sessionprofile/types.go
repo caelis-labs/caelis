@@ -40,7 +40,7 @@ type Profile struct {
 	ServiceTier     string `json:"service_tier,omitempty"`
 	// ToolsVersion and Tools preserve old profile and operation-receipt identities.
 	// New profiles use an empty catalog; a configuration patch can clear an old one.
-	ToolsVersion string           `json:"tools_version"`
+	ToolsVersion string           `json:"tools_version,omitempty"`
 	Tools        []ToolDefinition `json:"tools,omitempty"`
 	NativeTools  []string         `json:"native_tools,omitempty"`
 	// ToolSets selects the model's optional tool sets. Nil uses the execution defaults.
@@ -306,8 +306,7 @@ type Permissions struct {
 	ApprovalMode string `json:"approval_mode,omitempty"`
 }
 
-// Inheritance retains the original wire fields for persisted profiles and
-// operation receipts. MCP and Skills are always discovered by Core.
+// Inheritance selects user instructions. MCP and Skills are always discovered by Core.
 type Inheritance struct {
 	CWDInstructions bool `json:"cwd_instructions"`
 	// Deprecated: Core always adds the Host and trusted workspace MCP configuration.

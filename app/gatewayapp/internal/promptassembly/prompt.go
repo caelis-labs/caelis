@@ -15,7 +15,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
-	"github.com/caelis-labs/caelis/app/gatewayapp/internal/skilldiscovery"
 )
 
 const (
@@ -25,13 +24,13 @@ const (
 
 // Config describes the workspace and instructions available when building the prompt.
 type Config struct {
-	AppName       string
-	WorkspaceDir  string
-	BasePrompt    string
-	SkillDirs     []string
-	PluginSkills  []skill.PluginBundle
-	RuntimeOS     string
-	SandboxPolicy sandbox.PolicySnapshot
+	OmitUserInstructions bool
+	Catalog              skill.Catalog
+	AppName              string
+	WorkspaceDir         string
+	BasePrompt           string
+	RuntimeOS            string
+	SandboxPolicy        sandbox.PolicySnapshot
 }
 
 // Result pairs the initial prompt with its catalog and the base used for live skill selection.
@@ -56,23 +55,22 @@ func Build(cfg Config) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	globalAgentsPath, err := resolvePromptPath(globalAgentsFilePath)
-	if err != nil {
-		return Result{}, err
+	var globalAgents, workspaceAgents string
+	if !cfg.OmitUserInstructions {
+		globalAgentsPath, err := resolvePromptPath(globalAgentsFilePath)
+		if err != nil {
+			return Result{}, err
+		}
+		globalAgents, err = readOptionalPromptFile(globalAgentsPath)
+		if err != nil {
+			return Result{}, err
+		}
+		workspaceAgents, err = readOptionalPromptFile(filepath.Join(workspaceDir, workspaceAgentsFile))
+		if err != nil {
+			return Result{}, err
+		}
 	}
-	globalAgents, err := readOptionalPromptFile(globalAgentsPath)
-	if err != nil {
-		return Result{}, err
-	}
-	workspaceAgents, err := readOptionalPromptFile(filepath.Join(workspaceDir, workspaceAgentsFile))
-	if err != nil {
-		return Result{}, err
-	}
-	skills := skilldiscovery.DiscoverMetaRequest(skill.DiscoverRequest{
-		Dirs:          cfg.SkillDirs,
-		WorkspaceDir:  workspaceDir,
-		PluginBundles: cfg.PluginSkills,
-	})
+	skills := cfg.Catalog.Metas()
 	sort.Slice(skills, func(i, j int) bool {
 		return skills[i].Path < skills[j].Path
 	})

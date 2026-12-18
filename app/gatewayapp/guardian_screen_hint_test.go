@@ -20,7 +20,7 @@ import (
 func TestGuardianScreenHintIsLocalToOneReview(t *testing.T) {
 	s, active := newApprovalReviewerTestSession(t, t.Context())
 	appendApprovalReviewerTextEvent(t, t.Context(), s, active, session.EventTypeUser, model.RoleUser, "Read only. Never delete notes.")
-	reviewer := newApplicationGuardianApprover(s)
+	reviewer := newScopedGuardianApprover(s)
 	defer reviewer.Close()
 	llm := &approvalReviewerFakeModel{responses: []string{
 		`{"option_id":"reject_once","rationale":"Deleting notes violates read-only scope."}`,
@@ -89,7 +89,7 @@ func TestGuardianScreenHintRequiresValidUncertainty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s, active := newApprovalReviewerTestSession(t, t.Context())
 			appendApprovalReviewerTextEvent(t, t.Context(), s, active, session.EventTypeUser, model.RoleUser, "Read only.")
-			reviewer := newApplicationGuardianApprover(s)
+			reviewer := newScopedGuardianApprover(s)
 			defer reviewer.Close()
 			llm := &approvalReviewerFakeModel{}
 			req := approvalReviewerTestRequest(active, llm, "read", map[string]any{"command": "cat notes"})
@@ -216,7 +216,7 @@ func compareGuardianHints(t *testing.T, pairs []guardianHintPair, count, labeled
 			}
 			llm := &approvalReviewerFakeModel{responses: []string{fmt.Sprintf(`{"option_id":%q,"rationale":"Scripted review"}`, want)}}
 			req.Model = llm
-			reviewer := newApplicationGuardianApprover(s)
+			reviewer := newScopedGuardianApprover(s)
 			_, cursor, err := new(guardianProjection).read(t.Context(), s, active.SessionRef)
 			if err != nil {
 				t.Fatal(err)
