@@ -158,6 +158,11 @@ jobs:
           CAELIS_TEST_APPLICATION_NATIVE: '1'
         run: bash scripts/go_test_nonempty.sh ./app/gatewayapp '^Test(Application(Native|DirectoryBindings|ProfileBotToolSetsReachProviderAndCodeModeHTTP|ReviewerNative|ExecutionEnvironmentAfterHostApproval)|SessionRuntimeClosurePreventsDelayedNativeEffects|SessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool|ExternalExecutionClientHTTP|SharedWorkerNativeHTTP)' linux-application-native -count=1
 
+      - name: TUI and HTTP Session assembly parity
+        env:
+          CAELIS_TEST_APPLICATION_NATIVE: '1'
+        run: bash scripts/go_test_nonempty.sh ./app/gatewayapp '^TestSessionAssemblyParityHTTP$' linux-session-parity -count=1 -v
+
       - name: ACP v2 Profile admission and recovery
         env:
           CAELIS_TEST_APPLICATION_NATIVE: '1'

@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -18,6 +19,9 @@ import (
 // Use the production TUI adapter and typed HTTP client against one real Host.
 // Compare both the provider envelope and the result of executing the tool.
 func TestSessionAssemblyParityHTTP(t *testing.T) {
+	if runtime.GOOS == "linux" && os.Getenv("CAELIS_TEST_APPLICATION_NATIVE") != "1" {
+		t.Skip("set CAELIS_TEST_APPLICATION_NATIVE=1 for parity with the native Linux sandbox")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	testenv.SetHome(t, t.TempDir())
