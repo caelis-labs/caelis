@@ -63,3 +63,34 @@ func TestHostSessionPendingExitPreservesDiagnostic(t *testing.T) {
 		t.Fatalf("result=%+v, %v", result, err)
 	}
 }
+
+// The root exit is known, but cleanup of descendants is not. Do not turn a
+// zero exit code into success or lose the diagnostic behind the public code.
+func TestHostSessionCleanupFailureAfterSuccessfulExit(t *testing.T) {
+	failure := errors.New("fixture cleanup failed")
+	draining, release := make(chan struct{}), make(chan struct{})
+	s := &hostSession{
+		ref:     sandbox.SessionRef{Backend: sandbox.BackendHost, SessionID: "exec-cleanup"},
+		running: true, done: make(chan struct{}), outputSignal: make(chan struct{}),
+		process: hostProcess{
+			wait:  func() (int, error) { return 0, nil },
+			drain: func() error { close(draining); <-release; return failure },
+		},
+	}
+	go s.waitForExit()
+	<-draining
+	pending, err := s.Status(t.Context())
+	close(release)
+	if err != nil || !pending.Running {
+		t.Fatalf("completed before cleanup: %+v %v", pending, err)
+	}
+	<-s.done
+	status, err := s.Status(t.Context())
+	if err != nil || status.Running || status.ExitCode != 0 || status.Outcome != sandbox.SessionOutcomeUnknown {
+		t.Fatalf("terminal status: %+v %v", status, err)
+	}
+	result, err := s.Result(t.Context())
+	if result.ExitCode != 0 || !errors.Is(err, failure) || !errorcode.Is(err, errorcode.UnknownOutcome) {
+		t.Fatalf("lost cleanup evidence: exit=%d error=%v", result.ExitCode, err)
+	}
+}
