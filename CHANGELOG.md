@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.2](https://github.com/caelis-labs/caelis/compare/v0.97.1...v0.97.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **updater:** isolate Windows PowerShell module lookup during raw updates ([#444](https://github.com/caelis-labs/caelis/issues/444)) ([295ad76](https://github.com/caelis-labs/caelis/commit/295ad7647e9179894d9ea4d64fb6b2f92a917021))
+
 ## [0.97.1](https://github.com/caelis-labs/caelis/compare/v0.97.0...v0.97.1) (2026-12-19)
 
 
