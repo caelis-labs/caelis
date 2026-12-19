@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.97.1](https://github.com/caelis-labs/caelis/compare/v0.97.0...v0.97.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* bump built-in Desktop World to v0.7.4 ([#442](https://github.com/caelis-labs/caelis/issues/442)) ([ef0fec7](https://github.com/caelis-labs/caelis/commit/ef0fec7ee943fe32e325a3189ceaa57d3f520e71))
+
 ## [0.97.0](https://github.com/caelis-labs/caelis/compare/v0.96.1...v0.97.0) (2026-12-18)
 
 
