@@ -54,8 +54,8 @@ type Config struct {
 	Env           func(string) string
 	LookPath      func(string) (string, error)
 	CommandOutput func(context.Context, string, []string) ([]byte, error)
-	// CommandRun runs a command with extra environment entries appended to the
-	// inherited environment. exec uses the last value for a duplicated key.
+	// CommandRun runs a command with the supplied environment, or inherits
+	// the parent environment when env is nil.
 	CommandRun func(context.Context, string, []string, []string, io.Writer, io.Writer) error
 	// PID, ParentPID, and ProcessExists customize update-lock ownership.
 	// Production uses the current process and OS liveness checks.
@@ -165,9 +165,7 @@ func defaultCommandOutput(ctx context.Context, name string, args []string) ([]by
 
 func defaultCommandRun(ctx context.Context, name string, args []string, env []string, stdout io.Writer, stderr io.Writer) error {
 	cmd := exec.CommandContext(ctx, name, args...)
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	cmd.Env = env
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	return cmd.Run()

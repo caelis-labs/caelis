@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -80,7 +81,15 @@ func (m *Manager) runOfficialInstaller(ctx context.Context, installDir string, s
 	}
 	defer cleanup()
 	name, args := installerCommand(m.cfg.GOOS, scriptPath)
-	if !strings.EqualFold(strings.TrimSpace(m.cfg.GOOS), "windows") {
+	env := os.Environ()
+	if strings.EqualFold(strings.TrimSpace(m.cfg.GOOS), "windows") {
+		// Let Windows PowerShell build its own module path. A path inherited
+		// from pwsh can shadow built-in modules with incompatible versions.
+		env = slices.DeleteFunc(env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(key, "PSModulePath")
+		})
+	} else {
 		// install.sh uses bash features (the shebang is bash and get_latest_version
 		// relies on [[ =~ ]]), so POSIX sh such as dash would fail. Resolve bash
 		// explicitly and name the missing dependency instead of exec'ing sh.
@@ -93,11 +102,10 @@ func (m *Manager) runOfficialInstaller(ctx context.Context, installDir string, s
 		}
 		name = bash
 	}
-	// CommandRun appends these to the inherited environment.
-	env := []string{
-		"CAELIS_INSTALL_DIR=" + installDir,
-		"CAELIS_RELEASES_BASE_URL=" + m.cfg.ReleasesBaseURL,
-	}
+	env = append(env,
+		"CAELIS_INSTALL_DIR="+installDir,
+		"CAELIS_RELEASES_BASE_URL="+m.cfg.ReleasesBaseURL,
+	)
 	if err := m.cfg.CommandRun(ctx, name, args, env, stdout, stderr); err != nil {
 		return fmt.Errorf("official installer %s failed: %w", scriptURL, err)
 	}
