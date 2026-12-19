@@ -143,7 +143,7 @@ func newRawUpdateFixture(t *testing.T, latest, installed string) *rawUpdateFixtu
 		switch r.URL.String() {
 		case releasesBaseURL + "/latest.txt":
 			fmt.Fprint(w, fixture.latestBody)
-		case "https://caelis.dev/install.sh":
+		case "https://caelis.dev/install.sh", "https://caelis.dev/install.ps1":
 			fmt.Fprint(w, fixture.scriptBody)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
@@ -180,6 +180,33 @@ func newRawUpdateFixture(t *testing.T, latest, installed string) *rawUpdateFixtu
 	return fixture
 }
 
+func TestRawInstallerPowerShellModulePath(t *testing.T) {
+	t.Setenv("pSmOdUlEpAtH", "pwsh-modules")
+	t.Setenv("PSModulePathExtra", "keep")
+	for _, platform := range []string{"windows", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			fixture := newRawUpdateFixture(t, "v1.2.0", "v1.2.0")
+			fixture.manager.cfg.GOOS = platform
+			if err := fixture.manager.runOfficialInstaller(t.Context(), fixture.installDir, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			hasModulePath := slices.ContainsFunc(fixture.lastEnv, func(entry string) bool {
+				key, _, _ := strings.Cut(entry, "=")
+				return strings.EqualFold(key, "PSModulePath")
+			})
+			if want := platform != "windows"; hasModulePath != want {
+				t.Errorf("PSModulePath present = %v, want %v", hasModulePath, want)
+			}
+			if !slices.Contains(fixture.lastEnv, "PSModulePathExtra=keep") {
+				t.Error("unrelated variable dropped")
+			}
+			if os.Getenv("pSmOdUlEpAtH") != "pwsh-modules" {
+				t.Error("parent environment changed")
+			}
+		})
+	}
+}
+
 func TestRawUpdateRunsOfficialInstallerAndVerifiesArtifact(t *testing.T) {
 	fixture := newRawUpdateFixture(t, "v1.2.0\n", "v1.2.0")
 	var progress []ProgressEvent
@@ -200,7 +227,7 @@ func TestRawUpdateRunsOfficialInstallerAndVerifiesArtifact(t *testing.T) {
 	}
 	for _, want := range []string{"CAELIS_INSTALL_DIR=" + fixture.installDir, "CAELIS_RELEASES_BASE_URL=http://updater.test/channel"} {
 		if !slices.Contains(fixture.lastEnv, want) {
-			t.Fatalf("installer env %#v missing %q", fixture.lastEnv, want)
+			t.Fatalf("installer env missing %q", want)
 		}
 	}
 	if len(fixture.versionQueries) != 1 || fixture.versionQueries[0] != filepath.Join(fixture.installDir, "caelis") {
