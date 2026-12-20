@@ -32,6 +32,9 @@ function run(argv) {
 `
 	dir := t.TempDir()
 	board := "org.caelis.test." + filepath.Base(filepath.Dir(dir)) + "." + filepath.Base(dir)
+	if !macNamedPasteboardAvailable(t, board) {
+		t.Skip("named macOS pasteboard is unavailable in this test environment")
+	}
 	set := func(args ...string) {
 		t.Helper()
 		out, err := exec.Command("osascript", append([]string{"-l", "JavaScript", "-e", fixture, board}, args...)...).CombinedOutput()
@@ -103,4 +106,17 @@ function run(argv) {
 			}
 		})
 	}
+}
+
+func macNamedPasteboardAvailable(t *testing.T, board string) bool {
+	t.Helper()
+	const probe = `
+ObjC.import('AppKit')
+function run(argv) {
+    const board = $.NSPasteboard.pasteboardWithName(argv[0])
+    return board != null && typeof board.setDataForType === 'function' ? 'yes' : 'no'
+}
+`
+	out, err := exec.Command("osascript", "-l", "JavaScript", "-e", probe, board).CombinedOutput()
+	return err == nil && strings.TrimSpace(string(out)) == "yes"
 }

@@ -136,14 +136,29 @@ jobs:
             printf 'DNS %s\n' "$apt_host"
             timeout 8 getent ahostsv4 "$apt_host" || printf 'DNS lookup exit: %s\n' "$?"
           done
-          # This registered Ubuntu mirror uses the original Ubuntu archive keys.
-          # Keep sources job-local; do not rewrite the hosted image's mirror list.
+          # Prefer the registered mirror, then fall back to Ubuntu's official
+          # archives when a regional mirror is unreachable. Keep sources
+          # job-local and do not rewrite the hosted image's mirror list.
+          apt_base=""
+          for candidate in \
+            'https://mirror.its.umich.edu/ubuntu' \
+            'https://archive.ubuntu.com/ubuntu'; do
+            if timeout 12 curl --fail --silent --show-error --location \
+              "$candidate/dists/jammy/InRelease" >/dev/null; then
+              apt_base="$candidate"
+              break
+            fi
+          done
+          if [ -z "$apt_base" ]; then
+            echo 'No reachable Ubuntu archive mirror' >&2
+            exit 1
+          fi
           apt_source="$(mktemp)"
           trap 'rm -f "$apt_source"' EXIT
           printf '%s\n' \
-            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://mirror.its.umich.edu/ubuntu jammy main universe' \
-            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://mirror.its.umich.edu/ubuntu jammy-updates main universe' \
-            'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://mirror.its.umich.edu/ubuntu jammy-security main universe' > "$apt_source"
+            "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $apt_base jammy main universe" \
+            "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $apt_base jammy-updates main universe" \
+            "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $apt_base jammy-security main universe" > "$apt_source"
           apt_source_options=(-o "Dir::Etc::sourcelist=$apt_source" -o "Dir::Etc::sourceparts=-")
           sudo apt-get update "${apt_source_options[@]}" -o APT::Update::Error-Mode=any
           sudo apt-get install -y bubblewrap "${apt_source_options[@]}"

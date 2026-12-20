@@ -19,6 +19,17 @@ func appliedInputForTest(id, text string) eventstream.Envelope {
 	return eventstream.Envelope{Kind: eventstream.KindSessionUpdate, SessionID: "s", ScopeID: "t", TurnID: "t", EventID: "event-" + id, InputOperationID: id, InputStatus: "applied", Update: eventstream.ContentChunk{SessionUpdate: eventstream.UpdateUserMessage, Content: eventstream.TextContent{Type: "text", Text: text}}}
 }
 
+func TestPendingPromptPreviewOmitsDeliveryStatus(t *testing.T) {
+	m := NewModel(Config{NoColor: true})
+	for _, state := range []pendingPromptState{pendingPromptQueued, pendingPromptDispatched, pendingPromptAccepted, pendingPromptUnknown} {
+		rows := (pendingPrompt{operationID: "op", displayLine: "请检查这段中文占位文本", state: state}).preview(m.blockRenderContext(80))
+		plain := joinRenderedPlain(rows)
+		if !strings.Contains(plain, "请检查这段中文占位文本") || strings.Contains(plain, "accepted") || strings.Contains(plain, "sending") || strings.Contains(plain, "queued") || strings.Contains(plain, "delivery unknown") {
+			t.Fatalf("state %v preview = %q, want prompt without delivery status", state, plain)
+		}
+	}
+}
+
 func TestInputPreviewUntilRewrittenEcho(t *testing.T) {
 	const raw = "原始问题"
 	calls := 0

@@ -156,7 +156,7 @@ func TestSteeringAfterPublishedReply(t *testing.T) {
 				t.Fatal(runErr)
 			}
 			if tc.interrupt {
-				if len(mirrors) != 1 || !mirrors[0].IntermediateReply || mirrors[0].Message != nil || session.EventText(mirrors[0]) != "published \n\n[Interrupted by user input]" || mirrors[0].Scope.TurnID != canonical[0].Scope.TurnID || mirrors[0].Seq >= canonical[1].Seq {
+				if len(mirrors) != 1 || !mirrors[0].IntermediateReply || mirrors[0].Message != nil || session.EventText(mirrors[0]) != "published " || mirrors[0].Scope.TurnID != canonical[0].Scope.TurnID || mirrors[0].Seq >= canonical[1].Seq {
 					t.Fatalf("invalid interrupted mirror: %+v", mirrors)
 				}
 				var resetID string

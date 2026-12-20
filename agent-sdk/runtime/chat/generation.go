@@ -91,7 +91,7 @@ func (a *Agent) applySteer(ctx agent.Context, history *chatHistory, p *published
 			reply = &session.Event{
 				Type: session.EventTypeAssistant, Visibility: session.VisibilityMirror,
 				MessageID: p.id, IntermediateReply: true,
-				Text: p.body.String() + "\n\n[Interrupted by user input]",
+				Text: p.body.String(),
 			}
 		}
 	}
