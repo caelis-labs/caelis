@@ -35,21 +35,14 @@ type localCommandRoutedMsg string
 
 // A preview is a viewport tail, never a document block. In particular it
 // cannot end the current assistant narrative or enter replay/model history.
+// Delivery state stays in pendingQueue for reconciliation and is not rendered
+// beside the prompt. The prompt itself remains readable while it is pending.
 func (p pendingPrompt) preview(ctx BlockRenderContext) []RenderedRow {
-	status := "sending"
-	switch p.state {
-	case pendingPromptQueued:
-		status = "queued"
-	case pendingPromptAccepted:
-		status = "accepted"
-	case pendingPromptUnknown:
-		status = "delivery unknown"
-	}
 	text := p.displayLine
 	if text == "" {
 		text = p.execLine
 	}
-	block := UserNarrativeBlock{id: "preview:" + p.operationID, Raw: tuikit.SanitizeLogText(text) + "  · " + status}
+	block := UserNarrativeBlock{id: "preview:" + p.operationID, Raw: tuikit.SanitizeLogText(text)}
 	return block.Render(ctx)
 }
 
