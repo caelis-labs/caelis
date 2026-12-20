@@ -8,6 +8,7 @@ import (
 
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
+	terminalansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
@@ -78,10 +79,15 @@ func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyl
 	for _, sl := range styledLines {
 		for _, segment := range wrapGlamourNarrativeBodyLine(sl, wrapWidth) {
 			// Glamour pads several block styles to the configured terminal width.
-			// Keep that visual padding in Styled, but exclude it from the copy and
-			// mouse-hit plane just like the other styled-row constructors do.
+			// Exclude that padding from both the copy and styled planes so terminal
+			// recomposition cannot turn it into isolated background columns.
 			plain := strings.TrimRight(tuikit.SanitizeLogText(segment), " ")
-			styled := segment
+			// Glamour pads code blocks to the configured width. Keeping those
+			// ANSI-wrapped spaces in the transcript makes the terminal paint
+			// isolated background columns when a later renderer recomposes rows.
+			// Plain already excludes this padding, so trim the styled plane to the
+			// same display width before storing the row.
+			styled := trimStyledTrailingPadding(segment)
 			if firstOutputLine && rolePrefix != "" {
 				plain = rolePrefix + plain
 				styled = styledRolePrefix + styled
@@ -97,6 +103,15 @@ func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyl
 	}
 
 	return rows
+}
+
+func trimStyledTrailingPadding(styled string) string {
+	plain := terminalansi.Strip(styled)
+	trimmed := strings.TrimRight(plain, " ")
+	if trimmed == plain {
+		return styled
+	}
+	return terminalansi.Cut(styled, 0, terminalansi.StringWidth(trimmed))
 }
 
 func wrapGlamourNarrativeBodyLine(styled string, width int) []string {
