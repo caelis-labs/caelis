@@ -25,6 +25,22 @@ func TestGlamourNarrativePreservesDollarDelimitedSourceText(t *testing.T) {
 	}
 }
 
+func TestGlamourNarrativeRowsTrimCodeBlockDisplayPadding(t *testing.T) {
+	theme := tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor)
+	rows := glamourNarrativeRows("code-padding", "```powershell\n# comment\nthrow \"failure\"\n```", "", tuikit.LineStyleAssistant, 40, theme)
+	if len(rows) == 0 {
+		t.Fatal("expected code block rows")
+	}
+	for i, row := range rows {
+		if got := strings.TrimRight(ansi.Strip(row.Styled), " "); got != ansi.Strip(row.Styled) {
+			t.Fatalf("row %d retained terminal-width padding: %q", i, ansi.Strip(row.Styled))
+		}
+		if got := ansi.Strip(row.Styled); got != row.Plain {
+			t.Fatalf("row %d styled/plain mismatch: styled=%q plain=%q", i, got, row.Plain)
+		}
+	}
+}
+
 func TestGlamourNarrativeRendererCacheUsesFullThemeKey(t *testing.T) {
 	raw := "## Heading\n\nUse `code` and [link](https://example.com)."
 	dark := tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor)
