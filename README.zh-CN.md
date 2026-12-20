@@ -152,4 +152,6 @@ make commit-check
 
 ## 许可证
 
-[MITNC-1.0](LICENSE)。`MITNC-1.0` 是源码可用（source-available）许可证，不属于 OSI 认可的开源许可证。
+本项目采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。
+
+MITNC-1.0 是源码可用许可证，不属于 OSI 认可的开源许可证。
