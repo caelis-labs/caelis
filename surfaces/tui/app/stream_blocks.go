@@ -350,7 +350,7 @@ func (m *Model) applyBTWOverlayImmediate(text string, final bool) {
 	if final {
 		m.btwOverlay.Answer = strings.TrimSpace(text)
 	} else {
-		m.btwOverlay.Answer += text
+		m.btwOverlay.Answer = boundedNarrativeDisplay(m.btwOverlay.Answer + text)
 	}
 	m.btwOverlay.Loading = false
 	m.clampBTWScroll(len(m.btwContentLines()))

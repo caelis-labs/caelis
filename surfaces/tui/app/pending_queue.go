@@ -78,7 +78,21 @@ func (q *pendingPromptQueue) trimToBudget() {
 			}
 		}
 		if index < 0 {
-			break // preserve dispatched identities for late gateway echoes
+			// A gateway outage must not turn dispatched payloads into an
+			// unbounded retention exception. Drop the oldest dispatched identity
+			// once the bounded queue is exhausted; late echoes are harmlessly
+			// treated as already reconciled.
+			for i, pending := range *q {
+				if pending.state == pendingPromptDispatched || pending.state == pendingPromptUnknown {
+					*q = slices.Delete(*q, i, i+1)
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				break
+			}
+			continue
 		}
 		*q = slices.Delete(*q, index, index+1)
 	}
