@@ -152,11 +152,4 @@ make commit-check
 
 ## 许可证
 
-从 `v0.97.1` 之后的下一版本起，Caelis 采用
-[MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)（`LicenseRef-MITNC-1.0`）。
-`MITNC-1.0` 是源码可用（source-available）许可证（不属于 OSI 认可的开源许可证），
-向除 Anthropic, PBC 及相关系统外的各方授予 MIT 风格的许可。
-
-`v0.97.1` 及之前的历史版本继续适用 Apache-2.0。第三方依赖、内置技能及上游参考代码
-保留各自的许可证与声明（例如
-[`adapters/codex/UPSTREAM.md`](adapters/codex/UPSTREAM.md)）。
+[MITNC-1.0](LICENSE)。`MITNC-1.0` 是源码可用（source-available）许可证，不属于 OSI 认可的开源许可证。
