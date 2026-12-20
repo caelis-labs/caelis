@@ -152,4 +152,5 @@ make commit-check
 
 ## 许可证
 
-[Apache-2.0](LICENSE)。
+本项目采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。
+

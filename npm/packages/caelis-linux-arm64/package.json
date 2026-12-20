@@ -2,7 +2,7 @@
   "name": "@caelis/caelis-linux-arm64",
   "version": "0.0.0-dev",
   "description": "Platform-specific caelis binary for linux arm64",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/caelis-labs/caelis.git",
@@ -14,7 +14,8 @@
   },
   "files": [
     "runtime/caelis",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "os": [
     "linux"
