@@ -192,4 +192,3 @@ gate. Use `make quality` for an optional full local run. See
 
 This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
 
-MITNC-1.0 is source-available and is not an OSI-approved open source license.
