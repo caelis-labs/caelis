@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -14,7 +15,7 @@ import (
 func agentCommunicationSubagentEvent(event TranscriptEvent) SubagentEvent {
 	return SubagentEvent{
 		Kind:                     SEAgentCommunication,
-		Text:                     tuikit.SanitizeLogText(event.Text),
+		Text:                     boundedAgentCommunicationText(tuikit.SanitizeLogText(event.Text)),
 		StartedAt:                event.OccurredAt,
 		EndedAt:                  event.OccurredAt,
 		SourceName:               agentCommunicationDisplayIdentity(firstNonEmpty(event.AgentSourceName, event.Actor), event.AgentSourceID),
@@ -43,14 +44,28 @@ func patchAgentCommunicationEvents(events []SubagentEvent, incoming SubagentEven
 			continue
 		}
 		if incoming.communicationReplacement {
-			current.Text = incoming.Text
+			current.Text = boundedAgentCommunicationText(incoming.Text)
 		} else {
-			current.Text += incoming.Text
+			current.Text = boundedAgentCommunicationText(current.Text + incoming.Text)
 		}
 		current.communicationReplacement = true
 		return true
 	}
 	return false
+}
+
+const agentCommunicationMaxBytes = 64 * 1024
+
+func boundedAgentCommunicationText(text string) string {
+	if len([]byte(text)) <= agentCommunicationMaxBytes {
+		return text
+	}
+	raw := []byte(text)
+	start := len(raw) - agentCommunicationMaxBytes
+	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+		start++
+	}
+	return "[Earlier communication omitted]\n" + string(raw[start:])
 }
 
 func patchDocumentAgentCommunication(doc *Document, incoming SubagentEvent) (string, bool) {

@@ -176,7 +176,7 @@ func appendNarrativeEventChunk(ev *SubagentEvent, kind SubagentEventKind, chunk 
 		merge = appendDeltaStreamChunk
 	}
 	previous := ev.Text
-	text := normalizeNarrativeLineEndings(merge(previous, chunk))
+	text := boundedNarrativeDisplay(normalizeNarrativeLineEndings(merge(previous, chunk)))
 	ev.Kind = kind
 	ev.Text = text
 	if ev.ActiveBuffer == nil {
@@ -200,7 +200,7 @@ func replaceNarrativeEventFinal(ev *SubagentEvent, text string, at time.Time) {
 	if ev == nil {
 		return
 	}
-	ev.Text = normalizeNarrativeLineEndings(text)
+	ev.Text = boundedNarrativeDisplay(normalizeNarrativeLineEndings(text))
 	if ev.ActiveBuffer == nil {
 		ev.ActiveBuffer = &activeNarrativeBuffer{}
 	}
@@ -229,7 +229,7 @@ func mergeSubagentNarrativeChunk(existing string, existingMessageID string, exis
 	// chunk, including identical adjacent deltas. Message identity only scopes
 	// the current-message accumulator used when reconciling the parent result;
 	// it must not turn the Surface into a second cumulative-stream normalizer.
-	return existing + incoming, existingMessage + incoming
+	return boundedNarrativeDisplay(existing + incoming), boundedNarrativeDisplay(existingMessage + incoming)
 }
 
 // replaceSubagentNarrativeChunk replaces only the identified current child
@@ -239,7 +239,7 @@ func replaceSubagentNarrativeChunk(existing, existingMessageID, existingMessage,
 		return joinSubagentNarrativeMessages(existing, incoming), incoming
 	}
 	prefix := strings.TrimSuffix(existing, existingMessage)
-	return prefix + incoming, incoming
+	return boundedNarrativeDisplay(prefix + incoming), boundedNarrativeDisplay(incoming)
 }
 
 // joinSubagentNarrativeMessages preserves the semantic boundary between two
@@ -256,11 +256,11 @@ func joinSubagentNarrativeMessages(existing string, incoming string) string {
 	prefixNewline := strings.HasPrefix(incoming, "\n")
 	switch {
 	case suffixNewline && prefixNewline:
-		return existing + incoming
+		return boundedNarrativeDisplay(existing + incoming)
 	case suffixNewline || prefixNewline:
-		return existing + "\n" + incoming
+		return boundedNarrativeDisplay(existing + "\n" + incoming)
 	default:
-		return existing + "\n\n" + incoming
+		return boundedNarrativeDisplay(existing + "\n\n" + incoming)
 	}
 }
 
@@ -271,7 +271,7 @@ func appendDeltaStreamChunk(existing string, incoming string) string {
 	if existing == "" {
 		return incoming
 	}
-	return existing + incoming
+	return boundedNarrativeDisplay(existing + incoming)
 }
 
 func narrativeEventActive(events []SubagentEvent, idx int, terminal bool) bool {

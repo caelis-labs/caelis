@@ -28,6 +28,11 @@ type pendingPrompt struct {
 
 type pendingPromptQueue []pendingPrompt
 
+const (
+	pendingPromptMaxEntries = 64
+	pendingPromptMaxBytes   = 1 << 20
+)
+
 type pendingPromptEnqueueOptions struct {
 	turnID         string
 	operationID    string
@@ -57,6 +62,37 @@ func (q *pendingPromptQueue) enqueue(opts pendingPromptEnqueueOptions) {
 		attachments: cloneAttachments(opts.attachments),
 		state:       state,
 	})
+	q.trimToBudget()
+}
+
+func (q *pendingPromptQueue) trimToBudget() {
+	if q == nil {
+		return
+	}
+	for len(*q) > pendingPromptMaxEntries || pendingPromptQueueBytes(*q) > pendingPromptMaxBytes {
+		index := -1
+		for i, pending := range *q {
+			if pending.state == pendingPromptQueued {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			break // preserve dispatched identities for late gateway echoes
+		}
+		*q = slices.Delete(*q, index, index+1)
+	}
+}
+
+func pendingPromptQueueBytes(queue pendingPromptQueue) int {
+	total := 0
+	for _, pending := range queue {
+		total += len([]byte(pending.execLine)) + len([]byte(pending.displayLine)) + 64
+		for _, attachment := range pending.attachments {
+			total += len([]byte(attachment.Name)) + 32
+		}
+	}
+	return total
 }
 
 // Only durable input may consume a dispatched intent. Text, attachment

@@ -22,7 +22,7 @@ func (m *Model) saveSessionDraft() {
 		m.sessionDrafts = make(map[string]sessionDraft)
 	}
 	draft := sessionDraft{
-		text: m.textarea.Value(), cursor: m.textareaCursorIndex(),
+		text: boundedInputHistoryText(m.textarea.Value()), cursor: m.textareaCursorIndex(),
 		attachments: cloneInputAttachments(m.inputAttachments),
 		children:    make(map[string]sessionComposerDraft),
 	}
@@ -39,11 +39,49 @@ func (m *Model) saveSessionDraft() {
 	for callID, view := range m.subagentOutputViews {
 		if view.pane != nil && view.pane.editorReady {
 			draft.children[callID] = sessionComposerDraft{
-				text: view.pane.editor.Value(), attachments: cloneInputAttachments(view.pane.attachments),
+				text: boundedInputHistoryText(view.pane.editor.Value()), attachments: cloneInputAttachments(view.pane.attachments),
 			}
 		}
 	}
 	m.sessionDrafts[m.currentSessionID] = draft
+	trimSessionDrafts(m.sessionDrafts, m.currentSessionID)
+}
+
+const (
+	maxSessionDrafts     = 16
+	maxSessionDraftBytes = 8 << 20
+)
+
+func trimSessionDrafts(drafts map[string]sessionDraft, current string) {
+	if len(drafts) <= maxSessionDrafts && sessionDraftsBytes(drafts) <= maxSessionDraftBytes {
+		return
+	}
+	for id := range drafts {
+		if id == current {
+			continue
+		}
+		delete(drafts, id)
+		if len(drafts) <= maxSessionDrafts && sessionDraftsBytes(drafts) <= maxSessionDraftBytes {
+			return
+		}
+	}
+}
+
+func sessionDraftsBytes(drafts map[string]sessionDraft) int {
+	total := 0
+	for _, draft := range drafts {
+		total += len([]byte(draft.text)) + pendingPromptQueueBytes(draft.pending)
+		for _, attachment := range draft.attachments {
+			total += len([]byte(attachment.Name)) + len([]byte(attachment.Content)) + 32
+		}
+		for _, child := range draft.children {
+			total += len([]byte(child.text))
+			for _, attachment := range child.attachments {
+				total += len([]byte(attachment.Name)) + len([]byte(attachment.Content)) + 32
+			}
+		}
+	}
+	return total
 }
 
 func (m *Model) restoreSessionDraft() {

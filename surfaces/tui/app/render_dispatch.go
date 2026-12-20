@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -350,11 +351,27 @@ func (m *Model) flushImmediateViewportSyncForMsg(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+const (
+	maxPlanEntries    = 256
+	maxPlanEntryBytes = 64 * 1024
+)
+
 func (m *Model) handlePlanUpdateMsg(msg PlanUpdateMsg) tea.Model {
 	m.planEntries = m.planEntries[:0]
 	hasIncomplete := false
 	for _, item := range msg.Entries {
+		if len(m.planEntries) >= maxPlanEntries {
+			break
+		}
 		content := strings.TrimSpace(item.Content)
+		if len([]byte(content)) > maxPlanEntryBytes {
+			raw := []byte(content)
+			start := len(raw) - maxPlanEntryBytes
+			for start < len(raw) && !utf8.RuneStart(raw[start]) {
+				start++
+			}
+			content = string(raw[start:])
+		}
 		status := strings.TrimSpace(item.Status)
 		if content == "" || status == "" {
 			continue

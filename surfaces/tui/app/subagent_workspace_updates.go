@@ -184,8 +184,12 @@ func (m *Model) submitPanePrompt() tea.Cmd {
 	submitImages(attachments)
 	workspace := m.cfg.Workspace
 	callID, client := state.callID, m.cfg.SubagentInputs
-	state.history = append(state.history, state.editor.Value())
+	state.history = append(state.history, boundedInputHistoryText(state.editor.Value()))
 	state.historyAttachments = append(state.historyAttachments, cloneInputAttachments(state.attachments))
+	for len(state.history) > inputHistoryMaxEntries || inputHistoryBytes(state.history, state.historyAttachments) > inputHistoryMaxBytes {
+		state.history = state.history[1:]
+		state.historyAttachments = state.historyAttachments[1:]
+	}
 	state.historyIndex = -1
 	state.editor.Reset()
 	state.attachments = nil

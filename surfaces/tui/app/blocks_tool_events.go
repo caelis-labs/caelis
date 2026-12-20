@@ -3,6 +3,7 @@ package tuiapp
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ToolUpdateMeta struct {
@@ -96,6 +97,9 @@ func applyToolEventUpdate(events []SubagentEvent, update toolEventUpdate, toolIn
 		}
 	}
 	output := normalizeToolEventOutput(update.Output, effectiveName, update.Meta.Terminal, update.Meta.OutputExact)
+	if update.Meta.Terminal || update.Meta.OutputTerminal || effectiveName == surfaceToolRunCommand {
+		output = boundedToolTerminalOutput(output)
+	}
 	if semanticName == surfaceToolTask && taskAction == "cancel" {
 		args = taskCancelArgsWithLinkedCommand(args, out, taskHandle)
 	}
@@ -265,6 +269,38 @@ func completedToolSnapshotsShareCallID(existing SubagentEvent, incoming Subagent
 		return false
 	}
 	return true
+}
+
+const (
+	toolTerminalOutputBytes = 64 * 1024
+	toolTerminalOutputLines = 5
+)
+
+// boundedToolTerminalOutput is the Surface-side safety net for terminal frames.
+// Control remains the stream owner; this prevents a slow/reconnecting TUI from
+// retaining the complete stdout history in its event model.
+func boundedToolTerminalOutput(output string) string {
+	if output == "" {
+		return ""
+	}
+	raw := []byte(output)
+	if len(raw) <= toolTerminalOutputBytes {
+		return output
+	}
+	lines := strings.Split(output, "\n")
+	if len(lines) > toolTerminalOutputLines+1 {
+		lines = lines[len(lines)-(toolTerminalOutputLines+1):]
+	}
+	output = strings.Join(lines, "\n")
+	raw = []byte(output)
+	start := len(raw) - toolTerminalOutputBytes
+	if start < 0 {
+		start = 0
+	}
+	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+		start++
+	}
+	return "[Earlier output omitted]\n" + string(raw[start:])
 }
 
 func normalizeToolEventOutput(output string, effectiveName string, terminal, exact bool) string {
@@ -452,6 +488,9 @@ func mergeOpenToolEvent(ev *SubagentEvent, name, toolKind, toolTitle, args, full
 			ev.OutputMessageID = ""
 			ev.OutputCollection = false
 			ev.OutputTerminal = false
+		}
+		if terminalOutput {
+			ev.Output = boundedToolTerminalOutput(ev.Output)
 		}
 		ev.OutputNarrative = ev.OutputNarrative || meta.OutputNarrative
 		ev.OutputSynthetic = false
