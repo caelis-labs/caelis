@@ -190,4 +190,13 @@ gate. Use `make quality` for an optional full local run. See
 
 ## License
 
-[Apache-2.0](LICENSE).
+Starting with the next release after `v0.97.1`, Caelis is licensed under the
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`).
+`MITNC-1.0` is a source-available license (not OSI-approved open source) that
+grants MIT-style permissions to everyone except Anthropic, PBC and related
+systems.
+
+Releases up to and including `v0.97.1` remain licensed under Apache-2.0.
+Third-party dependencies, embedded skills, and referenced upstream code retain
+their own licenses and notices (for example,
+[`adapters/codex/UPSTREAM.md`](adapters/codex/UPSTREAM.md)).
