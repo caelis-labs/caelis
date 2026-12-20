@@ -1,65 +1,65 @@
 {
   "schema": 1,
   "repository": "caelis-labs/desktop-world",
-  "version": "0.7.4",
-  "tag": "v0.7.4",
+  "version": "0.7.5",
+  "tag": "v0.7.5",
   "platforms": [
     {
       "target": "aarch64-apple-darwin",
-      "archive": "desktop-world-0.7.4-aarch64-apple-darwin.zip",
-      "archive_sha256": "e36aa842faae8a46b83972d8cbdcabab4fb4f3ead09faa4706d2b8ec39cb867d",
-      "binary_sha256": "0bcba147ced7c759bc2fb0983f69f0dfe9d994330b10bc7d992747f7f4470977",
+      "archive": "desktop-world-0.7.5-aarch64-apple-darwin.zip",
+      "archive_sha256": "0215aea44639ec50f1d9e06d11656bc8e6f9a0959b0ba69f7f9b8d9391def576",
+      "binary_sha256": "df45ac569d6490f49cf601c826916db355ea1b9314339e947a0425a09a30cdcd",
       "source": {
-        "commit": "a023162a4c8e89ac24f3a27b77816f56945a6a82",
-        "tree": "1a207c6b32274481f1d2abc00f0b1c886d9c8278",
-        "commit_unix_seconds": 1797660164,
-        "cargo_lock_sha256": "8a5275c602122277d175d7916c9f512fa70f542b161939632b51367060c2ae63"
+        "commit": "4991561377d6458ea52504dbc67f13e294cf8aaa",
+        "tree": "0e1f4664e753bb07f60d9ead2b46be493cf589d5",
+        "commit_unix_seconds": 1797773577,
+        "cargo_lock_sha256": "d89c255d171dba80b396294cfd425785e565e82827de2a4934fcec00591e35b3"
       },
       "skill_sha256": "80bc26d99c4b5b9fee044f451ec4f8283539064dc387c628fc21d2d63edeaf1c",
-      "build_sha256": "25c3c9bb3cf3ba186d2d199220db30d12e9ccb862be50a1be589458e65b7dfa9"
+      "build_sha256": "22337bf8fa2a2f79f0c48c2e44539442df56f535582ed8ab10059c13624b3ded"
     },
     {
       "target": "x86_64-unknown-linux-gnu",
-      "archive": "desktop-world-0.7.4-x86_64-unknown-linux-gnu.tar.gz",
-      "archive_sha256": "752edf38fa07dde5dc43c56a66478d3bcbba9f3a29003696bfbefd96d4b80c18",
-      "binary_sha256": "bb42254ef79db4b31c5c64d7d26c450facbb1633fe8ffbd698f3e176ba1b3099",
+      "archive": "desktop-world-0.7.5-x86_64-unknown-linux-gnu.tar.gz",
+      "archive_sha256": "e253dbd6265d9c08ae9b3bcc0cf61191ae157bf8a798d5fd7b1b37155f3792b0",
+      "binary_sha256": "0c71e17ed8c7418c0e92f895fa2a56e9aea62e0b016af85ee5812cabf3f6b9c6",
       "source": {
-        "commit": "a023162a4c8e89ac24f3a27b77816f56945a6a82",
-        "tree": "1a207c6b32274481f1d2abc00f0b1c886d9c8278",
-        "commit_unix_seconds": 1797660164,
-        "cargo_lock_sha256": "8a5275c602122277d175d7916c9f512fa70f542b161939632b51367060c2ae63"
+        "commit": "4991561377d6458ea52504dbc67f13e294cf8aaa",
+        "tree": "0e1f4664e753bb07f60d9ead2b46be493cf589d5",
+        "commit_unix_seconds": 1797773577,
+        "cargo_lock_sha256": "d89c255d171dba80b396294cfd425785e565e82827de2a4934fcec00591e35b3"
       },
       "skill_sha256": "80bc26d99c4b5b9fee044f451ec4f8283539064dc387c628fc21d2d63edeaf1c",
-      "build_sha256": "a7841d1fbd554260223113b1f0eabdffbe7a05d1427eff0909c9c45bf35620dd"
+      "build_sha256": "aa620cfb1dd5fc70bfdcd8cbb8a8eb79958002a1063d043fd523f70365aed6a5"
     },
     {
       "target": "aarch64-unknown-linux-gnu",
-      "archive": "desktop-world-0.7.4-aarch64-unknown-linux-gnu.tar.gz",
-      "archive_sha256": "ce87a184cc32b4a8915f1f476ac7267fe22936751711c918ce33fbbd75b86efe",
-      "binary_sha256": "dba833e9b7f8c8b3aa3d6d4ddc4968ffb128435ae50ea498a292630170ae9882",
+      "archive": "desktop-world-0.7.5-aarch64-unknown-linux-gnu.tar.gz",
+      "archive_sha256": "3af1d91c9172c0e791b9f7e20818e41fb5750a14ea76a0875f12bf782e81fd8d",
+      "binary_sha256": "49f46842a4c216478300dd2da9cf10a0b0016ad58d0b56101b50989699b328a5",
       "source": {
-        "commit": "a023162a4c8e89ac24f3a27b77816f56945a6a82",
-        "tree": "1a207c6b32274481f1d2abc00f0b1c886d9c8278",
-        "commit_unix_seconds": 1797660164,
-        "cargo_lock_sha256": "8a5275c602122277d175d7916c9f512fa70f542b161939632b51367060c2ae63"
+        "commit": "4991561377d6458ea52504dbc67f13e294cf8aaa",
+        "tree": "0e1f4664e753bb07f60d9ead2b46be493cf589d5",
+        "commit_unix_seconds": 1797773577,
+        "cargo_lock_sha256": "d89c255d171dba80b396294cfd425785e565e82827de2a4934fcec00591e35b3"
       },
       "skill_sha256": "80bc26d99c4b5b9fee044f451ec4f8283539064dc387c628fc21d2d63edeaf1c",
-      "build_sha256": "c8278c4cddc38fafed2ac233666392cf4911ab6693740cf935ecebc56214e7fe"
+      "build_sha256": "8df2307064a1b24d163bbf338a0b93638ef46af81a49c677cd1d20079d1cdd50"
     },
     {
       "target": "x86_64-pc-windows-msvc",
-      "archive": "desktop-world-0.7.4-x86_64-pc-windows-msvc.zip",
-      "archive_sha256": "73f1cf8a224bbe85b37cada66bafb11c9446ea9f56a4e7343fcef096c6e00a00",
-      "binary_sha256": "ef22d14a24a1e0f8198ca190a7a8b95b02c62a695a02eaa79e93c35c9bc05c0f",
+      "archive": "desktop-world-0.7.5-x86_64-pc-windows-msvc.zip",
+      "archive_sha256": "f1d183447d7b41be58287213ffdfc3b147ae5a4b626059c67d1c07cfeb5788c8",
+      "binary_sha256": "d7e50ba43c9ffc45857b79efa85a90cb504c91f1297b6945e171592da99e1e7a",
       "source": {
-        "commit": "a023162a4c8e89ac24f3a27b77816f56945a6a82",
-        "tree": "1a207c6b32274481f1d2abc00f0b1c886d9c8278",
-        "commit_unix_seconds": 1797660164,
-        "cargo_lock_sha256": "8a5275c602122277d175d7916c9f512fa70f542b161939632b51367060c2ae63"
+        "commit": "4991561377d6458ea52504dbc67f13e294cf8aaa",
+        "tree": "0e1f4664e753bb07f60d9ead2b46be493cf589d5",
+        "commit_unix_seconds": 1797773577,
+        "cargo_lock_sha256": "d89c255d171dba80b396294cfd425785e565e82827de2a4934fcec00591e35b3"
       },
       "skill_sha256": "80bc26d99c4b5b9fee044f451ec4f8283539064dc387c628fc21d2d63edeaf1c",
-      "build_sha256": "727b50025870ea29fa251efd4eb06c2ef8b6491844c1522c41ab497f89fee91c"
+      "build_sha256": "abc6dc1bf46e9904c70e997fc8829f11aa9ac539ae71654f97b10aa33b7b761c"
     }
   ],
-  "release_sha256": "cc78ae5b2d5a07493552a72f4920db46e7d684c790e971afd1f0b19fd643e562"
+  "release_sha256": "d4054294eeac2cc762250a309f1d2c9b5002b892783fd1b97175567512c49bb8"
 }
