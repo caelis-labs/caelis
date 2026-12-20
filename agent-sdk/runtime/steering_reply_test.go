@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,11 +39,14 @@ func (s *steeringReplyStore) AppendEvents(ctx context.Context, req session.Appen
 
 func TestSteeringAfterPublishedReply(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		mode                  hook.StreamMode
-		fault                 string
-		incomplete, wantReply bool
+		name                             string
+		mode                             hook.StreamMode
+		fault                            string
+		incomplete, wantReply, interrupt bool
 	}{
+		{name: "interrupted", mode: hook.StreamIncrementalRetry, interrupt: true},
+		{name: "interrupted lost acknowledgement", mode: hook.StreamIncrementalRetry, interrupt: true, fault: "after"},
+		{name: "interrupted failed write", mode: hook.StreamIncremental, interrupt: true, fault: "before"},
 		{name: "published", mode: hook.StreamIncrementalRetry, wantReply: true},
 		{name: "lost acknowledgement", mode: hook.StreamIncrementalRetry, fault: "after", wantReply: true},
 		{name: "failed write", mode: hook.StreamIncremental, fault: "before"},
@@ -63,7 +67,14 @@ func TestSteeringAfterPublishedReply(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			firstDelta, finish := make(chan struct{}), make(chan struct{})
+			reached, finish := make(chan struct{}), make(chan struct{})
+			pause := sync.OnceFunc(func() {
+				close(reached)
+				select {
+				case <-finish:
+				case <-ctx.Done():
+				}
+			})
 			var requests []*model.Request
 			llm := &hookStreamModel{observe: func(req *model.Request) { requests = append(requests, model.CloneRequest(req)) },
 				emit: func(i int, yield func(*model.StreamEvent, error) bool) {
@@ -74,11 +85,8 @@ func TestSteeringAfterPublishedReply(t *testing.T) {
 						if !yield(hookTextDelta("published "), nil) {
 							return
 						}
-						close(firstDelta)
-						select {
-						case <-finish:
-						case <-ctx.Done():
-							return
+						if tc.interrupt {
+							pause()
 						}
 						if tc.incomplete {
 							response.FinishReason = model.FinishReasonLength
@@ -89,12 +97,19 @@ func TestSteeringAfterPublishedReply(t *testing.T) {
 				}}
 			stream := true
 			capture := &testSourceCapture{}
-			run, err := rt.Run(ctx, agent.RunRequest{SessionRef: active.SessionRef, Input: "original request", AgentSpec: agent.AgentSpec{Model: llm, Request: agent.ModelRequestOptions{Stream: &stream}}, SourceObserver: capture})
+			observer := agent.SourceEventObserverFunc(func(ctx context.Context, event agent.SourceEvent) error {
+				// A complete reply may be retained only if admission follows generation.
+				if !tc.interrupt && session.IsModelInvocationReceipt(event.Canonical) {
+					pause()
+				}
+				return capture.ObserveSourceEvent(ctx, event)
+			})
+			run, err := rt.Run(ctx, agent.RunRequest{SessionRef: active.SessionRef, Input: "original request", AgentSpec: agent.AgentSpec{Model: llm, Request: agent.ModelRequestOptions{Stream: &stream}}, SourceObserver: observer})
 			if err != nil {
 				t.Fatal(err)
 			}
 			select {
-			case <-firstDelta:
+			case <-reached:
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
@@ -113,20 +128,48 @@ func TestSteeringAfterPublishedReply(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var canonical []*session.Event
+			var canonical, mirrors []*session.Event
+			events, err := reopened.Events(ctx, session.EventsRequest{SessionRef: active.SessionRef, IncludeTransient: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range events {
+				if session.IsMirror(event) && event.Type == session.EventTypeAssistant {
+					mirrors = append(mirrors, event)
+				}
+			}
 			for _, event := range loaded.Events {
+				if session.IsMirror(event) {
+					continue
+				}
 				if event.Type == session.EventTypeAssistant || event.Type == session.EventTypeUser || session.IsAgentCommunicationProtocol(event) {
 					canonical = append(canonical, event)
 				}
 			}
 			if tc.fault == "before" {
-				if runErr == nil || len(canonical) != 1 || len(requests) != 1 {
+				if runErr == nil || len(mirrors) != 0 || len(canonical) != 1 || len(requests) != 1 {
 					t.Fatalf("failed admission: err=%v history=%v requests=%d", runErr, canonical, len(requests))
 				}
 				return
 			}
 			if runErr != nil {
 				t.Fatal(runErr)
+			}
+			if tc.interrupt {
+				if len(mirrors) != 1 || !mirrors[0].IntermediateReply || mirrors[0].Message != nil || session.EventText(mirrors[0]) != "published \n\n[Interrupted by user input]" || mirrors[0].Scope.TurnID != canonical[0].Scope.TurnID || mirrors[0].Seq >= canonical[1].Seq {
+					t.Fatalf("invalid interrupted mirror: %+v", mirrors)
+				}
+				var resetID string
+				for _, e := range capture.Events() {
+					if e.Lifecycle != nil && e.Lifecycle.Status == session.LifecycleStatusModelAttemptReset {
+						resetID = session.ModelAttemptResetMessageID(e.Meta)
+					}
+				}
+				if resetID == "" || resetID != mirrors[0].MessageID {
+					t.Fatalf("interruption lost identity: %q", resetID)
+				}
+			} else if len(mirrors) != 0 {
+				t.Fatal("unexpected interrupted reply")
 			}
 			want := []string{"original request", "report from helper\n\nFrom: helper", "new instruction", "subsequent answer"}
 			if tc.wantReply {

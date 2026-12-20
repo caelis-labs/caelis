@@ -1225,7 +1225,8 @@ try {
 				t.Fatal(err)
 			}
 			defer backend.Close()
-			command, err := shell.NewRunCommand(shell.RunCommandConfig{Runtime: backend})
+			counted := &codeModeCommandSandbox{Runtime: backend}
+			command, err := shell.NewRunCommand(shell.RunCommandConfig{Runtime: counted})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1267,7 +1268,12 @@ try {
 			visible := errorDeliveryModelResult(t, driver.requests[len(driver.requests)-1], id)
 			raw, _ := json.Marshal(visible.Content)
 			if visible.IsError || !bytes.Contains(raw, []byte(tc.want)) {
-				t.Fatalf("missing actual command result: %s", raw)
+				// The model projection intentionally hides the source of an unknown
+				// outcome. Inspect the original records before fixture cleanup.
+				t.Errorf("missing actual command result: %s", raw)
+			}
+			if n := counted.starts.Load(); n != 1 {
+				t.Errorf("native starts = %d, want one", n)
 			}
 			entries, err := rt.tasks.store.ListSession(t.Context(), active.SessionRef)
 			if err != nil {
@@ -1275,6 +1281,9 @@ try {
 			}
 			codeID, commandID := "", ""
 			for _, e := range entries {
+				if t.Failed() {
+					t.Logf("task=%s kind=%s state=%s phase=%v error=%v", e.TaskID, e.Kind, e.State, e.Metadata["command_phase"], e.Result["error"])
+				}
 				if e.Running {
 					t.Fatalf("task still live: %+v", e)
 				}
@@ -1290,6 +1299,10 @@ try {
 					status, err := process.Status(t.Context())
 					if err != nil || status.Running {
 						t.Fatalf("native command process/readers not reaped: %+v %v", status, err)
+					}
+					if t.Failed() {
+						_, resultErr := process.Result(t.Context())
+						t.Logf("original host session=%s outcome=%s exit=%d error=%v", process.Ref().SessionID, status.Outcome, status.ExitCode, resultErr)
 					}
 				}
 			}

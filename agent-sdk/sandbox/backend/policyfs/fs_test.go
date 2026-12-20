@@ -75,8 +75,9 @@ func TestWriteDeniedReturnsSandboxPermissionWithoutHostPath(t *testing.T) {
 	if strings.Contains(err.Error(), target) || strings.Contains(err.Error(), deniedHome) {
 		t.Fatalf("WriteFile() leaked denied host path: %q", err.Error())
 	}
-	if !strings.Contains(err.Error(), sandbox.SandboxPermissionDeniedMessage) {
-		t.Fatalf("WriteFile() error = %q, want sandbox permission message", err.Error())
+	if !errors.Is(err, sandbox.ErrFilePolicyDenied) || !strings.Contains(err.Error(), "outside writable sandbox roots") ||
+		strings.Contains(err.Error(), "require_escalated") {
+		t.Fatalf("WriteFile() error = %q, want file policy reason without command guidance", err)
 	}
 }
 

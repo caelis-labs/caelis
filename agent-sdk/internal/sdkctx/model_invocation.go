@@ -1,6 +1,10 @@
 package sdkctx
 
-import "context"
+import (
+	"context"
+
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+)
 
 // MiddlewareKey carries the SDK-owned continuation. Extension contexts omit it.
 type MiddlewareKey struct{}
@@ -8,6 +12,11 @@ type MiddlewareKey struct{}
 // DispatchGateKey carries Chat's optional func() error at the actual provider
 // dispatch boundary, after request preparation and invocation middleware.
 type DispatchGateKey struct{}
+
+// ErrGenerationSteered cancels only the foreground request. A provider may
+// return this cause, or wrap it in a more specific error such as UnknownOutcome.
+// Only Chat decides whether the result permits continuing with new input.
+var ErrGenerationSteered = errorcode.Wrap(errorcode.Cancelled, "model: generation superseded by user input", context.Canceled)
 
 type toolRepairKey struct{}
 

@@ -115,7 +115,7 @@ func (r *Runtime) commitContextEdit(ctx context.Context, ref session.SessionRef,
 	if validate != nil {
 		ctx = context.WithValue(ctx, checkpointValidationKey{}, validate)
 	}
-	persisted, err := r.persistContextArtifactUsing(ctx, &loaded.Session, turnID, event, func(current session.LoadedSession) bool {
+	persisted, err := r.persistContextArtifactUsing(ctx, &loaded.Session, turnID, event, func(current session.LoadedSession, _ *session.Event) bool {
 		currentStamp, err := session.CheckpointSourceStamp(current)
 		return err == nil && currentStamp == stamp
 	}, nil)

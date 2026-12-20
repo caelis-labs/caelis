@@ -790,7 +790,7 @@ func renderACPMutationLifecycleRows(blockID string, ev SubagentEvent, callID str
 	rows := []RenderedRow{renderACPToolHeaderRow(blockID, header, width, ctx, token, err, completed)}
 	if err {
 		if msg := sanitizeRenderableText(text); renderableTextHasContent(msg) && msg != sanitizeRenderableText(ev.Args) {
-			rows = append(rows, renderACPToolDetailRows(blockID, "  └ ", msg, width, ctx, ctx.Theme.ToolErrorStyle())...)
+			rows = append(rows, renderMutationErrorRows(blockID, msg, width, ctx, "")...)
 		}
 		return rows
 	}
@@ -803,6 +803,15 @@ func renderACPMutationLifecycleRows(blockID string, ev SubagentEvent, callID str
 	panel := renderACPToolPanelRows(blockID, callID, ev.Name, false, text, width, ctx, err, token, false, opts)
 	rows = append(rows, omitRedundantMutationDiffFileHeader(ev.Args, text, err, panel)...)
 	return rows
+}
+
+// Keep the system reason at the end of a long file diagnostic visible.
+// Multi-line payloads (including errored diffs) keep their detail preview.
+func renderMutationErrorRows(blockID, text string, width int, ctx BlockRenderContext, token string) []RenderedRow {
+	if strings.Contains(text, "\n") {
+		return renderACPToolDetailRowsWithToken(blockID, "  └ ", text, width, ctx, ctx.Theme.ToolErrorStyle(), token)
+	}
+	return renderACPToolOutputRowsWithToken(blockID, "  └ ", text, width, ctx, ctx.Theme.ToolErrorStyle(), token)
 }
 
 func mutationPanelTextIsHeaderOnly(ev SubagentEvent, text string) bool {

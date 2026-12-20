@@ -418,7 +418,7 @@ func applyDeepSeekAnthropicThinking(params *anthropic.MessageNewParams, reasonin
 		return nil
 	case "low", "high", "max":
 	default:
-		return fmt.Errorf("providers: unsupported DeepSeek Anthropic reasoning effort %q", reasoning.Effort)
+		return fmt.Errorf("providers: unsupported DeepSeek Anthropic reasoning effort %q: %w", reasoning.Effort, model.ErrUnsupportedReasoningEffort)
 	}
 	// The Anthropic SDK requires a manual budget for enabled thinking. DeepSeek
 	// ignores the budget and uses output_config.effort for actual intensity.

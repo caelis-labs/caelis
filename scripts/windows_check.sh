@@ -30,7 +30,7 @@ CAELIS_WINDOWS_SANDBOX_E2E=1 bash ./scripts/go_test_nonempty.sh \
   ./agent-sdk/sandbox/mxc '^TestWindowsWorkspaceRename$' windows-workspace-rename -count=1 -v
 
 CAELIS_TEST_APPLICATION_NATIVE=1 bash ./scripts/go_test_nonempty.sh ./app/gatewayapp \
-  '^Test(Application(Native|DirectoryBindings|ResourceBridge|PublishArtifact|ReadResource|ArtifactChanged|ReviewerNative|ExecutionEnvironmentAfterHostApproval)|SessionRuntimeClosurePreventsDelayedNativeEffects|SessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool|ExternalExecutionClientHTTP|SharedWorker(NativeHTTP|HTTP))' windows-application-native -count=1
+  '^Test(Application(Native|DirectoryBindings|ProfileBotToolSetsReachProviderAndCodeModeHTTP|ReviewerNative|ExecutionEnvironmentAfterHostApproval)|SessionRuntimeClosurePreventsDelayedNativeEffects|SessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool|ExternalExecutionClientHTTP|SharedWorker(NativeHTTP|HTTP))' windows-application-native -count=1
 
 # Verify the target's embedded package and cache/parser contracts; no GUI evidence.
 go test -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" ./control/plugin -run '^TestProduct'
@@ -60,7 +60,7 @@ bash ./scripts/go_test_nonempty.sh ./internal/acpagentbridge/subagent \
 bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
   '^Test.*(Clipboard|NativeWrite|OSC52)' windows-clipboard -count=1
 bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
-  '^Test(SessionObservationRecovery|SessionObservationRetry|ProductSessionObservationAutomaticallyRecoversAfterHostReplacement)' windows-host-reconnect -count=1
+  '^Test(SessionObservationRecovery|SessionObservationRetry|ProductSessionObservationAutomaticallyRecoversAfterHostReplacement|InputPreview|ViewportUserEcho)' windows-host-reconnect -count=1
 
 # Discovery readers and mutation share the original cross-process lock.
 # Includes a deterministic legacy held-handle failure control, no random reruns.

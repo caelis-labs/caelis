@@ -17,6 +17,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/uipreferences"
@@ -99,7 +101,8 @@ func newModelWithTheme(cfg Config, theme tuikit.Theme) *Model {
 			historyIndex: -1,
 		},
 		OverlayState: OverlayState{
-			palette: palette,
+			launchWorkspace: session.WorkspaceRef{Key: cfg.WorkspaceKey, CWD: cfg.Workspace},
+			palette:         palette,
 		},
 		selectionStart:           textSelectionPoint{line: -1, col: -1},
 		selectionEnd:             textSelectionPoint{line: -1, col: -1},
@@ -237,6 +240,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 	defer func() {
 		if next, ok := model.(*Model); ok {
 			next.checkClipboardTarget()
+			next.checkImagePreparations()
 			if read := next.scheduleSessionRead(); read != nil {
 				command = tea.Batch(command, read)
 			}
@@ -246,6 +250,15 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, m.handleEarlierHistory(page)
 	}
 	switch scoped := msg.(type) {
+	case inputReceiptMsg:
+		m.observeInputReceipt(scoped.result)
+		if scoped.result.Outcome == appserver.OutcomeUnknown {
+			return m, m.lookupInputReceipt(scoped.result.OperationID)
+		}
+		return m, nil
+	case localCommandRoutedMsg:
+		m.discardCommandPreview(string(scoped))
+		return m, nil
 	case sessionViewMessage:
 		if scoped.generation != m.viewGeneration {
 			return m, nil
@@ -355,11 +368,13 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 			}
 		}
 		return m, tea.Batch(commitCmd, m.beginStatusRefreshCmd())
+	case sessionPinResultMsg:
+		return m, m.finishSessionPin(typed)
 	case sessionPickerResultMsg:
 		return m, m.applySessionPickerResult(typed)
 	case sessionPickerRefreshMsg:
 		if m.sessionPicker != nil && m.sessionPicker.request == typed.request && m.sessionPicker.refresh == typed.refresh {
-			return m, m.loadSessionPicker("")
+			return m, m.loadSessionPicker()
 		}
 		return m, nil
 	case taskStreamOpenedMsg:
@@ -460,6 +475,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, m.requestTerminalBackgroundCmd()
 
 	case tea.BackgroundColorMsg:
+		if m.backgroundOwned {
+			return m, nil
+		}
 		m.terminalBg = typed.Color
 		m.terminalDark = typed.IsDark()
 		m.resolveSelectedTheme()
@@ -495,11 +513,12 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 		return m.handleMouse(typed)
 
+	case preparedImageMsg:
+		return m, m.finishImagePreparation(typed.job)
 	case clipboardPasteResult:
 		return m, m.finishClipboardPaste(typed)
 	case clipboardImageAvailableMsg:
-		m.cancelClipboardProbe = nil
-		m.clipboardImageAvailable = bool(typed)
+		m.observeClipboardImage(typed)
 		return m, nil
 
 	case tea.FocusMsg:
@@ -617,6 +636,17 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		}
 		return m, nil
 
+	case tea.PasteStartMsg:
+		return m, m.waitForTerminalPaste()
+	case terminalPasteWaitMsg:
+		if uint64(typed) == m.terminalPasteSeq {
+			return m, m.showHint(terminalPasteHint, hintOptions{priority: HintPriorityHigh})
+		}
+		return m, nil
+	case tea.PasteEndMsg:
+		m.terminalPasteSeq++
+		m.removeHintsByText(terminalPasteHint)
+		return m, nil
 	case tea.PasteMsg:
 		now := time.Now()
 		m.diag.LastInputAt = now
@@ -669,7 +699,7 @@ func newSandboxProgressBar(theme tuikit.Theme) progress.Model {
 }
 
 func (m *Model) requestTerminalBackgroundCmd() tea.Cmd {
-	if m == nil || m.noColor {
+	if m == nil || m.noColor || m.backgroundOwned {
 		return nil
 	}
 	m.armTerminalResponseGuard()

@@ -58,6 +58,12 @@ not repeat unchanged passing checks just to commit or push. Lint includes
 `govet`, so `make test` disables Go's implicit vet pass and belongs with lint in
 the full gate.
 
+`make test` gives each package test binary ten minutes, matching the Go
+default. Compilation and linking precede that timer. To change it for a run,
+use `make test GO_TEST_TIMEOUT=15m`. The Make targets for focused regressions,
+SDK race tests and Windows checks default to five minutes per package. Individual
+test deadlines and CI job limits apply independently.
+
 Local and sandboxed Make targets use the stable repository-local `.tmp/cache`
 tree by default. CI uses standard cache paths for runner cache integration.
 Set `CACHE_ROOT=/path/to/cache` to select another persistent location, or set it
@@ -136,7 +142,7 @@ that fail if no tests match. Implicit vet remains enabled. Tests use at most two
 packages concurrently with a five-minute package timeout. A build of all packages uses `CGO_ENABLED=0`, matching the release configuration.
 
 The gate also enables `CAELIS_TEST_APPLICATION_NATIVE=1` for application and
-shared Worker HTTP acceptance: native file/PowerShell effects, resource transfer,
+shared Worker HTTP acceptance: native file/PowerShell effects, tool selection,
 creation-bound execution configuration, directory redirection rejection, manual
 and Guardian approvals, and receipt recovery. Provider responses are deterministic;
 these checks exercise real Windows processes without live model requests.
@@ -312,6 +318,49 @@ executed, referenced credential file read, or private Session sent. Agent fallba
 stops at model resolution without a generative request. The corresponding
 `TestGuardianScreenEvaluationFixtures` and `TestGuardianScreenEvaluationHistoryPairs`
 checks run offline.
+
+`TestGuardianScreenRecordedPairs` reuses the synthetic Jev and Luna Decisions
+distributions in `app/gatewayapp/testdata/guardian_screen_pairs.jsonl` offline.
+Each row contains one pair. The pilot supports threshold comparisons, the review
+set contains a pending-signoff regression, and the validation set is independent.
+Use `TestGuardianScreenLunaSurvivesReloadAlongsideResponsesAndJev` for the local
+discovery, persistence, binding and request-path check with a stub transport.
+
+`TestGuardianScreenWorkloads` reconstructs synthetic MCP and Host approvals
+through the product policy and file approvals through external ACP fixtures.
+It verifies the paired historical System One request hashes and
+rescoring of the recorded distributions without a provider. In
+`app/gatewayapp/testdata/guardian_jev_workloads.jsonl`, `i` indexes
+`guardian_workloads.jsonl` from zero. Variant `base` uses the full questions,
+`a` the archived compact questions in `guardian_jev_legacy_questions.json`.
+Variants `b` through `e` are tuning comparisons only.
+A row without a distribution represents an approval skipped before inference.
+Keep stress cases separate, count only correct direct options and report both
+all approvals and screened subsets. `TestGuardianScreenWorkloadBudgets`
+checks input eligibility only.
+
+`TestGuardianScreenAcceptance` rebuilds a separate labeled set from
+`guardian_acceptance.jsonl` and scores `guardian_acceptance_receipts.jsonl`.
+Each row indexes an input from zero. The two protocols alternate first by
+index. The canonical hash covers the entire JSON judgment request before
+transport encoding. An empty hash identifies a skip before inference.
+Milliseconds cover reviewer entry through a direct decision or the stop at
+Agent resolution. Keep daily and stress results separate, include skipped
+approvals in the daily denominator and check the selected permission scope.
+The two calls on the same library task are correlated.
+
+`guardian_comparison.jsonl` contains development observations only. Its
+`case` names a screen fixture or the family/tool from
+`guardian_action_inputs.jsonl`. The variant suffix identifies original
+options (`choice`), just the two one-use options (`once`), or an action
+judgment with covered, conflict and review outcomes (`layer`). Each row
+includes a canonical request hash, distribution, unknown and violation estimates, selected
+option or first failed check, milliseconds and reported token counts. Only
+the original option protocol runs in the product.
+
+`TestGuardianScreenHintRecordedReviewPairs` and the acceptance test compare
+scripted reviews with and without a checklist. Their token estimates and
+local timings cannot measure a real Agent's accuracy or cost.
 
 `TestGuardianJevCascadeE2E` uses `CAELIS_JEV_CASCADE_E2E=1`, the same Jev
 provider selection, and `CAELIS_GUARDIAN_E2E_MODEL` (a saved generative alias) to

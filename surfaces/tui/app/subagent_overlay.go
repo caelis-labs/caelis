@@ -232,7 +232,7 @@ func (m *Model) subagentBindingRows(handle agentbinding.Handle) []subagentOverla
 		if len(efforts) == 0 {
 			continue
 		}
-		effort := state.subagentBindingEffort(current, profile, efforts)
+		effort := state.subagentBindingEffort(handle, current, profile, efforts)
 		effortIndex := indexOfString(efforts, effort)
 		binding := agentbinding.Binding{Handle: handle, ProfileID: profile.ID, Effort: effort}
 		if modelprofile.NormalizeID(current.ProfileID) == modelprofile.NormalizeID(profile.ID) {
@@ -262,7 +262,7 @@ func subagentProfileEfforts(profile modelprofile.ModelProfile) []string {
 	return efforts
 }
 
-func (s *subagentOverlayState) subagentBindingEffort(seed agentbinding.Binding, profile modelprofile.ModelProfile, efforts []string) string {
+func (s *subagentOverlayState) subagentBindingEffort(handle agentbinding.Handle, seed agentbinding.Binding, profile modelprofile.ModelProfile, efforts []string) string {
 	if s.selectedEffortByProfile == nil {
 		s.selectedEffortByProfile = make(map[string]string)
 	}
@@ -270,7 +270,7 @@ func (s *subagentOverlayState) subagentBindingEffort(seed agentbinding.Binding, 
 	if effort := strings.TrimSpace(s.selectedEffortByProfile[profileID]); indexOfString(efforts, effort) >= 0 {
 		return effort
 	}
-	effort := strings.TrimSpace(profile.Effort.DefaultEffort)
+	effort := strings.TrimSpace(agentbinding.DefaultEffort(handle, profile))
 	if modelprofile.NormalizeID(seed.ProfileID) == profileID && indexOfString(efforts, strings.TrimSpace(seed.Effort)) >= 0 {
 		effort = strings.TrimSpace(seed.Effort)
 	}

@@ -145,17 +145,11 @@ func (a *SessionClientAdapter) Submit(
 		a.WorkspaceDir(),
 	)
 	if err != nil {
-		if activeSubmission {
-			err = appserver.NewOutcomeError(appserver.OutcomeRejected, err)
-		}
-		return nil, err
+		return nil, appserver.NewOutcomeError(appserver.OutcomeRejected, err)
 	}
 	if rawInput == "" && len(contentParts) == 0 {
 		err := errors.New("app/gatewayapp/controladapter: prompt input is required")
-		if activeSubmission {
-			err = appserver.NewOutcomeError(appserver.OutcomeRejected, err)
-		}
-		return nil, err
+		return nil, appserver.NewOutcomeError(appserver.OutcomeRejected, err)
 	}
 	if submission.ExpectedSessionID != "" && submission.ExpectedSessionID != a.clientSessionID() {
 		return nil, errors.New("the selected Session changed before the command could be sent")
@@ -166,13 +160,13 @@ func (a *SessionClientAdapter) Submit(
 		}
 		active := a.activeTurn()
 		if active != nil {
-			if err := active.steer(ctx, rawInput, displayInput, contentParts); err != nil {
+			if err := active.steer(ctx, submission.Operation, rawInput, displayInput, contentParts); err != nil {
 				return nil, err
 			}
 			return nil, nil
 		}
 		if reconnect := a.activeReconnect(); reconnect != nil {
-			if err := reconnect.steer(ctx, rawInput, displayInput, contentParts); err != nil {
+			if err := reconnect.steer(ctx, submission.Operation, rawInput, displayInput, contentParts); err != nil {
 				return nil, err
 			}
 			return nil, nil
@@ -184,6 +178,7 @@ func (a *SessionClientAdapter) Submit(
 			return nil, errors.New("the selected Session changed before the command could be sent")
 		}
 		return a.turns.Start(startCtx, appserver.SessionTurnStartRequest{
+			Operation:               submission.Operation,
 			SessionID:               state.SessionID,
 			ExpectedControllerEpoch: submission.ExpectedControllerEpoch,
 			Input:                   rawInput,
@@ -502,23 +497,30 @@ func cleanupAdmittedTurn(turn appserver.TargetTurn, interrupted bool) {
 // steerable exact Turn target. This local snapshot avoids a status round trip;
 // the eventual Control Steer command still validates the target and outcome.
 func (a *SessionClientAdapter) CanSubmitRunningPrompt() bool {
+	return completeTurnTarget(a.RunningPromptTarget())
+}
+
+// RunningPromptTarget snapshots the destination before the TUI render yield.
+func (a *SessionClientAdapter) RunningPromptTarget() appserver.TurnTarget {
 	if a == nil {
-		return false
+		return appserver.TurnTarget{}
 	}
 	a.activeMu.Lock()
 	defer a.activeMu.Unlock()
 	if a.starting != 0 {
-		return false
+		return appserver.TurnTarget{}
 	}
 	if a.active != nil && a.active.turn != nil {
 		if _, ok := a.active.turn.(appserver.SessionTurn); ok {
-			return completeTurnTarget(a.active.turn.Target())
+			return a.active.turn.Target()
 		}
 	}
-	return a.reconnect != nil &&
-		a.reconnect.client != nil &&
-		a.reconnect.State().Run.Active &&
-		completeTurnTarget(a.reconnect.target())
+	if a.reconnect != nil && a.reconnect.client != nil {
+		if state := a.reconnect.State(); state.Run.Active {
+			return reconnectTarget(state)
+		}
+	}
+	return appserver.TurnTarget{}
 }
 
 func completeTurnTarget(target appserver.TurnTarget) bool {
@@ -624,7 +626,7 @@ type sessionClientTurn struct {
 }
 
 func (t *sessionClientTurn) steer(
-	ctx context.Context,
+	ctx context.Context, operation appserver.InputOperation,
 	input string,
 	displayInput string,
 	contentParts []model.ContentPart,
@@ -632,6 +634,14 @@ func (t *sessionClientTurn) steer(
 	steerable, ok := t.turn.(appserver.SessionTurn)
 	if !ok {
 		return appserver.NewOutcomeError(appserver.OutcomeRejected, noActiveTurnSubmissionError())
+	}
+	if identified, ok := steerable.(interface {
+		SteerWithOperation(context.Context, appserver.InputOperation, string, string, []model.ContentPart) error
+	}); ok {
+		return identified.SteerWithOperation(ctx, operation, input, displayInput, contentParts)
+	}
+	if operation.ID != "" {
+		return appserver.NewOutcomeError(appserver.OutcomeRejected, errors.New("turn does not support identified input"))
 	}
 	return steerable.Steer(ctx, input, displayInput, contentParts)
 }

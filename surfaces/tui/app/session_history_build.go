@@ -121,6 +121,7 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	m.sessionRead.confirmed = confirmed
 	m.sessionHistoryBefore = build.before
 	m.doc = b.doc
+	m.reconcileUserInputs()
 	m.seenCompactCheckpoints = b.seenCompactCheckpoints
 	m.compactNoticePair = compactNoticePairState{}
 	m.mainTimelineTailID = b.mainTimelineTailID
@@ -151,6 +152,7 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	m.transientRemove = b.transientRemove
 	if !build.start.replacement {
 		m.statusUsageTotal = b.statusUsageTotal
+		m.statusEstimatedTotal = b.statusEstimatedTotal
 		m.statusUsageWindow = b.statusUsageWindow
 		m.statusUsageControllerEpoch = b.statusUsageControllerEpoch
 		m.statusUsageIdentityKnown = b.statusUsageIdentityKnown
@@ -164,6 +166,11 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	m.reconcileSubagentDirectoryViews()
 	m.reconcileSubagentOutputTaskStreams()
 	commands := []tea.Cmd{cmd, m.ensureSubagentDirectoryWatch(), m.refreshAgentSlashCommandsCmd()}
+	for _, p := range m.pendingQueue {
+		if p.state == pendingPromptUnknown || p.state == pendingPromptDispatched {
+			commands = append(commands, m.lookupInputReceipt(p.operationID))
+		}
+	}
 	for _, notice := range build.mcpNotices {
 		commands = append(commands, m.showMCPStartupHint(notice))
 	}

@@ -165,6 +165,9 @@ func ProjectACPEventToEvents(env eventstream.Envelope, surface SurfaceProjector)
 	}
 	for i := range out {
 		out[i].SourceEventID = strings.TrimSpace(env.EventID)
+		out[i].SessionID = env.SessionID
+		out[i].InputOperationID = env.InputOperationID
+		out[i].InputStatus = env.InputStatus
 		out[i].SourceProjectionID = strings.TrimSpace(env.ProjectionID)
 		if env.Delivery != nil {
 			out[i].DeliveryMode = env.Delivery.Mode
@@ -475,18 +478,20 @@ func projectACPContentChunk(env eventstream.Envelope, update eventstream.Content
 			Replacement:   update.Replacement,
 		}}
 	case eventstream.UpdateCompact:
+		data, _ := session.CheckpointDataFromEvent(&session.Event{Meta: meta})
 		return []Event{{
-			Kind:          EventNotice,
-			Scope:         scope,
-			ScopeID:       scopeID,
-			Actor:         strings.TrimSpace(env.Actor),
-			OccurredAt:    env.OccurredAt,
-			Meta:          meta,
-			NarrativeKind: NarrativeNotice,
-			NoticeKind:    NoticeKindCompact,
-			Text:          CompactNoticeLabel,
-			Final:         true,
-			Replacement:   update.Replacement,
+			CheckpointEstimate: &ContextEstimate{TotalTokens: data.TotalTokens, ContextWindowTokens: data.ContextWindowTokens},
+			Kind:               EventNotice,
+			Scope:              scope,
+			ScopeID:            scopeID,
+			Actor:              strings.TrimSpace(env.Actor),
+			OccurredAt:         env.OccurredAt,
+			Meta:               meta,
+			NarrativeKind:      NarrativeNotice,
+			NoticeKind:         NoticeKindCompact,
+			Text:               CompactNoticeLabel,
+			Final:              true,
+			Replacement:        update.Replacement,
 		}}
 	default:
 		return nil

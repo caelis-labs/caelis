@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/control/agentbinding"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 )
 
 func (m *Model) renderSubagentOverlay() string {
@@ -143,7 +144,13 @@ func (m *Model) renderSubagentList(list *subagentList, contentWidth, offset, bud
 
 	specs := make([]pickerModelRowSpec, len(list.rows))
 	for i, row := range list.rows {
+		var hint string
+		if i == list.index && row.handle == agentbinding.HandleGuardian &&
+			modelcatalog.AboveMinimumReasoningEffort(row.binding.Effort, row.efforts) {
+			hint = "Higher reasoning effort may slow down approvals."
+		}
 		specs[i] = pickerModelRowSpec{
+			hint:        hint,
 			name:        row.label,
 			source:      row.detail,
 			efforts:     row.efforts,

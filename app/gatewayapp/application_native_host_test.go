@@ -4,15 +4,10 @@ package gatewayapp_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -23,38 +18,6 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/httpclient"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
-
-func TestApplicationNativeProviderUsesReturnedResourcePath(t *testing.T) {
-	provider := &nativeModelScript{}
-	provider.set(nativeModelTool{"ReadResource", `{"resource_id":"opaque"}`}, nativeModelTool{"Read", `{"path":"$RESOURCE_PATH"}`}, nativeModelTool{"RunCommand", `{"command":"/bin/cat $RESOURCE_PATH"}`})
-	request := func(body string) string {
-		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, "https://provider.invalid", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		response, err := provider.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		data, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
-	request(`{"messages":[{"role":"user","content":"input"}]}`)
-	path := ".resources/" + strings.Repeat("a", 64)
-	result := request(fmt.Sprintf(`{"messages":[{"role":"tool","content":%q}]}`, `{"resource":{"id":"opaque"},"path":"`+path+`"}`))
-	if !strings.Contains(result, path) {
-		t.Fatalf("native Read did not use returned resource path: %s", result)
-	}
-	result = request(`{"messages":[{"role":"tool","content":"read result"}]}`)
-	if !strings.Contains(result, path) {
-		t.Fatalf("native command did not use returned resource path: %s", result)
-	}
-}
 
 func nativeHostSession(t *testing.T, ctx context.Context, host *applicationHTTPHost, cwd string) (*httpclient.Client, string) {
 	t.Helper()
@@ -171,45 +134,5 @@ func TestApplicationNativeHTTPB01B02B10(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(worker, "MEMORY.md")); !os.IsNotExist(err) {
 		t.Fatalf("worker unexpectedly inherited Notebook file: %v", err)
-	}
-	resourceBytes := []byte("input-resource-bytes\n")
-	sum := sha256.Sum256(resourceBytes)
-	uploaded, err := resourceResult(client.CreateSessionResource(ctx, appserver.SessionResourceRequest{WriteBase: appserver.WriteBase{SessionID: id, OperationID: "native-upload"}, Name: "input.txt", MediaType: "text/plain", Data: resourceBytes, SHA256: hex.EncodeToString(sum[:])}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The controlled model takes the relative path from the ReadResource
-	// result in its next request. No application code guesses a Store path.
-	provider.set(nativeModelTool{"ReadResource", fmt.Sprintf(`{"resource_id":%q}`, uploaded.ID)}, nativeModelTool{"Read", `{"path":"$RESOURCE_PATH"}`}, nativeCommandTool(t, nativeCopyCommand([]string{"$RESOURCE_PATH"}, "result.txt")), nativeModelTool{"PublishArtifact", `{"path":"result.txt","name":"result.txt","media_type":"text/plain"}`})
-	nativePrompt(t, ctx, client, id, "native-resource")
-	got, err := os.ReadFile(filepath.Join(cwd, "result.txt"))
-	if err != nil || string(got) != string(resourceBytes) {
-		provider.mu.Lock()
-		seen := append([][]byte(nil), provider.seen...)
-		provider.mu.Unlock()
-		t.Fatalf("processed resource = %q, %v; provider requests=%d", got, err, len(seen))
-	}
-	provider.mu.Lock()
-	requests := append([][]byte(nil), provider.seen...)
-	provider.mu.Unlock()
-	var artifactID string
-	idPattern := regexp.MustCompile(`app-resource-[a-f0-9]{64}`)
-	for _, raw := range requests {
-		for _, candidate := range idPattern.FindAllString(string(raw), -1) {
-			if candidate != uploaded.ID {
-				artifactID = candidate
-			}
-		}
-	}
-	if artifactID == "" {
-		t.Fatal("published native resource ID absent from model-visible tool result")
-	}
-	artifact, err := client.SessionResourceContent(ctx, id, artifactID)
-	if err != nil || string(artifact.Data) != string(resourceBytes) || artifact.Resource.SHA256 != hex.EncodeToString(sum[:]) {
-		t.Fatalf("published HTTP artifact bytes/digest = %+v, %v", artifact, err)
-	}
-	other, _ := connectSessionOwnerHTTP(t, ctx, host, "foreign-owner", filepath.Join(root, "other.credential"))
-	if _, err := other.SessionResourceContent(ctx, id, artifactID); err == nil {
-		t.Fatal("other application read published artifact")
 	}
 }

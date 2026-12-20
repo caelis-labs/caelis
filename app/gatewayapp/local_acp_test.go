@@ -108,6 +108,63 @@ func TestSpawnedSubagentSessionCannotReceiveNestedSpawn(t *testing.T) {
 	}
 }
 
+func TestReviewCollaborationFollowsTaskTargetBeforeAttach(t *testing.T) {
+	for _, selector := range []string{"reviewer", "orbit", "source-only"} {
+		t.Run(selector, func(t *testing.T) {
+			ctx := t.Context()
+			stack, parent := newStackWithAssemblyForToolTest(t, assembly.ResolvedAssembly{})
+			entry := &taskapi.Entry{
+				TaskID: "review-task", Handle: "lina", Kind: taskapi.KindSubagent,
+				Session: parent.SessionRef, State: taskapi.StatePrepared,
+				Spec: map[string]any{"target": taskapi.Target{Selector: selector}, "participant_role": string(session.ParticipantRoleSidecar)},
+			}
+			if selector == "source-only" {
+				delete(entry.Spec, "target")
+				entry.Metadata = map[string]any{"source": "slash_review"}
+			}
+			if err := stack.composition.authorities.taskStore.Upsert(ctx, entry); err != nil {
+				t.Fatal(err)
+			}
+			child, err := stack.composition.sessions.StartSession(ctx, session.StartSessionRequest{
+				AppName: parent.AppName, UserID: parent.UserID,
+				Workspace: session.WorkspaceRef{Key: stack.composition.workspace.Key, CWD: stack.composition.workspace.CWD},
+				Metadata: map[string]any{
+					sessionvisibility.MetadataSystemManagedAgent:  sessionvisibility.SystemManagedAgentSubagent,
+					sessionvisibility.MetadataSystemManagedParent: parent.SessionID,
+					sessionvisibility.MetadataSystemManagedTask:   entry.TaskID,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, err := stack.composition.currentGateway().Resolver().ResolveTurn(ctx, kernel.TurnIntent{SessionRef: child.SessionRef})
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := turn.RunRequest.AgentSpec
+			for _, name := range []string{"Read", "Grep", "Task"} {
+				if !toolSetHas(spec.Tools, name) {
+					t.Errorf("missing %s", name)
+				}
+			}
+			for _, name := range []string{"StartThread", "ReadThread", "WaitThread", "ReadMessages", "ListThreads", "SendMessage"} {
+				want := selector == "orbit" && (name == "ReadMessages" || name == "ListThreads" || name == "SendMessage")
+				if toolSetHas(spec.Tools, name) != want {
+					t.Errorf("%s presence, want %t", name, want)
+				}
+				if spec.DeferredTools != nil && toolSetHas(spec.DeferredTools.Tools(), name) {
+					t.Errorf("deferred %s", name)
+				}
+				if source, ok := spec.DeferredTools.(tool.NamedSource); ok {
+					if _, found, err := source.Lookup(ctx, name); found || err != nil {
+						t.Errorf("lookup %s = %t, %v", name, found, err)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestBuiltinChildFirstProviderRequestIncludesAssignedHandle(t *testing.T) {
 	provider := newHostedChildInputTestProvider(t, false)
 	host := newHostedChildInputTestStack(t, provider)

@@ -17,8 +17,6 @@ const (
 	ToolSetWeb ToolSet = "web"
 	// ToolSetPlanning enables the Turn's Plan tool.
 	ToolSetPlanning ToolSet = "planning"
-	// ToolSetArtifacts enables workspace resource import and artifact publication.
-	ToolSetArtifacts ToolSet = "artifacts"
 	// ToolSetCollaboration enables the Session's model-facing participant tools.
 	ToolSetCollaboration ToolSet = "collaboration"
 	// ToolSetComputerUse selects Core's paired Desktop World MCP and Skill.
@@ -44,7 +42,7 @@ func (p Profile) toolSetAvailability(set ToolSet) (known, available, legacyDefau
 		return true, true, false
 	case ToolSetCollaboration, ToolSetComputerUse:
 		return true, true, true
-	case ToolSetFS, ToolSetShell, ToolSetArtifacts:
+	case ToolSetFS, ToolSetShell:
 		return true, p.Execution == "workspace-write", true
 	default:
 		return false, false, false

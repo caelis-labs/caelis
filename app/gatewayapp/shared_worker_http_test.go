@@ -24,8 +24,9 @@ type sharedWorkerProvider struct {
 	mu      sync.Mutex
 	count   int
 	blockAt int
-	blocked chan struct{}
+	blocked chan context.Context
 	release chan struct{}
+	done    <-chan struct{}
 }
 
 func (p *sharedWorkerProvider) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -37,22 +38,28 @@ func (p *sharedWorkerProvider) RoundTrip(req *http.Request) (*http.Response, err
 	if blockAt == 0 {
 		blockAt = 2
 	}
-	if n == blockAt {
-		close(p.blocked)
+	// Record the actual wire request even if its response is discarded. Keep
+	// the cancelled transport on the stack until detach and replay have raced it.
+	response, err := p.nativeModelScript.RoundTrip(req)
+	if err == nil && n == blockAt {
+		p.blocked <- req.Context()
 		select {
 		case <-p.release:
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
+		case <-p.done:
+		}
+		if err := req.Context().Err(); err != nil {
+			_ = response.Body.Close()
+			return nil, err
 		}
 	}
-	return p.nativeModelScript.RoundTrip(req)
+	return response, err
 }
 
 func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	root := t.TempDir()
-	p := &sharedWorkerProvider{blockAt: 1, blocked: make(chan struct{}), release: make(chan struct{})}
+	p := &sharedWorkerProvider{blockAt: 1, blocked: make(chan context.Context, 1), release: make(chan struct{}), done: ctx.Done()}
 	h := startApplicationHTTPHost(t, filepath.Join(root, "store"), root, p)
 	defer h.close(t)
 	defer cancel()
@@ -70,12 +77,13 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer feed.Subscription.Close()
-	started, err := bot.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "main-start", SessionID: sid}, Input: "MAIN_INPUT_SENTINEL", SourceKind: "user"})
+	started, err := bot.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "main-start", SessionID: sid}, Input: "MAIN_INPUT_SENTINEL", DisplayInput: "original question", SourceKind: "user"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	var generating context.Context
 	select {
-	case <-p.blocked:
+	case generating = <-p.blocked:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -85,7 +93,13 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 			t.Fatalf("main steering: %+v %v", receipt, err)
 		}
 	}
+	select {
+	case <-generating.Done():
+	case <-ctx.Done():
+		t.Fatal("steering did not interrupt transport")
+	}
 	close(p.release)
+	var live []eventstream.Envelope
 	applied := 0
 	for done := false; !done; {
 		select {
@@ -93,6 +107,7 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 			if !ok {
 				t.Fatal("main subscription closed")
 			}
+			live = append(live, delivery.Events...)
 			for _, e := range delivery.Events {
 				if e.InputOperationID == steer.OperationID && e.InputStatus == "applied" {
 					applied++
@@ -108,9 +123,33 @@ func TestApplicationMainHTTPSteeringContinuesCurrentTurn(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
+	var ids [2]string
+	for view, events := range [][]eventstream.Envelope{live, applicationHTTPHistory(t, ctx, bot, sid)} {
+		n := 0
+		for _, e := range events {
+			if eventstream.UpdateType(e.Update) != eventstream.UpdateUserMessage {
+				continue
+			}
+			if n >= len(ids) || e.InputOperationID != []string{"main-start", steer.OperationID}[n] || e.InputStatus != "applied" || e.EventID == "" || e.TurnID != started.Target.TurnID {
+				t.Fatalf("view %d, input %d correlation: %+v", view, n, e)
+			}
+			if view == 0 {
+				ids[n] = e.EventID
+			} else if e.EventID != ids[n] {
+				t.Fatal("replay changed user identity")
+			}
+			if n == 0 && e.Update.(eventstream.ContentChunk).Content.(eventstream.TextContent).Text != "original question" {
+				t.Fatal("execution input leaked into display")
+			}
+			n++
+		}
+		if n != len(ids) {
+			t.Fatalf("view %d has %d inputs", view, n)
+		}
+	}
 	p.nativeModelScript.mu.Lock()
 	defer p.nativeModelScript.mu.Unlock()
-	if applied != 1 || len(p.seen) != 2 || !strings.Contains(string(p.seen[1]), "MAIN_STEERING_SENTINEL") || !strings.Contains(string(p.seen[1]), "MAIN_INPUT_SENTINEL") {
+	if applied != 1 || len(p.seen) != 2 || strings.Count(string(p.seen[1]), "MAIN_STEERING_SENTINEL") != 1 || strings.Count(string(p.seen[1]), "MAIN_INPUT_SENTINEL") != 1 {
 		t.Fatalf("main continuation: applied=%d model steps=%d", applied, len(p.seen))
 	}
 }
@@ -126,7 +165,7 @@ func TestSharedWorkerHTTPAttachSteerDetachAndReconnect(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "input.txt"), []byte("COMPLETED_TOOL_SENTINEL"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p := &sharedWorkerProvider{blocked: make(chan struct{}), release: make(chan struct{})}
+	p := &sharedWorkerProvider{blocked: make(chan context.Context, 1), release: make(chan struct{}), done: ctx.Done()}
 	p.set(nativeModelTool{"Read", `{"path":"input.txt"}`})
 	h := startApplicationHTTPHost(t, filepath.Join(root, "store"), workspace, p)
 	defer h.close(t)
@@ -193,8 +232,9 @@ func TestSharedWorkerHTTPAttachSteerDetachAndReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var generating context.Context
 	select {
-	case <-p.blocked:
+	case generating = <-p.blocked:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -226,6 +266,11 @@ func TestSharedWorkerHTTPAttachSteerDetachAndReconnect(t *testing.T) {
 	state, err := bot.InspectSession(ctx, appserver.StateRequest{SessionID: sid})
 	if err != nil || !state.Run.Active {
 		t.Fatalf("detach stopped Worker: %+v %v", state.Run, err)
+	}
+	select {
+	case <-generating.Done():
+	case <-ctx.Done():
+		t.Fatal("steering did not interrupt transport")
 	}
 	close(p.release)
 	var cursor string
@@ -277,8 +322,15 @@ func TestSharedWorkerHTTPAttachSteerDetachAndReconnect(t *testing.T) {
 	p.nativeModelScript.mu.Lock()
 	seen := append([][]byte(nil), p.seen...)
 	p.nativeModelScript.mu.Unlock()
-	if len(seen) != 3 || !strings.Contains(string(seen[2]), "BOT_STEERING_SENTINEL") || !strings.Contains(string(seen[2]), "USER_STEERING_SENTINEL") || !strings.Contains(string(seen[2]), "COMPLETED_TOOL_SENTINEL") {
-		t.Fatalf("safe-point context lost completed work or inputs: requests=%d", len(seen))
+	if len(seen) != 3 {
+		t.Fatalf("model requests=%d, want three", len(seen))
+	}
+	continued := string(seen[2])
+	if !strings.Contains(continued, "COMPLETED_TOOL_SENTINEL") ||
+		strings.Count(continued, "BOT_STEERING_SENTINEL") != 1 ||
+		strings.Count(continued, "USER_STEERING_SENTINEL") != 1 ||
+		strings.Index(continued, "BOT_STEERING_SENTINEL") > strings.Index(continued, "USER_STEERING_SENTINEL") {
+		t.Fatal("safe-point context lost completed work or ordered inputs")
 	}
 	_ = feed.Subscription.Close()
 	missed, err := h.host.Prompt(ctx, appserver.PromptRequest{WriteBase: appserver.WriteBase{OperationID: "user-while-disconnected", SessionID: sid}, Input: "A user Turn while Bot is disconnected"})

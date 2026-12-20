@@ -1825,6 +1825,10 @@ type SessionPermissions struct {
 	Mode         *string `json:"mode,omitempty"`
 }
 
+type SessionPinRequest struct {
+	Pinned bool `json:"pinned"`
+}
+
 type SessionPlugin struct {
 	McpServers []SessionPluginMCPServer `json:"mcp_servers,omitempty"`
 	Root       string                   `json:"root"`
@@ -1880,7 +1884,7 @@ type SessionProfile struct {
 	SkillRoots      []string                `json:"skill_roots,omitempty"`
 	ToolSets        []SessionProfileToolSet `json:"tool_sets,omitzero"`
 	Tools           []SessionToolDefinition `json:"tools,omitempty"`
-	ToolsVersion    string                  `json:"tools_version"`
+	ToolsVersion    *string                 `json:"tools_version,omitempty"`
 	Version         string                  `json:"version"`
 	Workspace       *SessionWorkspace       `json:"workspace,omitempty"`
 }
@@ -1892,7 +1896,6 @@ const (
 	SessionProfileToolSetShell         SessionProfileToolSet = "shell"
 	SessionProfileToolSetWeb           SessionProfileToolSet = "web"
 	SessionProfileToolSetPlanning      SessionProfileToolSet = "planning"
-	SessionProfileToolSetArtifacts     SessionProfileToolSet = "artifacts"
 	SessionProfileToolSetCollaboration SessionProfileToolSet = "collaboration"
 	SessionProfileToolSetComputerUse   SessionProfileToolSet = "computer_use"
 )
@@ -1921,18 +1924,6 @@ type SessionResource struct {
 type SessionResourceContent struct {
 	Data     string          `json:"data"`
 	Resource SessionResource `json:"resource"`
-}
-
-type SessionResourceRequest struct {
-	Data                    string         `json:"data"`
-	ExpectedControllerEpoch *string        `json:"expected_controller_epoch,omitempty"`
-	ExpectedRevision        *Uint64Decimal `json:"expected_revision,omitempty"`
-	ExpiresAt               *time.Time     `json:"expires_at,omitempty"`
-	MediaType               string         `json:"media_type"`
-	Name                    string         `json:"name"`
-	OperationId             *string        `json:"operation_id,omitempty"`
-	SessionId               *string        `json:"session_id,omitempty"`
-	Sha256                  string         `json:"sha256"`
 }
 
 type SessionResultContentBlock struct {
@@ -2095,14 +2086,15 @@ type SessionWorkbenchPage struct {
 }
 
 type SessionWorkbenchRow struct {
-	Active       *bool     `json:"active,omitempty"`
-	Cwd          *string   `json:"cwd,omitempty"`
-	Failed       *bool     `json:"failed,omitempty"`
-	SessionId    string    `json:"session_id"`
-	Title        *string   `json:"title,omitempty"`
-	Unread       *bool     `json:"unread,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	WorkspaceKey *string   `json:"workspace_key,omitempty"`
+	Active       *bool          `json:"active,omitempty"`
+	Cwd          *string        `json:"cwd,omitempty"`
+	Failed       *bool          `json:"failed,omitempty"`
+	PinOrder     *Uint64Decimal `json:"pin_order,omitempty"`
+	SessionId    string         `json:"session_id"`
+	Title        *string        `json:"title,omitempty"`
+	Unread       *bool          `json:"unread,omitempty"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+	WorkspaceKey *string        `json:"workspace_key,omitempty"`
 }
 
 type SessionWorkspace struct {
@@ -2569,4 +2561,4 @@ type WriteBase struct {
 	SessionId               *string        `json:"session_id,omitempty"`
 }
 
-var OperationIDs = []string{"acknowledgeSessionRead", "cancelParticipant", "cancelSessionTurn", "closeSession", "compactSession", "completeFiles", "completeSessions", "completeSkills", "completeSlashArguments", "configureSessionControllerMode", "configureSessionMode", "configureSessionPresentation", "configureSessionPresentationMode", "createSession", "createSessionBackgroundGrant", "createSessionResource", "executeShell", "experimentalFeatures", "getAgentStatus", "getHostStatus", "getIdleSessionState", "getOperation", "getPresentationCapabilities", "getSessionBackgroundGrant", "getSessionConfiguration", "getSessionMCPStatus", "getSessionModelCapabilities", "getSessionPresentation", "getSessionProfile", "getSessionResource", "getSessionReviewerState", "getSessionState", "getSessionStatus", "getSessionToolCall", "getTerminalOutput", "handoffAgent", "hostAddMarketplace", "hostAddPluginPath", "hostApplyAgentBindingSet", "hostBindAgent", "hostCompleteFiles", "hostCompleteSessions", "hostCompleteSkills", "hostCompleteSlashArguments", "hostConnectACP", "hostConnectModel", "hostCreateAgentRole", "hostDeleteAgentBindingSet", "hostDeleteAgentRole", "hostDeleteModel", "hostDeleteModels", "hostDisablePlugin", "hostDisconnectACP", "hostEnablePlugin", "hostGetACPPreparation", "hostGetAgentBindingStatus", "hostGetAgentStatus", "hostInspectPlugin", "hostInstallPlugin", "hostListAgents", "hostListDisconnectCandidates", "hostListMarketplaces", "hostListPlugins", "hostPrepareACP", "hostPrepareACPAuthentication", "hostRemoveMarketplace", "hostRemovePlugin", "hostResetAgentBinding", "hostResolveSkill", "hostSaveAgentBindingSet", "hostUpdateMarketplace", "hostUseModel", "initializeClient", "inspectPlugin", "interruptSession", "killTerminal", "listAgents", "listMarketplaces", "listParticipantHandles", "listPlugins", "listSessionBackgroundGrants", "listSessionTasks", "listSessionToolCalls", "listSessionWorkbench", "listSessions", "loadUIPreferences", "prepareSandbox", "promptParticipant", "promptSession", "readSessionResource", "readTaskEvents", "reconnectSession", "refreshMCPTools", "refreshSandbox", "releaseTerminal", "repairSandboxTarget", "resetSandbox", "resolveApproval", "resolveSkill", "revokeSessionBackgroundGrant", "saveUIPreferences", "setExperimentalFeatures", "setSandboxBackend", "setWorkspaceTrust", "shutdownHost", "startParticipant", "steerSession", "subagentInputStatuses", "submitModelAuthenticationInput", "submitSubagentInput", "subscribeTaskEvents", "updateSessionConfiguration", "useSessionModel", "waitTerminal", "watchSessionTaskDirectory"}
+var OperationIDs = []string{"acknowledgeSessionRead", "cancelParticipant", "cancelSessionTurn", "closeSession", "compactSession", "completeFiles", "completeSessions", "completeSkills", "completeSlashArguments", "configureSessionControllerMode", "configureSessionMode", "configureSessionPresentation", "configureSessionPresentationMode", "createSession", "createSessionBackgroundGrant", "executeShell", "experimentalFeatures", "getAgentStatus", "getHostStatus", "getIdleSessionState", "getOperation", "getPresentationCapabilities", "getSessionBackgroundGrant", "getSessionConfiguration", "getSessionMCPStatus", "getSessionModelCapabilities", "getSessionPresentation", "getSessionProfile", "getSessionReviewerState", "getSessionState", "getSessionStatus", "getSessionToolCall", "getTerminalOutput", "handoffAgent", "hostAddMarketplace", "hostAddPluginPath", "hostApplyAgentBindingSet", "hostBindAgent", "hostCompleteFiles", "hostCompleteSessions", "hostCompleteSkills", "hostCompleteSlashArguments", "hostConnectACP", "hostConnectModel", "hostCreateAgentRole", "hostDeleteAgentBindingSet", "hostDeleteAgentRole", "hostDeleteModel", "hostDeleteModels", "hostDisablePlugin", "hostDisconnectACP", "hostEnablePlugin", "hostGetACPPreparation", "hostGetAgentBindingStatus", "hostGetAgentStatus", "hostInspectPlugin", "hostInstallPlugin", "hostListAgents", "hostListDisconnectCandidates", "hostListMarketplaces", "hostListPlugins", "hostPrepareACP", "hostPrepareACPAuthentication", "hostRemoveMarketplace", "hostRemovePlugin", "hostResetAgentBinding", "hostResolveSkill", "hostSaveAgentBindingSet", "hostUpdateMarketplace", "hostUseModel", "initializeClient", "inspectPlugin", "interruptSession", "killTerminal", "listAgents", "listMarketplaces", "listParticipantHandles", "listPlugins", "listSessionBackgroundGrants", "listSessionTasks", "listSessionToolCalls", "listSessionWorkbench", "listSessions", "loadUIPreferences", "prepareSandbox", "promptParticipant", "promptSession", "readSessionResource", "readTaskEvents", "reconnectSession", "refreshMCPTools", "refreshSandbox", "releaseTerminal", "repairSandboxTarget", "resetSandbox", "resolveApproval", "resolveSkill", "revokeSessionBackgroundGrant", "saveUIPreferences", "setExperimentalFeatures", "setSandboxBackend", "setSessionPinned", "setWorkspaceTrust", "shutdownHost", "startParticipant", "steerSession", "subagentInputStatuses", "submitModelAuthenticationInput", "submitSubagentInput", "subscribeTaskEvents", "updateSessionConfiguration", "useSessionModel", "waitTerminal", "watchSessionTaskDirectory"}

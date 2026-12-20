@@ -136,3 +136,46 @@ func TestTeamGuardianClassifierShowsProviderOnDuplicateName(t *testing.T) {
 		t.Fatalf("Classifier page dropped duplicate-name provider disambiguator:\n%s", frame)
 	}
 }
+
+func TestTeamGuardianEffortPerModelAndHint(t *testing.T) {
+	const hint = "Higher reasoning effort may slow down approvals."
+	m, _ := teamCellTestModel(t)
+	m.width = 140
+	for _, lowest := range []string{"none", "minimal", "low", "medium"} {
+		profile := testProviderModelProfile()
+		profile.ID = "provider:" + lowest
+		profile.DisplayName = "model-" + lowest
+		profile.Effort.Choices = []modelprofile.EffortChoice{{Canonical: "high"}, {Canonical: lowest}}
+		m.subagentOverlay.status.Targets = append(m.subagentOverlay.status.Targets, profile)
+	}
+	selectSubagentTestRow(t, m, "handle:guardian")
+	m.handleSubagentOverlayKey(subagentSpecialKey(tea.KeyEnter))
+	assertSelection := func(effort string, show bool) {
+		t.Helper()
+		frame := ansi.Strip(m.renderSubagentOverlay())
+		row := m.currentSubagentRow()
+		if row.binding.Effort != effort || strings.Contains(frame, hint) != show || strings.Count(frame, hint) > 1 {
+			t.Fatalf("want %q hint=%v, got %q\n%s", effort, show, row.binding.Effort, frame)
+		}
+		for _, line := range strings.Split(frame, "\n") {
+			if displayColumns(line) > m.width || strings.Contains(line, hint) && (!strings.Contains(line, "› ") || !strings.Contains(line, row.label)) {
+				t.Fatalf("width %d: %q", m.width, line)
+			}
+		}
+	}
+	assertSelection("xhigh", true)
+	for _, lowest := range []string{"none", "minimal", "low", "medium"} {
+		selectSubagentTestRow(t, m, "binding:provider:"+lowest)
+		assertSelection(lowest, false)
+	}
+	m.handleSubagentOverlayKey(subagentSpecialKey(tea.KeyLeft))
+	assertSelection("high", true)
+	selectSubagentTestRow(t, m, "binding:provider:none")
+	assertSelection("none", false)
+	selectSubagentTestRow(t, m, "binding:provider:medium")
+	assertSelection("high", true)
+	for _, width := range []int{60, 35, 24} {
+		m.width = width
+		assertSelection("high", false)
+	}
+}

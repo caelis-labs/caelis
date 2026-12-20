@@ -151,3 +151,71 @@ func callWrite(writeTool *WriteTool, args map[string]any) error {
 	_, err = writeTool.Call(context.Background(), tool.Call{Input: input})
 	return err
 }
+
+type deniedMutationFS struct {
+	hostFileSystem
+	phase string
+	cause *os.PathError
+}
+
+func (f deniedMutationFS) Stat(path string) (os.FileInfo, error) {
+	if f.phase == "stat" {
+		return nil, f.cause
+	}
+	return f.hostFileSystem.Stat(path)
+}
+func (f deniedMutationFS) ReadFile(path string) ([]byte, error) {
+	if f.phase == "read" {
+		return nil, f.cause
+	}
+	return f.hostFileSystem.ReadFile(path)
+}
+func (f deniedMutationFS) WriteFile(string, []byte, os.FileMode) error { return f.cause }
+func (f deniedMutationFS) MkdirAll(string, os.FileMode) error          { return f.cause }
+
+func TestFileMutationsKeepOSOperationPathAndCause(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "ally-keyboard.desktop")
+	if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"stat", "read", "write", "mkdir"} {
+		t.Run(phase, func(t *testing.T) {
+			path, failedPath := target, target
+			if phase == "mkdir" {
+				failedPath = filepath.Join(dir, "missing")
+				path = filepath.Join(failedPath, "file")
+			}
+			cause := &os.PathError{Op: "open", Path: failedPath, Err: os.ErrPermission}
+			rt := fakeRuntime{defaultFS: deniedMutationFS{hostFileSystem{cwd: dir}, phase, cause}}
+			write, err := NewWrite(rt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			patch, err := NewPatch(rt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"Write", "Patch"} {
+				var edit tool.Tool = write
+				args := map[string]any{"path": path, "content": "new"}
+				if name == "Patch" {
+					if phase == "mkdir" {
+						continue
+					}
+					edit = patch
+					args = map[string]any{"path": path, "edits": []map[string]string{{"old": "old", "new": "new"}}}
+				}
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = edit.Call(t.Context(), tool.Call{Name: name, Input: raw})
+				var pe *os.PathError
+				if !errors.Is(err, os.ErrPermission) || !errors.As(err, &pe) || pe != cause || !strings.Contains(err.Error(), phase) || !strings.Contains(err.Error(), cause.Error()) || strings.Contains(err.Error(), "require_escalated") {
+					t.Fatalf("%s lost %s error: %v", name, phase, err)
+				}
+			}
+		})
+	}
+}

@@ -56,13 +56,16 @@ func TestProfileStoreConfiguresReplacementConnection(t *testing.T) {
 	}
 }
 
-func TestLegacyProfileInstructionsAreReadableWithoutAuthority(t *testing.T) {
+func TestLegacyProfileFieldsAreReadableWithoutAuthority(t *testing.T) {
 	store, path := testStore(t)
 	owner := testOwner(t, store, 1)
 	binding := testBinding(t, store, owner, "legacy-instructions")
-	for _, table := range []string{"session_profiles", "session_configurations"} {
+	for table, sets := range map[string]string{
+		"session_profiles":       `["artifacts"]`,
+		"session_configurations": `["web","artifacts","planning"]`,
+	} {
 		if _, err := store.db.ExecContext(t.Context(), "UPDATE "+table+
-			" SET body=json_set(body, '$.profile.instructions', 'legacy marker') WHERE session=?", binding.SessionID); err != nil {
+			" SET body=json_set(body, '$.profile.instructions', 'legacy marker', '$.profile.tool_sets', json(?)) WHERE session=?", sets, binding.SessionID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -82,9 +85,15 @@ func TestLegacyProfileInstructionsAreReadableWithoutAuthority(t *testing.T) {
 	if err != nil || configuration.Profile.Model != binding.Profile.Model {
 		t.Fatalf("legacy configuration = %+v, %v", configuration, err)
 	}
-	for _, value := range []any{loaded, configuration} {
-		raw, err := json.Marshal(value)
-		if err != nil || bytes.Contains(raw, []byte(`"instructions"`)) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{loaded, `"tool_sets":[]`},
+		{configuration, `"tool_sets":["web","planning"]`},
+	} {
+		raw, err := json.Marshal(tc.value)
+		if err != nil || bytes.Contains(raw, []byte(`"instructions"`)) || !bytes.Contains(raw, []byte(tc.want)) {
 			t.Fatalf("legacy field returned on readback: %s, %v", raw, err)
 		}
 	}
@@ -98,7 +107,7 @@ func TestA05ProfileRejectsInheritedAndIncompleteAuthority(t *testing.T) {
 	}{
 		{"version", func(p *Profile) { p.Version = "" }, ErrInvalid},
 		{"model", func(p *Profile) { p.Model = "" }, ErrInvalid},
-		{"tools-version", func(p *Profile) { p.ToolsVersion = "" }, ErrInvalid},
+		{"tools-version", func(p *Profile) { p.ToolsVersion = " " }, ErrInvalid},
 		{"execution", func(p *Profile) { p.Execution = "" }, ErrInvalid},
 		{"all-inheritance", func(p *Profile) { p.Inherit = Inheritance{true, true, true, true} }, ErrUnsupported},
 	}
@@ -120,16 +129,14 @@ func TestA08ResourcesImmutableScopedVerifiedAndReopen(t *testing.T) {
 	otherBinding := testBinding(t, s, c, "other-session")
 	testBinding(t, s, other, "foreign")
 	content := []byte("immutable resource\x00bytes")
-	r, err := s.CreateResource(t.Context(), c.Scope, b.SessionID, "resource-op", "../../outside", "application/octet-stream", content)
+	r := Resource{ID: "legacy", SessionID: b.SessionID, Name: "file.txt", MediaType: "text/plain", Size: int64(len(content)), SHA256: digestBytes(content)}
+	body, err := encode(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, err := s.CreateResource(t.Context(), c.Scope, b.SessionID, "resource-op", "../../outside", "application/octet-stream", content)
-	if err != nil || r != same {
-		t.Fatalf("resource retry %+v %v", same, err)
+	if _, err = s.db.Exec("INSERT INTO session_resources(id,principal,session,operation,digest,body,data) VALUES(?,?,?,?,?,?,?)", r.ID, c.PrincipalID, b.SessionID, "old", digestBytes(body), body, content); err != nil {
+		t.Fatal(err)
 	}
-	_, err = s.CreateResource(t.Context(), c.Scope, b.SessionID, "resource-op", "../../outside", "application/octet-stream", []byte("changed"))
-	assertError(t, err, ErrConflict)
 	for _, foreign := range []struct {
 		scope   Scope
 		session string
@@ -137,8 +144,6 @@ func TestA08ResourcesImmutableScopedVerifiedAndReopen(t *testing.T) {
 		_, _, err = s.ReadResource(t.Context(), foreign.scope, foreign.session, r.ID)
 		assertError(t, err, ErrNotFound)
 	}
-	_, err = s.CreateResource(t.Context(), c.Scope, b.SessionID, "oversized", "x", "text/plain", make([]byte, MaxResourceBytes+1))
-	assertError(t, err, ErrInvalid)
 	if err = s.ArchiveBinding(t.Context(), c.Scope, b.SessionID); err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +163,18 @@ func TestA08ResourcesImmutableScopedVerifiedAndReopen(t *testing.T) {
 	if err != nil || got != r || !bytes.Equal(read, content) {
 		t.Fatalf("resource reopen %+v %q %v", got, read, err)
 	}
+	expired := r
+	expiry := reopened.now()
+	expired.ExpiresAt = &expiry
+	body, err = encode(expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reopened.db.Exec("UPDATE session_resources SET body=? WHERE id=?", body, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = reopened.ReadResource(t.Context(), c.Scope, b.SessionID, r.ID)
+	assertError(t, err, ErrResourceExpired)
 	if _, err = reopened.db.Exec(`UPDATE session_resources SET data=? WHERE id=?`, []byte("corrupted"), r.ID); err != nil {
 		t.Fatal(err)
 	}

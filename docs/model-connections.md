@@ -29,22 +29,24 @@ field so strict v1 clients can keep reading their original response shape.
 The Go HTTP client's `AgentBindingStatus` method requests the expanded shape.
 An older Host may ignore the query and omit eligibility; do not infer candidates
 locally when the field is absent. Refresh the projection after configuration
-changes and submit an explicit supported effort with a binding. The Host
-revalidates eligibility and the configuration revision on writes.
+changes and submit an explicit supported effort with a binding. For the Guardian
+Agent alone, omitting effort selects the lowest ranked choice declared by the
+profile, or its default if no choice is ranked. The Host revalidates eligibility
+and the configuration revision on writes.
 
 ## Connection presets and model discovery
 
 The native presets are `codex`, `grok`, `deepseek` and `xiaomi` (MiMo).
 `magpie` and `ollama` discover models from the selected local gateway.
-`custom` offers one protocol choice: Responses, Chat Completions, Anthropic
-Messages or System One. External ACP Agent onboarding remains separate.
+`custom` supports Responses, Chat Completions, Anthropic Messages, System One
+and Decisions. External ACP Agent onboarding remains separate.
 
 The TUI `/connect` menu lists these connections directly. The endpoint picker
 preselects the default and offers other presets when available. Choose
 `+ Custom endpoint` to enter a URL. When a key is needed, enter it in the next
 step. The Magpie model menu includes chat and judgment models. Connect directly
 from the model picker after selecting models with complete metadata. The Host
-uses each model’s advertised protocol to determine its type. The `judgment`
+uses the selected protocol to determine each profile’s type. The `judgment`
 Profile field and role eligibility define where a judgment model can be used.
 
 `control/modelconfig` owns connection policy, discovery and assembly. The TUI
@@ -112,15 +114,28 @@ Responses adapter. Preserve the full returned ID, such as `xiaomi/mimo-v2.5` or
 `group/daily`, in the request. Magpie owns upstream providers, credentials and
 routing. Caelis stores its own endpoint/profile identity separately.
 
-Unified discovery adds `X-Magpie-Deciders: 1`; entries marked `kind: "decision"`
-use System One. One connection may select both chat and judgment models, each
-retaining its protocol-specific endpoint identity. Custom System One endpoints
-remain available through the custom protocol choice.
+Unified discovery adds `X-Magpie-Deciders: 1`. A single connection can select
+chat and judgment models. Each protocol has a separate endpoint identity.
+The `magpie-judgment` command and HTTP `provider: "magpie"` with
+`endpoint_id: "judgment"` limit selection to classifiers.
 
-The judgment command spelling remains `magpie-judgment`; HTTP clients may use
-`provider: "magpie"` with `endpoint_id: "judgment"`. These produce an ordinary
-judgment ModelProfile and use the existing `/v1/systemone` client; they are not
-chat choices in `/model`.
+| Selection in the Magpie model menu | Request path | Role |
+| --- | --- | --- |
+| `openai/gpt-6-luna` | `/v1/responses` | Conversation |
+| `openai/gpt-6-luna:decisions` | `/v1/decisions` | Guardian classifier |
+| `typesafe/jev-latest` and other System One deciders | `/v1/systemone` | Guardian classifier |
+
+Magpie 0.3.5 can list `openai/gpt-6-luna` once with only chat endpoints even
+when Decisions is available. Caelis offers the additional selection for that
+exact ID. The suffix identifies the connection choice only. Both Luna profiles
+send `openai/gpt-6-luna`. The menu cannot verify upstream permission or route
+availability. Codex models and groups receive no inferred Decisions route.
+
+After connecting the classifier, select it under `/team › Guardian › Classifier`.
+Connecting alone leaves screening disabled or preserves the existing binding.
+The classifier never becomes a chat default. A failed Decisions request falls
+through to ordinary Guardian review without retrying a different classifier
+protocol.
 
 Model labels use the upstream ID, such as `codex/gpt-6-luna`, without a Magpie
 prefix. Selection menus show concise route notes to distinguish direct and
@@ -139,8 +154,11 @@ maximum. Chat and judgment endpoints have separate protocol identities.
 
 ### Custom and retained configuration
 
-A custom connection selects `custom-responses`, `custom-chat`, `custom-messages`
-or `custom-judgment`. Protocol and address participate in endpoint identity,
+A custom connection selects `custom-responses`, `custom-chat`, `custom-messages`,
+`custom-judgment` (System One) or `custom-decisions`. For direct OpenAI Decisions,
+use the API base URL ending in `/v1`, a credential with Decisions access and
+the upstream model ID `gpt-6-luna`. A gateway connection establishes no direct
+account entitlement. Protocol and address participate in endpoint identity,
 so the same model ID on two endpoints or protocols remains two distinct profiles.
 The endpoint stores its explicit protocol and authentication; model records
 store accepted capabilities. Credentials remain in the existing credential store.

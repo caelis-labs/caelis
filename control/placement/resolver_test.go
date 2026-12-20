@@ -87,17 +87,22 @@ func TestProviderAndSelfResolveToSealedModelPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if guardian.Kind != sdkplacement.KindModel || guardian.ProfileID != "provider:main" || guardian.Model != "provider/model" || guardian.ReasoningEffort != "high" {
+	if guardian.Kind != sdkplacement.KindModel || guardian.ProfileID != "provider:main" || guardian.Model != "provider/model" || guardian.ReasoningEffort != "low" {
 		t.Fatalf("Resolve(guardian) = %#v", guardian)
+	}
+	snapshot.Bindings.Bindings = append(snapshot.Bindings.Bindings, agentbinding.Binding{Handle: agentbinding.HandleGuardian, ProfileID: guardian.ProfileID})
+	bound, err := ResolveHandle(snapshot, HandleRequest{Handle: agentbinding.HandleGuardian, Purpose: PurposeGuardian})
+	if err != nil || bound.ReasoningEffort != "low" {
+		t.Fatalf("Guardian without effort = %+v, %v", bound, err)
 	}
 	self, err := ResolveHandle(snapshot, HandleRequest{
 		Handle: agentbinding.HandleSelf, Purpose: PurposeSpawn,
-		Session: SessionContext{ProfileID: "provider:main", Effort: "low"},
+		Session: SessionContext{ProfileID: "provider:main", Effort: "high"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if self.ProfileID != "provider:main" || self.ReasoningEffort != "low" || self.Fingerprint == guardian.Fingerprint {
+	if self.ProfileID != "provider:main" || self.ReasoningEffort != "high" || self.Fingerprint == guardian.Fingerprint {
 		t.Fatalf("Resolve(self) = %#v, guardian = %#v", self, guardian)
 	}
 }

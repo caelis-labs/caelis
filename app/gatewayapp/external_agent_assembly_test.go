@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/agentbinding"
@@ -316,15 +317,26 @@ func TestReviewerACPBindingMaterializesHiddenReviewScene(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("BindAgentBinding(Reviewer ACP) error = %v", err)
 	}
+	stack.SetBuiltInChildControl("http://127.0.0.1:1234", "token-file")
 	activated := activateFutureAssemblyRuntime(t, stack, "reviewer-acp-binding")
 	agents := append([]assembly.AgentConfig(nil), activated.activeRuntime.Assembly.Agents...)
 	placement, err := activated.resolveControlHandlePlacement(t.Context(), agentbinding.HandleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	background, err := activated.resolveDelegationPlacement(t.Context(), task.TargetRequest{Target: task.Target{Selector: "reviewer", Placement: placement}}, activated.activeRuntime)
+	resolve := activated.delegationPlacementResolver(activated.activeRuntime)
+	spawn := task.SpawnContext{TaskID: "task-review", Handle: "lina", Role: session.ParticipantRoleSidecar}
+	spawn.SessionRef.SessionID = "parent"
+	background, err := resolve(t.Context(), spawn, task.TargetRequest{Target: task.Target{Selector: "reviewer", Placement: placement}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if background.MCPGrant != nil || len(background.MCPServers) != 0 {
+		t.Error("Reviewer received collaboration MCP")
+	}
+	ordinary, err := resolve(t.Context(), spawn, task.TargetRequest{Target: task.Target{Selector: "orbit", Placement: placement}})
+	if err != nil || ordinary.MCPGrant == nil || len(ordinary.MCPServers) == 0 {
+		t.Fatalf("ordinary ACP child missing collaboration MCP: %v", err)
 	}
 	if background.Name != "reviewer" || background.SystemSceneID != "reviewer" {
 		t.Fatalf("background Reviewer lost its fixed scene: %#v", background)

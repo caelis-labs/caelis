@@ -1,6 +1,7 @@
 package policyfs
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,9 +15,14 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/backend/policy"
 )
 
+type rootOpener interface {
+	OpenRoot(string) (*os.Root, error)
+}
+
 type policyFileSystem struct {
 	base   sandbox.FileSystem
 	policy func() policy.Policy
+	native rootOpener
 }
 
 // New constrains file-tool filesystem access using the active sandbox policy.
@@ -24,7 +30,9 @@ func New(base sandbox.FileSystem, policyFn func() policy.Policy) sandbox.FileSys
 	if base == nil || policyFn == nil {
 		return base
 	}
-	return &policyFileSystem{base: base, policy: policyFn}
+	f := &policyFileSystem{base: base, policy: policyFn}
+	f.native, _ = base.(rootOpener)
+	return f
 }
 
 func (f *policyFileSystem) Getwd() (string, error)       { return f.base.Getwd() }
@@ -34,18 +42,14 @@ func (f *policyFileSystem) Open(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.ceiling != nil {
-		_, target, err := f.resolveReadPath(path, p)
-		if err != nil {
-			return nil, err
-		}
-		return openPhysicalFile(target)
-	}
-	path, err = f.checkReadPath(path, p)
+	path, target, err := f.resolveReadPath(path, p)
 	if err != nil {
 		return nil, err
 	}
-	file, err := f.base.Open(path)
+	if f.needsPhysicalHandle(p, path) {
+		return f.openPhysicalFile(target)
+	}
+	file, err := f.base.Open(target)
 	if err != nil || !p.restricted() {
 		return file, err
 	}
@@ -83,10 +87,10 @@ func (f *policyFileSystem) stat(path string, p readPolicy) (os.FileInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	if p.ceiling == nil {
-		return f.base.Stat(path)
+	if !f.needsPhysicalHandle(p, path) {
+		return f.base.Stat(target)
 	}
-	parent, name, err := openPhysicalParent(target)
+	parent, name, err := f.openPhysicalParent(target)
 	if err != nil {
 		return nil, err
 	}
@@ -103,10 +107,10 @@ func (f *policyFileSystem) ReadFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.ceiling == nil {
-		return f.base.ReadFile(path)
+	if !f.needsPhysicalHandle(p, path) {
+		return f.base.ReadFile(target)
 	}
-	file, err := openPhysicalFile(target)
+	file, err := f.openPhysicalFile(target)
 	if err != nil {
 		return nil, err
 	}
@@ -160,14 +164,30 @@ func (f *policyFileSystem) WalkDir(root string, fn fs.WalkDirFunc) error {
 }
 
 func (f *policyFileSystem) WriteFile(path string, data []byte, perm os.FileMode) error {
-	if err := f.checkWritePath(path); err != nil {
+	p := f.policy()
+	approved := len(p.FileWrites) != 0
+	if approved {
+		target, err := approvedTarget(path, p.FileWrites)
+		if err != nil {
+			return err
+		}
+		path = target
+	}
+	if err := f.checkWritePath(path, p, approved); err != nil {
 		return err
+	}
+	if approved && f.native != nil {
+		return f.writePhysicalFile(path, data, perm)
 	}
 	return f.base.WriteFile(path, data, perm)
 }
 
 func (f *policyFileSystem) MkdirAll(path string, perm os.FileMode) error {
-	if err := f.checkWritePath(path); err != nil {
+	p := f.policy()
+	if len(p.FileWrites) != 0 {
+		return permissionError("mkdir", "file approval does not grant directory creation")
+	}
+	if err := f.checkWritePath(path, p, false); err != nil {
 		return err
 	}
 	mkdirer, ok := f.base.(interface {
@@ -179,61 +199,71 @@ func (f *policyFileSystem) MkdirAll(path string, perm os.FileMode) error {
 	return mkdirer.MkdirAll(path, perm)
 }
 
-func (f *policyFileSystem) checkWritePath(path string) error {
-	p := f.policy()
+func (f *policyFileSystem) checkWritePath(path string, p policy.Policy, approved bool) error {
 	if p.ResourceLimits != nil {
 		target := fsboundary.ResolveAbsPath(path, f.base)
-		if target != "" && fsboundary.IsWithinRoots(target, p.ResourceLimits.WritePaths, f.base) {
+		if target == "" || !fsboundary.IsWithinRoots(target, p.ResourceLimits.WritePaths, f.base) {
+			return permissionError("write", "outside explicit writable roots")
+		}
+		if !approved {
 			return nil
 		}
-		return permissionError("write", path, "outside explicit writable roots")
 	}
 	switch p.Type {
 	case policy.TypeDangerFull, policy.TypeExternal:
 		return nil
 	case policy.TypeReadOnly:
-		return permissionError("write", path, "read-only sandbox policy")
+		return permissionError("write", "read-only sandbox policy")
 	}
 	targetPath := fsboundary.ResolveAbsPath(path, f.base)
 	if targetPath == "" {
 		return nil
 	}
 	if fsboundary.IsWithinRoots(targetPath, p.HiddenRoots, f.base) {
-		return permissionError("write", targetPath, "path is hidden by sandbox policy")
+		return permissionError("write", "path is hidden by sandbox policy")
 	}
 	workDir, err := f.base.Getwd()
 	if err != nil {
-		return permissionError("write", targetPath, "sandbox working directory is unavailable")
+		return fmt.Errorf("get sandbox working directory: %w", err)
 	}
 	readOnlyPaths, err := policy.ReadOnlyPaths(p, workDir)
 	if err != nil {
-		return permissionError("write", targetPath, "sandbox protected paths are unavailable")
+		return fmt.Errorf("check sandbox protected paths: %w", err)
 	}
 	if fsboundary.IsWithinReadOnlySubpaths(targetPath, readOnlyPaths, f.base) {
-		return permissionError("write", targetPath, "path is under read-only sandbox subpath")
+		return permissionError("write", "path is under read-only sandbox subpath")
 	}
-	if fsboundary.IsWithinRoots(targetPath, p.WritableRoots, f.base) || fsboundary.IsWithinScratchRoots(targetPath, f.base) {
+	// Only the ordinary root check can be satisfied by a file approval.
+	if approved || fsboundary.IsWithinRoots(targetPath, p.WritableRoots, f.base) || fsboundary.IsWithinScratchRoots(targetPath, f.base) {
 		return nil
 	}
-	return permissionError("write", targetPath, "path is outside writable sandbox roots")
+	return permissionError("write", "path is outside writable sandbox roots")
 }
 
 type readPolicy struct {
 	ceiling []policy.ReadRoot
 	hidden  []string
+	files   map[string]string
+}
+
+func (f *policyFileSystem) needsPhysicalHandle(p readPolicy, path string) bool {
+	return p.ceiling != nil || (p.files[path] != "" && f.native != nil)
 }
 
 func (p readPolicy) restricted() bool {
-	return p.ceiling != nil || len(p.hidden) > 0
+	return p.ceiling != nil || len(p.hidden) > 0 || len(p.files) > 0
 }
 
 func (f *policyFileSystem) readPolicy() (readPolicy, error) {
 	p := f.policy()
 	roots, err := p.ReadCeiling()
-	if err != nil {
-		return readPolicy{}, permissionError("read", "", "invalid read ceiling")
+	if errors.Is(err, os.ErrPermission) {
+		return readPolicy{}, fmt.Errorf("check sandbox read ceiling: %w", err)
 	}
-	result := readPolicy{ceiling: roots}
+	if err != nil {
+		return readPolicy{}, permissionError("read", "invalid read ceiling")
+	}
+	result := readPolicy{ceiling: roots, files: p.FileWrites}
 	if p.Type != policy.TypeDangerFull && p.Type != policy.TypeExternal {
 		result.hidden = p.HiddenRoots
 	}
@@ -250,22 +280,35 @@ func (f *policyFileSystem) resolveReadPath(path string, p readPolicy) (logical, 
 		return path, path, nil
 	}
 	if path == "" {
-		return "", "", permissionError("read", path, "missing path")
+		return "", "", permissionError("read", "missing path")
 	}
 	if !filepath.IsAbs(path) {
 		wd, err := f.base.Getwd()
-		if err != nil || !filepath.IsAbs(wd) || filepath.VolumeName(path) != "" || os.IsPathSeparator(path[0]) {
-			return "", "", permissionError("read", path, "cannot resolve path against sandbox working directory")
+		if err != nil {
+			return "", "", fmt.Errorf("get sandbox working directory: %w", err)
+		}
+		if !filepath.IsAbs(wd) || filepath.VolumeName(path) != "" || os.IsPathSeparator(path[0]) {
+			return "", "", permissionError("read", "cannot resolve path against sandbox working directory")
 		}
 		path = filepath.Join(wd, path)
 	}
 	path = filepath.Clean(path)
 	target := path
-	if p.ceiling != nil {
-		target, err = fsboundary.ResolvePath(path)
+	if _, ok := p.files[path]; ok {
+		target, err = approvedTarget(path, p.files)
 		if err != nil {
-			return "", "", permissionError("read", path, "cannot resolve path against read ceiling")
+			return "", "", err
 		}
+	} else if p.ceiling != nil {
+		target, err = fsboundary.ResolvePath(path)
+		if errors.Is(err, os.ErrPermission) {
+			return "", "", err
+		}
+		if err != nil {
+			return "", "", permissionError("read", "cannot resolve path against read ceiling")
+		}
+	}
+	if p.ceiling != nil {
 		allowed := false
 		for _, root := range p.ceiling {
 			if fsboundary.PathIsUnder(target, root.Physical) {
@@ -274,17 +317,17 @@ func (f *policyFileSystem) resolveReadPath(path string, p readPolicy) (logical, 
 			}
 		}
 		if !allowed {
-			return "", "", permissionError("read", path, "outside explicit read ceiling")
+			return "", "", permissionError("read", "outside explicit read ceiling")
 		}
 	}
-	if p.ceiling == nil && len(p.hidden) > 0 && fsboundary.IsWithinRoots(path, p.hidden, f.base) {
-		return "", "", permissionError("read", path, "path is hidden by sandbox policy")
+	if p.ceiling == nil && len(p.hidden) > 0 && fsboundary.IsWithinRoots(target, p.hidden, f.base) {
+		return "", "", permissionError("read", "path is hidden by sandbox policy")
 	}
 	if p.ceiling != nil {
 		for _, root := range p.hidden {
 			root = fsboundary.ResolveAbsRoot(root, f.base)
 			if fsboundary.PathIsUnder(path, root) || fsboundary.PathIsUnder(target, fsboundary.ResolvePathWithSymlinks(root)) {
-				return "", "", permissionError("read", path, "path is hidden by sandbox policy")
+				return "", "", permissionError("read", "path is hidden by sandbox policy")
 			}
 		}
 	}
@@ -312,8 +355,10 @@ func (f *policyFileSystem) readDir(path string, p readPolicy) ([]os.DirEntry, er
 	return visible, err
 }
 
-func permissionError(_ string, _ string, _ string) error {
-	return fmt.Errorf("%w: %s", os.ErrPermission, sandbox.SandboxPermissionDeniedMessage)
+// Policy failures may involve hidden host paths. Report the operation
+// and rule, without disclosing the path or suggesting command escalation.
+func permissionError(op, reason string) error {
+	return fmt.Errorf("%w (%s: %s)", sandbox.ErrFilePolicyDenied, op, reason)
 }
 
 // glob expands each wildcard component through the same policy as ReadDir so

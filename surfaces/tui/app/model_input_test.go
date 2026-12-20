@@ -1532,8 +1532,8 @@ func TestUnknownRunningSubmissionDoesNotRestoreRetriableDraft(t *testing.T) {
 	if !model.turnRunning() {
 		t.Fatal("unknown active-turn submission stopped the existing live turn")
 	}
-	if len(model.pendingQueue) != 0 {
-		t.Fatalf("pendingQueue after unknown outcome=%#v, want exact uncertain entry removed", model.pendingQueue)
+	if len(model.pendingQueue) != 1 || model.pendingQueue[0].state != pendingPromptUnknown {
+		t.Fatalf("pendingQueue after unknown outcome=%#v, want non-dispatchable uncertain entry", model.pendingQueue)
 	}
 	if execLine, displayLine, restored := model.prepareComposerSubmission(); execLine != "" || displayLine != "" || len(restored) != 0 {
 		t.Fatalf("unknown outcome restored retriable composer=%q / %q / %#v", execLine, displayLine, restored)
@@ -1581,7 +1581,7 @@ func TestRejectedConcurrentDuplicateSubmissionRestoresExactImage(t *testing.T) {
 	if _, ok := taskResultMessageForTest(firstCmd(), model); !ok {
 		t.Fatal("first duplicate submission did not reach execution")
 	}
-	model = model.handleUserMessageMsg(UserMessageMsg{Text: displayLine}).(*Model)
+	model = applyACPEnvelopeForTest(t, model, appliedInputForTest(model.pendingQueue[0].operationID, displayLine))
 	if len(model.pendingQueue) != 0 {
 		t.Fatalf("gateway echo for A left pendingQueue=%#v", model.pendingQueue)
 	}
@@ -1624,7 +1624,7 @@ func TestAcceptedDuplicateEchoBeforeRejectedResultReconcilesExactImage(t *testin
 	if !ok {
 		t.Fatal("second duplicate submission did not reach execution")
 	}
-	model = model.handleUserMessageMsg(UserMessageMsg{Text: displayLine}).(*Model)
+	model = applyACPEnvelopeForTest(t, model, appliedInputForTest(model.pendingQueue[1].operationID, displayLine))
 	if len(model.pendingQueue) != 1 || model.pendingQueue[0].attachments[0].Name != "a.png" {
 		t.Fatalf("pendingQueue after early B echo = %#v, want scheduled A preserved", model.pendingQueue)
 	}

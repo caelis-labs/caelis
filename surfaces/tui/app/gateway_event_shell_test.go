@@ -65,16 +65,16 @@ func TestShellCommandStylesUseCaelisSyntaxPalette(t *testing.T) {
 		command string
 		want    string
 	}{
-		{name: "dark command", isDark: true, command: "git", want: "38;2;154;173;224"},
-		{name: "dark keyword", isDark: true, command: "if", want: "38;2;165;180;212"},
-		{name: "dark flag", isDark: true, command: "-la", want: "38;2;198;164;119"},
-		{name: "dark path", isDark: true, command: "/tmp/demo", want: "38;2;154;173;224"},
-		{name: "dark quoted", isDark: true, command: `"hello"`, want: "38;2;146;183;154"},
-		{name: "light command", isDark: false, command: "git", want: "38;2;73;106;167"},
-		{name: "light keyword", isDark: false, command: "if", want: "38;2;89;109;157"},
-		{name: "light flag", isDark: false, command: "-la", want: "38;2;139;103;52"},
-		{name: "light path", isDark: false, command: "/tmp/demo", want: "38;2;73;106;167"},
-		{name: "light quoted", isDark: false, command: `"hello"`, want: "38;2;79;118;90"},
+		{name: "dark command", isDark: true, command: "git", want: "38;2;169;199;255"},
+		{name: "dark keyword", isDark: true, command: "if", want: "38;2;242;175;202"},
+		{name: "dark flag", isDark: true, command: "-la", want: "38;2;245;214;158"},
+		{name: "dark path", isDark: true, command: "/tmp/demo", want: "38;2;169;199;255"},
+		{name: "dark quoted", isDark: true, command: `"hello"`, want: "38;2;166;218;170"},
+		{name: "light command", isDark: false, command: "git", want: "38;2;40;92;166"},
+		{name: "light keyword", isDark: false, command: "if", want: "38;2;160;57;105"},
+		{name: "light flag", isDark: false, command: "-la", want: "38;2;131;86;19"},
+		{name: "light path", isDark: false, command: "/tmp/demo", want: "38;2;40;92;166"},
+		{name: "light quoted", isDark: false, command: `"hello"`, want: "38;2;48;115;65"},
 	}
 
 	for _, tt := range tests {

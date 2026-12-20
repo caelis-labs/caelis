@@ -184,7 +184,6 @@ func TestAdditiveControlCommandFamilies(t *testing.T) {
 		appserver.ResolveApprovalRequest{WriteBase: base, Target: target, ApprovalRequestID: "approval", Outcome: "cancelled"},
 		appserver.CreateSessionRequest{WriteBase: base, CWD: "/tmp"},
 		appserver.PromptRequest{WriteBase: base, Input: "original", SourceKind: "user"},
-		appserver.SessionResourceRequest{WriteBase: base, Name: "original", Data: []byte("original")},
 		sessionprofile.BackgroundGrantRequest{OperationID: "original", Source: "test", AuthorizationOperationID: "authorization"},
 	} {
 		t.Run(reflect.TypeOf(value).Name(), func(t *testing.T) {

@@ -51,6 +51,7 @@ type runtimeHostAuthorities struct {
 	storeDir                string
 	sandboxHostAuthorityDir string
 	diagnostics             *slog.Logger
+	guardianScreens         *slog.Logger
 	configMigration         configstore.MigrationReport
 	fenceOwnerID            string
 	idleGeneration          chan struct{}

@@ -27,7 +27,7 @@ func TestBuiltInCollaborationToolsFollowSessionRole(t *testing.T) {
 	parent, child, _ := newHostedChildInputTestTopology(t, host, "tool-roles")
 	for _, active := range []session.Session{parent, child} {
 		var names []string
-		for _, configured := range host.composition.collaborationTools(active) {
+		for _, configured := range host.composition.collaborationTools(active, host.composition.spawnedCollaboratorIdentity(t.Context(), active)) {
 			names = append(names, configured.Definition().Name)
 		}
 		want := []string{"ReadMessages", "ListThreads", "SendMessage"}

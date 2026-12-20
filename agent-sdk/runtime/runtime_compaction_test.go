@@ -27,7 +27,7 @@ func TestRuntimeCompactionInjectsCheckpointAndTrimsOldHistory(t *testing.T) {
 
 	sessions, activeSession := newTestSessionService(t, "sess-compact-heuristic")
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Project objective: build compact runtime. Constraint: do not lose blocker continuity."))
-	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent("ack objective"))
+	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent(strings.Repeat("Earlier result. ", 166)))
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Current blocker: provider intermittently returns 529 overloaded_error when histories get too large."))
 	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent("ack blocker"))
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Next action: validate with real e2e tests and tune the compact prompt."))
@@ -56,7 +56,7 @@ func TestRuntimeCompactionInjectsCheckpointAndTrimsOldHistory(t *testing.T) {
 			Enabled:                    true,
 			WatermarkRatio:             0.7,
 			ForceWatermarkRatio:        0.85,
-			DefaultContextWindowTokens: 64,
+			DefaultContextWindowTokens: 1024,
 			ReserveOutputTokens:        16,
 			SafetyMarginTokens:         8,
 		},
@@ -207,7 +207,7 @@ func TestRuntimeCompactionUsesModelGeneratedCheckpoint(t *testing.T) {
 
 	sessions, activeSession := newTestSessionService(t, "sess-compact-model")
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Project objective: preserve context continuity during very long coding sessions."))
-	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent("ack"))
+	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent(strings.Repeat("Earlier result. ", 166)))
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Current blocker: checkpoint quality drops when summaries become too generic."))
 	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent("ack"))
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Next action: run realistic compact e2e tests and tune the summary prompt."))
@@ -225,7 +225,7 @@ func TestRuntimeCompactionUsesModelGeneratedCheckpoint(t *testing.T) {
 			Enabled:                    true,
 			WatermarkRatio:             0.7,
 			ForceWatermarkRatio:        0.85,
-			DefaultContextWindowTokens: 64,
+			DefaultContextWindowTokens: 1024,
 			ReserveOutputTokens:        16,
 			SafetyMarginTokens:         8,
 		},
@@ -887,7 +887,7 @@ func TestRuntimeCompactionReplaysFromEventsAfterReload(t *testing.T) {
 		t.Fatalf("StartSession() error = %v", err)
 	}
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Project objective: replay compacted history strictly from append-only events."))
-	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent("ack"))
+	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent(strings.Repeat("Earlier result. ", 166)))
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Current blocker: raw transcript replay grows too large under long sessions."))
 	appendTestEvent(t, sessions, activeSession.SessionRef, assistantEvent("ack"))
 	appendTestEvent(t, sessions, activeSession.SessionRef, userTextEvent("Next action: verify reload from file-backed events only."))
@@ -902,7 +902,7 @@ func TestRuntimeCompactionReplaysFromEventsAfterReload(t *testing.T) {
 			Enabled:                    true,
 			WatermarkRatio:             0.7,
 			ForceWatermarkRatio:        0.85,
-			DefaultContextWindowTokens: 64,
+			DefaultContextWindowTokens: 1024,
 			ReserveOutputTokens:        16,
 			SafetyMarginTokens:         8,
 		},
@@ -1975,7 +1975,7 @@ func TestRuntimeCompactsAfterRetryExhaustedAtHighWater(t *testing.T) {
 			Enabled:                    true,
 			WatermarkRatio:             10.0,
 			ForceWatermarkRatio:        10.0,
-			DefaultContextWindowTokens: 256,
+			DefaultContextWindowTokens: 312, // The measured post-tool request fits exactly (245 + 55).
 			ReserveOutputTokens:        8,
 			SafetyMarginTokens:         4,
 		},

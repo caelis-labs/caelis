@@ -89,7 +89,7 @@ func TestApplicationAtomicGeneratedWireHTTP(t *testing.T) {
 	dirs, roots := []string{selectedDir}, []string{selectedRoot}
 	profile := generated.SessionProfile{
 		Version: "generated-wire/1", Model: "custom/gpt-4.1",
-		ToolsVersion: "generated-wire-tools/1", Execution: "tools-only",
+		Execution:   "tools-only",
 		NativeTools: []string{}, McpServers: services, SkillDirs: dirs, SkillRoots: roots,
 		ToolSets: []generated.SessionProfileToolSet{generated.SessionProfileToolSetCollaboration, generated.SessionProfileToolSetComputerUse},
 	}

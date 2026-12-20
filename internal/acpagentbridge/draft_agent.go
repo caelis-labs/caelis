@@ -51,7 +51,6 @@ type draftSession struct {
 	projectionMu      sync.Mutex
 	mu                sync.Mutex
 	state             appserver.SessionState
-	users             map[string]eventstream.Envelope
 	waiter            *draftReceipt
 	pending           *draftPromptAdmission
 	stateVersion      uint64                // protected by projectionMu
@@ -85,7 +84,7 @@ type draftReceipt struct {
 	operationID string
 	commandID   string
 	target      appserver.TurnTarget
-	steer       bool
+	early       map[string]string // Turn ID to matching canonical event ID before admission returns
 	message     chan string
 	failed      chan error
 }
@@ -357,9 +356,8 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		return v2.PromptResponse{}, err
 	}
 	operationID := newACPSessionOperationID("draft-prompt")
-	waiter := &draftReceipt{operationID: operationID, steer: state.Run.Active, message: make(chan string, 1), failed: make(chan error, 1)}
+	waiter := &draftReceipt{operationID: operationID, message: make(chan string, 1), failed: make(chan error, 1)}
 	s.mu.Lock()
-	clear(s.users)
 	s.waiter = waiter
 	s.mu.Unlock()
 	defer func() {
@@ -369,11 +367,10 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		}
 		s.mu.Unlock()
 	}()
-	base := appserver.WriteBase{OperationID: operationID, SessionID: s.id, ExpectedControllerEpoch: state.Controller.EpochID}
 	var result appserver.CommandResult
-	if !waiter.steer || strings.HasPrefix(strings.TrimSpace(input), "/") {
+	if !state.Run.Active || strings.HasPrefix(strings.TrimSpace(input), "/") {
 		result, err = a.routePrompt(ctx, s, state, input, contentParts, waiter)
-	} else if waiter.steer {
+	} else {
 		if !steerableMainRun(state.Run) {
 			return v2.PromptResponse{}, acp.NewInvalidRequest(map[string]any{"error": "foreground work no longer accepts input"})
 		}
@@ -381,11 +378,12 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		waiter.target = draftRunTarget(state.Run)
 		pending.target = waiter.target
 		s.mu.Unlock()
-		result, err = a.inner.sessionClient.Steer(ctx, appserver.SteerRequest{WriteBase: base, Target: waiter.target, Input: input, ContentParts: contentParts})
-	} else {
-		revision := state.Revision
-		base.ExpectedRevision = &revision
-		result, err = a.inner.sessionClient.Prompt(ctx, appserver.PromptRequest{WriteBase: base, Input: input, ContentParts: contentParts})
+		result, err = a.inner.sessionClient.Steer(ctx, appserver.SteerRequest{
+			WriteBase:    appserver.WriteBase{OperationID: operationID, SessionID: s.id, ExpectedControllerEpoch: state.Controller.EpochID},
+			Target:       waiter.target,
+			Input:        input,
+			ContentParts: contentParts,
+		})
 	}
 	if mutationErr := appserver.CommandMutationError(result, err); mutationErr != nil {
 		if result.Target.TurnID == "" || result.Outcome != appserver.OutcomeUnknown {
@@ -403,10 +401,9 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 		pending.target = result.Target
 	}
 	commandID := waiter.commandID
-	for _, env := range s.users {
-		s.settleReceiptLocked(env)
-	}
-	if !s.state.Run.Active && s.state.Run.TurnID == waiter.target.TurnID && waiter.target.TurnID != "" {
+	earlyID := waiter.early[waiter.target.TurnID]
+	waiter.early = nil
+	if earlyID == "" && !s.state.Run.Active && s.state.Run.TurnID == waiter.target.TurnID && waiter.target.TurnID != "" {
 		s.failUninsertedReceiptLocked(waiter.target.TurnID)
 	}
 	s.mu.Unlock()
@@ -417,6 +414,9 @@ func (a *DraftAgent) Prompt(ctx context.Context, req v2.PromptRequest) (v2.Promp
 	}
 	if commandID != "" {
 		return v2.PromptResponse{MessageId: v2.MessageId(commandID)}, nil
+	}
+	if earlyID != "" {
+		return v2.PromptResponse{MessageId: v2.MessageId(earlyID)}, nil
 	}
 	select {
 	case messageID := <-waiter.message:
@@ -481,7 +481,11 @@ func (a *DraftAgent) routePrompt(ctx context.Context, s *draftSession, state app
 	}
 	var commandID string
 	result, routeErr := router.Route(ctx, controlprompt.Request{
-		Submission: controlprompt.Submission{Text: input, Attachments: promptRouterAttachmentsFromContentParts(input, parts)},
+		Submission: controlprompt.Submission{
+			Operation:   appserver.InputOperation{ID: waiter.operationID},
+			Text:        input,
+			Attachments: promptRouterAttachmentsFromContentParts(input, parts),
+		},
 		BeforeCommand: func(ctx context.Context) error {
 			id := newACPSessionOperationID("command")
 			if err := s.echoCommand(ctx, id, input); err != nil {
@@ -510,9 +514,6 @@ func (a *DraftAgent) routePrompt(ctx context.Context, s *draftSession, state app
 	if commandID != "" {
 		projectionCtx = s.ctx
 	}
-	s.mu.Lock()
-	waiter.steer = false
-	s.mu.Unlock()
 	if result.ParticipantTask != nil {
 		s.mu.Lock()
 		mux := s.mux

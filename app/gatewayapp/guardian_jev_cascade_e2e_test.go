@@ -11,6 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/judgment"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/control/modelconfig/typesafe"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
@@ -69,9 +70,9 @@ func TestGuardianJevCascadeE2E(t *testing.T) {
 			var classifierFailure error
 			var classifierRequest string
 			var classifierResponse judgment.Response
-			req.Judgment = judgmentFunc(func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
+			req.Judgment = captureGuardianJudgment(client, func(ctx context.Context, r judgment.Request) (judgment.Response, error) {
 				classifierCalls++
-				encoded, _ := json.Marshal(r)
+				encoded, _ := typesafe.EncodeRequest("", r)
 				classifierRequest = string(encoded)
 				classifierResponse, classifierFailure = client.Evaluate(ctx, r)
 				return classifierResponse, classifierFailure

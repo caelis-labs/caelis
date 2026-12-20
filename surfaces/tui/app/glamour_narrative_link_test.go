@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/glamour/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"testing"
 
@@ -46,10 +47,12 @@ func TestNarrativeMarkdownPreservesNonLinkSource(t *testing.T) {
 		"见 [**中文标签**](https://example.com/already%20encoded?q=a&b=c#section)。\n\n" +
 		"`https://example.com/服务`\n\nhttps://example.com/服务\n\n```text\n[源码](https://a/服务)\n```\n\n" +
 		"> 中文引用\n\n- 列表\n\n| 表格 |\n| --- |\n| [链接](https://example.com) |"
+	// Compare the undecorated layout byte for byte, independent of the host profile.
+	theme := tuikit.ResolveThemeFromOptions(true, colorprofile.NoTTY)
 	for _, width := range []int{24, 40, 80} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			baseline, err := glamour.NewTermRenderer(
-				glamour.WithStyles(narrativeStyleConfig(tuikit.DefaultTheme(), tuikit.LineStyleAssistant)),
+				glamour.WithStyles(narrativeStyleConfig(theme, tuikit.LineStyleAssistant)),
 				glamour.WithWordWrap(width), glamour.WithTableWrap(true), glamour.WithInlineTableLinks(true),
 			)
 			if err != nil {
@@ -59,7 +62,11 @@ func TestNarrativeMarkdownPreservesNonLinkSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := glamourRenderNarrative(raw, width, tuikit.DefaultTheme(), tuikit.LineStyleAssistant)
+			got := glamourRenderNarrative(raw, width, theme, tuikit.LineStyleAssistant)
+			rich := glamourRenderNarrative(raw, width, tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor), tuikit.LineStyleAssistant)
+			if ansi.Strip(rich) != ansi.Strip(got) {
+				t.Fatalf("rich theme changed non-link source or layout: %q vs %q", ansi.Strip(rich), ansi.Strip(got))
+			}
 			if got != strings.TrimRight(want, "\n") {
 				t.Fatalf("non-link source or layout changed:\ngot: %q\nwant: %q", got, want)
 			}

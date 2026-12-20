@@ -63,6 +63,20 @@ The [compilable Bot example](../control/appserver/httpclient/worker_example_test
 uses supported public packages. The OpenAPI source and generated TypeScript/Go
 wire clients include the same requests and receipts.
 
+## Input receipts
+
+For native conversations, the initial user prompt and subsequent steering
+inputs retain the caller’s operation ID on their canonical user events.
+Both live delivery and replay expose `input_operation_id` and
+`input_status: applied`. Earlier history may lack correlation. Never infer identity from matching text or image markers.
+An applied event proves a durable input. It does not establish that a model
+request consumed it.
+
+The TUI displays a local preview while delivery is pending. It reconciles that
+preview by operation ID, including after a history replacement. This temporary
+view belongs to the current terminal process. It cannot dispatch a second
+write or recover unsaved drafts after the process exits.
+
 ## Steering receipts
 
 `target` contains the exact observed `handle_id`, `run_id` and `turn_id` from the

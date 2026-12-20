@@ -72,9 +72,6 @@ func (s *controlCommandBackend) ExecuteControlCommand(ctx context.Context, princ
 	case appserver.RevokeSessionBackgroundGrantRequest:
 		return s.revokeSessionBackgroundGrant(ctx, principal, req)
 	}
-	if resource, ok := request.(appserver.SessionResourceRequest); ok {
-		return s.createSessionResource(ctx, principal, resource)
-	}
 	if configuration, ok := request.(appserver.UpdateSessionConfigurationRequest); ok {
 		return s.updateSessionConfiguration(ctx, principal, configuration)
 	}
@@ -349,7 +346,7 @@ func (s *runtimeComposition) executeControlCommand(ctx context.Context, principa
 		if err != nil {
 			return sessionCommandResult(active), classifyControlBackendError(err)
 		}
-		if resolver := s.applicationResolver; resolver != nil {
+		if resolver := s.revisions; resolver != nil {
 			active, err = resolver.selectProfileController(ctx, active)
 			if err != nil {
 				return sessionCommandResult(active), classifyControlPreDispatchError(err)

@@ -3,6 +3,7 @@ package gatewayapp_test
 import (
 	"context"
 	"fmt"
+
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/httpclient"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -17,15 +18,6 @@ func configurationResult(r appserver.CommandResult, err error) (sessionprofile.C
 		return sessionprofile.Configuration{}, fmt.Errorf("configuration receipt incomplete: %s", r.Outcome)
 	}
 	return *r.Configuration, nil
-}
-func resourceResult(r appserver.CommandResult, err error) (sessionprofile.Resource, error) {
-	if err != nil {
-		return sessionprofile.Resource{}, err
-	}
-	if r.Outcome != appserver.OutcomeCommitted || r.SessionResource == nil {
-		return sessionprofile.Resource{}, fmt.Errorf("resource receipt incomplete: %s", r.Outcome)
-	}
-	return *r.SessionResource, nil
 }
 func grantResult(r appserver.CommandResult, err error) (sessionprofile.BackgroundGrant, error) {
 	if err != nil {

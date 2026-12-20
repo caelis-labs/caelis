@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"io"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -76,10 +79,13 @@ func runTUI(
 	updateRequested := false
 	tuiCfg := tuiapp.ConfigFromControlService(typedDriver, sender, tuiapp.Config{
 		Context:             programCtx,
+		SyncBackground:      directGhostty(stdin, stdout),
 		InitialSessionID:    strings.TrimSpace(sessionID),
+		InputReceipts:       clients.Operations,
 		AppName:             "CAELIS",
 		Version:             version.String(),
 		Workspace:           workspaceDir,
+		WorkspaceKey:        workspaceKey,
 		ModelAlias:          modelText,
 		ShowWelcomeCard:     true,
 		FullAccessMode:      options.DangerouslySkipPermissions,
@@ -103,6 +109,9 @@ func runTUI(
 	sender.Send = program.Send
 	defer sender.Close()
 	_, err = program.Run()
+	if restore := model.BackgroundRestoreSequence(); restore != "" {
+		_, _ = io.WriteString(stdout, restore)
+	}
 	// Stop background completion, status, and stream work before waiting for
 	// ProgramSender forwarders. Defers remain as idempotent safety nets.
 	cancel()
@@ -137,8 +146,10 @@ func startTUIUpdateCheck(ctx context.Context, storeDir string, sender *tuiapp.Pr
 }
 
 func tuiProgramOptions(stdin io.Reader, stdout io.Writer, ctx context.Context, fps int) []tea.ProgramOption {
+	input, filter := terminalPasteInput(stdin)
 	options := []tea.ProgramOption{
-		tea.WithInput(stdin),
+		tea.WithInput(input),
+		tea.WithFilter(filter),
 		tea.WithOutput(stdout),
 		tea.WithContext(ctx),
 	}
@@ -146,4 +157,20 @@ func tuiProgramOptions(stdin io.Reader, stdout io.Writer, ctx context.Context, f
 		options = append(options, tea.WithFPS(fps))
 	}
 	return options
+}
+
+// Only coordinate a directly attached Ghostty window. A multiplexer may
+// answer color queries itself or share a single background across panes.
+func directGhostty(in io.Reader, out io.Writer) bool {
+	if os.Getenv("TERM_PROGRAM") != "ghostty" || os.Getenv("TERM") != "xterm-ghostty" || os.Getenv("TMUX") != "" || os.Getenv("STY") != "" || os.Getenv("ZELLIJ") != "" {
+		return false
+	}
+	i, ok := in.(*os.File)
+	o, okOut := out.(*os.File)
+	if !ok || !okOut || !term.IsTerminal(i.Fd()) || !term.IsTerminal(o.Fd()) {
+		return false
+	}
+	a, err := i.Stat()
+	b, other := o.Stat()
+	return err == nil && other == nil && os.SameFile(a, b)
 }

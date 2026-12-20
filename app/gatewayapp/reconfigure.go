@@ -11,7 +11,6 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/hook"
 	"github.com/caelis-labs/caelis/agent-sdk/judgment"
-	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/policy/presets"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime"
@@ -20,8 +19,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
-	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin"
-	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/spawn"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
@@ -38,7 +35,6 @@ import (
 	"github.com/caelis-labs/caelis/internal/acpbridge"
 	"github.com/caelis-labs/caelis/internal/controlplane"
 	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
-	"github.com/caelis-labs/caelis/internal/sandboxrouter"
 )
 
 // buildInitialGatewayRuntime constructs the root or detached Session Runtime
@@ -63,14 +59,14 @@ func (s *runtimeComposition) buildInitialGatewayRuntime(ctx context.Context) err
 	if oldGateway != nil {
 		return errors.New("gatewayapp: Runtime is already initialized")
 	}
-	plan, err := s.loadGatewayBuildPlan(sandboxCfg, runtimeCfg)
+	plan, err := s.loadGatewayBuildPlan(ctx, sandboxCfg, runtimeCfg)
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	bundle, err := s.buildGatewayRuntimeContext(ctx, plan)
+	bundle, err := s.buildGatewayRuntime(ctx, plan)
 	if err != nil {
 		return err
 	}
@@ -81,10 +77,14 @@ func (s *runtimeComposition) buildInitialGatewayRuntime(ctx context.Context) err
 	return s.installGatewayRuntimeBundle(oldGateway, bundle)
 }
 
-type gatewayBuildPlan struct {
+// effectiveSessionConfig contains the selected tools, execution grants and
+// activation inputs. A scope can additionally pin directories, check source
+// authority and supply request revisions. It never constructs a Runtime.
+type effectiveSessionConfig struct {
+	Scope               *sessionRevisions
+	Profile             sessionprofile.Profile
 	SandboxConfig       SandboxConfig
 	RuntimeConfig       stackRuntimeConfig
-	SkillDirs           []string
 	Plugins             plugin.Contributions
 	NativeConfiguration *sessionprofile.Configuration
 	MCPServers          []mcp.ServerSpec
@@ -159,11 +159,40 @@ func closeIfSupported(v any) {
 	_ = closer.Close()
 }
 
-func (s *runtimeComposition) loadGatewayBuildPlan(sandboxCfg SandboxConfig, runtimeCfg stackRuntimeConfig) (gatewayBuildPlan, error) {
+func (s *runtimeComposition) loadGatewayBuildPlan(ctx context.Context, sandboxCfg SandboxConfig, runtimeCfg stackRuntimeConfig) (effectiveSessionConfig, error) {
 	sandboxCfg = configstore.DefaultSandboxConfig(sandboxCfg)
 	doc, err := s.loadGatewayAppConfig()
 	if err != nil {
-		return gatewayBuildPlan{}, err
+		return effectiveSessionConfig{}, err
+	}
+	posture := resolveProcessSecurityPosture(runtimeCfg)
+	if posture.PolicyMode == policy.ProfileDangerFullAccess && !posture.FullAccessMode && s.revisions == nil {
+		return effectiveSessionConfig{}, errors.New("gatewayapp: unrestricted Host access requires process authorization")
+	}
+	profile := sessionprofile.Profile{
+		Execution:       "workspace-write",
+		Workspace:       sessionprofile.Workspace{CWD: s.workspace.CWD},
+		ExecutionConfig: sandbox.CloneExecutionConfig(s.executionConfig),
+		Model:           runtimeDefaultModelAlias(runtimeCfg, s.lookup),
+		ReasoningEffort: runtimeCfg.Model.ReasoningEffort,
+		Permissions:     sessionprofile.Permissions{Mode: posture.PolicyMode, ApprovalMode: runtimeCfg.ApprovalMode},
+		Inherit:         sessionprofile.Inheritance{CWDInstructions: true},
+		ToolSets:        []sessionprofile.ToolSet{sessionprofile.ToolSetFS, sessionprofile.ToolSetShell, sessionprofile.ToolSetWeb, sessionprofile.ToolSetPlanning, sessionprofile.ToolSetCollaboration, sessionprofile.ToolSetComputerUse},
+	}
+	if r := s.revisions; r != nil {
+		configuration, err := s.authorities.sessionProfiles.Configuration(ctx, r.binding.Scope, r.binding.SessionID)
+		if err != nil {
+			return effectiveSessionConfig{}, err
+		}
+		profile = configuration.Profile
+		if err := sessionprofile.ValidateProfile(profile); err != nil {
+			return effectiveSessionConfig{}, err
+		}
+		if !isACPModelProfile(profile.Model) {
+			if _, err := r.resolveProfileModel(ctx, profile); err != nil {
+				return effectiveSessionConfig{}, err
+			}
+		}
 	}
 	releasePluginCache := s.retainManagedPluginCaches(doc.Plugins)
 	releaseOnError := true
@@ -172,28 +201,35 @@ func (s *runtimeComposition) loadGatewayBuildPlan(sandboxCfg SandboxConfig, runt
 			_ = releasePluginCache()
 		}
 	}()
-	skillDirs := stackSkillDiscoveryDirs(s.workspace.CWD, runtimeCfg.SkillDirs)
-	contribs, nativeConfiguration, err := s.nativePluginContributions(doc.Plugins)
-	if err != nil {
-		return gatewayBuildPlan{}, err
+	var contribs plugin.Contributions
+	var nativeConfiguration *sessionprofile.Configuration
+	var mcpServers []mcp.ServerSpec
+	if s.revisions == nil {
+		contribs, nativeConfiguration, err = s.nativePluginContributions(doc.Plugins)
+		if err != nil {
+			return effectiveSessionConfig{}, err
+		}
+		mcpServers, err = resolveConfiguredMCPServers(doc.MCPServers, doc.WorkspaceTrust, s.workspace.CWD)
+		if err != nil {
+			return effectiveSessionConfig{}, err
+		}
+		isolatePluginMCPConflicts(mcpServers, &contribs, nil)
+		runtimeCfg.Assembly, err = s.availablePluginAgentAssembly(runtimeCfg.BaseAssembly, &contribs, runtimeCfg)
+		runtimeCfg.Plugins = clonePluginConfigs(doc.Plugins)
+		runtimeCfg.PluginSkills = skill.ClonePluginBundles(contribs.SkillBundles)
+	} else {
+		// Revisable plugin contributions are sampled with MCP and Skills, below.
+		runtimeCfg.Assembly.Agents, err = s.applicationChildren.agents(ctx)
 	}
-	mcpServers, err := resolveConfiguredMCPServers(doc.MCPServers, doc.WorkspaceTrust, s.workspace.CWD)
 	if err != nil {
-		return gatewayBuildPlan{}, err
+		return effectiveSessionConfig{}, err
 	}
-	isolatePluginMCPConflicts(mcpServers, &contribs, nil)
-	configuredAssembly, err := s.availablePluginAgentAssembly(runtimeCfg.BaseAssembly, &contribs, runtimeCfg)
-	if err != nil {
-		return gatewayBuildPlan{}, err
-	}
-	runtimeCfg.Assembly = configuredAssembly
-	runtimeCfg.Plugins = clonePluginConfigs(doc.Plugins)
-	runtimeCfg.PluginSkills = skill.ClonePluginBundles(contribs.SkillBundles)
 	releaseOnError = false
-	return gatewayBuildPlan{
+	return effectiveSessionConfig{
+		Scope:               s.revisions,
+		Profile:             profile,
 		SandboxConfig:       sandboxCfg,
 		RuntimeConfig:       runtimeCfg,
-		SkillDirs:           skillDirs,
 		Plugins:             contribs,
 		NativeConfiguration: nativeConfiguration,
 		MCPServers:          mcpServers,
@@ -220,13 +256,9 @@ func (s *runtimeComposition) loadGatewayAppConfig() (AppConfig, error) {
 	return s.authorities.store.Load()
 }
 
-func (s *runtimeComposition) buildGatewayRuntime(plan gatewayBuildPlan) (*gatewayRuntimeBundle, error) {
-	return s.buildGatewayRuntimeContext(context.Background(), plan)
-}
-
-func (s *runtimeComposition) buildGatewayRuntimeContext(
+func (s *runtimeComposition) buildGatewayRuntime(
 	ctx context.Context,
-	plan gatewayBuildPlan,
+	plan effectiveSessionConfig,
 ) (*gatewayRuntimeBundle, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -238,12 +270,11 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 	s.reportPluginFailures(plan.Plugins)
 	sandboxCfg := sandboxpolicy.EffectiveConfig(s.workspace.CWD, plan.SandboxConfig)
 	bundle := &gatewayRuntimeBundle{ReleasePluginCache: plan.ReleasePluginCache}
-	route, err := sandboxrouter.Current(sandbox.Backend(sandboxCfg.RequestedType))
-	if err != nil {
-		bundle.Close()
-		return nil, err
+	var bound *sessionprofile.Profile
+	if plan.Scope != nil {
+		bound = &plan.Profile
 	}
-	sandboxPortConfig := route.Configure(sandbox.Config{
+	sandboxRuntime, sandboxPortConfig, err := newSessionSandbox(sandbox.Config{
 		SkipAvailabilityProbe: s.passiveServeRoot,
 		CWD:                   s.workspace.CWD,
 		Execution:             sandbox.CloneExecutionConfig(s.executionConfig),
@@ -253,37 +284,86 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		HostAuthorityDir:      s.authorities.sandboxHostAuthorityDir,
 		WritableRoots:         append([]string(nil), sandboxCfg.WritableRoots...),
 		ReadOnlySubpaths:      append([]string(nil), sandboxCfg.ReadOnlySubpaths...),
-	})
-	sandboxRuntime, err := sandbox.New(sandboxPortConfig)
+	}, sandbox.Backend(sandboxCfg.RequestedType), bound)
 	if err != nil {
 		bundle.Close()
 		return nil, err
 	}
 	bundle.Exec = sandboxRuntime
-	if !s.passiveServeRoot {
+	if sandboxRuntime != nil && !s.passiveServeRoot {
 		logWindowsSandboxFallback(s.authorities.diagnostics, sandboxRuntime)
 	}
-	securityPosture := resolveProcessSecurityPosture(runtimeCfg)
-	effectivePolicyProfile := securityPosture.PolicyMode
+	policyBase, effectivePolicyProfile, err := sessionPolicyRegistry(plan.Profile)
+	if err != nil {
+		bundle.Close()
+		return nil, err
+	}
+	sandboxCfg.WritableRoots = sandboxPortConfig.WritableRoots
 	networkEnabled := configstore.SandboxNetworkEnabled(sandboxCfg)
-	sandboxPolicySnapshot := presets.EffectiveSandboxPolicy(
-		effectivePolicyProfile,
-		sandboxPortConfig,
-		sandboxRuntime.Describe(),
-		policy.ModeOptions{
-			WorkspaceRoot:  s.workspace.CWD,
-			TempRoot:       os.TempDir(),
-			WritableRoots:  append([]string(nil), sandboxCfg.WritableRoots...),
-			NetworkEnabled: &networkEnabled,
-		},
-	)
+	var sandboxPolicySnapshot sandbox.PolicySnapshot
+	if sandboxRuntime != nil {
+		sandboxPolicySnapshot = presets.EffectiveSandboxPolicy(
+			effectivePolicyProfile,
+			sandboxPortConfig,
+			sandboxRuntime.Describe(),
+			policy.ModeOptions{
+				WorkspaceRoot:  s.workspace.CWD,
+				TempRoot:       os.TempDir(),
+				WritableRoots:  append([]string(nil), sandboxCfg.WritableRoots...),
+				NetworkEnabled: &networkEnabled,
+			},
+		)
+	}
+	policyRegistry := toolpolicy.Registry{Base: policyBase, Authority: s.authorities.userID, Rules: s.policyRules}
+	var source tool.Source
+	if r := plan.Scope; r != nil {
+		bundle.CloseCapabilities = r.closeCapabilities
+		bundle.CapabilityStatus = r.capabilityStatus
+		bundle.CapabilityRefresh = r.refreshMCPTools
+		bundle.CapabilityUpdated = r.configurationCommitted
+		policyRegistry.MCPSourceConsents = r.sourceConsents
+		configuration, capabilities, err := r.currentCapabilities(ctx)
+		if err != nil {
+			bundle.Close()
+			return nil, err
+		}
+		source = capabilities.source
+		plan.Profile = configuration.Profile
+	} else {
+		mgr, err := s.configureSessionMCP(ctx, nil, plan.MCPServers, plan.Plugins.MCPServerSpecs, nil)
+		if err != nil {
+			bundle.Close()
+			return nil, fmt.Errorf("gatewayapp: failed to initialize MCP servers: %w", err)
+		}
+		if mgr != nil {
+			source = mgr
+		}
+		bundle.MCP = mgr
+		bundle.CapabilityStatus = nativePluginStatus(plan.NativeConfiguration, plan.Plugins, mgr)
+		bundle.CloseCapabilities = func() { s.detachMCP(mgr) }
+	}
+	resolveSkills := func(ctx context.Context) (skill.Catalog, error) {
+		if err := ctx.Err(); err != nil {
+			return skill.Catalog{}, err
+		}
+		catalog, _, err := s.sessionSkills(plan.Profile, runtimeCfg.PluginSkills...)
+		return catalog, err
+	}
+	if plan.Scope != nil {
+		resolveSkills = plan.Scope.liveSkillCatalog
+	}
+	catalog, err := resolveSkills(ctx)
+	if err != nil {
+		bundle.Close()
+		return nil, err
+	}
 	prompt, err := promptassembly.Build(promptassembly.Config{
-		AppName:       s.authorities.appName,
-		WorkspaceDir:  s.workspace.CWD,
-		BasePrompt:    runtimeCfg.SystemPrompt,
-		SandboxPolicy: sandboxPolicySnapshot,
-		SkillDirs:     plan.SkillDirs,
-		PluginSkills:  runtimeCfg.PluginSkills,
+		OmitUserInstructions: !plan.Profile.Inherit.CWDInstructions,
+		AppName:              s.authorities.appName,
+		WorkspaceDir:         s.workspace.CWD,
+		BasePrompt:           runtimeCfg.SystemPrompt,
+		SandboxPolicy:        sandboxPolicySnapshot,
+		Catalog:              catalog,
 	})
 	if err != nil {
 		bundle.Close()
@@ -292,6 +372,9 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 	runtimeCfg.ResolvedPrompt = prompt.Prompt
 	runtimeCfg.SkillCatalog = prompt.SkillCatalog
 	metadata := map[string]any{"system_prompt": prompt.Prompt, "policy_network_enabled": networkEnabled}
+	if pinned, ok := sandboxRuntime.(*applicationExecutionRuntime); ok {
+		metadata[policy.MetadataExtraReadRoots] = pinned.access
+	}
 	if len(sandboxCfg.WritableRoots) > 0 {
 		metadata[policy.MetadataWritableRoots] = sandboxCfg.WritableRoots
 	}
@@ -300,56 +383,19 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		bundle.Close()
 		return nil, err
 	}
-	mcpMgr, err := s.configureNativeMCP(ctx, plan.MCPServers, plan.Plugins.MCPServerSpecs)
-	if err != nil {
-		bundle.Close()
-		return nil, fmt.Errorf("gatewayapp: failed to initialize MCP servers: %w", err)
-	}
-	bundle.MCP = mcpMgr
-	bundle.CapabilityStatus = nativePluginStatus(plan.NativeConfiguration, plan.Plugins, mcpMgr)
-	bundle.CloseCapabilities = func() { s.detachMCP(mcpMgr) }
-	if err := ctx.Err(); err != nil {
-		bundle.Close()
-		return nil, err
-	}
-
-	var policyRegistry policy.Registry
-	{
-		registry, registryErr := presets.NewRegistry()
-		if registryErr != nil {
-			bundle.Close()
-			return nil, registryErr
+	assemble := func(profile sessionprofile.Profile, source tool.Source) (kernelimpl.RequestSelection, error) {
+		tools, err := sessionTools(sandboxRuntime, profile, resolveSkills, plan.Scope)
+		if err != nil {
+			return kernelimpl.RequestSelection{}, err
 		}
-		policyRegistry = registry
-		if securityPosture.FullAccessMode {
-			if err := registry.Register(presets.DangerFullAccessMode()); err != nil {
-				bundle.Close()
-				return nil, err
-			}
-		}
+		return kernelimpl.RequestSelection{Tools: tools, Augment: s.sessionAugmenter(profile, source, resolveSkills, prompt.BasePrompt)}, nil
 	}
-	policyRegistry = toolpolicy.Registry{Base: policyRegistry, Authority: s.authorities.userID, Rules: s.policyRules}
-	resolveSkills := func(ctx context.Context) (skill.Catalog, error) {
-		if err := ctx.Err(); err != nil {
-			return skill.Catalog{}, err
-		}
-		metas := skilldiscovery.DiscoverMetaRequest(skill.DiscoverRequest{
-			Dirs: plan.SkillDirs, WorkspaceDir: s.workspace.CWD, PluginBundles: runtimeCfg.PluginSkills,
-		})
-		return skill.NewCatalog(metas), nil
-	}
-	tools, err := builtin.BuildCoreTools(builtin.CoreToolsConfig{
-		Runtime:             sandboxRuntime,
-		ResolveSkillCatalog: resolveSkills,
-	})
+	initial, err := assemble(plan.Profile, source)
 	if err != nil {
 		bundle.Close()
 		return nil, err
 	}
-
-	enableDesktopWorldJSONOutput(tools)
-
-	runtimeCfg.EstimatedPromptPrefixTokens = promptassembly.EstimateModelPromptPrefixTokens(prompt.Prompt, tools)
+	runtimeCfg.EstimatedPromptPrefixTokens = promptassembly.EstimateModelPromptPrefixTokens(prompt.Prompt, initial.Tools)
 	compactionCfg := defaultCompactionConfig(runtimeCfg.ContextWindow)
 	compactionCfg.Async.Enabled = runtimeCfg.Experimental[experimental.AsyncCompact]
 	compactionCfg.Idle.Enabled = runtimeCfg.Experimental[experimental.IdleCompact]
@@ -377,13 +423,15 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		TaskCommitted:            s.taskCommitted,
 		ChildApprovalRequester:   backgroundChildApprovalRequester{composition: s},
 	}
+	placement, prepare, endpoint := s.delegationPlacementResolver(runtimeCfg), s.prepareSpawnedACPSession, s.authorities.acpEndpointResolver
+	if r := plan.Scope; r != nil {
+		placement, prepare, endpoint = r.resolveACPEndpoint, r.prepareACPEndpoint, s.applicationChildren
+	}
 	var acpControlPlane *acpassembly.ControlPlane
 	localCfg, acpControlPlane, err = injectACPControlPlane(
 		localCfg,
 		runtimeCfg.Assembly,
-		s.delegationPlacementResolver(runtimeCfg),
-		s.prepareSpawnedACPSession,
-		s.authorities.acpEndpointResolver,
+		placement, prepare, endpoint,
 		s.retainRuntimeWork,
 		s.controllerCollaboration,
 	)
@@ -397,53 +445,28 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		bundle.Close()
 		return nil, err
 	}
-	resolver, err := kernelimpl.NewAssemblyResolver(kernelimpl.AssemblyResolverConfig{
+	resolverConfig := kernelimpl.AssemblyResolverConfig{
 		Sessions:                      s.sessions,
 		Assembly:                      runtimeCfg.Assembly,
 		DefaultModelAlias:             runtimeDefaultModelAlias(runtimeCfg, s.lookup),
 		ContextWindow:                 runtimeCfg.ContextWindow,
 		ModelLookup:                   s.lookup,
-		Tools:                         tools,
+		Tools:                         initial.Tools,
 		BaseMetadata:                  metadata,
 		ApprovalConfigurationSnapshot: s.captureTeamSnapshot,
+		SessionApprovalModel:          guardianSessionModel,
 		ApprovalJudgmentResolver: func(ctx context.Context, _ session.SessionRef) (judgment.Evaluator, error) {
 			return s.boundJudgment(ctx, agentbinding.HandleGuardianScreen)
 		},
-		ApprovalModelResolver: func(ctx context.Context, _ session.SessionRef) (model.LLM, bool, error) {
-			return s.resolveGuardianAgentModel(ctx, runtimeCfg.ContextWindow)
-		},
-		ToolAugmenter: func(ctx context.Context, req kernelimpl.ToolAugmentContext) (kernelimpl.ToolAugmentation, error) {
-			activeSession, err := s.sessions.Session(ctx, req.SessionRef)
-			if err != nil {
-				return kernelimpl.ToolAugmentation{}, err
-			}
-			spawnedChild := sessionvisibility.IsSpawnedSubagentSession(activeSession)
-			augmentedTools := s.collaborationTools(activeSession)
-			if !spawnedChild {
-				agents, targets, resolveErr := s.delegationSpawnConfiguration(req.Session)
-				if resolveErr != nil {
-					return kernelimpl.ToolAugmentation{}, resolveErr
-				}
-				augmentedTools = append([]tool.Tool{spawn.NewWithTargets(agents, targets)}, augmentedTools...)
-			}
-			metadata := map[string]any{}
-			if _, frozen := req.State[codemode.MetadataCatalog].(string); !frozen && mcpMgr != nil {
-				metadata[codemode.MetadataSelectedTools] = selectedCodeModeTools(mcpMgr.Tools())
-			}
-			guidance := s.collaborationInstructions(ctx, activeSession, augmentedTools)
-			metadata["system_prompt"] = promptassembly.WithCollaborationGuidance(prompt.BasePrompt, guidance)
-			augmentation := kernelimpl.ToolAugmentation{
-				Tools:                      augmentedTools,
-				Metadata:                   metadata,
-				ResolveSessionInstructions: sessionSkillInstructions(s.sessions, req.SessionRef, resolveSkills),
-			}
-			if mcpMgr != nil {
-				augmentation.Tools = append(augmentation.Tools, mcpMgr.PrefixTools()...)
-				augmentation.DeferredTools = mcpMgr
-			}
-			return augmentation, nil
-		},
-	})
+		ApprovalModelResolver: s.sessionGuardianModel(runtimeCfg.ContextWindow, plan.Scope),
+		ToolAugmenter:         initial.Augment,
+	}
+	if r := plan.Scope; r != nil {
+		resolverConfig.AdmitTurn = r.admitTurn
+		resolverConfig.ControllerAdmission = r.controllerAdmission
+		resolverConfig.SelectRequest = func(ctx context.Context) (kernelimpl.RequestSelection, error) { return r.selectRequest(ctx, assemble) }
+	}
+	resolver, err := kernelimpl.NewAssemblyResolver(resolverConfig)
 	if err != nil {
 		bundle.Close()
 		return nil, err
@@ -451,7 +474,7 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 	guardianApprover := s.newGuardianApprover()
 	bundle.Guardian = guardianApprover
 	guardianApprover.queryNetwork = sandboxPolicySnapshot.Network
-	gw, err := kernelimpl.New(kernelimpl.Config{
+	gwConfig := kernelimpl.Config{
 		Sessions:             s.sessions,
 		Runtime:              fencedRuntime,
 		TurnStartGate:        s.authorities.approvalRecovery,
@@ -462,7 +485,12 @@ func (s *runtimeComposition) buildGatewayRuntimeContext(
 		ApprovalApprover:     guardianApprover,
 		SubmissionReferences: s.submissionReferenceProjector(),
 		SessionStartHooks:    plan.Plugins.SessionStartHooks,
-	})
+	}
+	if r := plan.Scope; r != nil {
+		gwConfig.ApprovalScope = r
+		guardianApprover.queryTools = false
+	}
+	gw, err := kernelimpl.New(gwConfig)
 	if err != nil {
 		bundle.Close()
 		return nil, err
@@ -480,37 +508,6 @@ func runtimeDefaultModelAlias(runtimeCfg stackRuntimeConfig, lookup *modelLookup
 		return ""
 	}
 	return lookup.DefaultID()
-}
-
-func (s *runtimeComposition) spawnedCollaboratorIdentity(ctx context.Context, child session.Session) (handle, role string, ok bool) {
-	taskID := hostedChildMetadataString(child.Metadata, sessionvisibility.MetadataSystemManagedTask)
-	if s == nil || s.authorities.taskStore == nil || taskID == "" {
-		return "", "", false
-	}
-	entry, err := s.authorities.taskStore.Get(ctx, taskID)
-	if err != nil || entry == nil {
-		return "", "", false
-	}
-	handle = strings.TrimPrefix(strings.TrimSpace(entry.Handle), "@")
-	if handle == "" {
-		handle = strings.TrimPrefix(strings.TrimSpace(taskMapString(entry.Spec, "handle")), "@")
-	}
-	role = strings.TrimSpace(firstNonEmpty(
-		taskMapString(entry.Metadata, "participant_role"),
-		taskMapString(entry.Spec, "participant_role"),
-	))
-	if handle == "" {
-		return "", "", false
-	}
-	return handle, role, true
-}
-
-func taskMapString(values map[string]any, key string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	value, _ := values[key].(string)
-	return strings.TrimSpace(value)
 }
 
 func (s *runtimeComposition) installGatewayRuntimeBundle(oldGateway *kernelimpl.Gateway, bundle *gatewayRuntimeBundle) error {
@@ -601,4 +598,42 @@ func resolveGatewayPluginContributions(productDefaults plugin.BuiltinPackage, co
 		return plugin.Contributions{}, fmt.Errorf("gatewayapp: %w", err)
 	}
 	return contributions, nil
+}
+
+// sessionAugmenter is the only place that adds participant tools, MCP prefix
+// tools and live Skill instructions to a model request.
+func (s *runtimeComposition) sessionAugmenter(profile sessionprofile.Profile, source tool.Source, skills func(context.Context) (skill.Catalog, error), prompt string) kernelimpl.ToolAugmenter {
+	return func(ctx context.Context, req kernelimpl.ToolAugmentContext) (kernelimpl.ToolAugmentation, error) {
+		out := kernelimpl.ToolAugmentation{DeferredTools: source, Metadata: map[string]any{}, ResolveSessionInstructions: sessionSkillInstructions(s.sessions, req.SessionRef, skills)}
+		var guidance string
+		if profile.HasToolSet(sessionprofile.ToolSetCollaboration) {
+			active, err := s.sessions.Session(ctx, req.SessionRef)
+			if err != nil {
+				return out, err
+			}
+			identity := s.spawnedCollaboratorIdentity(ctx, active)
+			out.Tools = s.collaborationTools(active, identity)
+			if s.applicationChildren != nil {
+				out.Tools = s.applicationChildren.leaseTools(out.Tools)
+			}
+			if !sessionvisibility.IsSpawnedSubagentSession(active) {
+				start, err := s.sessionSpawnTool(ctx, req.Session)
+				if err != nil {
+					return out, err
+				}
+				out.Tools = append([]tool.Tool{start}, out.Tools...)
+			}
+			guidance = collaborationInstructions(active, identity, out.Tools)
+		}
+		hints, err := codeModeHintsForSession(ctx, s.sessions, req.SessionRef, source)
+		if err != nil {
+			return out, err
+		}
+		out.Metadata[codemode.MetadataSelectedTools] = hints
+		out.Metadata["system_prompt"] = promptassembly.WithCollaborationGuidance(prompt, guidance)
+		if prefix, ok := source.(interface{ PrefixTools() []tool.Tool }); ok {
+			out.Tools = append(out.Tools, prefix.PrefixTools()...)
+		}
+		return out, nil
+	}
 }

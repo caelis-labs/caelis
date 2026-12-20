@@ -172,7 +172,7 @@ func TestDefaultLightDarkPalettesExposeModernSemanticColors(t *testing.T) {
 	if got := stringifyColor(dark.Focus); got != "#7c9cf5" {
 		t.Fatalf("dark focus = %q", got)
 	}
-	if got := stringifyColor(dark.CodeBlockFg); got != "#d8dce5" {
+	if got := stringifyColor(dark.CodeBlockFg); got != "#e0e5f0" {
 		t.Fatalf("dark code block fg = %q", got)
 	}
 	if got := stringifyColor(dark.CodeBlockBg); got != "#171a21" {
@@ -206,13 +206,13 @@ func TestTokensIncludeToolAndMarkdownSemantics(t *testing.T) {
 	if got := stringifyColor(tokens.ToolName.GetForeground()); got != "#e7e9ee" {
 		t.Fatalf("tool name token foreground = %q", got)
 	}
-	if got, want := stringifyColor(tokens.MarkdownHeading.GetForeground()), stringifyColor(theme.TextPrimary); got != want {
-		t.Fatalf("markdown heading token foreground = %q, want body text %q", got, want)
+	if got, want := stringifyColor(tokens.MarkdownHeading.GetForeground()), "#a9c7ff"; got != want {
+		t.Fatalf("markdown heading token foreground = %q, want %q", got, want)
 	}
 	if got := tokens.MarkdownHeading.GetBackground(); colorIsPresent(got) {
 		t.Fatalf("markdown heading token background = %v, want none", got)
 	}
-	if got := stringifyColor(tokens.MarkdownInlineCode.GetForeground()); got != "#a5b4d4" {
+	if got := stringifyColor(tokens.MarkdownInlineCode.GetForeground()); got != "#ebd7ad" {
 		t.Fatalf("inline code token foreground = %q", got)
 	}
 	if got := tokens.MarkdownInlineCode.GetBackground(); colorIsPresent(got) {

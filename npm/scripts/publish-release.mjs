@@ -38,11 +38,11 @@ async function readManifest(packageDir) {
 
 // Keep npm's registry/auth/proxy handling, but bound each read and let one
 // deadline own retries. npm's default nested retries can take several minutes.
-export async function publishedIntegrity(name, version, { run = execFileAsync, timeoutMs = readTimeoutMs } = {}) {
+async function registryView(spec, fields, run, timeoutMs) {
   let stdout;
   try {
     ({ stdout } = await run('npm', [
-      'view', `${name}@${version}`, 'dist.integrity', '--json', '--prefer-online',
+      'view', spec, ...fields, '--json', '--prefer-online',
       '--fetch-retries=0', `--fetch-timeout=${timeoutMs}`, registry,
     ], { cwd: packageRoot, timeout: timeoutMs, killSignal: 'SIGKILL' }));
   } catch (err) {
@@ -52,20 +52,49 @@ export async function publishedIntegrity(name, version, { run = execFileAsync, t
     }
     throw err;
   }
-  let integrity;
   try {
-    integrity = JSON.parse(stdout || 'null');
+    const result = JSON.parse(stdout || 'null');
+    if (result != null && result !== '') return result;
   } catch {
     throw Object.assign(new Error('registry returned invalid JSON'), { retryable: true });
   }
-  // A visible version with incomplete metadata must not be treated as absent.
-  if (integrity === null || integrity === '') {
-    throw Object.assign(new Error('registry metadata has no integrity yet'), { retryable: true });
+  throw Object.assign(new Error('registry returned incomplete metadata'), { retryable: true });
+}
+
+export async function publishedIntegrity(name, version, { run = execFileAsync, timeoutMs = readTimeoutMs } = {}) {
+  const result = await registryView(`${name}@${version}`, ['version', 'dist.integrity'], run, timeoutMs);
+  if (result === null) return null;
+  // npm unwraps a single field when the other one has not propagated yet.
+  if (result.version !== undefined && result.version !== version) {
+    throw new Error(`registry version mismatch for ${name}@${version}: ${result.version}`);
+  }
+  const integrity = result['dist.integrity'];
+  if (result.version === undefined || integrity == null || integrity === '') {
+    throw Object.assign(new Error('registry metadata has no version or integrity yet'), { retryable: true });
   }
   if (typeof integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity)) {
     throw new Error(`npm registry has invalid SHA512 integrity for ${name}@${version}`);
   }
   return integrity;
+}
+
+// Stable publish implicitly changes latest. A missing exact version alone
+// cannot authorize moving a package back during an old run's retry.
+async function checkLatest({ name, version }, run, timeoutMs) {
+  const latest = await registryView(`${name}@latest`, ['version'], run, timeoutMs);
+  const stable = /^\d+\.\d+\.\d+$/;
+  if (typeof latest !== 'string' || !stable.test(latest) || !stable.test(version)) {
+    throw new Error(`cannot establish npm latest for ${name}`);
+  }
+  const before = latest.split('.').map(BigInt);
+  const after = version.split('.').map(BigInt);
+  const changed = after.findIndex((part, index) => part !== before[index]);
+  if (changed < 0) {
+    throw Object.assign(new Error(`npm latest is ${version} but the version is not visible yet`), { retryable: true });
+  }
+  if (after[changed] < before[changed]) {
+    throw new Error(`refusing to roll back ${name} from ${latest} to ${version}`);
+  }
 }
 
 // Preflight may return a genuine 404; after submission only matching bytes are
@@ -120,15 +149,28 @@ async function packPackage(packageDir, manifest, tempDir, run) {
   return { tarball, integrity };
 }
 
-export async function publishPackage(packageDir, { run = execFileAsync, waitOptions = {}, log = console.log } = {}) {
+export async function publishPackage(packageDir, {
+  run = execFileAsync, waitOptions = {}, log = console.log, releaseTag,
+} = {}) {
   const manifest = await readManifest(packageDir);
   const spec = `${manifest.name}@${manifest.version}`;
+  if (releaseTag !== undefined && releaseTag !== `v${manifest.version}`) {
+    throw new Error(`package ${spec} does not match release tag ${releaseTag}`);
+  }
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'caelis-npm-publish-'));
   try {
     const { tarball, integrity } = await packPackage(packageDir, manifest, tempDir, run);
     const read = (timeoutMs) => publishedIntegrity(manifest.name, manifest.version, { run, timeoutMs });
     const existing = await waitForIntegrity(spec, integrity, {
-      ...waitOptions, read, log, allowAbsent: true, timeoutMs: preflightTimeoutMs,
+      ...waitOptions, log, allowAbsent: true, timeoutMs: preflightTimeoutMs,
+      read: async (timeoutMs) => {
+        const deadline = performance.now() + timeoutMs;
+        const actual = await read(timeoutMs);
+        if (actual === null && !manifest.version.includes('-')) {
+          await checkLatest(manifest, run, Math.max(1, Math.ceil(deadline - performance.now())));
+        }
+        return actual;
+      },
     });
     if (existing) {
       log(`[caelis] verified existing ${spec}; skip publish`);
@@ -192,7 +234,9 @@ async function main() {
     inputs.shift();
     concurrency = Number(inputs.shift());
   }
-  await publishPackages(inputs, { concurrency });
+  await publishPackages(inputs, {
+    concurrency, publish: (dir) => publishPackage(dir, { releaseTag: process.env.RELEASE_TAG }),
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 )
 
 const (
@@ -74,7 +75,7 @@ func WithRetry(llm LLM, cfg RetryConfig) LLM {
 	if llm == nil {
 		return nil
 	}
-	llm = unwrapRetryingLLM(llm)
+	llm = WithoutRetry(llm)
 	wrapped := &retryingLLM{
 		inner: llm,
 		cfg:   NormalizeRetryConfig(cfg),
@@ -120,7 +121,9 @@ type retryingSearchLLM struct {
 	*retryingLLM
 }
 
-func unwrapRetryingLLM(llm LLM) LLM {
+// WithoutRetry returns the underlying LLM for a WithRetry wrapper. It leaves
+// other models untouched and does not change the caller's original model.
+func WithoutRetry(llm LLM) LLM {
 	switch wrapped := llm.(type) {
 	case *retryingSearchLLM:
 		if wrapped != nil && wrapped.retryingLLM != nil && wrapped.inner != nil {
@@ -224,7 +227,7 @@ func (l *retryingLLM) runAttempt(ctx context.Context, req *Request, yield func(*
 // UsesProviderExecutedTools reports whether this exact request can execute tools
 // at the provider, including when the model is wrapped by WithRetry.
 func UsesProviderExecutedTools(llm LLM, req *Request) bool {
-	if usage, ok := unwrapRetryingLLM(llm).(ProviderExecutedToolUsage); ok {
+	if usage, ok := WithoutRetry(llm).(ProviderExecutedToolUsage); ok {
 		return usage.UsesProviderExecutedTools(CloneRequest(req))
 	}
 	return false
@@ -308,6 +311,11 @@ func (l *retryingLLM) retryUntilOK(
 			return nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
+			// Steering stops retries, but the attempt may have reported an
+			// independent failure or an unknown effect. Preserve that result.
+			if errors.Is(context.Cause(ctx), sdkctx.ErrGenerationSteered) {
+				return err
+			}
 			return ctxErr
 		}
 		if !shouldRetry(err) {

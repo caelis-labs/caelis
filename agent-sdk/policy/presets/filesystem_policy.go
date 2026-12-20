@@ -27,7 +27,10 @@ func decideFilesystemWrite(input policy.ToolContext, def sandbox.Constraints) (p
 
 func askPathWriteApproval(input policy.ToolContext, def sandbox.Constraints, paths []string) (policy.Decision, error) {
 	reason := "write outside allowed roots requires approval"
-	constraints := withPathWriteGrants(def, paths)
+	constraints, err := withPathWriteGrants(def, paths)
+	if err != nil {
+		return policy.Decision{}, err
+	}
 	decision, err := askApproval(reason, constraints, input, "edit", "path")
 	if err != nil {
 		return policy.Decision{}, err
@@ -40,21 +43,20 @@ func askPathWriteApproval(input policy.ToolContext, def sandbox.Constraints, pat
 	return decision, nil
 }
 
-// withPathWriteGrants adds exact target paths as read-write rules so policyfs
-// backends can authorize the approved write without granting parent directories.
-// The sandbox route is kept so enforcement stays path-scoped rather than full host.
-func withPathWriteGrants(base sandbox.Constraints, paths []string) sandbox.Constraints {
+// Resolve before displaying the request. Re-resolving both sides of the
+// comparison after approval would let a replaced symlink move the grant.
+func withPathWriteGrants(base sandbox.Constraints, paths []string) (sandbox.Constraints, error) {
 	out := sandbox.NormalizeConstraints(base)
-	extra := make([]sandbox.PathRule, 0, len(paths))
 	for _, path := range paths {
-		path = strings.TrimSpace(path)
-		if path == "" {
-			continue
+		physical, err := fsboundary.ResolvePath(path)
+		if err != nil {
+			return sandbox.Constraints{}, fmt.Errorf("resolve write target %s: %w", path, err)
 		}
-		extra = append(extra, sandbox.PathRule{Path: path, Access: sandbox.PathAccessReadWrite})
+		out.PathRules = append(out.PathRules, sandbox.PathRule{
+			Path: path, Physical: physical, Access: sandbox.PathAccessWriteFile,
+		})
 	}
-	out.PathRules = mergePathRules(out.PathRules, extra)
-	return out
+	return out, nil
 }
 
 func ensureReadPathsOutsideDefaultHiddenRoots(input policy.ToolContext) error {

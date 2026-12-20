@@ -89,7 +89,7 @@ func TestGuardianJudgmentUsesCanonicalSourcesAndStrictSettlement(t *testing.T) {
 				}
 				return judgment.Response{Model: "fixture-classifier", Answers: guardianScreenAnswers(tc.decision, tc.confidence, tc.unknown, tc.violation), Usage: judgment.Usage{InputTokens: 100}}, nil
 			})
-			result, err := reviewer.runGuardianJudgment(t.Context(), req, &guardianInvocationCollector{})
+			result, err := reviewer.runGuardianJudgment(t.Context(), req, &guardianInvocationCollector{}, &guardianScreenTrace{})
 			if (err != nil) != tc.wantErr || result.Approved != tc.allow {
 				t.Fatalf("result=%+v err=%v", result, err)
 			}

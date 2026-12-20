@@ -14,6 +14,7 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 	ctx context.Context,
 	req kernel.ApprovalReviewRequest,
 	priorObservation *guardianCommandObservation,
+	hint *guardianScreenHint,
 ) (items guardianPromptItems, prompt *session.Event, assistant *session.Event, assessment guardianReviewModelOutput, reviewErr error) {
 	started := kernel.AutoReviewStarted(ctx)
 	ctx, cancel := kernel.WithAutoReviewBudget(ctx)
@@ -110,6 +111,9 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 	}
 	if promptItems.MandatoryInputTooLarge {
 		return promptItems, nil, nil, guardianReviewModelOutput{}, nil
+	}
+	if priorObservation == nil && conversation.SourceCursor == sourceCursor {
+		hint.attach(req, sourceCursor, historyEvents, &promptItems, outputSpec, r.queryTools)
 	}
 	var options []kernel.ApprovalOption
 	if req.Approval != nil {

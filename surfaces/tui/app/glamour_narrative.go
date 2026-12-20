@@ -8,7 +8,7 @@ import (
 
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	terminalansi "github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/colorprofile"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
@@ -79,15 +79,10 @@ func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyl
 	for _, sl := range styledLines {
 		for _, segment := range wrapGlamourNarrativeBodyLine(sl, wrapWidth) {
 			// Glamour pads several block styles to the configured terminal width.
-			// Exclude that padding from both the copy and styled planes so terminal
-			// recomposition cannot turn it into isolated background columns.
+			// Keep that visual padding in Styled, but exclude it from the copy and
+			// mouse-hit plane just like the other styled-row constructors do.
 			plain := strings.TrimRight(tuikit.SanitizeLogText(segment), " ")
-			// Glamour pads code blocks to the configured width. Keeping those
-			// ANSI-wrapped spaces in the transcript makes the terminal paint
-			// isolated background columns when a later renderer recomposes rows.
-			// Plain already excludes this padding, so trim the styled plane to the
-			// same display width before storing the row.
-			styled := trimStyledTrailingPadding(segment)
+			styled := segment
 			if firstOutputLine && rolePrefix != "" {
 				plain = rolePrefix + plain
 				styled = styledRolePrefix + styled
@@ -103,15 +98,6 @@ func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyl
 	}
 
 	return rows
-}
-
-func trimStyledTrailingPadding(styled string) string {
-	plain := terminalansi.Strip(styled)
-	trimmed := strings.TrimRight(plain, " ")
-	if trimmed == plain {
-		return styled
-	}
-	return terminalansi.Cut(styled, 0, terminalansi.StringWidth(trimmed))
 }
 
 func wrapGlamourNarrativeBodyLine(styled string, width int) []string {
@@ -170,13 +156,22 @@ func getGlamourRendererLocked(width int, theme tuikit.Theme, roleStyle tuikit.Li
 		return renderer
 	}
 
+	formatter := "terminal256"
+	if theme.Profile == colorprofile.TrueColor {
+		formatter = "terminal16m"
+	}
 	renderer := newNarrativeMarkdown(gansi.Options{
+		ChromaFormatter:  formatter,
 		Styles:           narrativeStyleConfig(theme, roleStyle),
 		WordWrap:         width,
 		TableWrap:        boolPtr(true),
 		InlineTableLinks: true,
 	})
 
+	if theme.Profile >= colorprofile.ANSI256 && !theme.NoColor {
+		renderer.codeBg = theme.CodeBlockBg
+		renderer.rail = theme.TableBorder
+	}
 	storeGlamourRenderer(key, renderer)
 	return renderer
 }
@@ -265,7 +260,7 @@ func narrativeStyleConfig(theme tuikit.Theme, roleStyle tuikit.LineStyle) gansi.
 	style.H5.Prefix = ""
 	style.H5.Color = headingHex
 	style.H6.Prefix = ""
-	style.H6.Color = styleForegroundToAnsiPtr(theme.TextStyle())
+	style.H6.Color = headingHex
 
 	// ---------------------------------------------------------------
 	// Lists — bullet marker "• " for unordered, ". " for ordered
@@ -279,7 +274,7 @@ func narrativeStyleConfig(theme tuikit.Theme, roleStyle tuikit.LineStyle) gansi.
 	// ---------------------------------------------------------------
 	// Strong / Emphasis / Strikethrough
 	// ---------------------------------------------------------------
-	style.Strong.Color = bodyHex
+	style.Strong.Color = headingHex
 	style.Strong.Bold = boolPtr(true)
 	style.Emph.Color = bodyHex
 	style.Emph.Italic = boolPtr(true)
@@ -435,6 +430,7 @@ func themeRenderCacheKey(theme tuikit.Theme) string {
 		themeColorCacheKey(theme.Accent),
 		themeColorCacheKey(theme.Focus),
 		themeColorCacheKey(theme.LinkFg),
+		themeColorCacheKey(theme.HeadingFg),
 		themeColorCacheKey(theme.CodeFg),
 		themeColorCacheKey(theme.CodeBg),
 		themeColorCacheKey(theme.CodeBlockFg),

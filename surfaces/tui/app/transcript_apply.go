@@ -128,6 +128,7 @@ func (m *Model) applyTranscriptEvents(events []TranscriptEvent, reconnectReplay 
 		}
 		if reconnectReplay && event.Kind == TranscriptEventNotice && event.Scope == ACPProjectionMain &&
 			event.NoticeKind == transcript.NoticeKindCompact && m.duplicateCompactCheckpoint(event.SourceEventID) {
+			m.applyCheckpointBudget(event)
 			continue
 		}
 		model, cmd := m.applyTranscriptEvent(event, reconnectReplay)
@@ -264,16 +265,14 @@ func (m *Model) mergeStatusUsage(totalTokens, contextWindowTokens int) {
 	}
 	if totalTokens > 0 {
 		m.statusUsageTotal = totalTokens
+		m.statusEstimatedTotal = 0
 	}
 	if contextWindowTokens > 0 {
 		m.statusUsageWindow = contextWindowTokens
 	}
-	contextUsage := promptview.FormatContextUsage(m.statusUsageTotal, m.statusUsageWindow)
-	if strings.TrimSpace(contextUsage) == "" {
-		return
+	if m.statusUsageTotal > 0 || m.statusEstimatedTotal > 0 {
+		m.updateContextGauge()
 	}
-	m.statusContext = contextUsage
-	m.statusView.Tokens = contextUsage
 }
 
 func (m *Model) replaceStatusUsage(totalTokens, contextWindowTokens int) {
@@ -282,9 +281,39 @@ func (m *Model) replaceStatusUsage(totalTokens, contextWindowTokens int) {
 	}
 	m.statusUsageTotal = max(totalTokens, 0)
 	m.statusUsageWindow = max(contextWindowTokens, 0)
+	m.statusEstimatedTotal = 0
+	m.updateContextGauge()
+}
+
+func (m *Model) updateContextGauge() {
 	contextUsage := promptview.FormatContextUsage(m.statusUsageTotal, m.statusUsageWindow)
+	if m.statusEstimatedTotal > 0 {
+		contextUsage = "≈" + promptview.FormatContextUsage(m.statusEstimatedTotal, m.statusUsageWindow)
+	}
 	m.statusContext = contextUsage
 	m.statusView.Tokens = contextUsage
+}
+
+// Notice deduplication and canonical gauge delivery are independent. Replayed
+// checkpoints must never replace newer provider usage.
+func (m *Model) applyCheckpointBudget(event TranscriptEvent) {
+	estimate := event.CheckpointEstimate
+	if event.Scope != ACPProjectionMain || estimate == nil {
+		return
+	}
+	if id := event.SourceEventID; id != "" && m.seenCompactCheckpoints != nil {
+		if m.seenCompactCheckpoints[id] {
+			return
+		}
+		m.seenCompactCheckpoints[id] = true
+	}
+	// Legacy checkpoints also invalidate the old prompt.
+	m.statusUsageTotal = 0
+	m.statusEstimatedTotal = estimate.TotalTokens
+	if estimate.ContextWindowTokens > 0 {
+		m.statusUsageWindow = estimate.ContextWindowTokens
+	}
+	m.updateContextGauge()
 }
 
 func (m *Model) applyTranscriptNotice(event TranscriptEvent) (tea.Model, tea.Cmd) {
@@ -295,6 +324,7 @@ func (m *Model) applyTranscriptNotice(event TranscriptEvent) (tea.Model, tea.Cmd
 	if eventTargetsParentToolPanel(event) {
 		return m, nil
 	}
+	m.applyCheckpointBudget(event)
 	if event.NoticeKind == transcript.NoticeKindModelRetry &&
 		(event.Scope == ACPProjectionParticipant || event.Scope == ACPProjectionSubagent) {
 		return m.applyParticipantTurnTranscriptEvent(event)
@@ -354,10 +384,9 @@ func (m *Model) handleDirectedParticipantUserMessage(event TranscriptEvent) tea.
 	// Participant echoes are directed side-agent prompts; they must not close
 	// or finalize any active main ACP turn.
 	return m.applyGatewayUserEcho(gatewayUserEchoOptions{
-		displayLine:    text,
-		appendLine:     event.Text,
-		dequeueNeedles: []string{directedParticipantUserDequeueText(event)},
-		event:          event,
+		displayLine: text,
+		appendLine:  event.Text,
+		event:       event,
 	})
 }
 

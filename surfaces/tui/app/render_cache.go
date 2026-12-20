@@ -69,22 +69,26 @@ func (m *Model) rebuildViewportRenderCache(ctx BlockRenderContext) {
 	m.viewportRenderEntries = nextEntries
 }
 
+// Dirtying a previous Turn and appending a new user block can happen
+// together. Incremental updates are valid only for the same block sequence.
+func (m *Model) viewportEntryOrderMatchesDocument() bool {
+	if m == nil || m.doc == nil || len(m.viewportRenderEntries) != m.doc.Len() {
+		return false
+	}
+	for i, b := range m.doc.Blocks() {
+		if b == nil || m.viewportRenderEntries[i].blockID != b.BlockID() {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Model) viewportRenderCacheMatchesDocument(ctx BlockRenderContext) bool {
-	if m == nil || m.doc == nil {
+	if !m.viewportEntryOrderMatchesDocument() {
 		return false
 	}
-	blocks := m.doc.Blocks()
-	if len(m.viewportRenderEntries) != len(blocks) {
-		return false
-	}
-	for i, block := range blocks {
-		if block == nil {
-			return false
-		}
+	for i, block := range m.doc.Blocks() {
 		entry := m.viewportRenderEntries[i]
-		if entry.blockID != block.BlockID() {
-			return false
-		}
 		if entry.materialized && entry.cacheKey != viewportEntryRenderKey(block, ctx, entry.compact) {
 			return false
 		}
@@ -510,6 +514,15 @@ func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
 	}
 
 	streamStyled, streamPlain, streamBlockIDs := m.renderStreamViewportLines(ctx)
+	for _, p := range m.pendingQueue {
+		if p.operationID == "" {
+			continue
+		}
+		styled, plain, ids := renderedRowsToViewportLineSlices(p.preview(ctx))
+		streamStyled = append(streamStyled, styled...)
+		streamPlain = append(streamPlain, plain...)
+		streamBlockIDs = append(streamBlockIDs, ids...)
+	}
 	styledLines = append(styledLines, streamStyled...)
 	plainLines = append(plainLines, streamPlain...)
 	selectionIndents = append(selectionIndents, make([]int, len(streamPlain))...)
@@ -533,6 +546,7 @@ func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
 	if m == nil ||
 		len(m.dirtyViewportBlocks) == 0 ||
 		m.viewportStructureDirty ||
+		!m.viewportEntryOrderMatchesDocument() ||
 		len(m.viewportClickBounds) != len(m.viewportStyledLines) ||
 		len(m.viewportClickAltTokens) != len(m.viewportStyledLines) ||
 		len(m.viewportSelectionIndents) != len(m.viewportStyledLines) ||

@@ -9,7 +9,6 @@ import (
 )
 
 type fixedApprovalModeResolver struct {
-	staticResolver
 	mode ApprovalMode
 	err  error
 }
@@ -20,14 +19,14 @@ func (r fixedApprovalModeResolver) ResolveApprovalMode(context.Context, session.
 
 func TestCreationBoundApprovalModeDoesNotUseOrdinarySessionOverrides(t *testing.T) {
 	for _, mode := range []ApprovalMode{ApprovalModeManual, ApprovalModeAutoReview} {
-		gateway := &Gateway{resolver: fixedApprovalModeResolver{mode: mode}}
+		gateway := &Gateway{approvalScope: fixedApprovalModeResolver{mode: mode}}
 		got, err := gateway.currentApprovalMode(t.Context(), session.SessionRef{SessionID: "application"})
 		if err != nil || got != mode {
 			t.Fatalf("creation-bound mode = %s, %v; want %s", got, err, mode)
 		}
 	}
 	for _, resolver := range []fixedApprovalModeResolver{{mode: "never"}, {mode: ApprovalModeManual, err: errors.New("unavailable binding")}} {
-		gateway := &Gateway{resolver: resolver, defaultApprovalMode: ApprovalModeAutoReview}
+		gateway := &Gateway{approvalScope: resolver, defaultApprovalMode: ApprovalModeAutoReview}
 		if _, err := gateway.currentApprovalMode(t.Context(), session.SessionRef{}); err == nil {
 			t.Fatal("unavailable/invalid immutable mode fell through to ordinary default")
 		}

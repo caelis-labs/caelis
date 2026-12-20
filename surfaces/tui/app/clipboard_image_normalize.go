@@ -3,7 +3,7 @@ package tuiapp
 // Clipboard image normalization rewrites only clipboard-generated temp files.
 // Oversized images are downscaled when the long edge exceeds 2048. PNG, GIF,
 // and alpha sources stay PNG; JPEG sources stay JPEG. User files are not
-// rewritten, and undecodable clipboard bytes including WebP are left intact.
+// rewritten, and unsupported or corrupt data is rejected.
 
 import (
 	"errors"
@@ -16,6 +16,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -26,7 +30,7 @@ const (
 	clipboardImageTempNamePref = "clipboard-"
 )
 
-var errClipboardImageResourceLimit = errors.New("clipboard image exceeds the decode resource limit")
+var errClipboardImageResourceLimit = errors.New("image too large, resize it and retry")
 
 func finalizeClipboardImage(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
@@ -36,13 +40,7 @@ func finalizeClipboardImage(path string) (string, error) {
 	if err == nil {
 		return normalized, nil
 	}
-	if errors.Is(err, errClipboardImageResourceLimit) {
-		_ = os.Remove(path)
-		return "", err
-	}
-	if _, statErr := os.Stat(path); statErr == nil {
-		return path, nil
-	}
+	_ = os.Remove(path)
 	return "", err
 }
 
@@ -72,7 +70,7 @@ func normalizeClipboardImageFile(path string) (string, error) {
 	cfg, format, err := image.DecodeConfig(file)
 	if err != nil {
 		_ = file.Close()
-		return path, nil //nolint:nilerr // Unsupported clipboard formats pass through unchanged.
+		return path, errClipboardImageRead
 	}
 	if clipboardImageExceedsDecodeBudget(cfg.Width, cfg.Height) {
 		_ = file.Close()
@@ -82,17 +80,13 @@ func normalizeClipboardImageFile(path string) (string, error) {
 		_ = file.Close()
 		return path, seekErr
 	}
-	if cfg.Width < 1 || cfg.Height < 1 || max(cfg.Width, cfg.Height) <= clipboardImageMaxLongEdge {
-		_ = file.Close()
-		return path, nil
-	}
-	img, decodedFormat, err := image.Decode(file)
+	img, _, err := image.Decode(file)
 	_ = file.Close()
 	if err != nil {
-		return path, err
+		return path, errClipboardImageRead
 	}
-	if decodedFormat != "" {
-		format = decodedFormat
+	if max(cfg.Width, cfg.Height) <= clipboardImageMaxLongEdge && format != "tiff" && format != "bmp" {
+		return path, nil
 	}
 	width, height := scaledClipboardImageSize(cfg.Width, cfg.Height, clipboardImageMaxLongEdge)
 	scaled := downscaleImage(img, width, height)
@@ -160,7 +154,10 @@ func clipboardImageOutputFormat(format string) string {
 }
 
 func clipboardImageExtension(format string) string {
-	if format == "jpeg" {
+	switch format {
+	case "gif", "webp":
+		return "." + format
+	case "jpeg":
 		return ".jpg"
 	}
 	return ".png"

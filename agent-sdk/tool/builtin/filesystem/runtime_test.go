@@ -211,3 +211,12 @@ func (f cancelOnWalkFileSystem) WalkDir(root string, fn fs.WalkDirFunc) error {
 	f.cancel()
 	return filepath.WalkDir(root, fn)
 }
+
+func TestFileSystemFromRuntimeDoesNotDropConstraints(t *testing.T) {
+	rt := fakeRuntime{defaultFS: fakeFileSystem{cwd: "/default"}}
+	for _, constraints := range []any{"invalid", sandbox.Constraints{Route: sandbox.RouteHost}} {
+		if fsys := fileSystemFromRuntime(rt, map[string]any{"sandbox_constraints": constraints}); fsys != nil {
+			t.Fatal("unexpected fallback to ambient filesystem")
+		}
+	}
+}

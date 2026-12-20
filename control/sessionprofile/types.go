@@ -6,6 +6,7 @@ package sessionprofile
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
@@ -39,7 +40,7 @@ type Profile struct {
 	ServiceTier     string `json:"service_tier,omitempty"`
 	// ToolsVersion and Tools preserve old profile and operation-receipt identities.
 	// New profiles use an empty catalog; a configuration patch can clear an old one.
-	ToolsVersion string           `json:"tools_version"`
+	ToolsVersion string           `json:"tools_version,omitempty"`
 	Tools        []ToolDefinition `json:"tools,omitempty"`
 	NativeTools  []string         `json:"native_tools,omitempty"`
 	// ToolSets selects the model's optional tool sets. Nil uses the execution defaults.
@@ -185,6 +186,7 @@ func (c *Configuration) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*c = Configuration(value)
+	c.Profile.dropRetiredToolSets()
 	return nil
 }
 
@@ -304,8 +306,7 @@ type Permissions struct {
 	ApprovalMode string `json:"approval_mode,omitempty"`
 }
 
-// Inheritance retains the original wire fields for persisted profiles and
-// operation receipts. MCP and Skills are always discovered by Core.
+// Inheritance selects user instructions. MCP and Skills are always discovered by Core.
 type Inheritance struct {
 	CWDInstructions bool `json:"cwd_instructions"`
 	// Deprecated: Core always adds the Host and trusted workspace MCP configuration.
@@ -337,6 +338,24 @@ type Binding struct {
 	CreationRevision *uint64        `json:"creation_revision,omitempty"`
 	Archived         bool           `json:"archived"`
 	Child            *ChildRelation `json:"child,omitempty"`
+}
+
+// UnmarshalJSON reads historical creation records without changing their digest.
+func (b *Binding) UnmarshalJSON(raw []byte) error {
+	type alias Binding
+	var value alias
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	*b = Binding(value)
+	b.Profile.dropRetiredToolSets()
+	return nil
+}
+
+// Only stored bindings and configuration snapshots can predate native file
+// delivery. Keep an explicit empty selection until those records age out.
+func (p *Profile) dropRetiredToolSets() {
+	p.ToolSets = slices.DeleteFunc(p.ToolSets, func(set ToolSet) bool { return set == "artifacts" })
 }
 
 // ChildRelation is a Host-admitted profile child, never caller-selected

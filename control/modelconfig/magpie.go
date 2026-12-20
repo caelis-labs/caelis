@@ -11,8 +11,13 @@ import (
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 )
 
-// Magpie is a connection/discovery preset. Its chat and judgment requests use
-// existing SDK protocols; upstream IDs remain opaque to Caelis.
+const magpieLuna = "openai/gpt-6-luna"
+
+// MagpieLunaDecisions is a menu selection only. Both protocols use the
+// canonical upstream ID and retain distinct endpoint and profile identities.
+const MagpieLunaDecisions = magpieLuna + ":decisions"
+
+// Magpie is a connection/discovery preset. Upstream IDs remain opaque.
 func selectableMagpieModels(ctx context.Context, template ProviderTemplate, baseURL string, client *http.Client, token string, includeJudgments bool, clientVersion string) ([]SelectableModel, error) {
 	headers := map[string]string{}
 	judgmentOnly := template.API == APISystemOne
@@ -31,12 +36,28 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 		return nil, fmt.Errorf("modelconfig: discover Magpie models: %w", err)
 	}
 	out := make([]SelectableModel, 0, len(remote))
+	lunaDecisions := SelectableModel{
+		Name: MagpieLunaDecisions, Judgment: true,
+		Detail:           "GPT-6 Luna Decisions · requires a gateway Decisions route",
+		MetadataComplete: true, ImageInputKnown: true, Defaults: judgmentDefaults(),
+	}
 	for _, entry := range remote {
 		kind := strings.ToLower(strings.TrimSpace(entry.Kind))
 		if kind == "" || kind == "model" {
 			kind = knownMagpieModelKind(entry.Name)
 		}
 		if kind != "" && kind != "model" && kind != "chat" && kind != "decision" {
+			continue
+		}
+		// Magpie 0.3.5 lists this dual-use ID once, without its optional
+		// Decisions route. Never infer it for a group, Codex or other aliases.
+		// The selector is reserved so a remote entry cannot impersonate it.
+		if strings.EqualFold(entry.Name, MagpieLunaDecisions) {
+			continue
+		}
+		offerLuna := entry.Name == magpieLuna && (judgmentOnly || includeJudgments)
+		if offerLuna && (judgmentOnly || kind == "decision") {
+			out = append(out, lunaDecisions)
 			continue
 		}
 		judgment := kind == "decision"
@@ -48,7 +69,7 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 			defaults.ContextWindowTokens = template.DefaultContextWindowTokens
 		}
 		if judgment {
-			defaults.ContextWindowTokens, defaults.MaxOutputTokens, defaults.ImageInput = 32000, 4096, boolPointer(false)
+			defaults = judgmentDefaults()
 		} else {
 			defaults.ReasoningLevels = NormalizeReasoningLevels(entry.ReasoningLevels)
 			if len(defaults.ReasoningLevels) > 0 {
@@ -65,6 +86,9 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 			detail += " · reasoning"
 		}
 		out = append(out, SelectableModel{Name: entry.Name, Judgment: judgment, Detail: detail, MetadataComplete: judgment || entry.ContextWindowTokens > 0 && entry.MaxOutputTokens > 0 && entry.Reasoning != nil, ImageInputKnown: defaults.ImageInput != nil, Defaults: defaults})
+		if offerLuna {
+			out = append(out, lunaDecisions)
+		}
 	}
 	return uniqueSelectableModels(out), nil
 }
@@ -96,5 +120,5 @@ func JudgmentProvider(provider string) string {
 // IsJudgmentProvider reports the configured protocol of an onboarding choice.
 func IsJudgmentProvider(provider string) bool {
 	template, ok := LookupProvider(provider)
-	return ok && template.API == APISystemOne
+	return ok && judgmentAPI(template.API)
 }

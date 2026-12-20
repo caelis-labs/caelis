@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
-	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
@@ -97,12 +96,8 @@ func TestApplicationDirectoryBindingsRejectRedirection(t *testing.T) {
 			if err := rt.FileSystem().WriteFile("effect", []byte("effect"), 0600); err == nil {
 				t.Fatal("filesystem effect accepted redirected binding")
 			}
-			resource := &applicationToolProbe{}
-			if _, err := (applicationBoundResourceTool{Tool: resource, runtime: rt}).Call(t.Context(), tool.Call{}); err == nil {
-				t.Fatal("resource effect accepted redirected binding")
-			}
-			if probe.launches != 1 || probe.writes != 0 || probe.files.writes != 0 || resource.calls != 0 {
-				t.Fatalf("redirected effects: %+v, resource calls=%d", probe, resource.calls)
+			if probe.launches != 1 || probe.writes != 0 || probe.files.writes != 0 {
+				t.Fatalf("redirected effects: %+v", probe)
 			}
 		})
 	}
@@ -128,16 +123,6 @@ func (s applicationSessionProbe) WriteInput(context.Context, []byte) error {
 	return nil
 }
 
-type applicationToolProbe struct{ calls int }
-
-func (t *applicationToolProbe) Definition() tool.Definition {
-	return tool.Definition{Name: "ReadResource"}
-}
-func (t *applicationToolProbe) Call(context.Context, tool.Call) (tool.Result, error) {
-	t.calls++
-	return tool.Result{Content: []tool.ContentBlock{tool.Text("effect")}}, nil
-}
-
 func TestSessionRuntimeClosurePreventsDelayedNativeEffects(t *testing.T) {
 	ctx := t.Context()
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
@@ -159,13 +144,11 @@ func TestSessionRuntimeClosurePreventsDelayedNativeEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resource := &applicationToolProbe{}
-	leased := applicationBoundResourceTool{Tool: resource, runtime: runtime}
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
 	// These calls model a provider delayed beyond Runtime closure and an approval
-	// resolved only after closure. No new native launch or resource effect.
+	// resolved only after closure.
 	if _, err := runtime.Run(ctx, request); err == nil {
 		t.Fatal("closed runtime admitted delayed Run")
 	}
@@ -177,11 +160,8 @@ func TestSessionRuntimeClosurePreventsDelayedNativeEffects(t *testing.T) {
 			t.Fatal("closed runtime admitted interactive input")
 		}
 	}
-	if _, err := leased.Call(ctx, tool.Call{Name: "ReadResource"}); err == nil {
-		t.Fatal("closed runtime admitted resource materialization")
-	}
-	if probe.launches != 1 || probe.writes != 0 || resource.calls != 0 {
-		t.Fatalf("new effects after close: launches=%d writes=%d resource=%d", probe.launches, probe.writes, resource.calls)
+	if probe.launches != 1 || probe.writes != 0 {
+		t.Fatalf("new effects after close: launches=%d writes=%d", probe.launches, probe.writes)
 	}
 }
 

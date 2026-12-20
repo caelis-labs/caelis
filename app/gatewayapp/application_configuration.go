@@ -5,21 +5,18 @@ import (
 	"errors"
 	"fmt"
 
-	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
-	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile/builder"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
-// applicationModelConfig uses the ordinary maintained capability matrix, but
+// selectedModelConfig uses the ordinary maintained capability matrix, but
 // never the Host's current model/effort/speed selection. Empty application effort
 // restores the selected provider model's default, not another Session's choice.
-func applicationModelConfig(lookup *modelLookup, profile sessionprofile.Profile) (ModelConfig, error) {
+func selectedModelConfig(lookup *modelLookup, profile sessionprofile.Profile) (ModelConfig, error) {
 	configured, present, err := lookup.ResolveConfigIfPresent(profile.Model)
 	if err != nil {
 		if errors.Is(err, modelconfig.ErrAmbiguousSelector) {
@@ -86,7 +83,7 @@ func (s *runtimeComposition) validateApplicationProfile(ctx context.Context, pro
 		}
 		return nil
 	}
-	configured, err := applicationModelConfig(s.lookup, profile)
+	configured, err := selectedModelConfig(s.lookup, profile)
 	if err != nil {
 		return err
 	}
@@ -98,28 +95,16 @@ func (s *runtimeComposition) validateApplicationProfile(ctx context.Context, pro
 	return nil
 }
 
-func (r *applicationTurnResolver) resolveProfileModel(ctx context.Context, profile sessionprofile.Profile) (kernel.ModelResolution, error) {
+func (r *sessionRevisions) resolveProfileModel(ctx context.Context, profile sessionprofile.Profile) (kernel.ModelResolution, error) {
 	lookup, err := r.modelLookup(ctx)
 	if err != nil {
 		return kernel.ModelResolution{}, err
 	}
-	configured, err := applicationModelConfig(lookup, profile)
+	configured, err := selectedModelConfig(lookup, profile)
 	if err != nil {
 		return kernel.ModelResolution{}, err
 	}
 	return lookup.ResolveModelConfig(ctx, configured, r.composition.activeRuntime.ContextWindow)
-}
-
-// ResolveCompaction assembles the application's model context without admitting a Turn.
-func (r *applicationTurnResolver) ResolveCompaction(ctx context.Context, ref session.SessionRef) (kernel.ResolvedTurn, error) {
-	if ref.SessionID != r.binding.SessionID {
-		return kernel.ResolvedTurn{}, appserver.ErrUnauthorized
-	}
-	spec, err := r.applicationAgentSpec(ctx, ref)
-	if err != nil {
-		return kernel.ResolvedTurn{}, err
-	}
-	return kernel.ResolvedTurn{RunRequest: agent.RunRequest{AgentSpec: spec}}, nil
 }
 
 // applicationModelImageInput observes canonical model declarations even when a
@@ -141,18 +126,18 @@ func (s *runtimeComposition) applicationModelImageInput(ctx context.Context, pro
 	if err != nil {
 		return nil, err
 	}
-	configured, err := applicationModelConfig(lookup, profile)
+	configured, err := selectedModelConfig(lookup, profile)
 	if err != nil {
 		return nil, err
 	}
 	return modelconfig.ModelImageInput(configured), nil
 }
 
-// applicationPolicyMode is the creation-bound policy selection shared by
+// sessionPolicyMode is the creation-bound policy selection shared by
 // execution and idle status. It does not resolve a provider or create a sandbox.
 const toolsOnlyPolicyProfile = "application-tools-only"
 
-func applicationPolicyMode(profile sessionprofile.Profile) string {
+func sessionPolicyMode(profile sessionprofile.Profile) string {
 	if profile.Execution != "workspace-write" {
 		return toolsOnlyPolicyProfile
 	}

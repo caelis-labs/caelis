@@ -382,17 +382,41 @@ func TestNativeFileMutationBatchRunsInModelOrder(t *testing.T) {
 	}
 }
 
+type blockedDispatchHistory struct {
+	*sessionfile.Store
+	claimed          atomic.Bool
+	started, drained chan struct{}
+}
+
+func (s *blockedDispatchHistory) DispatchHistory(ctx context.Context, ref session.SessionRef) (session.DispatchHistory, error) {
+	// Hold the script's first dispatch read before VM entry. Other reads,
+	// including those needed to dispatch the controls, stay live.
+	if tool.InvocationFromContext(ctx).ItemID != "" && s.claimed.CompareAndSwap(false, true) {
+		close(s.started)
+		<-ctx.Done()
+		close(s.drained)
+		return session.DispatchHistory{}, ctx.Err()
+	}
+	return s.Store.DispatchHistory(ctx, ref)
+}
+
 func TestNativeScriptTaskWaitAndCancelOrdering(t *testing.T) {
 	t.Parallel()
-	for _, separated := range []bool{false, true} {
-		name := "adjacent"
-		if separated {
-			name = "intervening_effect"
-		}
+	for _, name := range []string{"adjacent", "intervening_effect", "cancel_during_dispatch"} {
+		separated := name == "intervening_effect"
 		t.Run(name, func(t *testing.T) {
 			store, active, _ := codeModeStore(t)
-			drained := make(chan struct{})
+			started, drained := make(chan struct{}), make(chan struct{})
+			var cfg Config
+			if name == "cancel_during_dispatch" {
+				cfg.Sessions = &blockedDispatchHistory{Store: store, started: started, drained: drained}
+			}
 			script := &codemode.Tool{Name: codemode.ToolName, Executor: codeExecutorFunc(func(ctx context.Context, _ codemode.Source, _ codemode.Host) (json.RawMessage, error) {
+				if cfg.Sessions != nil {
+					t.Error("cancelled dispatch reached the VM")
+					return nil, ctx.Err()
+				}
+				close(started)
 				<-ctx.Done()
 				close(drained)
 				return nil, ctx.Err()
@@ -426,6 +450,9 @@ func TestNativeScriptTaskWaitAndCancelOrdering(t *testing.T) {
 						t.Error("missing yielded script handle")
 						return nil
 					}
+					// A zero-yield handle proves admission, not executor entry.
+					// Drive cancellation at the precise stage under test.
+					<-started
 					wait := model.ToolCall{ID: "wait", Name: tasktool.ToolName, Args: fmt.Sprintf(`{"action":"wait","handle":%q,"yield_time_ms":700}`, handle)}
 					cancel := model.ToolCall{ID: "cancel", Name: tasktool.ToolName, Args: fmt.Sprintf(`{"action":"cancel","handle":%q}`, handle)}
 					ordinary := model.ToolCall{ID: "ordinary", Name: "Effect", Args: `{}`}
@@ -436,7 +463,7 @@ func TestNativeScriptTaskWaitAndCancelOrdering(t *testing.T) {
 				}
 				return nil
 			}}
-			events := runNativeOrdering(t, store, active, driver, []tool.Tool{script, effect}, Config{})
+			events := runNativeOrdering(t, store, active, driver, []tool.Tool{script, effect}, cfg)
 			var waitState string
 			for _, e := range events {
 				if e.Type == session.EventTypeToolResult && e.Tool != nil && e.Tool.ID == "wait" {
@@ -452,7 +479,10 @@ func TestNativeScriptTaskWaitAndCancelOrdering(t *testing.T) {
 
 func runNativeOrdering(t *testing.T, store *sessionfile.Store, active session.Session, driver model.LLM, tools []tool.Tool, cfg Config) []*session.Event {
 	t.Helper()
-	cfg.Sessions, cfg.TaskStore = store, sessionfile.NewTaskStore(store)
+	if cfg.Sessions == nil {
+		cfg.Sessions = store
+	}
+	cfg.TaskStore = sessionfile.NewTaskStore(store)
 	cfg.AgentFactory, cfg.DefaultPolicyMode = chat.Factory{}, "mcp-test"
 	if cfg.Hooks.ToolPolicy == nil {
 		cfg.Hooks.ToolPolicy = mcpFixturePolicy()

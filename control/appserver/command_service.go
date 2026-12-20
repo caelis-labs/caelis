@@ -2,9 +2,7 @@ package appserver
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -181,7 +179,7 @@ func (s *CommandService) execute(ctx context.Context, principal Principal, actio
 		return unknown, nil
 	}
 
-	if action == ActionSessionConfigure || action == ActionSessionResource || action == ActionBackgroundGrantCreate || action == ActionBackgroundGrantRevoke {
+	if action == ActionSessionConfigure || action == ActionBackgroundGrantCreate || action == ActionBackgroundGrantRevoke {
 		ctx, err = s.withTransactionReceipt(ctx, intent)
 		if err != nil {
 			return commandFailure(operationID, sessionID, OutcomeUnknown, err.Error(), err), err
@@ -309,18 +307,6 @@ func validateCommandRequest(action Action, request any) error {
 		}
 		if strings.TrimSpace(typed.GrantID) == "" {
 			return errors.New("background grant ID is required")
-		}
-		return nil
-	case SessionResourceRequest:
-		if err := validateSessionDomainWrite(typed.WriteBase); err != nil {
-			return err
-		}
-		if len(typed.Data) > sessionprofile.MaxResourceBytes {
-			return errors.New("resource exceeds byte limit")
-		}
-		digest := sha256.Sum256(typed.Data)
-		if typed.SHA256 != hex.EncodeToString(digest[:]) {
-			return errors.New("resource SHA256 mismatch")
 		}
 		return nil
 	case UpdateSessionConfigurationRequest:

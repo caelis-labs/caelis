@@ -43,6 +43,8 @@ type ModelResolution struct {
 	ProfileID              string
 	ReasoningEffort        string
 	DefaultReasoningEffort string
+	// MinimumReasoningEffort is empty when the model declares no ranked selector.
+	MinimumReasoningEffort string
 	FastMode               bool
 }
 
@@ -50,7 +52,20 @@ type ModelLookup interface {
 	ResolveModel(context.Context, string, int) (ModelResolution, error)
 }
 
+// RequestSelection supplies replaceable request inputs and their revision
+// guard. The resolver owns prompt, tool and request construction.
+type RequestSelection struct {
+	Model    ModelResolution
+	Tools    []tool.Tool
+	Augment  ToolAugmenter
+	Snapshot agent.ModelRequestSnapshot
+}
+
 type AssemblyResolverConfig struct {
+	AdmitTurn           func(context.Context, TurnIntent) error
+	SelectRequest       func(context.Context) (RequestSelection, error)
+	ControllerAdmission func(context.Context, TurnIntent) (*agent.ControllerPromptAdmission, error)
+
 	Sessions          session.StateReader
 	Assembly          assembly.ResolvedAssembly
 	DefaultModelAlias string
@@ -64,6 +79,9 @@ type AssemblyResolverConfig struct {
 	// the Control-managed approval reviewer. handled=false preserves the current
 	// Session model behavior.
 	ApprovalModelResolver func(context.Context, session.SessionRef) (resolved model.LLM, handled bool, err error)
+	// SessionApprovalModel prepares a private reviewer using the current
+	// Session selection when no independent reviewer was resolved.
+	SessionApprovalModel func(ModelResolution) model.LLM
 	// ApprovalConfigurationSnapshot freezes Control selection inputs for a review.
 	ApprovalConfigurationSnapshot func(context.Context) (context.Context, error)
 	// ApprovalJudgmentResolver selects an optional classifier.
@@ -121,47 +139,96 @@ func (r *AssemblyResolver) SetModelLookup(lookup ModelLookup, defaultAlias strin
 }
 
 func (r *AssemblyResolver) ResolveTurn(ctx context.Context, intent TurnIntent) (ResolvedTurn, error) {
-	state, err := r.snapshotState(ctx, intent.SessionRef)
-	if err != nil {
-		return ResolvedTurn{}, err
+	cfg := r.snapshot()
+	if cfg.AdmitTurn != nil {
+		if err := cfg.AdmitTurn(ctx, intent); err != nil {
+			return ResolvedTurn{}, err
+		}
 	}
-	snap := r.snapshot()
-	if snap.ModelLookup == nil {
-		return ResolvedTurn{}, fmt.Errorf("gateway: model lookup is required")
-	}
-	alias := resolveModelAliasWith(snap.ModelLookup, snap.DefaultModelAlias, state, intent.ModelHint)
-	modelResolution, err := snap.ModelLookup.ResolveModel(ctx, alias, snap.ContextWindow)
-	if err != nil {
-		return ResolvedTurn{}, err
-	}
-	return snap.assembleTurn(ctx, intent, state, modelResolution)
+	return r.resolve(ctx, cfg, intent, false)
+}
+
+// ResolveCompaction samples the same request inputs without admitting a user turn.
+func (r *AssemblyResolver) ResolveCompaction(ctx context.Context, ref session.SessionRef) (ResolvedTurn, error) {
+	return r.resolve(ctx, r.snapshot(), TurnIntent{SessionRef: ref}, false)
 }
 
 func (r *AssemblyResolver) ResolveControllerTurn(ctx context.Context, intent TurnIntent) (ResolvedTurn, error) {
+	return r.resolve(ctx, r.snapshot(), intent, true)
+}
+
+func (r *AssemblyResolver) resolve(ctx context.Context, cfg AssemblyResolverConfig, intent TurnIntent, controller bool) (ResolvedTurn, error) {
 	state, err := r.snapshotState(ctx, intent.SessionRef)
 	if err != nil {
 		return ResolvedTurn{}, err
 	}
-	return r.snapshot().assembleTurn(ctx, intent, state, ModelResolution{})
-}
-
-func (cfg AssemblyResolverConfig) assembleTurn(ctx context.Context, intent TurnIntent, state map[string]any, resolution ModelResolution) (ResolvedTurn, error) {
-	spec, err := resolveAgentSpecWith(ctx, cfg, intent, state, resolution)
-	if err != nil {
-		return ResolvedTurn{}, err
+	var guard *agent.ControllerPromptAdmission
+	if controller && cfg.ControllerAdmission != nil {
+		guard, err = cfg.ControllerAdmission(ctx, intent)
+		if err != nil {
+			return ResolvedTurn{}, err
+		}
+	}
+	var spec agent.AgentSpec
+	if guard == nil {
+		spec, _, err = cfg.requestSpec(ctx, intent, state, controller)
+		if err != nil {
+			return ResolvedTurn{}, err
+		}
+		if !controller && cfg.SelectRequest != nil {
+			spec.ResolveModelRequest = func(ctx context.Context) (agent.ModelRequestSnapshot, error) {
+				next, snapshot, err := cfg.requestSpec(ctx, intent, state, false)
+				if err != nil {
+					return agent.ModelRequestSnapshot{}, err
+				}
+				snapshot.Model, snapshot.Tools, snapshot.DeferredTools = next.Model, next.Tools, next.DeferredTools
+				snapshot.Request = next.Request
+				snapshot.Reasoning.Effort = stringMetadata(next.Metadata, "reasoning_effort")
+				if prompt := stringMetadata(next.Metadata, "system_prompt"); prompt != "" {
+					snapshot.Instructions = []model.Part{model.NewTextPart(prompt)}
+				}
+				return snapshot, nil
+			}
+		}
 	}
 	return ResolvedTurn{
 		RunRequest: agent.RunRequest{
-			SessionRef:   intent.SessionRef,
-			InputKind:    intent.InputKind,
-			Input:        intent.Input,
-			DisplayInput: strings.TrimSpace(intent.DisplayInput),
-			ContentParts: append([]model.ContentPart(nil), intent.ContentParts...),
-			Inputs:       agent.CloneAgentCommunicationInputs(intent.Inputs),
-			InputActor:   session.CloneActorRef(intent.InputActor),
-			AgentSpec:    spec,
+			SessionRef:       intent.SessionRef,
+			InputKind:        intent.InputKind,
+			Input:            intent.Input,
+			DisplayInput:     strings.TrimSpace(intent.DisplayInput),
+			ContentParts:     append([]model.ContentPart(nil), intent.ContentParts...),
+			Inputs:           agent.CloneAgentCommunicationInputs(intent.Inputs),
+			InputActor:       session.CloneActorRef(intent.InputActor),
+			AgentSpec:        spec,
+			ControllerPrompt: guard,
 		},
 	}, nil
+}
+
+func (cfg AssemblyResolverConfig) requestSpec(ctx context.Context, intent TurnIntent, state map[string]any, controller bool) (agent.AgentSpec, agent.ModelRequestSnapshot, error) {
+	var selection RequestSelection
+	var err error
+	switch {
+	case controller:
+	case cfg.SelectRequest != nil:
+		selection, err = cfg.SelectRequest(ctx)
+		cfg.Tools, cfg.ToolAugmenter = selection.Tools, selection.Augment
+		// Durable host selectors must never override an admitted revision.
+		state = session.CloneState(state)
+		delete(state, StateCurrentModelAlias)
+		delete(state, StateCurrentReasoningEffort)
+		delete(state, StateCurrentModelFastMode)
+		delete(state, StateCurrentPolicyProfile)
+	default:
+		alias := resolveModelAliasWith(cfg.ModelLookup, cfg.DefaultModelAlias, state, intent.ModelHint)
+		selection.Model, err = cfg.ModelLookup.ResolveModel(ctx, alias, cfg.ContextWindow)
+	}
+	if err != nil {
+		return agent.AgentSpec{}, agent.ModelRequestSnapshot{}, err
+	}
+	spec, err := resolveAgentSpecWith(ctx, cfg, intent, state, selection.Model)
+	return spec, selection.Snapshot, err
 }
 
 // ResolveApprovalModel resolves the configured approval-review model, falling
@@ -190,6 +257,10 @@ func (r *AssemblyResolver) ResolveApprovalModel(ctx context.Context, ref session
 	model, err := snap.ModelLookup.ResolveModel(ctx, resolveModelAliasWith(snap.ModelLookup, snap.DefaultModelAlias, state, ""), snap.ContextWindow)
 	if err != nil {
 		return nil, err
+	}
+	if snap.SessionApprovalModel != nil {
+		model.ReasoningEffort = effectiveReasoningEffort(state, snap.BaseMetadata, model)
+		return snap.SessionApprovalModel(model), nil
 	}
 	return model.Model, nil
 }
@@ -319,15 +390,15 @@ func resolveMetadataWith(baseMetadata map[string]any, resolved assembly.Resolved
 		metadata[policyapi.MetadataPolicyProfile] = profile
 	}
 	delete(metadata, policyapi.MetadataLegacyPolicyMode)
-	if reasoning := firstNonEmptyString(
-		CurrentReasoningEffort(state),
-		stringMetadata(metadata, "reasoning_effort"),
-		modelResolution.ReasoningEffort,
-		modelResolution.DefaultReasoningEffort,
-	); reasoning != "" {
+	if reasoning := effectiveReasoningEffort(state, metadata, modelResolution); reasoning != "" {
 		metadata["reasoning_effort"] = reasoning
 	}
 	return metadata, nil
+}
+
+func effectiveReasoningEffort(state, metadata map[string]any, resolved ModelResolution) string {
+	return firstNonEmptyString(CurrentReasoningEffort(state), stringMetadata(metadata, "reasoning_effort"),
+		resolved.ReasoningEffort, resolved.DefaultReasoningEffort)
 }
 
 // CurrentModelAlias returns the selected per-session model reference from one

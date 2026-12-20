@@ -194,6 +194,10 @@ func renderScriptInvocationRows(blockID string, events []SubagentEvent, width in
 		styled = ctx.Theme.ToolStyle().Faint(true).Render(styled)
 	}
 	rows := []RenderedRow{StyledPlainClickablePreWrappedRow(blockID, line, styled, token)}
+	if ev.Err && isMutationPanelToolEvent(ev) && !ev.OutputSynthetic {
+		detail := renderMutationErrorRows(blockID, ev.Output, maxInt(1, width-4), ctx, token)
+		rows = append(rows, toolGroupChildRows(detail, ctx, false)...)
+	}
 	if fullArgs {
 		args := firstNonEmpty(ev.FullArgs, ev.Args)
 		details := renderACPToolOutputRowsWithToken(blockID, "", args, maxInt(1, width-4), ctx, ctx.Theme.ToolArgsStyle(), token)
@@ -231,7 +235,7 @@ func scriptInvocationHeader(events []SubagentEvent, ctx BlockRenderContext, budg
 				command := firstNonEmpty(ev.FullArgs, ev.Args)
 				ev.Args, _ = longCommandDisplayPreview(command, maxInt(1, budget-displayColumns(label)-1))
 			}
-			header = strings.TrimPrefix(standardToolLifecycleHeader(ev, false), "• ")
+			header = strings.TrimPrefix(standardToolLifecycleHeader(ev, ev.Err && isMutationPanelToolEvent(ev)), "• ")
 		}
 	}
 	header = sanitizeRenderableText(header)

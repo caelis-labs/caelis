@@ -449,28 +449,6 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 	if !seenInput || !seenTool || !seenResult || !seenTerminal {
 		t.Fatalf("canonical reconnect lacks source/tool/result/terminal: events=%d source=%v call=%v result=%v terminal=%v", len(history), seenInput, seenTool, seenResult, seenTerminal)
 	}
-	// Upload and read immutable bytes through the same public scope. An upload
-	// with a mismatched digest or another application's credential is rejected.
-	data := []byte("RESOURCE_SNAPSHOT_SENTINEL")
-	digest := sha256.Sum256(data)
-	resource, err := resourceResult(appA.CreateSessionResource(ctx, appserver.SessionResourceRequest{
-		WriteBase: appserver.WriteBase{OperationID: "upload-first", SessionID: sessionA}, Name: "data.txt", MediaType: "text/plain", Data: data, SHA256: hex.EncodeToString(digest[:]),
-	}))
-	if err != nil || resource.SessionID != sessionA || resource.Size != int64(len(data)) {
-		t.Fatalf("UploadApplicationResource = %#v, %v", resource, err)
-	}
-	content, err := appA.SessionResourceContent(ctx, sessionA, resource.ID)
-	if err != nil || string(content.Data) != string(data) || content.Resource.SHA256 != resource.SHA256 {
-		t.Fatalf("ReadApplicationResource = %#v, %v", content, err)
-	}
-	if _, err := appB.SessionResourceContent(ctx, sessionA, resource.ID); err == nil {
-		t.Fatal("second application read first application's resource")
-	}
-	if _, err := resourceResult(appA.CreateSessionResource(ctx, appserver.SessionResourceRequest{
-		WriteBase: appserver.WriteBase{OperationID: "bad-digest", SessionID: sessionA}, Name: "bad.txt", MediaType: "text/plain", Data: data, SHA256: strings.Repeat("0", 64),
-	})); err == nil {
-		t.Fatal("resource upload accepted forged digest")
-	}
 	before := provider.snapshotFrom(0)
 	beforeCount := provider.requestCount()
 	beforeSystem, _ := applicationHTTPPrefix(t, provider.requestAt(0))
@@ -526,10 +504,6 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 		if !afterIDs[id] {
 			t.Fatalf("canonical Session event %s disappeared across Host replacement", id)
 		}
-	}
-	content, err = appA.SessionResourceContent(ctx, sessionA, resource.ID)
-	if err != nil || string(content.Data) != string(data) {
-		t.Fatalf("reopened resource = %#v, %v", content, err)
 	}
 	prompt(appA, sessionA, "prompt-after-restart")
 	waitApplicationHTTPIdle(t, ctx, appA, sessionA)
@@ -598,9 +572,5 @@ func TestApplicationHostHTTPA01A02A03A09A10(t *testing.T) {
 		if !archivedIDs[id] {
 			t.Fatalf("archive lost canonical event %s", id)
 		}
-	}
-	content, err = appA.SessionResourceContent(ctx, sessionA, resource.ID)
-	if err != nil || string(content.Data) != string(data) {
-		t.Fatalf("archive lost immutable resource = %#v, %v", content, err)
 	}
 }

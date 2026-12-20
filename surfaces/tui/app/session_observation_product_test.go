@@ -133,8 +133,34 @@ func TestProductSessionObservationTracksRealHostTurns(t *testing.T) {
 			t.Fatalf("%s output missing from frame:\n%s", source, ansi.Strip(frame))
 		}
 		frames = append(frames, frame)
-		if _, err := adapter.Submit(ctx, controlprompt.Submission{Text: "steered input", Mode: controlprompt.SubmissionModeActiveTurn}); err != nil {
+		const correction = "steered input"
+		if _, err := adapter.Submit(ctx, controlprompt.Submission{Text: correction, Mode: controlprompt.SubmissionModeActiveTurn}); err != nil {
 			t.Fatalf("%s: steer observed Turn: %v", source, err)
+		}
+		// Submit acknowledges admission. Wait for the durable input and resumed
+		// stream before InterruptSession samples its revision for the CAS.
+		applied := false
+		for {
+			env, ok := nextMessage().(eventstream.Envelope)
+			if !ok {
+				continue
+			}
+			if eventstream.IsTurnTerminalLifecycle(env) {
+				t.Fatalf("%s: Turn ended before interrupt: %+v", source, env.Lifecycle)
+			}
+			if env.TurnID != observed.TurnID {
+				continue
+			}
+			kind := eventstream.UpdateType(env.Update)
+			if kind == eventstream.UpdateUserMessage && narrativeBatchText(t, env) == correction {
+				if env.InputStatus != "applied" || env.InputOperationID == "" {
+					t.Fatalf("%s: missing applied receipt for correction", source)
+				}
+				applied = true
+			}
+			if applied && kind == eventstream.UpdateAgentMessage && narrativeBatchText(t, env) == "visible output" {
+				break
+			}
 		}
 		if err := adapter.InterruptSession(ctx, created.SessionID); err != nil {
 			t.Fatalf("%s: interrupt observed Turn: %v", source, err)

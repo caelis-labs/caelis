@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +55,6 @@ func main() {
 		Create, Prompt appserver.CommandResult
 		Terminal       eventstream.Envelope
 		Config         sessionprofile.Configuration
-		Resource       sessionprofile.Resource
 		Grant          sessionprofile.BackgroundGrant
 		Native         appserver.CommandResult
 		ProfileSession matrixSession
@@ -87,12 +84,6 @@ func main() {
 		again, err := client.UpdateSessionConfiguration(ctx, update)
 		must(err)
 		check(again.Configuration != nil && reflect.DeepEqual(*again.Configuration, receipt.Config), "configuration receipt changed")
-		data := []byte("MATRIX_RESOURCE")
-		digest := sha256.Sum256(data)
-		uploaded, err := client.CreateSessionResource(ctx, appserver.SessionResourceRequest{WriteBase: appserver.WriteBase{OperationID: "upload", SessionID: id}, Name: "matrix.txt", MediaType: "text/plain", Data: data, SHA256: hex.EncodeToString(digest[:])})
-		must(err)
-		check(uploaded.Outcome == appserver.OutcomeCommitted && uploaded.SessionResource != nil, "resource receipt missing")
-		receipt.Resource = *uploaded.SessionResource
 		granted, err := client.CreateSessionBackgroundGrant(ctx, appserver.CreateSessionBackgroundGrantRequest{WriteBase: appserver.WriteBase{OperationID: "grant", SessionID: id}, Source: "synthetic-schedule", AuthorizationOperationID: "synthetic-user-authorization"})
 		must(err)
 		check(granted.Outcome == appserver.OutcomeCommitted && granted.BackgroundGrant != nil, "grant receipt missing")
@@ -140,9 +131,6 @@ func main() {
 			verifyMatrixReopen(ctx, client, create, receipt.ProfileSession)
 		}
 	}
-	resource, err := client.SessionResourceContent(ctx, receipt.Create.SessionID, receipt.Resource.ID)
-	must(err)
-	check(string(resource.Data) == "MATRIX_RESOURCE", "resource readback")
 	grant, err := client.SessionBackgroundGrant(ctx, receipt.Create.SessionID, receipt.Grant.ID)
 	must(err)
 	check(reflect.DeepEqual(grant, receipt.Grant), "background grant changed")
@@ -161,7 +149,7 @@ func main() {
 	}
 	write(filepath.Join(root, "evidence-"+phase+".json"), map[string]any{
 		"phase": phase, "server": info, "session": receipt.Create.SessionID, "configuration_revision": receipt.Config.Revision,
-		"operation_ids": []string{"create", "create-notebook", "configure", "prompt"}, "resource_verified": true,
+		"operation_ids":       []string{"create", "create-notebook", "configure", "prompt"},
 		"sse_replay_verified": true, "same_owner_native_session_verified": true, "workspace": receipt.ProfileSession.State.CWD,
 		"notebook_workspace": receipt.Notebook.State.CWD, "controller": receipt.ProfileSession.State.Controller,
 		"profile_digest": receipt.ProfileSession.Binding.CreationDigest,

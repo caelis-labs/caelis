@@ -469,6 +469,9 @@ func BuildAlias(provider string, modelName string) string {
 // alias and durable identity. Gateway model IDs already name their upstream.
 func DisplayName(cfg Config) string {
 	if strings.EqualFold(strings.TrimSpace(cfg.Provider), "magpie") {
+		if cfg.API == APIOpenAIDecisions && cfg.Model == magpieLuna {
+			return MagpieLunaDecisions
+		}
 		return strings.TrimSpace(cfg.Model)
 	}
 	alias := firstNonEmpty(cfg.Alias, BuildAlias(cfg.Provider, cfg.Model), cfg.ID)
@@ -512,12 +515,18 @@ func NormalizeEndpointID(provider string, endpointID string, baseURL string, api
 	endpointID = sanitizeConfigIDPart(endpointID)
 	// "judgment" is also the HTTP onboarding protocol selector. Its identity
 	// must agree with magpie-judgment and include a non-default gateway address.
-	if provider == "magpie" && (endpointID == "judgment" || endpointID == "" && api == APISystemOne) {
+	if provider == "magpie" && (endpointID == "judgment" || endpointID == "decisions" || endpointID == "" && judgmentAPI(api)) {
+		if endpointID == "" {
+			endpointID = "judgment"
+			if api == APIOpenAIDecisions {
+				endpointID = "decisions"
+			}
+		}
 		normalizedBaseURL := normalizedConfigBaseURL(baseURL)
 		if normalizedBaseURL == "" || normalizedBaseURL == "http://127.0.0.1:3425/v1" {
-			return "judgment"
+			return endpointID
 		}
-		return "judgment-" + shortConfigHash(normalizedBaseURL)
+		return endpointID + "-" + shortConfigHash(normalizedBaseURL)
 	}
 	if endpointID != "" {
 		return endpointID
@@ -532,6 +541,8 @@ func NormalizeEndpointID(provider string, endpointID string, baseURL string, api
 			protocol = "messages"
 		case APISystemOne:
 			protocol = "judgment"
+		case APIOpenAIDecisions:
+			protocol = "decisions"
 		}
 		return protocol + "-" + shortConfigHash(normalizedBaseURL)
 	}
@@ -561,7 +572,7 @@ func ChoiceDetail(cfg Config) string {
 		label = "direct"
 	}
 	if endpoint := strings.TrimSpace(cfg.EndpointID); endpoint != "" && endpoint != "default" && endpoint != "local" && endpoint != "judgment" {
-		if strings.HasPrefix(endpoint, "custom-") || strings.HasPrefix(endpoint, "judgment-") {
+		if strings.HasPrefix(endpoint, "custom-") || strings.HasPrefix(endpoint, "judgment-") || strings.HasPrefix(endpoint, "decisions-") {
 			if address, err := url.Parse(cfg.BaseURL); err == nil && address.Host != "" {
 				endpoint = address.Host
 			}

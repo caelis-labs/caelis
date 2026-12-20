@@ -8,7 +8,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/collaboration"
-	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/controlprompt/appserveradapter"
 	"github.com/google/uuid"
 )
@@ -181,10 +180,8 @@ func (m *Model) submitPanePrompt() tea.Cmd {
 	}
 	id := uuid.NewString()
 	req := appserver.SubagentInputRequest{SessionID: m.currentSessionID, OperationID: id, ParticipantID: descriptor.ParticipantID, TaskID: descriptor.TaskID, Input: text}
-	attachments := make([]controlprompt.Attachment, 0, len(images))
-	for _, item := range images {
-		attachments = append(attachments, controlprompt.Attachment{Name: item.Name, Offset: item.Offset})
-	}
+	attachments := inputAttachmentsToSubmission(images)
+	submitImages(attachments)
 	workspace := m.cfg.Workspace
 	callID, client := state.callID, m.cfg.SubagentInputs
 	state.history = append(state.history, state.editor.Value())
@@ -196,7 +193,10 @@ func (m *Model) submitPanePrompt() tea.Cmd {
 	state.inputStatus = "Sending…"
 	state.receipts = append(state.receipts, id)
 	return func() tea.Msg {
-		parts, err := appserveradapter.ContentPartsFromSubmission(text, attachments, workspace)
+		if err := bindImages(attachments); err != nil {
+			return paneInputResultMsg{sessionID: req.SessionID, callID: callID, id: id, err: errorcode.Wrap(errorcode.InvalidArgument, "Image", err)}
+		}
+		parts, err := appserveradapter.ContentPartsFromSubmission(text, convertAttachments(attachments), workspace)
 		if err != nil {
 			return paneInputResultMsg{sessionID: req.SessionID, callID: callID, id: id, err: errorcode.Wrap(errorcode.InvalidArgument, "Read image", err)}
 		}

@@ -2,9 +2,7 @@ package gatewayapp_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -135,63 +133,6 @@ func TestSessionConfigurationCommitsOnlyTheCommonOperationReceipt(t *testing.T) 
 	}
 	if common != 2 || legacy != 0 {
 		t.Fatalf("operation rows: common=%d application=%d", common, legacy)
-	}
-}
-
-func TestSessionResourceReceiptSurvivesHostRestartAndExpiry(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	storeDir, cwd := filepath.Join(t.TempDir(), "store"), t.TempDir()
-	host := startApplicationHTTPHostWithSavedModels(t, storeDir, cwd, &sessionProfileProvider{})
-	defer func() { host.close(t) }()
-	profile := sessionprofile.Profile{Version: "test/1", Model: "openai/gpt-5.4-mini", ToolsVersion: "empty/1", Execution: "tools-only"}
-	created, err := host.host.CreateSession(ctx, appserver.CreateSessionRequest{WriteBase: appserver.WriteBase{OperationID: "resource-session"}, Profile: &profile})
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := []byte("immutable uploaded content")
-	digest := sha256.Sum256(data)
-	deadline := time.Now().UTC().Add(2 * time.Second)
-	req := appserver.SessionResourceRequest{WriteBase: appserver.WriteBase{OperationID: "original-upload", SessionID: created.SessionID}, Name: "input.txt", MediaType: "text/plain", Data: data, SHA256: hex.EncodeToString(digest[:]), ExpiresAt: &deadline}
-	uploaded, err := host.host.CreateSessionResource(ctx, req)
-	if err != nil || uploaded.SessionResource == nil {
-		t.Fatalf("upload = %+v, %v", uploaded, err)
-	}
-	content, err := host.host.SessionResourceContent(ctx, created.SessionID, uploaded.SessionResource.ID)
-	if err != nil || string(content.Data) != string(data) {
-		t.Fatalf("bytes = %+v, %v", content, err)
-	}
-	changed := req
-	changed.Name = "other.txt"
-	if _, err := host.host.CreateSessionResource(ctx, changed); errorcode.CodeOf(err) != errorcode.Conflict {
-		t.Fatalf("changed retry = %v", err)
-	}
-	if _, err := host.host.Prompt(ctx, appserver.PromptRequest{WriteBase: req.WriteBase, Input: "must not dispatch"}); errorcode.CodeOf(err) != errorcode.Conflict {
-		t.Fatalf("cross-action reuse = %v", err)
-	}
-	host.close(t)
-	host = startApplicationHTTPHostWithSavedModels(t, storeDir, cwd, &sessionProfileProvider{})
-	timer := time.NewTimer(time.Until(deadline) + 10*time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	case <-timer.C:
-	}
-	recovered, err := host.host.Operation(ctx, req.OperationID)
-	if err != nil || !reflect.DeepEqual(recovered, uploaded) {
-		t.Fatalf("recovered original = %+v, %v", recovered, err)
-	}
-	descriptor, err := host.host.SessionResource(ctx, created.SessionID, uploaded.SessionResource.ID)
-	if err != nil || !reflect.DeepEqual(descriptor, *uploaded.SessionResource) {
-		t.Fatalf("expired descriptor = %+v, %v", descriptor, err)
-	}
-	if _, err := host.host.SessionResourceContent(ctx, created.SessionID, descriptor.ID); errorcode.CodeOf(err) != errorcode.FailedPrecondition {
-		t.Fatalf("expired bytes = %v", err)
-	}
-	repeated, err := host.host.CreateSessionResource(ctx, req)
-	if err != nil || !reflect.DeepEqual(repeated, uploaded) {
-		t.Fatalf("retry renewed receipt = %+v, %v", repeated, err)
 	}
 }
 

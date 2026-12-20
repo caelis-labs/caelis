@@ -1,6 +1,7 @@
 package tuiapp
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -10,9 +11,14 @@ const (
 	pendingPromptQueued pendingPromptState = iota
 	pendingPromptDispatchScheduled
 	pendingPromptDispatched
+	pendingPromptAccepted
+	pendingPromptUnknown
 )
 
 type pendingPrompt struct {
+	operationID string
+	initial     bool
+	turnID      string
 	localID     uint64
 	execLine    string
 	displayLine string
@@ -23,6 +29,9 @@ type pendingPrompt struct {
 type pendingPromptQueue []pendingPrompt
 
 type pendingPromptEnqueueOptions struct {
+	turnID         string
+	operationID    string
+	initial        bool
 	localID        uint64
 	execLine       string
 	displayLine    string
@@ -39,48 +48,31 @@ func (q *pendingPromptQueue) enqueue(opts pendingPromptEnqueueOptions) {
 		state = pendingPromptDispatchScheduled
 	}
 	*q = append(*q, pendingPrompt{
+		turnID:      opts.turnID,
 		localID:     opts.localID,
+		operationID: opts.operationID,
+		initial:     opts.initial,
 		execLine:    strings.TrimSpace(opts.execLine),
-		displayLine: strings.TrimSpace(opts.displayLine),
+		displayLine: opts.displayLine,
 		attachments: cloneAttachments(opts.attachments),
 		state:       state,
 	})
 }
 
-// matchGatewayEcho correlates accepted input only with requests already sent.
-// Equal text in a queued or scheduled request is not evidence of its acceptance.
-func (q *pendingPromptQueue) matchGatewayEcho(texts ...string) (pendingPrompt, bool) {
-	if q == nil || len(*q) == 0 {
-		return pendingPrompt{}, false
+// Only durable input may consume a dispatched intent. Text, attachment
+// names, ACK order and the current position in the queue are not identities.
+func (q *pendingPromptQueue) matchGatewayEcho(operationID, turnID string) bool {
+	if operationID == "" {
+		return false
 	}
-	needles := make([]string, 0, len(texts))
-	for _, text := range texts {
-		if needle := strings.TrimSpace(text); needle != "" {
-			needles = append(needles, needle)
-		}
-	}
-	if len(needles) == 0 {
-		return pendingPrompt{}, false
-	}
-	for i, pending := range *q {
-		if pending.state != pendingPromptDispatched {
+	for i, p := range *q {
+		if p.operationID != operationID || p.state < pendingPromptDispatched || (p.turnID != "" && p.turnID != turnID) {
 			continue
 		}
-		for _, needle := range needles {
-			if pending.matchesUserMessage(needle) {
-				*q = append((*q)[:i], (*q)[i+1:]...)
-				return pending, true
-			}
-		}
+		*q = slices.Delete(*q, i, i+1)
+		return true
 	}
-	return pendingPrompt{}, false
-}
-
-func (q *pendingPromptQueue) removeSubmission(submission Submission) (pendingPrompt, bool) {
-	if submission.localID != 0 {
-		return q.removeLocalID(submission.localID)
-	}
-	return q.matchGatewayEcho(submission.Text, submission.DisplayText)
+	return false
 }
 
 func (q *pendingPromptQueue) removeLocalID(localID uint64) (pendingPrompt, bool) {
@@ -127,7 +119,13 @@ func (q *pendingPromptQueue) takeScheduled(localID uint64) (pendingPrompt, bool)
 }
 
 func (q pendingPromptQueue) visibleCount() int {
-	return len(q)
+	count := 0
+	for _, p := range q {
+		if !p.initial && p.state != pendingPromptUnknown {
+			count++
+		}
+	}
+	return count
 }
 
 func (q pendingPromptQueue) nextIndex(match func(pendingPrompt) bool) (int, bool) {
@@ -176,15 +174,14 @@ func (q *pendingPromptQueue) discardQueuedAfterAbort() {
 	if q == nil || len(*q) == 0 {
 		return
 	}
-	// A failed or interrupted step never drains mid-turn submissions, so there
-	// will be no insertion echo. Drop pending correlation too; a late
-	// durable user line still renders through the ordinary echo path.
-	*q = nil
-}
-
-func (p pendingPrompt) matchesUserMessage(text string) bool {
-	text = strings.TrimSpace(text)
-	return text != "" && (text == strings.TrimSpace(p.execLine) || text == strings.TrimSpace(p.displayLine))
+	// Aborting a Turn does not prove that a dispatched write had no
+	// effect. Keep its identity for a late echo or a replacement history.
+	*q = slices.DeleteFunc(*q, func(p pendingPrompt) bool { return p.state < pendingPromptDispatched || p.operationID == "" })
+	for i := range *q {
+		if (*q)[i].state == pendingPromptDispatched {
+			(*q)[i].state = pendingPromptUnknown
+		}
+	}
 }
 
 func (p pendingPrompt) canDispatchAfterIdle() bool {

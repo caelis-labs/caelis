@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -291,7 +292,11 @@ func validateConstraints(in sandbox.Constraints) error {
 		if strings.TrimSpace(rule.Path) == "" {
 			return fmt.Errorf("path_rules[%d].path is required", i)
 		}
-		if !oneOf(string(rule.Access), string(sandbox.PathAccessReadWrite), string(sandbox.PathAccessHidden)) {
+		if rule.Access == sandbox.PathAccessWriteFile {
+			if !filepath.IsAbs(rule.Path) || !filepath.IsAbs(rule.Physical) {
+				return fmt.Errorf("path_rules[%d] requires absolute file paths", i)
+			}
+		} else if !oneOf(string(rule.Access), string(sandbox.PathAccessReadWrite), string(sandbox.PathAccessHidden)) {
 			return fmt.Errorf("path_rules[%d].access %q is unsupported", i, rule.Access)
 		}
 	}

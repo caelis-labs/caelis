@@ -1,17 +1,17 @@
 package gatewayapp
 
 import (
-	"context"
 	"fmt"
 
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 )
 
-func newApplicationNativeTools(exec *applicationExecutionRuntime, nativeTools []string) ([]tool.Tool, error) {
+func workspaceTools(exec sandbox.Runtime, nativeTools []string) ([]tool.Tool, error) {
 	if exec == nil {
-		return nil, fmt.Errorf("gatewayapp: application native execution is unavailable")
+		return nil, fmt.Errorf("gatewayapp: workspace execution is unavailable")
 	}
 	if nativeTools == nil {
 		nativeTools = sessionprofile.NativeToolNames()
@@ -33,17 +33,4 @@ func newApplicationNativeTools(exec *applicationExecutionRuntime, nativeTools []
 		}
 	}
 	return result, nil
-}
-
-type applicationBoundResourceTool struct {
-	tool.Tool
-	runtime *applicationExecutionRuntime
-}
-
-func (t applicationBoundResourceTool) Call(ctx context.Context, call tool.Call) (tool.Result, error) {
-	// Approval can resume after the Session or workspace binding has closed.
-	if err := t.runtime.checkActive(ctx); err != nil {
-		return tool.Result{}, err
-	}
-	return t.Tool.Call(ctx, call)
 }

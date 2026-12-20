@@ -83,9 +83,14 @@ func httpErrorCode(status int) errorcode.Code {
 }
 
 type providerHTTPError struct {
-	cause error
-	code  errorcode.Code
-	after time.Duration
+	cause             error
+	code              errorcode.Code
+	after             time.Duration
+	unsupportedEffort bool
+}
+
+func (e *providerHTTPError) Is(target error) bool {
+	return target == model.ErrUnsupportedReasoningEffort && e.unsupportedEffort
 }
 
 func (e *providerHTTPError) Error() string             { return e.cause.Error() }
@@ -102,12 +107,20 @@ func newProviderHTTPError(status int, body string, header http.Header, cause err
 	// Code is a string in compatible APIs and a number in Google's native
 	// errors. Decode it independently so numeric codes cannot discard details.
 	var payload struct {
-		Error providerErrorPayload `json:"error"`
+		Error struct {
+			providerErrorPayload
+			Param json.RawMessage `json:"param"`
+		} `json:"error"`
 	}
+	var unsupportedEffort bool
 	if json.Unmarshal([]byte(body), &payload) == nil {
 		var specific string
 		_ = json.Unmarshal(payload.Error.Code, &specific)
 		specific = strings.ToLower(strings.TrimSpace(specific))
+		if (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) &&
+			isEffortRejection(specific, payload.Error.Param) {
+			unsupportedEffort = true
+		}
 		terminal, delay := googleErrorDetails(payload.Error.Details)
 		after = max(after, delay)
 		if status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusPaymentRequired {
@@ -135,7 +148,16 @@ func newProviderHTTPError(status int, body string, header http.Header, cause err
 			}
 		}
 	}
-	return &providerHTTPError{cause: cause, code: code, after: after}
+	return &providerHTTPError{cause: cause, code: code, after: after, unsupportedEffort: unsupportedEffort && code == errorcode.InvalidArgument}
+}
+
+// A generic 400 or a diagnostic mentioning reasoning is insufficient.
+func isEffortRejection(code string, raw json.RawMessage) bool {
+	if code != "unsupported_value" && code != "unsupported_parameter" {
+		return false
+	}
+	var param string
+	return json.Unmarshal(raw, &param) == nil && (param == "reasoning.effort" || param == "reasoning_effort")
 }
 
 func retryAfter(header http.Header, now time.Time) time.Duration {

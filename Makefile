@@ -7,6 +7,8 @@ BUILD_KIND ?= $(if $(filter dev,$(BUILD_VERSION)),dev,release)
 BUILD_ID ?= $(COMMIT)@$(DATE)
 LDFLAGS ?= -X github.com/caelis-labs/caelis/internal/version.Version=$(BUILD_VERSION) -X github.com/caelis-labs/caelis/internal/version.Commit=$(COMMIT) -X github.com/caelis-labs/caelis/internal/version.Date=$(DATE) -X github.com/caelis-labs/caelis/internal/version.BuildID=$(BUILD_ID) -X github.com/caelis-labs/caelis/internal/version.BuildKind=$(BUILD_KIND)
 GOFILES_CMD = if command -v rg >/dev/null 2>&1; then rg --files -0 -g '*.go'; else find . -type f -name '*.go' ! -path './.git/*' ! -path './.tmp/*' -print0; fi
+# Set the full suite default before the fallback for focused targets.
+test: GO_TEST_TIMEOUT ?= 10m
 GO_TEST_TIMEOUT ?= 5m
 ifeq ($(OS),Windows_NT)
 BASH ?= $(shell git --exec-path)/../../../bin/bash.exe
@@ -16,8 +18,6 @@ export GOFLAGS
 else
 BASH ?= bash
 PYTHON ?= python3
-# application_resources_unix_test.go is only built on Unix.
-PRODUCT_PROFILE_UNIX = TestApplicationArtifactFIFOReplacementDoesNotBlockDrain|
 endif
 EVAL_REGRESSION_SELECTOR ?= ^TestRegression
 TUI_GOLDEN_SELECTOR ?= ^(TestExperimentalRenderedGoldenAndTerminal|TestTeamCellFocusRenderedFrames|TestRegressionACPEventstreamToolCallFrame120x32)$$
@@ -33,7 +33,7 @@ PRODUCT_SUBAGENT_SELECTOR ?= ^(TestRunnerActionSummaryKeepsFinalizingIntentAcros
 PRODUCT_CONTROL_CLIENT_SELECTOR ?= ^(TestStateServiceDoesNotStarveWhileSessionRevisionChanges|TestStateServiceReconnectSucceedsDuringContinuousPublish)$$
 PRODUCT_WIRE_SELECTOR ?= ^TestEveryProductionEnvelopeVariantConformsToOpenAPI$$
 PRODUCT_DIAGNOSTICS_SELECTOR ?= ^(TestRuntimeDiagnosticsLoggerWritesPrivateJSONLFile|TestBoundedDiagnosticWriterKeepsOneSizeBoundedBackup)$$
-PRODUCT_PROFILE_SELECTOR ?= ^(TestApplicationHostHTTPA01A02A03A09A10|TestSessionRuntimeClosurePreventsDelayedNativeEffects|TestApplicationResourceBridgeRoundTrip|$(PRODUCT_PROFILE_UNIX)TestDormantSessionRuntimeStateHasNoLiveHandleWithoutActivation|TestApplicationPromptDuringIndependentSessionCommitHTTP)$$
+PRODUCT_PROFILE_SELECTOR ?= ^(TestSessionAssemblyParityHTTP|TestApplicationHostHTTPA01A02A03A09A10|TestSessionRuntimeClosurePreventsDelayedNativeEffects|TestApplicationProfileBotToolSetsReachProviderAndCodeModeHTTP|TestDormantSessionRuntimeStateHasNoLiveHandleWithoutActivation|TestApplicationPromptDuringIndependentSessionCommitHTTP)$$
 # Local and sandboxed runs reuse a stable repository cache. CI keeps its
 # standard cache paths so runner-level cache integrations remain effective.
 ifeq ($(strip $(CI)),)

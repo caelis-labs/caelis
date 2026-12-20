@@ -104,3 +104,29 @@ func TestConnectModelCompletionReportsConfiguredCatalogFailure(t *testing.T) {
 		t.Fatalf("model candidates = %#v, error = %v; want catalog failure", models, err)
 	}
 }
+
+func TestConnectModelCompletionDistinguishesLunaProtocols(t *testing.T) {
+	const chat = "openai/gpt-6-luna"
+	const base = "http://127.0.0.1:3425/v1"
+	for _, tc := range []struct {
+		connected ModelChoice
+		want      string
+	}{
+		{ModelChoice{Provider: "magpie", BaseURL: base, Model: chat}, modelconfig.MagpieLunaDecisions},
+		{ModelChoice{Provider: "magpie", BaseURL: base, Model: chat, EndpointID: "decisions", Judgment: true}, chat},
+	} {
+		driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+			ListChoicesFn: func(context.Context, session.SessionRef) ([]ModelChoice, error) {
+				return []ModelChoice{tc.connected}, nil
+			},
+			ConnectionModelsFn: func(context.Context, modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
+				return []modelconfig.SelectableModel{{Name: chat}, {Name: modelconfig.MagpieLunaDecisions, Judgment: true}}, nil
+			},
+		}}, "", "")
+		state := connectwizard.ConnectWizardState{Provider: "magpie", BaseURL: base}
+		models, err := driver.CompleteSlashArg(t.Context(), "connect-models:"+state.EncodeCompletionState(), "", 20)
+		if err != nil || !slices.Equal(slashCandidateValues(models), []string{tc.want}) {
+			t.Fatalf("candidates=%+v error=%v", models, err)
+		}
+	}
+}

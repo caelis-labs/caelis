@@ -11,6 +11,16 @@ import (
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
+// Control commands (especially credential and plugin wizards) must never
+// enter the raw preview path. Dynamic commands are resolved asynchronously.
+func (m *Model) previewUserInput(line string) bool {
+	switch slashCommandName(line) {
+	case "connect", "plugin":
+		return false
+	}
+	return !m.isConfiguredSlashControlLine(line)
+}
+
 // slashCommandEcho selects the transcript text for commands that complete in
 // the TUI. Agent, Skill, and prompt input take their echo from Control.
 func (m *Model) slashCommandEcho(execLine, displayLine string) string {
@@ -64,10 +74,9 @@ func (m *Model) appendUserNarrativeBlock(block *UserNarrativeBlock) {
 }
 
 type gatewayUserEchoOptions struct {
-	displayLine    string
-	appendLine     string
-	dequeueNeedles []string
-	event          TranscriptEvent
+	displayLine string
+	appendLine  string
+	event       TranscriptEvent
 }
 
 // userNarrativeBlockID binds a finalized user event to its document block.
@@ -86,11 +95,16 @@ func userNarrativeBlockID(event TranscriptEvent) string {
 	return ""
 }
 
-// applyGatewayUserEcho displays accepted input from Control, never submission
-// intent. A duplicate event cannot consume another pending input with the same
-// text. Queue matching affects status only, not whether a message is displayed.
+// applyGatewayUserEcho is the sole owner of formal user document blocks.
 func (m *Model) applyGatewayUserEcho(opts gatewayUserEchoOptions) tea.Model {
 	displayLine := strings.TrimSpace(opts.displayLine)
+	operationID := ""
+	if (opts.event.Scope == ACPProjectionMain || opts.event.Scope == ACPProjectionParticipant) && opts.event.InputStatus == "applied" && (m.currentSessionID == "" || opts.event.SessionID == m.currentSessionID) {
+		operationID = opts.event.InputOperationID
+		if m.pendingQueue.matchGatewayEcho(operationID, opts.event.TurnID) {
+			m.markViewportStructureDirty()
+		}
+	}
 	messageKey := ""
 	if id := opts.event.MessageID; id != "" {
 		messageKey = fmt.Sprintf("%q:%q:%q:%q", opts.event.Scope, opts.event.ScopeID, opts.event.TurnID, id)
@@ -100,6 +114,9 @@ func (m *Model) applyGatewayUserEcho(opts gatewayUserEchoOptions) tea.Model {
 			block, ok := item.(*UserNarrativeBlock)
 			if !ok || block.observedMessage != messageKey || (!opts.event.Replacement && !block.observedReplacement) {
 				continue
+			}
+			if operationID != "" {
+				block.operationID, block.inputTurnID = operationID, opts.event.TurnID
 			}
 			if opts.event.Replacement {
 				block.Raw = displayLine
@@ -118,20 +135,24 @@ func (m *Model) applyGatewayUserEcho(opts gatewayUserEchoOptions) tea.Model {
 		}
 	}
 	if displayLine == "" && !opts.event.Replacement {
+		if operationID != "" {
+			m.syncViewportContent()
+		}
 		return m
 	}
 	blockID := userNarrativeBlockID(opts.event)
+	if operationID != "" {
+		// The same applied input can arrive in a new projection on replay.
+		blockID = fmt.Sprintf("user:input:%q:%q:%q:%q", opts.event.Scope, opts.event.SessionID, opts.event.TurnID, operationID)
+	}
 	if blockID != "" {
 		if _, exists := m.doc.index[blockID]; exists {
 			return m
 		}
 	}
-	needles := append([]string(nil), opts.dequeueNeedles...)
-	needles = append(needles, displayLine)
-	if !opts.event.Replacement {
-		m.pendingQueue.matchGatewayEcho(needles...)
-	}
 	block := NewUserNarrativeBlock(displayLine)
+	block.operationID = operationID
+	block.inputTurnID = opts.event.TurnID
 	block.observedMessage = messageKey
 	block.observedReplacement = opts.event.Replacement
 	if blockID != "" {

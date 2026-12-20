@@ -15,8 +15,13 @@ fi
 
 github_latest="$(gh api "/repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
 if [[ "${github_latest}" != "${tag}" ]]; then
-  echo "${tag} is not GitHub's latest release (${github_latest}); leaving R2 unchanged"
-  exit 0
+  if [[ "${tag}" == *-* ]]; then
+    echo "Skipping R2 for prerelease ${tag}; GitHub latest is ${github_latest}"
+    exit 0
+  fi
+  # npm depends on this job's success, even if GitHub latest changes later.
+  echo "::error::R2 unchanged for ${tag} (GitHub latest: ${github_latest:-unknown}). Rerun publish-r2 only when ${tag} is latest." >&2
+  exit 1
 fi
 
 version="${tag#v}"
@@ -111,6 +116,9 @@ printf '%s\n' "${tag}" > "${work_dir}/latest.txt"
 r2 s3 cp "${work_dir}/latest.txt" "s3://${R2_BUCKET}/latest.txt" \
   --content-type 'text/plain; charset=utf-8' \
   --cache-control 'public, max-age=60, must-revalidate'
+
+r2 s3 cp "s3://${R2_BUCKET}/latest.txt" "${work_dir}/r2-readback/latest.txt" --no-progress
+cmp "${work_dir}/latest.txt" "${work_dir}/r2-readback/latest.txt"
 
 # Retain prior releases. Removing immutable artifacts requires separate approval.
 echo "Published ${tag} to R2 and updated latest.txt"

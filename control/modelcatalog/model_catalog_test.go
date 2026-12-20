@@ -139,3 +139,21 @@ func TestRetiredMiMoModelsKeepCapabilitiesWithoutRecommendations(t *testing.T) {
 }
 
 func sameStrings(a, b []string) bool { return slices.Equal(a, b) }
+
+func TestLowestReasoningEffort(t *testing.T) {
+	for _, tc := range []struct {
+		levels []string
+		want   string
+	}{
+		{nil, ""}, {[]string{"", "  ", "auto", "opaque"}, ""},
+		{[]string{"high", "none", "low"}, "none"},
+		{[]string{"medium", "LOW", "low", " minimal "}, "minimal"},
+		{[]string{"medium", "xhigh", "low"}, "low"},
+		{[]string{"ultra", "very-high", "max"}, "xhigh"},
+		{[]string{"high", "", "medium"}, "medium"},
+	} {
+		if got := LowestReasoningEffort(tc.levels); got != tc.want {
+			t.Errorf("lowest(%q) = %q, want %q", tc.levels, got, tc.want)
+		}
+	}
+}

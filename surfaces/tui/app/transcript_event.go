@@ -61,17 +61,6 @@ func directedParticipantUserDisplay(event TranscriptEvent) string {
 	return address + " " + text
 }
 
-func directedParticipantUserDequeueText(event TranscriptEvent) string {
-	if event.Scope != ACPProjectionParticipant {
-		return strings.TrimSpace(event.Text)
-	}
-	return firstNonEmpty(
-		strings.TrimSpace(asString(event.Meta[session.MetaDisplayInput])),
-		strings.TrimSpace(asString(event.Meta["display_title"])),
-		strings.TrimSpace(event.Text),
-	)
-}
-
 func participantSlashNameFromHandle(handle string) string {
 	handle = strings.TrimSpace(handle)
 	if handle == "" {

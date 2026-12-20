@@ -8,6 +8,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/google/uuid"
 
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
@@ -652,8 +653,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.Send) {
+			m.paste.send = true
 			return m, nil
 		}
+	}
+	if key.Matches(msg, m.keys.Back) && m.cancelDraftImage(nil) {
+		return m, nil
 	}
 	m.refreshCompletionOverlaysBeforeAccept(msg)
 	if handled, cmd := m.handleActiveCompletionKey(msg); handled {
@@ -1147,14 +1152,17 @@ func terminalColorReportState(text string) terminalResponseFragmentMatch {
 }
 
 func (m *Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
+	if state := m.sessionPicker; state != nil {
+		if state.editing {
+			state.search(state.query + sessionPickerLabel(msg.Content))
+		}
+		return m, nil
+	}
 	if m.activePrompt != nil {
 		return m, m.handlePromptPaste(msg)
 	}
 	if m.wizardOverlay != nil {
 		return m, m.handleWizardOverlayPaste(msg)
-	}
-	if m.sessionPicker != nil {
-		return m, nil
 	}
 	if m.subagentOverlay != nil {
 		return m, m.handleSubagentOverlayPaste(msg)
@@ -1350,6 +1358,7 @@ func (m *Model) submitLineWithDisplayAndAttachments(execLine string, displayLine
 }
 
 type submitLineOptions struct {
+	operationID      string
 	recordHistory    bool
 	forceIdle        bool
 	preserveComposer bool
@@ -1358,6 +1367,7 @@ type submitLineOptions struct {
 }
 
 type resolvedSubmission struct {
+	target         appserver.TurnTarget
 	uiMode         SubmissionMode
 	gatewayMode    SubmissionMode
 	deferUntilIdle bool
@@ -1416,17 +1426,33 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		localID = m.allocateSubmissionID()
 	}
 	attachments = cloneAttachments(attachments)
-	displayLine = strings.TrimSpace(displayLine)
+	submitImages(attachments)
+	operationID := opts.operationID
 	switch mode {
 	case SubmissionModeOverlay:
 		m.openBTWOverlay(execLine)
 	default:
 		m.dismissWelcomeCard()
-		if alreadyRunning {
+		if m.cfg.ExecuteLine != nil && m.previewUserInput(execLine) {
+			if operationID == "" {
+				operationID = uuid.NewString()
+			}
+			m.markViewportStructureDirty()
+		}
+		if alreadyRunning || operationID != "" {
+			// Keep the typed text for presentation. Attachment markers are rebuilt
+			// by the composer and must never expose the internal token characters.
+			preview := displayLine
+			if raw := m.textarea.Value(); opts.recordHistory && len(m.inputAttachments) == 0 && len(attachments) == 0 && strings.TrimSpace(raw) == execLine && raw != "" {
+				preview = raw
+			}
 			m.pendingQueue.enqueue(pendingPromptEnqueueOptions{
+				turnID:         resolved.target.TurnID,
+				operationID:    operationID,
+				initial:        !alreadyRunning,
 				localID:        localID,
 				execLine:       execLine,
-				displayLine:    displayLine,
+				displayLine:    preview,
 				attachments:    attachments,
 				deferUntilIdle: deferUntilIdle,
 			})
@@ -1442,8 +1468,10 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		m.historyDraftAttachments = nil
 	}
 	submission := Submission{
+		expectedTarget: resolved.target,
+		OperationID:    operationID,
 		Text:           strings.TrimSpace(execLine),
-		DisplayText:    displayLine,
+		DisplayText:    strings.TrimSpace(displayLine),
 		Attachments:    attachments,
 		Mode:           resolved.gatewayMode,
 		localID:        localID,
@@ -1523,6 +1551,24 @@ func (m *Model) resolveSubmission(execLine string, alreadyRunning bool) resolved
 	uiMode := m.submissionModeForLine(execLine)
 	canSubmitNow := true
 	if alreadyRunning && uiMode != SubmissionModeOverlay && !isSessionSelectionLine(execLine) {
+		// A provisional image submission has no Turn to steer yet.
+		for _, pending := range m.pendingQueue {
+			if pending.initial && pending.state == pendingPromptDispatchScheduled {
+				for _, item := range pending.attachments {
+					if item.preparation != nil {
+						return resolveSubmissionModes(uiMode, true, false)
+					}
+				}
+			}
+		}
+		if service, ok := m.cfg.ControlService.(interface{ RunningPromptTarget() appserver.TurnTarget }); ok {
+			target := service.RunningPromptTarget()
+			resolved := resolveSubmissionModes(uiMode, alreadyRunning, target.HandleID != "" && target.RunID != "" && target.TurnID != "")
+			if !resolved.deferUntilIdle {
+				resolved.target = target
+			}
+			return resolved
+		}
 		canSubmitNow = m.canSubmitRunningPromptNow()
 	}
 	return resolveSubmissionModes(uiMode, alreadyRunning, canSubmitNow)
@@ -1573,11 +1619,11 @@ func (m *Model) executeLineCmd(submission Submission) tea.Cmd {
 		if !ok {
 			return msg
 		}
-		if submission.Mode == SubmissionModeActiveTurn && result.Err != nil && !result.Interrupted {
+		if (submission.Mode == SubmissionModeActiveTurn || submission.OperationID != "") && result.Err != nil && !result.Interrupted {
 			// A failed steer does not end the main turn that was already running.
 			// Preserve Control's effect certainty so only a proven no-effect
 			// outcome can restore a safely retriable draft.
-			result.ContinueRunning = true
+			result.ContinueRunning = result.ContinueRunning || submission.Mode == SubmissionModeActiveTurn
 			failed := submission
 			failed.Attachments = cloneAttachments(submission.Attachments)
 			result.FailedSubmission = &failed
@@ -1631,7 +1677,9 @@ func (m *Model) canSubmitRunningPromptNow() bool {
 
 func (m *Model) submitPendingPrompt(prompt pendingPrompt) (tea.Model, tea.Cmd) {
 	return m.submitLineWithDisplayAndAttachmentsOptions(prompt.execLine, prompt.displayLine, prompt.attachments, submitLineOptions{
-		localID: prompt.localID,
+		localID:          prompt.localID,
+		operationID:      prompt.operationID,
+		preserveComposer: true,
 	})
 }
 
@@ -1640,6 +1688,7 @@ func (m *Model) submitPendingPromptAsIdle(prompt pendingPrompt) (tea.Model, tea.
 		forceIdle:        true,
 		preserveComposer: true,
 		localID:          prompt.localID,
+		operationID:      prompt.operationID,
 	})
 }
 

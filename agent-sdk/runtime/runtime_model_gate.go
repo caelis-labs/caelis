@@ -21,6 +21,7 @@ type autoCompactDecision struct {
 	Model            model.LLM
 	Request          *model.Request
 	SourceThroughSeq uint64
+	historyCount     int // positive only for a projected prefix before unsampled input
 }
 
 type autoCompactRequiredError struct {
@@ -104,6 +105,11 @@ func (l *autoCompactGatedLLM) WebSearchUnavailableReason() string {
 
 func (*autoCompactGatedLLM) TracksInvocations() {}
 
+// UsesProviderExecutedTools preserves the actual provider's replay restriction.
+func (l *autoCompactGatedLLM) UsesProviderExecutedTools(req *model.Request) bool {
+	return model.UsesProviderExecutedTools(l.inner, req)
+}
+
 func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) iter.Seq2[*model.StreamEvent, error] {
 	return func(yield func(*model.StreamEvent, error) bool) {
 		if l == nil || l.inner == nil {
@@ -120,16 +126,24 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 			return
 		}
 		decision, err := l.runtime.autoCompactDecisionBeforeModelRequest(ctx, l.sessionRef, l.inner, req)
-		if err != nil {
+		// A local budget rejection applies to this assembly. An existing
+		// candidate may already cover large tool results before a correction.
+		// Only durable adoption can supersede that rejection and force a rebuild.
+		var local *compactionFailureError
+		if err != nil && (!errors.As(err, &local) || !model.IsContextOverflow(err)) {
 			yield(nil, err)
 			return
 		}
-		hard := strings.TrimSpace(decision.Reason) != ""
+		hard := err != nil || strings.TrimSpace(decision.Reason) != ""
 		if adopted, asyncErr := l.asyncCompactionBoundary(ctx, req, hard, false); asyncErr != nil {
 			yield(nil, asyncErr)
 			return
 		} else if adopted != nil {
 			yield(nil, &asyncCompactAdoptedError{checkpoint: adopted})
+			return
+		}
+		if err != nil {
+			yield(nil, err)
 			return
 		}
 		if hard {
@@ -250,12 +264,41 @@ func (r *Runtime) autoCompactDecisionBeforeModelRequest(
 		decision.Request = model.CloneRequest(req)
 		return decision, nil
 	}
-	if !view.eligible {
+	trigger := evaluateWatermark(view.usage, r.compaction)
+	overBudget := view.usage.TotalTokens > view.usage.EffectiveInputBudget
+	// An embedding's static prefix allowance can exceed the final resolved
+	// instructions. It can trigger planning, but cannot prove an overflow.
+	if overBudget && view.usage.Source == compact.UsageSourceEstimated && view.usage.EstimatedPrefixTokens > 0 {
+		overBudget = estimateModelRequestTokens(req) > view.usage.EffectiveInputBudget
+	}
+	if !trigger.ShouldCompact && !overBudget {
 		return decision, nil
 	}
-	trigger := evaluateWatermark(view.usage, r.compaction)
-	if !trigger.ShouldCompact {
+	if !view.progress {
+		// Before the first answer only history preceding the new input can
+		// shrink. Project a complete prefix without the current question.
+		prefix, count, err := view.historyBeforeInput(ctx, llm, req)
+		if err != nil {
+			if !model.IsContextOverflow(err) {
+				return decision, err
+			}
+			if overBudget {
+				// This is a local admission failure, not a provider rejection
+				// that could be recovered by replaying the same history.
+				return decision, &compactionFailureError{cause: err}
+			}
+			return decision, nil
+		}
+		decision.historyCount = count
+		req = prefix
+	} else if !view.eligible {
+		if overBudget {
+			return decision, &compactionFailureError{cause: noCompactionPrefix("rebuilt request exceeds the effective input budget")}
+		}
 		return decision, nil
+	}
+	if overBudget {
+		trigger.Reason = "context_limit"
 	}
 	decision.Reason = modelRequestWatermarkReason(trigger.Reason)
 	decision.Kind = compactionRecoveryKindWatermark
@@ -296,6 +339,9 @@ func (r *Runtime) autoCompactDecisionAfterModelRequestFailure(
 }
 
 type autoCompactModelRequestView struct {
+	active           session.Session
+	events, delta    []*session.Event
+	progress         bool
 	usage            compact.UsageSnapshot
 	sourceThroughSeq uint64
 	overflowReplay   bool
@@ -321,27 +367,25 @@ func (r *Runtime) autoCompactModelRequestView(
 	events := loaded.Events
 	events = mainInvocationEvents(events)
 	delta := compact.EventsAfterLatestCompact(events)
-	if len(delta) == 0 {
-		return autoCompactModelRequestView{sourceThroughSeq: session.LastEventSeq(events)}, true, nil
-	}
-	usage, prefixChanged := usageForModelRequest(events, llm, req, r.compaction)
+	usage, _ := usageForModelRequest(events, llm, req, r.compaction)
 	replay := false
-	inputs, recovering := ctx.Value(overflowReplayKey{}).([]*session.Event)
+	rebuild, _ := ctx.Value(compactionReplayKey{}).(compactionReplay)
+	recovering := rebuild.kind == compactionRecoveryKindOverflow
 	if recovering && estimateModelRequestTokens(req) > compactionBudget(llm, r.compaction) {
-		source, _ := overflowCompactionEvents(events, inputs)
+		source, _ := overflowCompactionEvents(events, rebuild.inputs)
 		replay = len(compact.EventsAfterLatestCompact(source)) > 0
 	}
+	progress := autoCompactGateHasModelProgress(delta)
 	return autoCompactModelRequestView{
+		active: loaded.Session, events: events, delta: delta, progress: progress,
 		overflowReplay:   replay,
 		usage:            usage,
 		sourceThroughSeq: session.LastEventSeq(events),
-		eligible:         !recovering && usage.EffectiveInputBudget > 0 && (prefixChanged || autoCompactGateHasModelProgress(delta)),
+		eligible:         !recovering && usage.EffectiveInputBudget > 0 && progress,
 	}, true, nil
 }
 
-// Model-request gates only compact after the current user message has model/tool
-// progress. If no user event exists after the latest checkpoint, any model/tool
-// progress in the delta remains eligible.
+// Without model/tool progress, the full request includes unsampled input.
 func autoCompactGateHasModelProgress(events []*session.Event) bool {
 	start := 0
 	for i := len(events) - 1; i >= 0; i-- {

@@ -2,8 +2,6 @@ package gatewayapp_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -178,25 +176,6 @@ func TestApplicationProfileChildHTTPIsolationAndRecovery(t *testing.T) {
 	if bound.Profile.Execution != profile.Execution || len(bound.Profile.Tools) != 0 || len(bound.Profile.MCPServers) != 1 || len(bound.Profile.SkillRoots) != 1 {
 		t.Fatalf("profile inherited incorrectly: %+v", bound.Profile)
 	}
-	childBytes := []byte("CHILD_RESOURCE_BYTES")
-	digest := sha256.Sum256(childBytes)
-	resource, err := resourceResult(client.CreateSessionResource(ctx, appserver.SessionResourceRequest{WriteBase: appserver.WriteBase{OperationID: "child-resource", SessionID: child}, Name: "child-data", MediaType: "application/octet-stream", Data: childBytes, SHA256: hex.EncodeToString(digest[:])}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		who *httpclient.Client
-		sid string
-	}{{client, created.SessionID}, {foreign, child}} {
-		if _, err := test.who.SessionResourceContent(ctx, test.sid, resource.ID); err == nil {
-			t.Fatal("child resource escaped its exact Session/scope")
-		}
-	}
-	read, err := client.SessionResourceContent(ctx, child, resource.ID)
-	if err != nil || string(read.Data) != string(childBytes) {
-		t.Fatalf("child resource owner: %+v %v", read, err)
-	}
-
 	if _, err = foreign.InspectSession(ctx, appserver.StateRequest{SessionID: child}); errorcode.CodeOf(err) != errorcode.PermissionDenied && errorcode.CodeOf(err) != errorcode.NotFound {
 		t.Fatalf("foreign child observation: %v", err)
 	}
@@ -306,11 +285,6 @@ func TestApplicationProfileChildHTTPIsolationAndRecovery(t *testing.T) {
 	if reconnect.State.SessionID != child || reconnect.State.Run.Active {
 		t.Fatalf("recovered child state: %+v", reconnect.State)
 	}
-	retainedResource, err := client.SessionResourceContent(ctx, child, resource.ID)
-	if err != nil || retainedResource.Resource.ID != resource.ID || string(retainedResource.Data) != string(childBytes) {
-		t.Fatalf("resource recovery lost exact binding: %+v %v", retainedResource, err)
-	}
-
 }
 
 // TestApplicationChildMCPStartupHelper keeps initialization pending until the

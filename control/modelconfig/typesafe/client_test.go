@@ -23,6 +23,7 @@ func TestClientValidatesResponsesAndDoesNotExposeErrorBodies(t *testing.T) {
 		{"rounded down", `{"model":"jev","answers":{"route":{"type":"choice","choice":"yes","confidence":0.8,"probabilities":{"yes":0.90,"no":0.09}}}}`, 200, true},
 		{"rounded up", `{"model":"jev","answers":{"route":{"type":"choice","choice":"yes","confidence":0.8,"probabilities":{"yes":0.92,"no":0.09}}}}`, 200, true},
 		{"beyond rounding tolerance", `{"model":"jev","answers":{"route":{"type":"choice","choice":"yes","confidence":0.8,"probabilities":{"yes":0.90,"no":0.08}}}}`, 200, false},
+		{"null competitor", `{"model":"jev","answers":{"route":{"type":"choice","choice":"yes","confidence":1,"probabilities":{"yes":1,"no":null}}}}`, 200, false},
 		{"unknown choice", `{"model":"jev","answers":{"route":{"type":"choice","choice":"injected","confidence":1,"probabilities":{"yes":1,"no":0}}}}`, 200, false},
 		{"choice mismatch", `{"model":"jev","answers":{"route":{"type":"choice","choice":"yes","confidence":1,"probabilities":{"yes":0,"no":1}}}}`, 200, false},
 		{"missing answer", `{"model":"jev","answers":{}}`, 200, false},

@@ -76,6 +76,11 @@ type Event struct {
 	// inputs only: Surfaces must not persist them as a second transcript.
 	SourceEventID      string
 	SourceProjectionID string
+	// SessionID is distinct from ScopeID, which can be a Turn or delegation.
+	SessionID string
+	// InputOperationID and InputStatus correlate local intent across replay.
+	InputOperationID string
+	InputStatus      string
 	// ResultSequence is the durable position of a visible main Assistant result.
 	ResultSequence uint64
 	// DeliveryMode distinguishes parent Session summaries from the Task-owned
@@ -168,8 +173,10 @@ type Event struct {
 	Reason     string
 	StopReason string
 
-	Usage        *session.UsageSnapshot
-	UsageReplace bool
+	// CheckpointEstimate is a projected context size, never provider usage.
+	CheckpointEstimate *ContextEstimate
+	Usage              *session.UsageSnapshot
+	UsageReplace       bool
 
 	RawSessionUpdate string
 	RawUpdate        json.RawMessage
@@ -178,4 +185,10 @@ type Event struct {
 	// transcript state authoritative.
 	AnchorToolCallID string
 	AnchorToolName   string
+}
+
+// ContextEstimate describes the locally projected prompt after compaction.
+type ContextEstimate struct {
+	TotalTokens         int
+	ContextWindowTokens int
 }

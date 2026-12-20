@@ -220,7 +220,9 @@ func TestDefaultModeRestrictsWriteRoots(t *testing.T) {
 	if decision.Action != policy.ActionAskApproval {
 		t.Fatalf("Action = %q, want ask_approval for outside write", decision.Action)
 	}
-	if !hasPathRule(decision.Constraints.PathRules, testOutsidePath(), sandbox.PathAccessReadWrite) {
+	if !hasPathRule(decision.Constraints.PathRules, testOutsidePath(), sandbox.PathAccessWriteFile) ||
+		hasPathRule(decision.Constraints.PathRules, testOutsidePath(), sandbox.PathAccessReadWrite) ||
+		sandbox.ConstraintsRequestExplicitHost(decision.Constraints) {
 		t.Fatalf("PathRules = %#v, want scoped write grant for outside path", decision.Constraints.PathRules)
 	}
 	if got := decision.Metadata["risk_class"]; got != "path_escape" {
@@ -344,7 +346,7 @@ func TestDefaultModeAllowsUserConfigReadsButRequiresWriteGrant(t *testing.T) {
 	if decision.Action != policy.ActionAskApproval {
 		t.Fatalf("WRITE action = %q, want ask_approval without explicit grant", decision.Action)
 	}
-	if !hasPathRule(decision.Constraints.PathRules, configPath, sandbox.PathAccessReadWrite) {
+	if !hasPathRule(decision.Constraints.PathRules, configPath, sandbox.PathAccessWriteFile) {
 		t.Fatalf("PathRules = %#v, want scoped write grant for config path", decision.Constraints.PathRules)
 	}
 }

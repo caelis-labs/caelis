@@ -9,6 +9,27 @@ Presentation Surfaces -> Control -> Agent Runtime / SDK
 Physical package movement is not an architecture goal. Ownership follows
 semantics, and each capability has one authoritative data path.
 
+## Session assembly
+
+The TUI adapter and Control HTTP submit to the same Host. An ordinary Session
+(including a native Bot Worker) derives its defaults from the Host. A Session
+created with a profile (including a Bot resident) supplies explicit selections,
+an immutable execution boundary and a revision owner. Both become
+`effectiveSessionConfig` in `app/gatewayapp/reconfigure.go`. One builder installs
+the sandbox, policy, Skill catalog, MCP source, prompt, tool selection, ACP
+control plane, Runtime, Guardian, kernel AssemblyResolver and Gateway.
+
+The resolver consumes an admitted revision for each unsent request when one
+is present. This keeps updates, revocation and request receipts at the
+authority boundary. AgentSpec construction and provider request composition are
+shared. Only a grant on the originating Session authorizes private extensions.
+Child targets and approval queries stay inside their own creation authority.
+
+`TestSessionAssemblyParityHTTP` compares serialized first and continuation
+requests after a real workspace read through the TUI adapter and both HTTP
+creation forms. The [Session contract](session-profiles.md) describes the
+configuration defaults and lifecycle.
+
 ## Layers
 
 | Layer | Owns | Must not own |
@@ -62,7 +83,7 @@ and acceptance history belong in Git and CI, not in this map.
 | `control/streamspool`, `control/streamspool/file` | Product-neutral Control cache records and the bounded local append-only spool implementation |
 | `control/modelcatalog`, `modelconfig`, `modelprofile`, `placement`, `agentbinding` | Provider and model discovery, credentials/configuration, selectable profiles, placement, and fixed Agent bindings |
 | `control/agents` | External ACP Agent identity, preparation, connection, and configuration |
-| `control/sessionprofile` | Explicit Session execution profiles, revisioned desired configuration, MCP/Skill selection, background activation grants, historical callback receipts and immutable resources; common command admission/receipts remain with `control/appserver` |
+| `control/sessionprofile` | Explicit Session execution profiles, revisioned desired configuration, MCP/Skill selection, background activation grants, historical callback receipts and read-only resource content; common command admission/receipts remain with `control/appserver` |
 | `control/collaboration` | Session-scoped participant discovery, public-result observation, shared messages and reader positions, mailboxes, collaborator prompt slices, and expiring external grants |
 | `control/mcpconfig`, `control/plugin`, `control/status` | MCP assembly inputs, plugin lifecycle, and product status read models |
 | `app/controlserver` | Authenticated HTTP/SSE Host listener, policy, readiness, and drain |

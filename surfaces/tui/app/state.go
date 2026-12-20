@@ -123,16 +123,19 @@ const (
 )
 
 type Config struct {
+	SyncBackground         bool // Direct terminal with OSC 11 support and exit restoration.
 	controllerConfig       map[string]controlprompt.ControllerConfigCommand
 	controllerEpoch        string
 	Experimental           appserver.ExperimentalClient
 	ExperimentalInitialize func(context.Context) (appserver.ServerInfo, error)
 	SubagentInputs         appserver.SubagentInputClient
+	InputReceipts          appserver.OperationClient
 	UIPreferences          appserver.UIPreferencesClient
 	Context                context.Context
 	AppName                string
 	Version                string
 	Workspace              string
+	WorkspaceKey           string // Launch workspace key, paired with the initial Workspace path.
 	ModelAlias             string
 	ShowWelcomeCard        bool
 	WelcomeNotice          string // Optional product announcement; empty uses the default command hint.
@@ -164,11 +167,12 @@ type Config struct {
 	SkillComplete          func(string, int) ([]CompletionCandidate, error)
 	ListSessions           func(context.Context) ([]ResumeCandidate, error)
 	SessionWorkbench       func(context.Context, appserver.SessionWorkbenchRequest) (appserver.SessionWorkbenchPage, error)
+	SetSessionPinned       func(context.Context, string, bool) error
 	AcknowledgeSessionRead func(context.Context, string, appserver.SessionReadReceipt) error
 	SlashArgComplete       func(context.Context, string, string, int) ([]SlashArgCandidate, error)
 	ReadClipboardText      func() (string, error) // Clipboard readers run in commands and may outlive cancellation.
 	WriteClipboardText     func(string) error
-	systemClipboardImages  bool
+	systemClipboardImages  clipboardImageReader
 	HasClipboardImage      func() bool
 	PasteClipboardImage    func() ([]string, string, error) // Second result is the generated temporary image, if any.
 	ClearAttachments       func() []string
@@ -207,6 +211,7 @@ type ResumeCandidate struct {
 	Model        string
 	Workspace    string
 	WorkspaceKey string
+	PinOrder     uint64
 	Unread       bool
 	Failed       bool
 	Age          string
@@ -309,13 +314,14 @@ const (
 
 // inputAttachment is metadata for a sentinel rune in the textarea value.
 // Each token has a stable ID encoded into a Private-Use sentinel so deletes
-// mid-list cannot rebind the wrong payload. Images use Name; pastes use Content.
+// mid-list cannot rebind the wrong payload. Images share a preparation until Name is available. Pastes use Content.
 type inputAttachment struct {
-	ID      uint32
-	Kind    attachmentKind
-	Name    string
-	Offset  int    // rune index of the sentinel in the textarea value
-	Content string // full paste body when Kind == attachmentKindPaste
+	preparation *imagePreparation
+	ID          uint32
+	Kind        attachmentKind
+	Name        string
+	Offset      int    // rune index of the sentinel in the textarea value
+	Content     string // full paste body when Kind == attachmentKindPaste
 }
 
 type planEntryState struct {
@@ -350,6 +356,7 @@ type Model struct {
 	themeCacheKey        string
 	themeName            string
 	terminalBg           color.Color
+	backgroundOwned      bool
 	terminalDark         bool
 	themePicker          *themePickerState
 	noColor              bool
@@ -358,14 +365,17 @@ type Model struct {
 	keys                 appKeyMap
 	help                 help.Model
 
-	width                   int
-	height                  int
-	focused                 bool
-	sessionRead             sessionReadState
-	clipboardImageAvailable bool
-	cancelClipboardProbe    context.CancelFunc
-	paste                   *clipboardPaste
-	nextClipboardProbe      time.Time
+	width                int
+	height               int
+	focused              bool
+	sessionRead          sessionReadState
+	clipboardImageKey    string
+	clipboardHintUntil   time.Time
+	terminalPasteSeq     uint64
+	cancelClipboardProbe context.CancelFunc
+	paste                *clipboardPaste
+	preparing            []*imagePreparation
+	nextClipboardProbe   time.Time
 
 	terminalResponseGuardUntil time.Time
 	terminalResponsePending    string
@@ -394,7 +404,7 @@ type Model struct {
 	nextLiveTurnGeneration uint64
 	submissionDispatches   map[uint64]scheduledSubmissionDispatch
 	compactNoticePair      compactNoticePairState
-	seenCompactCheckpoints map[string]struct{}
+	seenCompactCheckpoints map[string]bool // notice seen, value records canonical budget delivery
 
 	// Task output is transient and independently subscribed from the Session
 	// feed. Spawn output views and RunCommand panels own subscriptions by their
@@ -493,6 +503,7 @@ type Model struct {
 	statusModel                string
 	statusContext              string
 	statusUsageTotal           int
+	statusEstimatedTotal       int
 	statusUsageWindow          int
 	statusUsageControllerEpoch string
 	statusUsageIdentityKnown   bool

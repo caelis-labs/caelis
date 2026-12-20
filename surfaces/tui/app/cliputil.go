@@ -20,11 +20,14 @@ import (
 )
 
 type clipboardCommand struct {
+	onData  func()
+	onImage func(string)
 	name    string
 	args    []string
 	label   string
 	timeout time.Duration
 	stage   func(string) string
+	limit   int
 }
 
 var (
@@ -121,7 +124,7 @@ func readClipboardCommands() []clipboardCommand {
 	case "linux":
 		cmds := make([]clipboardCommand, 0, 3)
 		if clipboardGetenv("WAYLAND_DISPLAY") != "" {
-			cmds = append(cmds, clipboardCommand{name: "wl-paste", args: []string{"--no-newline"}})
+			cmds = append(cmds, clipboardCommand{name: "wl-paste", args: []string{"--type", "text", "--no-newline"}})
 		}
 		cmds = append(cmds,
 			clipboardCommand{name: "xclip", args: []string{"-selection", "clipboard", "-o"}},
@@ -162,13 +165,12 @@ func runClipboardCommand(spec clipboardCommand, input string) error {
 	cmd := exec.CommandContext(ctx, spec.name, spec.args...)
 	winproc.ConfigureHiddenConsole(cmd)
 	cmd.Stdin = strings.NewReader(input)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	stderr, err := runClipboardWriter(cmd)
+	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return formatClipboardCommandError(spec, stderr.String(), fmt.Errorf("timed out after %s", timeout))
+			err = fmt.Errorf("timed out after %s", timeout)
 		}
-		return formatClipboardCommandError(spec, stderr.String(), err)
+		return formatClipboardCommandError(spec, stderr, err)
 	}
 	return nil
 }
@@ -182,14 +184,55 @@ func runClipboardOutputCommand(parent context.Context, spec clipboardCommand) ([
 	winproc.ConfigureHiddenConsole(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	var out clipboardBuffer
+	out.limit = spec.limit
+	out.onImage = spec.onImage
+	out.onData = spec.onData
+	cmd.Stdout = &out
+	err := cmd.Run()
+	if out.exceeded {
+		return nil, errClipboardImageResourceLimit
+	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, formatClipboardCommandError(spec, stderr.String(), fmt.Errorf("timed out after %s", timeout))
 		}
 		return nil, formatClipboardCommandError(spec, stderr.String(), err)
 	}
-	return out, nil
+	return out.buf.Bytes(), nil
+}
+
+// Bound helper output even when the clipboard owner misreports its format.
+const clipboardMaxTransfer = clipboardImageMaxPixels*4 + (1 << 20)
+
+type clipboardBuffer struct {
+	onData   func()
+	onImage  func(string)
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *clipboardBuffer) Write(data []byte) (int, error) {
+	if b.limit > 0 && len(data) > b.limit-b.buf.Len() {
+		b.exceeded = true
+		return 0, errClipboardImageResourceLimit
+	}
+	if len(data) > 0 && b.onData != nil {
+		b.onData()
+		b.onData = nil
+	}
+	n, err := b.buf.Write(data)
+	// macOS and WSL stream a two-line header before the binary payload.
+	if b.onImage != nil {
+		if key, kind, ok := bytes.Cut(b.buf.Bytes(), []byte("\n")); ok && bytes.Contains(kind, []byte("\n")) {
+			if bytes.HasPrefix(kind, []byte("image\n")) {
+				b.onImage(string(key))
+			}
+			b.onImage = nil
+		}
+	}
+	return n, err
 }
 
 func clipboardCommandTimeoutFor(spec clipboardCommand) time.Duration {

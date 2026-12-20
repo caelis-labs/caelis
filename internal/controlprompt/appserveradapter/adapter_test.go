@@ -37,7 +37,11 @@ func TestSessionClientAdapterRoutesMainTurnWritesAndObservationThroughTypedClien
 		},
 	}
 	adapter := newSessionClientAdapterForTest(t, client, &sessionClientAdapterTestParticipantClient{}, "session-1", "cli-tui")
-	turn, err := adapter.Submit(context.Background(), controlprompt.Submission{Text: "hello"})
+	receipts := make(chan string, 2)
+	operation := func(id string) appserver.InputOperation {
+		return appserver.InputOperation{ID: id, OnReceipt: func(r appserver.CommandResult) { receipts <- r.OperationID }}
+	}
+	turn, err := adapter.Submit(context.Background(), controlprompt.Submission{Operation: operation("hello-id"), Text: "hello"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,8 +49,9 @@ func TestSessionClientAdapterRoutesMainTurnWritesAndObservationThroughTypedClien
 		t.Fatalf("Turn = %#v", turn)
 	}
 	if _, err := adapter.Submit(context.Background(), controlprompt.Submission{
-		Text: "continue",
-		Mode: controlprompt.SubmissionModeActiveTurn,
+		Operation: operation("continue-id"),
+		Text:      "continue",
+		Mode:      controlprompt.SubmissionModeActiveTurn,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +89,9 @@ func TestSessionClientAdapterRoutesMainTurnWritesAndObservationThroughTypedClien
 	}
 	if err := turn.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if client.prompt.OperationID != "hello-id" || client.steer.OperationID != "continue-id" || len(receipts) != 2 || <-receipts != "hello-id" || <-receipts != "continue-id" {
+		t.Fatal("input operation or receipt was lost")
 	}
 	if client.prompt.Input != "hello" ||
 		client.steer.Input != "continue" ||

@@ -17,12 +17,13 @@ import (
 const CapabilitySessionWorkbench = "session-workbench-v1"
 
 // SessionWorkbenchRequest pages through the authorized Session directory.
-// A continuation returns a conflict if the visible set of active or unread Sessions
+// By default a continuation returns a conflict if the visible set of active or unread Sessions
 // changes. An empty Cursor starts a new traversal. RefreshIDs rechecks mounted rows.
 type SessionWorkbenchRequest struct {
-	Cursor     string
-	Limit      int
-	RefreshIDs []string
+	Cursor       string
+	Limit        int
+	RefreshIDs   []string
+	UpdatedOrder bool // Page by update time regardless of activity or read receipts.
 }
 
 // SessionWorkbenchRow is the metadata needed to render one Session in the overview.
@@ -35,6 +36,7 @@ type SessionWorkbenchRow struct {
 	Active       bool      `json:"active,omitempty"`
 	Unread       bool      `json:"unread,omitempty"`
 	Failed       bool      `json:"failed,omitempty"`
+	PinOrder     uint64    `json:"pin_order,omitempty,string"` // Newest pin first. Zero is unpinned.
 }
 
 // SessionWorkbenchPage contains the next directory page and explicitly refreshed rows.
@@ -72,7 +74,7 @@ func (c *Client) HasSessionWorkbench() bool {
 	return c.config.SessionWorkbench != nil && c.config.ActiveSessions != nil
 }
 
-// ListSessionWorkbench lists active and unread Sessions before the remaining
+// ListSessionWorkbench by default lists active and unread Sessions before the remaining
 // directory. The same authorization and visibility rules apply to both pages.
 func (c *Client) ListSessionWorkbench(ctx context.Context, principal Principal, req SessionWorkbenchRequest) (SessionWorkbenchPage, error) {
 	if !c.HasSessionWorkbench() {
@@ -105,23 +107,12 @@ func (c *Client) ListSessionWorkbench(ctx context.Context, principal Principal, 
 	for _, id := range activeIDs {
 		active[id] = true
 	}
-	unreadIDs, err := c.config.SessionWorkbench.unreadSessions(ctx, principal)
-	if err != nil {
-		return SessionWorkbenchPage{}, err
-	}
 	var priorityIDs []string
-	if candidates := slices.Concat(activeIDs, unreadIDs); len(candidates) != 0 {
-		// IncludeIDs bounds this lookup and the directory applies principal and visibility filters.
-		visible, err := c.listSessionDirectory(ctx, principal, session.ListSessionsRequest{IncludeIDs: candidates})
+	if !req.UpdatedOrder {
+		priorityIDs, err = c.workbenchPriorityIDs(ctx, principal, activeIDs)
 		if err != nil {
 			return SessionWorkbenchPage{}, err
 		}
-		priorityIDs = make([]string, 0, len(visible.Sessions))
-		for _, row := range visible.Sessions {
-			priorityIDs = append(priorityIDs, row.SessionID)
-		}
-		slices.Sort(priorityIDs)
-		priorityIDs = slices.Compact(priorityIDs)
 	}
 	membership := sessionWorkbenchPriorityFingerprint(priorityIDs)
 	if req.Cursor != "" && cursorMembership != membership {
@@ -198,12 +189,34 @@ func (c *Client) ListSessionWorkbench(ctx context.Context, principal Principal, 
 			result = append(result, SessionWorkbenchRow{
 				SessionID: row.SessionID, WorkspaceKey: row.WorkspaceKey, CWD: row.CWD,
 				Title: row.Title, UpdatedAt: row.UpdatedAt,
-				Active: active[row.SessionID], Unread: state.unread, Failed: state.failed,
+				PinOrder: state.pinOrder, Active: active[row.SessionID], Unread: state.unread, Failed: state.failed,
 			})
 		}
 		return result
 	}
 	return SessionWorkbenchPage{Sessions: project(summaries), Refreshed: project(refreshed), NextCursor: next}, nil
+}
+
+func (c *Client) workbenchPriorityIDs(ctx context.Context, principal Principal, activeIDs []string) ([]string, error) {
+	unreadIDs, err := c.config.SessionWorkbench.unreadSessions(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
+	var priorityIDs []string
+	if candidates := slices.Concat(activeIDs, unreadIDs); len(candidates) != 0 {
+		// IncludeIDs bounds this lookup and the directory applies principal and visibility filters.
+		visible, err := c.listSessionDirectory(ctx, principal, session.ListSessionsRequest{IncludeIDs: candidates})
+		if err != nil {
+			return nil, err
+		}
+		priorityIDs = make([]string, 0, len(visible.Sessions))
+		for _, row := range visible.Sessions {
+			priorityIDs = append(priorityIDs, row.SessionID)
+		}
+		slices.Sort(priorityIDs)
+		priorityIDs = slices.Compact(priorityIDs)
+	}
+	return priorityIDs, nil
 }
 
 // SessionWorkbenchPriorityChanged reports whether two recognized cursors carry

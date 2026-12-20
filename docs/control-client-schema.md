@@ -127,11 +127,22 @@ retry authority. An accepted prompt retains its original operation receipt.
 ## Sessions workbench
 
 The optional `session-workbench-v1` capability exposes the authorized
-cross-workspace directory at `GET /session-workbench`. Its opaque cursor pages
-active and unread Sessions before remaining history. When that priority set
+cross-workspace directory at `GET /session-workbench`. By default, the opaque cursor
+pages active and unread Sessions before remaining history. When that priority set
 changes, a continuation returns `409 Conflict` and the client starts a new
 traversal without a cursor. A request may refresh specific mounted rows by ID.
+The optional `order=updated` query pages by update time without prioritizing
+activity or unread results. Use the same order for the entire traversal.
 Listing samples activity without creating Session observations.
+
+Hosts advertising `session-pins-v1` accept `PUT /sessions/{session_id}/pin`
+with a required boolean `pinned`. Only Sessions in the caller's visible
+directory can be pinned or unpinned. Each workbench row can include a decimal
+`pin_order` string for this principal. A missing or zero value means unpinned.
+Larger values identify newer pins. Repeating a pin leaves its order unchanged.
+Pins survive Host restarts and leave Session history, timestamps, read positions
+and directory order unchanged. The TUI can list and search older Hosts but
+requires this capability to save pins.
 
 `PUT /sessions/{session_id}/read-position` acknowledges a visible result for
 the authenticated principal. The decimal `through_seq` identifies a durable
@@ -179,7 +190,7 @@ The [release interoperability runner](../scripts/control_compatibility/README.md
 builds the current production client and Host, with optional compatible peer refs.
 The peer mode checks both directions
 against isolated Stores, including original mutation receipts, configuration,
-resources, native tool results and SSE recovery after Host replacement. The evidence
+native tool results and SSE recovery after Host replacement. The evidence
 is source-built binary acceptance; its synthetic provider is not a live-account
 or native Bot UI test.
 

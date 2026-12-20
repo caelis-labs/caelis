@@ -72,7 +72,6 @@ const (
 	ActionSessionList               Action = "session.list"
 	ActionSessionInspect            Action = "session.inspect"
 	ActionSessionConfigure          Action = "session.configure"
-	ActionSessionResource           Action = "session.resource.create"
 	ActionSessionApprovalMode       Action = "configuration.session.approval-mode"
 	ActionSessionModel              Action = "configuration.session.model"
 	ActionSessionControllerMode     Action = "configuration.session.controller-mode"

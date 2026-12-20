@@ -545,6 +545,13 @@ func toolCallUpdateFromEventToolPayload(tool *session.EventTool, meta map[string
 		Content:       projectEventToolContent(tool.Content, displayTerminalID),
 		Locations:     projectEventToolLocations(tool.Locations),
 	}
+	// Code Mode child failures carry the diagnostic on Error, with no
+	// model-facing Output. Preserve it without synthesizing any raw result.
+	if len(out.Content) == 0 && tool.Status == "failed" && tool.Error != "" && len(tool.Output) == 0 {
+		if profile, ok := projectedBuiltinToolProfile(tool.Name); ok && profile.result == projectedResultMutation {
+			out.Content = []eventstream.ToolCallContent{{Type: "content", Content: eventstream.TextContent{Type: "text", Text: tool.Error}}}
+		}
+	}
 	if len(out.Content) == 0 && !emptyOrchestratedToolResult(tool) && !taskBackedRunningCommandUpdate(tool.Name, tool.Status, meta) {
 		out.Content = projectedToolResultContent(tool.ID, tool.Name, tool.Input, tool.Output, meta, tool.Status)
 	}

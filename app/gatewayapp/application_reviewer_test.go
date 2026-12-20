@@ -22,7 +22,7 @@ func TestApplicationReviewerDoesNotChangeNativePolicy(t *testing.T) {
 	root := t.TempDir()
 	for _, mode := range []string{"manual", "auto-review"} {
 		profile := sessionprofile.Profile{Execution: "workspace-write", Permissions: sessionprofile.Permissions{ApprovalMode: mode}}
-		registry, name, err := applicationPolicyRegistry(profile)
+		registry, name, err := sessionPolicyRegistry(profile)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +117,7 @@ func TestApplicationReviewerStateUsesCanonicalModelAndSafeErrors(t *testing.T) {
 		t.Fatal(deleted, err)
 	}
 	stack.composition.lookup = stale
-	if _, err := applicationModelConfig(stale, profile); err != nil {
+	if _, err := selectedModelConfig(stale, profile); err != nil {
 		t.Fatalf("fixture lost its stale reviewer: %v", err)
 	}
 	state, err = stack.composition.applicationReviewerState(ctx, profile)
@@ -133,7 +133,7 @@ func TestApplicationReviewerStateUsesCanonicalModelAndSafeErrors(t *testing.T) {
 }
 
 func TestApplicationReviewResolverIsCreationBound(t *testing.T) {
-	resolver := &applicationTurnResolver{binding: sessionprofile.Binding{SessionID: "application", Profile: sessionprofile.Profile{
+	resolver := &sessionRevisions{binding: sessionprofile.Binding{SessionID: "application", Profile: sessionprofile.Profile{
 		Permissions: sessionprofile.Permissions{ApprovalMode: "auto-review"}, Reviewer: &sessionprofile.Reviewer{Kind: "guardian", Model: "reviewer"},
 	}}}
 	mode, err := resolver.ResolveApprovalMode(t.Context(), session.SessionRef{SessionID: "application"})
@@ -143,7 +143,8 @@ func TestApplicationReviewResolverIsCreationBound(t *testing.T) {
 	if _, err := resolver.ResolveApprovalMode(t.Context(), session.SessionRef{SessionID: "worker"}); !errors.Is(err, sessionprofile.ErrUnauthorized) {
 		t.Fatal("application policy escaped its Session", err)
 	}
-	if _, err := resolver.ResolveApprovalModel(t.Context(), session.SessionRef{SessionID: "worker"}); !errors.Is(err, sessionprofile.ErrUnauthorized) {
+	s := &runtimeComposition{revisions: resolver}
+	if _, _, err := s.sessionGuardianModel(0, resolver)(t.Context(), session.SessionRef{SessionID: "worker"}); !errors.Is(err, sessionprofile.ErrUnauthorized) {
 		t.Fatal("application reviewer escaped its Session", err)
 	}
 }

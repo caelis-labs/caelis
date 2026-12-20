@@ -14,7 +14,7 @@ import (
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
-func (r *applicationTurnResolver) selectProfileController(ctx context.Context, active session.Session) (session.Session, error) {
+func (r *sessionRevisions) selectProfileController(ctx context.Context, active session.Session) (session.Session, error) {
 	configuration, err := r.composition.authorities.sessionProfiles.Configuration(ctx, r.binding.Scope, active.SessionID)
 	if err != nil {
 		return active, err
@@ -38,49 +38,45 @@ func (r *applicationTurnResolver) selectProfileController(ctx context.Context, a
 	return r.composition.currentGateway().HandoffController(ctx, req)
 }
 
-func (r *applicationTurnResolver) ResolveControllerTurn(ctx context.Context, req kernel.BeginTurnRequest) (kernel.ResolvedTurn, error) {
+func (r *sessionRevisions) controllerAdmission(ctx context.Context, req kernel.BeginTurnRequest) (*agent.ControllerPromptAdmission, error) {
 	if req.SessionRef.SessionID != r.binding.SessionID {
-		return kernel.ResolvedTurn{}, appserver.ErrUnauthorized
+		return nil, appserver.ErrUnauthorized
 	}
 	if _, err := r.composition.applicationChildren.source(ctx); err != nil {
-		return kernel.ResolvedTurn{}, err
+		return nil, err
 	}
 	configuration, err := r.composition.authorities.sessionProfiles.Configuration(ctx, r.binding.Scope, r.binding.SessionID)
 	if err != nil {
-		return kernel.ResolvedTurn{}, err
+		return nil, err
 	}
 	active, err := r.composition.sessions.Session(ctx, req.SessionRef)
 	if err != nil {
-		return kernel.ResolvedTurn{}, err
+		return nil, err
 	}
 	frozen, err := r.composition.resolveProfileACPController(ctx, configuration.Profile)
 	if err != nil {
-		return kernel.ResolvedTurn{}, err
+		return nil, err
 	}
 	if active.Controller.Placement.Fingerprint != frozen.Fingerprint {
-		return kernel.ResolvedTurn{}, sessionprofile.ErrConfigurationStale
+		return nil, sessionprofile.ErrConfigurationStale
 	}
 	store := r.composition.authorities.sessionProfiles
-	return kernel.ResolvedTurn{RunRequest: agent.RunRequest{
-		SessionRef: req.SessionRef, InputKind: req.InputKind, Input: req.Input, DisplayInput: req.DisplayInput,
-		ContentParts: req.ContentParts, InputActor: req.InputActor, Inputs: req.Inputs,
-		ControllerPrompt: &agent.ControllerPromptAdmission{
-			Guard: func(ctx context.Context) (func(), error) {
-				return store.GuardConfiguration(ctx, r.binding.Scope, r.binding.SessionID, configuration.Revision)
-			},
-			Accepted: func(ctx context.Context, turnID string) error {
-				profile := configuration.Profile
-				return store.RecordControllerPrompt(ctx, r.binding.Scope, r.binding.SessionID, sessionprofile.RequestConfiguration{
-					Revision: configuration.Revision, RequestID: turnID, TurnID: turnID,
-					Model: frozen.Model, ReasoningEffort: frozen.ReasoningEffort,
-					ServiceTier: profile.ServiceTier, ToolsVersion: profile.ToolsVersion,
-				})
-			},
+	return &agent.ControllerPromptAdmission{
+		Guard: func(ctx context.Context) (func(), error) {
+			return store.GuardConfiguration(ctx, r.binding.Scope, r.binding.SessionID, configuration.Revision)
 		},
-	}}, nil
+		Accepted: func(ctx context.Context, turnID string) error {
+			profile := configuration.Profile
+			return store.RecordControllerPrompt(ctx, r.binding.Scope, r.binding.SessionID, sessionprofile.RequestConfiguration{
+				Revision: configuration.Revision, RequestID: turnID, TurnID: turnID,
+				Model: frozen.Model, ReasoningEffort: frozen.ReasoningEffort,
+				ServiceTier: profile.ServiceTier, ToolsVersion: profile.ToolsVersion,
+			})
+		},
+	}, nil
 }
 
-func (r *applicationTurnResolver) resolveACPEndpoint(ctx context.Context, parent task.SpawnContext, req task.TargetRequest) (assembly.AgentConfig, error) {
+func (r *sessionRevisions) resolveACPEndpoint(ctx context.Context, parent task.SpawnContext, req task.TargetRequest) (assembly.AgentConfig, error) {
 	children := r.composition.applicationChildren
 	if req.Target.Placement.Kind != placement.KindAgent || parent.TaskID != "" {
 		return children.resolve(ctx, parent, req)
@@ -92,7 +88,7 @@ func (r *applicationTurnResolver) resolveACPEndpoint(ctx context.Context, parent
 }
 
 // Only the hosted native child route reads a locally owned child binding.
-func (r *applicationTurnResolver) prepareACPEndpoint(ctx context.Context, id string, cfg assembly.AgentConfig) (agents.SessionOptions, error) {
+func (r *sessionRevisions) prepareACPEndpoint(ctx context.Context, id string, cfg assembly.AgentConfig) (agents.SessionOptions, error) {
 	if !cfg.BuiltinRuntime {
 		return agents.NormalizeSessionOptions(cfg.SessionOptions), nil
 	}

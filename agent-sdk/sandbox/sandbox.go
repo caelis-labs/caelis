@@ -109,6 +109,10 @@ type PathAccess string
 const (
 	PathAccessReadWrite PathAccess = "read_write"
 	PathAccessHidden    PathAccess = "hidden"
+	// PathAccessWriteFile binds a single file mutation to the approved
+	// logical path and its resolved physical destination. It grants no
+	// directory, command or protected-path override.
+	PathAccessWriteFile PathAccess = "write_file"
 )
 
 // PathRule is one abstract filesystem rule inspired by common sandbox backends
@@ -116,6 +120,8 @@ const (
 type PathRule struct {
 	Path   string     `json:"path,omitempty"`
 	Access PathAccess `json:"access,omitempty"`
+	// Physical is required for PathAccessWriteFile and is captured before approval.
+	Physical string `json:"physical,omitempty"`
 }
 
 // CapabilitySet identifies which sandbox capability families one backend

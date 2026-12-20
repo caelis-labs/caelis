@@ -16,6 +16,9 @@ func sessionServerInfo(info appserver.ServerInfo, services appserver.AppServerSe
 	if workbench, ok := services.Sessions.(appserver.SessionWorkbenchService); ok && workbench.HasSessionWorkbench() && !slices.Contains(info.Capabilities, appserver.CapabilitySessionWorkbench) {
 		info.Capabilities = append(info.Capabilities, appserver.CapabilitySessionWorkbench)
 	}
+	if pins, ok := services.Sessions.(appserver.SessionPinService); ok && pins.HasSessionWorkbench() && !slices.Contains(info.Capabilities, appserver.CapabilitySessionPins) {
+		info.Capabilities = append(info.Capabilities, appserver.CapabilitySessionPins)
+	}
 	if !slices.Contains(info.Capabilities, appserver.CapabilityIdleCommandAdmission) {
 		info.Capabilities = append(info.Capabilities, appserver.CapabilityIdleCommandAdmission)
 	}

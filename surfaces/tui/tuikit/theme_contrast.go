@@ -101,3 +101,11 @@ func readablePaletteColor(fg, bg color.Color, threshold float64, dark bool, prof
 	}
 	return fg
 }
+
+// CanInheritBackground avoids a painted rectangle when terminal padding
+// cannot be recolored. Keep the palette canvas if prose would lose contrast.
+func (t Theme) CanInheritBackground() bool {
+	return t.TerminalBg != nil && colorIsDark(t.TerminalBg) == t.IsDark &&
+		contrastRatio(t.TextPrimary, t.TerminalBg) >= normalTextContrast &&
+		contrastRatio(t.CodeFg, t.TerminalBg) >= normalTextContrast
+}

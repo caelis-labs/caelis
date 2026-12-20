@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.97.1](https://github.com/caelis-labs/caelis/compare/v0.97.0...v0.97.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* bump built-in Desktop World to v0.7.4 ([#442](https://github.com/caelis-labs/caelis/issues/442)) ([ef0fec7](https://github.com/caelis-labs/caelis/commit/ef0fec7ee943fe32e325a3189ceaa57d3f520e71))
+
+## [0.97.0](https://github.com/caelis-labs/caelis/compare/v0.96.1...v0.97.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* All native Sessions now share one runtime and resolver. Remove artifacts from profile tool sets. Use permitted files instead of resource uploads and PublishArtifact. Version 0.96.1 was the last writer. Version 0.97.0 keeps owner reads and original receipts.
+
+### Bug Fixes
+
+* bump built-in Desktop World to v0.7.3 ([#434](https://github.com/caelis-labs/caelis/issues/434)) ([da6b28a](https://github.com/caelis-labs/caelis/commit/da6b28aa51db93d849f9dc713f007aebbdb8908e))
+
+
+### Documentation
+
+* explain the unified Session upgrade and removal of resource writes ([#441](https://github.com/caelis-labs/caelis/issues/441)) ([950b9db](https://github.com/caelis-labs/caelis/commit/950b9db9765a66ff5f5598731d28ea505cbbcfb0))
+
+## [0.96.1](https://github.com/caelis-labs/caelis/compare/v0.96.0...v0.96.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* scope approved edits to the reviewed file and preserve OS diagnostics ([#429](https://github.com/caelis-labs/caelis/issues/429)) ([16601b3](https://github.com/caelis-labs/caelis/commit/16601b31978313317a04465ac4105bd008e750e7))
+* **tui:** preserve bracketed paste across delayed terminal reads ([#430](https://github.com/caelis-labs/caelis/issues/430)) ([601b750](https://github.com/caelis-labs/caelis/commit/601b7500e693baff58ffa93dc986296c55d58173))
+* **tui:** return from Linux text copy while the clipboard owner stays active ([#432](https://github.com/caelis-labs/caelis/issues/432)) ([ba021af](https://github.com/caelis-labs/caelis/commit/ba021afa65da9710c2d9963923c4dee04aef0a46))
+
+## [0.96.0](https://github.com/caelis-labs/caelis/compare/v0.95.1...v0.96.0) (2026-12-17)
+
+
+### Features
+
+* **guardian:** add Luna Decisions and limit direct grants to one use ([#427](https://github.com/caelis-labs/caelis/issues/427)) ([d611fb3](https://github.com/caelis-labs/caelis/commit/d611fb3ddcf5daba74e481389b458f5613ac39c4))
+* **tui:** add a two-pane Sessions workbench with durable pins and global search ([#426](https://github.com/caelis-labs/caelis/issues/426)) ([b507ca5](https://github.com/caelis-labs/caelis/commit/b507ca5b179dc4575b4f4baf348a0bd1f5bdfe63))
+
+## [0.95.1](https://github.com/caelis-labs/caelis/compare/v0.95.0...v0.95.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **runtime:** guard assembled requests and refresh checkpoint context estimates ([#417](https://github.com/caelis-labs/caelis/issues/417)) ([bd28138](https://github.com/caelis-labs/caelis/commit/bd28138ce9f70bda9be140bb5d4007245cce7ca5))
+* **tui:** show submitted input immediately and reconcile by operation ([#418](https://github.com/caelis-labs/caelis/issues/418)) ([3cf0e04](https://github.com/caelis-labs/caelis/commit/3cf0e04ae2b60da07ed9d92ebdf7d9c6e7e3d84d))
+* verify R2 before publishing npm in a separate job ([#419](https://github.com/caelis-labs/caelis/issues/419)) ([cf6e3c5](https://github.com/caelis-labs/caelis/commit/cf6e3c5f500a2d5ba709321c97fa830271642adb))
+
 ## [0.95.0](https://github.com/caelis-labs/caelis/compare/v0.94.1...v0.95.0) (2026-12-15)
 
 
