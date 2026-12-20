@@ -735,6 +735,44 @@ func assertOpenAICodexReplayRequest(t *testing.T, body map[string]any) {
 	}
 }
 
+func TestOpenAICodexRequestMapsPersistentReasoningEffort(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		effort string
+		want   string
+	}{
+		{effort: "persistent", want: "disabled"},
+		{effort: " high ", want: "high"},
+		{effort: "", want: ""},
+	} {
+		t.Run(tt.effort, func(t *testing.T) {
+			payload, err := (&openAICodexLLM{name: "gpt-6.3-astra"}).buildRequest(t.Context(), &model.Request{
+				Messages:  []model.Message{model.NewTextMessage(model.RoleUser, "hi")},
+				Reasoning: model.ReasoningConfig{Effort: tt.effort},
+			})
+			if err != nil {
+				t.Fatalf("buildRequest() error = %v", err)
+			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatalf("json.Marshal() error = %v", err)
+			}
+			var body struct {
+				Reasoning struct {
+					Effort string `json:"effort"`
+				} `json:"reasoning"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("json.Unmarshal() error = %v", err)
+			}
+			if got := body.Reasoning.Effort; got != tt.want {
+				t.Fatalf("reasoning.effort = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestOpenAICodexRequestSerializesPriorityServiceTier(t *testing.T) {
 	t.Parallel()
 

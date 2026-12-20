@@ -130,7 +130,7 @@ func (l *openAICodexLLM) buildRequest(ctx context.Context, req *model.Request) (
 	if req.DisableTools {
 		toolChoice = "none"
 	}
-	reasoning := &openAICodexReasoning{Effort: strings.TrimSpace(req.Reasoning.Effort), Summary: "auto"}
+	reasoning := &openAICodexReasoning{Effort: openAICodexReasoningEffort(req.Reasoning.Effort), Summary: "auto"}
 	return openAICodexRequest{
 		Model:        l.name,
 		Input:        input,
@@ -143,6 +143,14 @@ func (l *openAICodexLLM) buildRequest(ctx context.Context, req *model.Request) (
 		ServiceTier:  req.ServiceTier,
 		Stream:       true,
 	}, nil
+}
+
+func openAICodexReasoningEffort(effort string) string {
+	effort = strings.TrimSpace(effort)
+	if effort == "persistent" {
+		return "disabled"
+	}
+	return effort
 }
 
 func openAICodexTools(specs []model.ToolSpec, strictFunctionTools bool) []openAICodexTool {
