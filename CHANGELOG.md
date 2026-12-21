@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.97.2](https://github.com/caelis-labs/caelis/compare/v0.97.1...v0.97.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* bound TUI stream and transient retention ([#452](https://github.com/caelis-labs/caelis/issues/452)) ([9040629](https://github.com/caelis-labs/caelis/commit/904062995bf822a60c3a245b7b971b94508ba097))
+* bump built-in Desktop World to v0.7.5 ([#451](https://github.com/caelis-labs/caelis/issues/451)) ([e5fca5d](https://github.com/caelis-labs/caelis/commit/e5fca5df3aaa07cca2d0e76cc5cb38ec87f48f0d))
+* **codex:** translate persistent reasoning effort on wire ([#450](https://github.com/caelis-labs/caelis/issues/450)) ([0894458](https://github.com/caelis-labs/caelis/commit/08944586d50e2f233244202801140c2c3109a9e5))
+* **gatewayapp:** make Guardian truncated context neutral ([#454](https://github.com/caelis-labs/caelis/issues/454)) ([34cec1c](https://github.com/caelis-labs/caelis/commit/34cec1c2c42eeb43d9183a17881da5c3608bbda8))
+* handle steering interruption without error notice ([#449](https://github.com/caelis-labs/caelis/issues/449)) ([66c124e](https://github.com/caelis-labs/caelis/commit/66c124ed150b2bd7da9dac3d303229394812b41d))
+* **sandbox:** report invalid command working directories ([#455](https://github.com/caelis-labs/caelis/issues/455)) ([effb1a4](https://github.com/caelis-labs/caelis/commit/effb1a406521c221becc3dcff52de610a7ee5d85))
+* **tui:** align highlighted code blocks ([#446](https://github.com/caelis-labs/caelis/issues/446)) ([c05b833](https://github.com/caelis-labs/caelis/commit/c05b833c87860b996aa2c1e150943cc99e7eb189))
+* **tui:** simplify themed markdown code blocks ([#453](https://github.com/caelis-labs/caelis/issues/453)) ([c66e647](https://github.com/caelis-labs/caelis/commit/c66e647f491d52af15f0ca81331e376abd900055))
+* **updater:** isolate Windows PowerShell module lookup during raw updates ([#444](https://github.com/caelis-labs/caelis/issues/444)) ([295ad76](https://github.com/caelis-labs/caelis/commit/295ad7647e9179894d9ea4d64fb6b2f92a917021))
+
 ## [0.97.1](https://github.com/caelis-labs/caelis/compare/v0.97.0...v0.97.1) (2026-12-19)
 
 
