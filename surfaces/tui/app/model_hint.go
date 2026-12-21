@@ -7,6 +7,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+const maxHintEntries = 128
+
 type hintOptions struct {
 	priority       HintPriority
 	clearOnMessage bool
@@ -29,7 +31,17 @@ func (m *Model) showHint(text string, opts hintOptions) tea.Cmd {
 		priority:       priority,
 		clearOnMessage: opts.clearOnMessage,
 	}
+	// Repeated transport/reconnect failures should refresh one visible hint,
+	// not retain an unbounded error history.
+	for i := len(m.hintEntries) - 1; i >= 0; i-- {
+		if m.hintEntries[i].text == text {
+			m.hintEntries = append(m.hintEntries[:i], m.hintEntries[i+1:]...)
+		}
+	}
 	m.hintEntries = append(m.hintEntries, entry)
+	if len(m.hintEntries) > maxHintEntries {
+		m.hintEntries = m.hintEntries[len(m.hintEntries)-maxHintEntries:]
+	}
 	m.syncActiveHint()
 	return clearHintLaterCmd(entry.id, opts.clearAfter)
 }

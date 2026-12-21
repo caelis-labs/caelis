@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -436,14 +437,54 @@ func commandTaskEntryMetadata(metadata map[string]any, running bool) map[string]
 	return out
 }
 
+const (
+	// commandObservationOutputBytes is deliberately much smaller than the
+	// internal recovery buffer. Observation metadata is copied into Session
+	// events and delivered to every Surface, so it is a display window, not a
+	// second durable output store.
+	commandObservationOutputBytes = 64 * 1024
+	commandObservationOutputLines = 5
+)
+
 func commandObservationSnapshot(snapshot taskapi.Snapshot, start int64, delta string) taskapi.Snapshot {
 	snapshot.Metadata = session.CloneState(snapshot.Metadata)
 	if snapshot.Metadata == nil {
 		snapshot.Metadata = map[string]any{}
+	}
+	if delta != "" {
+		originalBytes := len([]byte(delta))
+		delta = commandObservationWindow(delta)
+		if len([]byte(delta)) < originalBytes {
+			snapshot.Metadata["output_window_truncated"] = true
+		}
 	}
 	snapshot.Metadata["output_start_cursor"] = max(start, 0)
 	if delta != "" {
 		snapshot.Metadata["output_delta"] = delta
 	}
 	return snapshot
+}
+
+func commandObservationWindow(text string) string {
+	if text == "" {
+		return ""
+	}
+	raw := []byte(text)
+	if len(raw) > commandObservationOutputBytes {
+		lines := strings.Split(text, "\n")
+		if len(lines) > commandObservationOutputLines+1 {
+			lines = lines[len(lines)-(commandObservationOutputLines+1):]
+		}
+		text = strings.Join(lines, "\n")
+		raw = []byte(text)
+		start := len(raw) - commandObservationOutputBytes
+		if start < 0 {
+			start = 0
+		}
+		for start < len(raw) && !utf8.RuneStart(raw[start]) {
+			start++
+		}
+		text = string(raw[start:])
+	}
+	return text
 }

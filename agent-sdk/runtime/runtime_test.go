@@ -4071,8 +4071,11 @@ func TestCompletedCommandObservationKeepsAbsoluteCursorWhenResultIsCapped(t *tes
 	if got, _ := taskInt64Value(snapshot.Metadata["output_cursor"]); got != int64(len([]byte(exact))) {
 		t.Fatalf("terminal output_cursor = %d, want absolute total %d", got, len([]byte(exact)))
 	}
-	if delta, _ := snapshot.Metadata["output_delta"].(string); len([]byte(delta)) != commandLiveOutputBufferCapBytes {
-		t.Fatalf("terminal output_delta bytes = %d, want retained %d", len([]byte(delta)), commandLiveOutputBufferCapBytes)
+	if delta, _ := snapshot.Metadata["output_delta"].(string); len([]byte(delta)) > commandObservationOutputBytes {
+		t.Fatalf("terminal output_delta bytes = %d, want at most %d", len([]byte(delta)), commandObservationOutputBytes)
+	}
+	if truncated, _ := snapshot.Metadata["output_window_truncated"].(bool); !truncated {
+		t.Fatal("terminal output_delta missing bounded-window marker")
 	}
 
 	entry, err := store.Get(context.Background(), task.ref.TaskID)

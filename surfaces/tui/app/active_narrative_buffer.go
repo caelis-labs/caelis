@@ -4,9 +4,24 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
+
+const activeNarrativeDisplayBytes = 256 * 1024
+
+func boundedNarrativeDisplay(text string) string {
+	if len([]byte(text)) <= activeNarrativeDisplayBytes {
+		return text
+	}
+	raw := []byte(text)
+	start := len(raw) - activeNarrativeDisplayBytes
+	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+		start++
+	}
+	return "[Earlier narrative omitted]\n" + string(raw[start:])
+}
 
 type activeNarrativeBuffer struct {
 	stablePrefixRaw string
@@ -35,6 +50,8 @@ func (b *activeNarrativeBuffer) SetText(text string) {
 	if b.stablePrefixRaw == stableRaw && b.tailRaw == tailRaw {
 		return
 	}
+	bounded := boundedNarrativeDisplay(stableRaw + tailRaw)
+	stableRaw, tailRaw = splitStableStreamingMarkdown(bounded)
 	b.stablePrefixRaw = stableRaw
 	b.tailRaw = tailRaw
 	b.version++
@@ -52,6 +69,10 @@ func (b *activeNarrativeBuffer) Append(text string) {
 		b.tailRaw = tailRaw
 	} else {
 		b.tailRaw = combinedTail
+	}
+	if len([]byte(b.stablePrefixRaw))+len([]byte(b.tailRaw)) > activeNarrativeDisplayBytes {
+		bounded := boundedNarrativeDisplay(b.stablePrefixRaw + b.tailRaw)
+		b.stablePrefixRaw, b.tailRaw = "", bounded
 	}
 	b.version++
 }

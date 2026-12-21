@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -484,12 +485,50 @@ func (m *Model) recordHistoryEntry(value string, attachments []inputAttachment) 
 }
 
 // appendInputHistory preserves drafts verbatim; submission filtering belongs to recordHistoryEntry.
+const (
+	inputHistoryMaxEntries = 256
+	inputHistoryMaxBytes   = 1 << 20
+)
+
 func (m *Model) appendInputHistory(entry string, attachments []inputAttachment) {
 	clonedAttachments := cloneInputAttachments(attachments)
 	if len(m.history) == 0 || m.history[len(m.history)-1] != entry || !inputAttachmentsEqual(m.historyAttachments[len(m.historyAttachments)-1], clonedAttachments) {
-		m.history = append(m.history, entry)
+		m.history = append(m.history, boundedInputHistoryText(entry))
 		m.historyAttachments = append(m.historyAttachments, clonedAttachments)
 	}
+	for len(m.history) > inputHistoryMaxEntries || inputHistoryBytes(m.history, m.historyAttachments) > inputHistoryMaxBytes {
+		if len(m.history) == 0 {
+			break
+		}
+		m.history = m.history[1:]
+		m.historyAttachments = m.historyAttachments[1:]
+	}
+}
+
+func boundedInputHistoryText(text string) string {
+	const maxEntryBytes = inputHistoryMaxBytes
+	if len([]byte(text)) <= maxEntryBytes {
+		return text
+	}
+	raw := []byte(text)
+	start := len(raw) - maxEntryBytes
+	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+		start++
+	}
+	return "[Earlier input omitted]\n" + string(raw[start:])
+}
+
+func inputHistoryBytes(history []string, attachments [][]inputAttachment) int {
+	total := 0
+	for i, entry := range history {
+		total += len([]byte(entry))
+		if i < len(attachments) {
+			for _, attachment := range attachments[i] {
+				total += len([]byte(attachment.Name)) + len([]byte(attachment.Content)) + 32
+			}
+		}
+	}
+	return total
 }
 
 func (m *Model) isConfiguredSlashControlLine(line string) bool {

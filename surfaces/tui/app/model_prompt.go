@@ -30,6 +30,14 @@ func (m *Model) enqueuePrompt(req PromptRequestMsg) {
 		return
 	}
 	m.pendingPrompt = append(m.pendingPrompt, req)
+	const maxPendingPrompts = 64
+	for len(m.pendingPrompt) > maxPendingPrompts {
+		dropped := m.pendingPrompt[0]
+		m.pendingPrompt = m.pendingPrompt[1:]
+		if dropped.dismiss != nil {
+			dropped.dismiss()
+		}
+	}
 }
 
 func (m *Model) finishPrompt(line string, err error) tea.Cmd {

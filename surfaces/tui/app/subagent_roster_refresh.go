@@ -75,6 +75,14 @@ func (m *Model) enqueueSubagentPendingReceipt(taskID string, receipt collaborati
 	if m.subagentPendingReceipts == nil {
 		m.subagentPendingReceipts = make(map[string][]collaboration.UserInputStatus)
 	}
+	const maxPendingReceiptTasks = 256
+	const maxPendingReceiptsPerTask = 64
+	if _, exists := m.subagentPendingReceipts[taskID]; !exists && len(m.subagentPendingReceipts) >= maxPendingReceiptTasks {
+		for stale := range m.subagentPendingReceipts {
+			delete(m.subagentPendingReceipts, stale)
+			break
+		}
+	}
 	list := m.subagentPendingReceipts[taskID]
 	for i, existing := range list {
 		if existing.ID == receipt.ID {
@@ -83,7 +91,11 @@ func (m *Model) enqueueSubagentPendingReceipt(taskID string, receipt collaborati
 			return
 		}
 	}
-	m.subagentPendingReceipts[taskID] = append(list, receipt)
+	list = append(list, receipt)
+	if len(list) > maxPendingReceiptsPerTask {
+		list = list[len(list)-maxPendingReceiptsPerTask:]
+	}
+	m.subagentPendingReceipts[taskID] = list
 }
 
 func (m *Model) attachPendingSubagentReceipts(taskID, callID string) tea.Cmd {

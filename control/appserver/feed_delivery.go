@@ -15,12 +15,19 @@ const maxFeedReplacementPageEvents = 8192
 // an individual Envelope up to this limit so it can use either delivery path.
 const MaxFeedReplacementPageBytes = 32 << 20
 
+// MaxFeedReplacementBytes bounds the private replacement transaction used by
+// legacy Accept callers. New consumers should use AcceptPage, which does not
+// retain the complete history in memory.
+const MaxFeedReplacementBytes = 64 << 20
+const maxFeedReplacementEvents = 16384
+
 // FeedDeliveryAssembler applies the common append/replacement transaction
 // contract for Session consumers. Replacement pages remain private until end.
 type FeedDeliveryAssembler struct {
 	snapshotID string
 	nextPage   uint32
 	events     []eventstream.Envelope
+	bytes      int
 }
 
 // AcceptPage validates the same transaction as Accept, but hands each page to
@@ -94,6 +101,13 @@ func (a *FeedDeliveryAssembler) accept(delivery FeedDelivery, retain bool) ([]ev
 			}
 		}
 		a.nextPage++
+		if retain {
+			a.bytes += pageBytes
+			if a.bytes > MaxFeedReplacementBytes || len(a.events)+len(delivery.Events) > maxFeedReplacementEvents {
+				a.Reset()
+				return nil, false, errorcode.New(errorcode.ResourceExhausted, "Session replacement exceeds total memory limit")
+			}
+		}
 		if !retain {
 			return cloneEnvelopes(delivery.Events), false, nil
 		}
@@ -150,6 +164,7 @@ func (a *FeedDeliveryAssembler) Reset() {
 	a.snapshotID = ""
 	a.nextPage = 0
 	a.events = nil
+	a.bytes = 0
 }
 
 func cloneEnvelopes(events []eventstream.Envelope) []eventstream.Envelope {

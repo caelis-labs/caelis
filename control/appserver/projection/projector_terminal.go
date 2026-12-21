@@ -3,6 +3,7 @@ package projection
 import (
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -97,12 +98,27 @@ func withRuntimeCommandObservation(update eventstream.ToolCallUpdate, meta map[s
 	if !ok || delta == "" {
 		return update
 	}
+	delta = boundedTerminalObservation(delta)
 	terminalID := strings.TrimSpace(update.ToolCallID)
 	if info, ok := eventmeta.TerminalInfo(update.Meta); ok {
 		terminalID = strings.TrimSpace(info.TerminalID)
 	}
 	update.Meta = eventmeta.WithTerminalOutput(update.Meta, terminalID, delta)
 	return update
+}
+
+const terminalObservationBytes = 64 * 1024
+
+func boundedTerminalObservation(text string) string {
+	if len([]byte(text)) <= terminalObservationBytes {
+		return text
+	}
+	raw := []byte(text)
+	start := len(raw) - terminalObservationBytes
+	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+		start++
+	}
+	return "[Earlier output omitted]\n" + string(raw[start:])
 }
 
 func taskBackedRunningCommandUpdate(name string, status string, meta map[string]any) bool {

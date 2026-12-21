@@ -79,7 +79,11 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	exactOutputDelta := ""
 	finalOutputCursor := max(task.outputCursorLocked(), int64(len([]byte(finalOutputText))))
 	if task.outputState.exact {
-		exactOutputDelta = task.output
+		originalOutputBytes := len([]byte(task.output))
+		exactOutputDelta = commandObservationWindow(task.output)
+		if len([]byte(exactOutputDelta)) < originalOutputBytes {
+			task.metadata["output_window_truncated"] = true
+		}
 		finalOutputCursor = task.outputCursorLocked()
 	}
 	task.outputState.frontier.model = max(task.outputState.frontier.model, finalOutputCursor)
