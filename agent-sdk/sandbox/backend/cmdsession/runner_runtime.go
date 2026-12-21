@@ -90,6 +90,9 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (sandbox.
 	if r.runner == nil {
 		return sandbox.CommandResult{}, fmt.Errorf("sandbox: backend %q runner is unavailable", r.backend)
 	}
+	if err := executil.ValidateCommandWorkDir(req.Dir); err != nil {
+		return sandbox.CommandResult{Route: sandbox.RouteSandbox, Backend: r.backend}, err
+	}
 	result, err := r.runner.Run(ctx, sandbox.CloneRequest(req))
 	if result.Route == "" {
 		result.Route = sandbox.RouteSandbox
@@ -97,7 +100,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (sandbox.
 	if result.Backend == "" {
 		result.Backend = r.backend
 	}
-	return result, err
+	return result, executil.CommandWorkDirStartError(req.Dir, err)
 }
 
 func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbox.Session, error) {
@@ -108,9 +111,12 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 	if r.runner == nil {
 		return nil, fmt.Errorf("sandbox: backend %q runner is unavailable", r.backend)
 	}
+	if err := executil.ValidateCommandWorkDir(req.Dir); err != nil {
+		return nil, err
+	}
 	sessionID, err := r.runner.StartAsync(ctx, sandbox.CloneRequest(req))
 	if err != nil {
-		return nil, err
+		return nil, executil.CommandWorkDirStartError(req.Dir, err)
 	}
 	return &runtimeSession{backend: r.backend, runner: r.runner, sessionID: strings.TrimSpace(sessionID)}, nil
 }

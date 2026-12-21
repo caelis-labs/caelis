@@ -114,6 +114,9 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (sandbox.
 		return executil.WaitSession(ctx, session, req.Stdin)
 	}
 	dir := sandbox.CommandDirectory(r.fs.cwd, req.Dir)
+	if err := executil.ValidateCommandWorkDir(dir); err != nil {
+		return sandbox.CommandResult{Route: sandbox.RouteHost, Backend: sandbox.BackendHost}, err
+	}
 	runCtx := ctx
 	var cancel context.CancelFunc
 	if req.Timeout > 0 {
@@ -150,7 +153,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (sandbox.
 			req.OnOutput(sandbox.OutputChunk{Stream: "stderr", Text: result.Stderr, Cursor: int64(len([]byte(result.Stderr)))})
 		}
 	}
-	return result, err
+	return result, executil.CommandWorkDirStartError(dir, err)
 }
 
 func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbox.Session, error) {
@@ -165,6 +168,9 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 		return nil, errors.New("impl/sandbox/host: async tty is not supported")
 	}
 	dir := sandbox.CommandDirectory(r.fs.cwd, req.Dir)
+	if err := executil.ValidateCommandWorkDir(dir); err != nil {
+		return nil, err
+	}
 	sessionID, err := newID("exec")
 	if err != nil {
 		return nil, err
@@ -179,7 +185,7 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 	cmd.Env = r.env.ForCommand(req)
 	proc, err := startHostProcess(cmd, req.TTY)
 	if err != nil {
-		return nil, err
+		return nil, executil.CommandWorkDirStartError(dir, err)
 	}
 	session := &hostSession{
 		ref: sandbox.SessionRef{

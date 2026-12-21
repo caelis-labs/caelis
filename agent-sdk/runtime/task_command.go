@@ -14,6 +14,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
+	"github.com/caelis-labs/caelis/agent-sdk/tool"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/shell"
 )
 
@@ -467,6 +468,9 @@ func (tm *taskRuntime) handleCommandStartFailure(ctx context.Context, task *comm
 		failed.Metadata["running"] = false
 		failed.Metadata["command_phase"] = commandPhaseStartFailed
 		failed.Result = map[string]any{"state": string(taskapi.StateFailed), "error": strings.TrimSpace(startErr.Error())}
+		if errorcode.Is(startErr, errorcode.InvalidArgument) {
+			failed.Result["error_code"] = string(tool.ErrorCodeInvalidInput)
+		}
 		if err := tm.persistTaskEntry(context.WithoutCancel(ctx), failed); err != nil {
 			return task.snapshotWithoutSession(now), errors.Join(startErr, err)
 		}

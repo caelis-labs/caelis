@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,9 +13,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/processtest"
 )
+
+func TestRuntimeStartWorkdirAndMissingInterpreter(t *testing.T) {
+	workspace, target := t.TempDir(), t.TempDir()
+	rt, err := New(Config{CWD: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := sandbox.CommandRequest{Command: "pwd -P", Dir: target}
+	result, err := rt.Run(t.Context(), req)
+	physical, pathErr := filepath.EvalSymlinks(target)
+	if err != nil || pathErr != nil || strings.TrimSpace(result.Stdout) != physical {
+		t.Fatalf("Run from another directory = %q, %v; want %q (%v)", result.Stdout, err, physical, pathErr)
+	}
+
+	req.Dir = "missing"
+	_, err = rt.Start(t.Context(), req)
+	if !errorcode.Is(err, errorcode.InvalidArgument) || !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), filepath.Join(workspace, req.Dir)) {
+		t.Fatalf("Start with a missing relative workdir = %v", err)
+	}
+
+	missingShell := filepath.Join(workspace, "missing-shell")
+	rt, err = New(Config{CWD: workspace, Execution: &sandbox.ExecutionConfig{Shell: sandbox.ShellConfig{Path: missingShell}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Dir = target
+	_, err = rt.Start(t.Context(), req)
+	if !errors.Is(err, os.ErrNotExist) || errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), missingShell) {
+		t.Fatalf("Start with a missing interpreter = %v", err)
+	}
+}
 
 func TestRuntimeStartAndReopenSession(t *testing.T) {
 	t.Parallel()

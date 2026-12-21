@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/runtime/chat"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/host"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
@@ -1565,6 +1568,38 @@ func TestCommandEffectClaimSurvivesTripleFailureAndRestart(t *testing.T) {
 	if recovered.Ref.TaskID != snapshot.Ref.TaskID || recovered.State != taskapi.StateUnknownOutcome {
 		t.Fatalf("recovered snapshot = %#v, want durable unknown outcome", recovered)
 	}
+}
+
+func TestRuntimeCommandToolReportsInvalidWorkdir(t *testing.T) {
+	t.Parallel()
+	_, active, runtime := newRuntimeRunCommandToolTestHarness(t)
+	backend, err := host.New(host.Config{CWD: active.CWD})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := mustRuntimeRunCommandTool(t, backend)
+	// The directory name is user input and can look like a sandbox diagnostic.
+	workdir := filepath.Join(active.CWD, "host execution requires approval")
+	raw := mustJSONRaw(map[string]any{"command": "pwd", "workdir": workdir})
+	result, err := (runtimeCommandTool{base: base, session: active, sessionRef: active.SessionRef, tasks: runtime.tasks}).Call(
+		t.Context(), tool.Call{ID: "invalid-workdir", Name: "RunCommand", Input: raw},
+	)
+	if !tool.HasFailedReply(err) || !errorcode.Is(err, tool.ErrorCodeInvalidInput) {
+		t.Fatalf("Call() error = %v, want an invalid-input reply", err)
+	}
+	structured, ok := result.Structured()
+	if !ok {
+		t.Fatalf("Call() result = %#v, want JSON error payload", result)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(structured, &payload); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := payload["error"].(string)
+	if payload["state"] != "failed" || payload["error_code"] != "invalid_input" || payload["system_hint"] != nil || !strings.Contains(message, "Command did not start.") {
+		t.Fatalf("Call() payload = %#v", payload)
+	}
+	t.Log(message)
 }
 
 func TestRuntimeCommandToolReturnsUnknownTaskIDOnTripleFailure(t *testing.T) {
