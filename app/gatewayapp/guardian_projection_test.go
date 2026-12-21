@@ -45,7 +45,7 @@ func TestGuardianProjectionRejectsReasoningAndIncompleteAuthorityContext(t *test
 		}
 	}
 	long := guardianProjectEvent(guardianSource(4, session.EventTypeAssistant, "May I push? "+strings.Repeat("context ", 1200)+" Or delete the branch?"))
-	if !guardianIsAssistantContext(long) || !strings.Contains(long.Text, "scope cannot be inferred") ||
+	if !guardianIsAssistantContext(long) || !strings.Contains(long.Text, "assistant context omitted for context budget") ||
 		strings.Contains(long.Text, "May I push") || strings.Contains(long.Text, "delete") {
 		t.Fatal("partial assistant proposal could be mistaken for a complete proposal")
 	}

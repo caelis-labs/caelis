@@ -95,7 +95,7 @@ func guardianProjectEvent(e *session.Event) *session.Event {
 		label := fmt.Sprintf("Assistant message [seq=%d, context only]:\n", e.Seq)
 		one = guardianEvidenceEvent(label + text)
 		if guardianMessageTokens(one) > guardianAssistantEntryTokens {
-			one = guardianEvidenceEvent(label + "[message omitted; its scope cannot be inferred]")
+			one = guardianEvidenceEvent(label + "[assistant context omitted for context budget]")
 		}
 		message := model.NewTextMessage(model.RoleAssistant, one.Text)
 		one.Type, one.Message = session.EventTypeAssistant, &message

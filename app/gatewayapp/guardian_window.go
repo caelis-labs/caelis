@@ -108,7 +108,7 @@ func guardianFold(text string, limit int) string {
 	for last < len(text) && !utf8.RuneStart(text[last]) {
 		last++
 	}
-	return text[:first] + fmt.Sprintf("\n[folded %d bytes; omitted content is unavailable]\n", last-first) + text[last:]
+	return text[:first] + fmt.Sprintf("\n[middle content folded for context budget: %d bytes]\n", last-first) + text[last:]
 }
 
 func guardianTrimUsers(events []*session.Event, budget int) []*session.Event {
@@ -147,7 +147,7 @@ func guardianTrimUserHistory(events []*session.Event, budget int, measure func(*
 	}
 	firstRetained := 1
 	omission := session.CloneEvent(events[firstRetained])
-	omission.Text = "[omitted older user messages; their constraints and authorizations are unavailable]"
+	omission.Text = "[older user context omitted for context budget]"
 	message := model.NewTextMessage(model.RoleUser, omission.Text)
 	omission.Message = &message
 	for total+measure(omission) > budget && firstRetained < len(events)-1 {
