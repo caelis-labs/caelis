@@ -101,6 +101,9 @@ async function main() {
   const version = normalizeVersion(process.argv[2]);
   const distDir = path.resolve(process.argv[3] || path.join(packageRoot, '..', 'dist'));
   await Promise.all(targets.map((target) => stageTarget(version, distDir, target)));
+  const license = await fs.readFile(new URL('../../LICENSE', import.meta.url));
+  const packageDirs = [packageRoot, ...targets.map(({ dir }) => path.join(packageRoot, 'packages', dir))];
+  await Promise.all(packageDirs.map((dir) => fs.writeFile(path.join(dir, 'LICENSE'), license)));
 }
 
 main().catch((err) => {

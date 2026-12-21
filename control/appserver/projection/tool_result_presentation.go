@@ -8,11 +8,20 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/control/appserver/internal/eventmeta"
 	"github.com/caelis-labs/caelis/control/display"
 )
 
 func projectedToolResultContent(toolCallID string, name string, input, output, meta map[string]any, status string) []eventstream.ToolCallContent {
 	profile, known := projectedBuiltinToolProfile(name)
+	if known && profile.result == projectedResultCommand && trustedRuntimeTaskResult(meta) {
+		taskMeta := eventmeta.RuntimeSection(meta, eventmeta.RuntimeTask)
+		if delta, _ := taskMeta[eventmeta.RuntimeOutputDelta].(string); delta != "" {
+			// Runtime owns terminal bytes when it supplies an observation. The
+			// model result remains available through RawOutput.
+			return nil
+		}
+	}
 	displayOutput := projectedToolDisplayOutput(profile, known, output, meta)
 	if known && profile.result == projectedResultTask && projectedSuppressTaskControlContent(ToolTaskAction(input, displayOutput, meta)) {
 		return nil

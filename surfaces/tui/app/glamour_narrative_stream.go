@@ -1,7 +1,9 @@
 package tuiapp
 
 import (
+	"iter"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
@@ -243,9 +245,6 @@ func splitStableStreamingMarkdown(raw string) (stableRaw string, tailRaw string)
 // equivalent one-shot projection.
 func splitStableStreamingMarkdownContinuation(raw string, hasStablePrefix bool) (stableRaw string, tailRaw string) {
 	raw = normalizeTextRenderRaw(raw)
-	if strings.TrimSpace(raw) == "" {
-		return "", ""
-	}
 	minimumRunes := streamingStableTailMinRunes * 2
 	if hasStablePrefix {
 		minimumRunes = streamingStableTailMinRunes + 1
@@ -253,52 +252,60 @@ func splitStableStreamingMarkdownContinuation(raw string, hasStablePrefix bool) 
 	if utf8.RuneCountInString(raw) < minimumRunes {
 		return "", raw
 	}
-	lines := strings.SplitAfter(raw, "\n")
-	if len(lines) < 3 {
+	lastBoundary := 0
+	for boundary := range streamingMarkdownBoundaries(raw[:streamingStableTailCutoff(raw)]) {
+		lastBoundary = boundary
+	}
+	if strings.TrimSpace(raw[:lastBoundary]) == "" {
 		return "", raw
 	}
-	lastBoundary := 0
-	offset := 0
-	inFence := false
-	fenceChar := byte(0)
-	fenceLen := 0
-	for idx, segment := range lines {
-		line := strings.TrimSuffix(segment, "\n")
-		trimmed := strings.TrimSpace(line)
-		if len(trimmed) >= 3 {
-			ch := trimmed[0]
-			if ch == '`' || ch == '~' {
-				count := 0
+	return raw[:lastBoundary], raw[lastBoundary:]
+}
+
+// streamingMarkdownBoundaries yields complete blank line ends outside fences.
+func streamingMarkdownBoundaries(raw string) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		offset := 0
+		fenceChar := byte(0)
+		fenceLen := 0
+		for segment := range strings.Lines(raw) {
+			if !strings.HasSuffix(segment, "\n") {
+				return
+			}
+			trimmed := strings.TrimSpace(segment)
+			if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+				ch := trimmed[0]
+				count := 1
 				for count < len(trimmed) && trimmed[count] == ch {
 					count++
 				}
 				if count >= 3 {
-					if !inFence {
-						inFence = true
+					if fenceChar == 0 {
 						fenceChar = ch
 						fenceLen = count
 					} else if ch == fenceChar && count >= fenceLen && strings.TrimSpace(trimmed[count:]) == "" {
-						inFence = false
+						fenceChar = 0
 					}
 				}
 			}
-		}
-		offset += len(segment)
-		if inFence || idx >= len(lines)-1 || strings.TrimSpace(line) != "" {
-			continue
-		}
-		tailCandidate := strings.TrimSpace(raw[offset:])
-		if utf8.RuneCountInString(tailCandidate) >= streamingStableTailMinRunes {
-			lastBoundary = offset
+			offset += len(segment)
+			if fenceChar == 0 && trimmed == "" && !yield(offset) {
+				return
+			}
 		}
 	}
-	if lastBoundary <= 0 || lastBoundary >= len(raw) {
-		return "", raw
+}
+
+// A cut can leave enough non-leading tail runes only at or before this point.
+// Finding it once avoids recounting the suffix at every blank line.
+func streamingStableTailCutoff(raw string) int {
+	end := len(strings.TrimRightFunc(raw, unicode.IsSpace))
+	for count := 1; end > 0; count++ {
+		r, size := utf8.DecodeLastRuneInString(raw[:end])
+		end -= size
+		if count >= streamingStableTailMinRunes && !unicode.IsSpace(r) {
+			return end
+		}
 	}
-	stableRaw = raw[:lastBoundary]
-	tailRaw = raw[lastBoundary:]
-	if strings.TrimSpace(stableRaw) == "" || strings.TrimSpace(tailRaw) == "" {
-		return "", raw
-	}
-	return stableRaw, tailRaw
+	return 0
 }

@@ -33,17 +33,28 @@ func (m *Model) lookupInputReceipt(id string) tea.Cmd {
 
 type localCommandRoutedMsg string
 
-// A preview is a viewport tail, never a document block. In particular it
-// cannot end the current assistant narrative or enter replay/model history.
-// Delivery state stays in pendingQueue for reconciliation and is not rendered
-// beside the prompt. The prompt itself remains readable while it is pending.
+// A preview is a viewport tail, so it cannot end the current assistant
+// narrative or enter replay. Only the canonical echo renders as applied input.
 func (p pendingPrompt) preview(ctx BlockRenderContext) []RenderedRow {
-	text := p.displayLine
-	if text == "" {
-		text = p.execLine
+	text := firstNonEmpty(p.displayLine, p.execLine)
+	prefix := "[pending] "
+	if p.canDispatchAfterIdle() {
+		prefix = "[queued] "
 	}
-	block := UserNarrativeBlock{id: "preview:" + p.operationID, Raw: tuikit.SanitizeLogText(text)}
-	return block.Render(ctx)
+	unconfirmed := p.state == pendingPromptUnknown || p.unconfirmed
+	if unconfirmed {
+		prefix = "[unconfirmed] "
+	}
+	if ctx.Width < displayColumns(prefix)+3 {
+		prefix = "… "
+		if unconfirmed {
+			prefix = "? "
+		}
+	}
+	return RenderTextWithContext(ctx, TextRenderRequest{
+		Kind: TextUser, Mode: RenderPlain, Raw: tuikit.SanitizeLogText(text),
+		Prefix: prefix, BlockID: "preview:" + p.operationID, LineStyle: tuikit.LineStyleUser,
+	}).Rows
 }
 
 func (m *Model) discardCommandPreview(id string) {

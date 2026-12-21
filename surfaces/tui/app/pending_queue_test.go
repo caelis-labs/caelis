@@ -2,9 +2,12 @@ package tuiapp
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 )
@@ -53,20 +56,20 @@ func TestPendingImageRendersAsOrdinaryUserMessageOnGatewayEcho(t *testing.T) {
 	}
 }
 
-func TestPendingQueueAbortDropsDispatched(t *testing.T) {
+func TestPendingQueueAbortRetainsUnsentAndUnconfirmed(t *testing.T) {
 	t.Parallel()
 
 	queue := pendingPromptQueue{
-		{execLine: "queued later", displayLine: "queued later", state: pendingPromptQueued},
-		{execLine: "steer now", displayLine: "steer now", state: pendingPromptDispatched},
+		{operationID: "queued-op", execLine: "queued later", displayLine: "queued later", state: pendingPromptQueued},
+		{operationID: "steer-op", execLine: "steer now", displayLine: "steer now", state: pendingPromptDispatched},
 	}
 
-	next, hasNext := queue.onTurnEnd(false, true)
+	next, hasNext := queue.onTurnEnd(true)
 	if hasNext || next.displayLine != "" || next.execLine != "" {
 		t.Fatalf("onTurnEnd(abort) next = %#v/%v, want none", next, hasNext)
 	}
-	if len(queue) != 0 {
-		t.Fatalf("pending queue after abort = %#v, want empty", queue)
+	if len(queue) != 2 || !queue[0].canDispatchAfterIdle() || queue[1].state != pendingPromptUnknown {
+		t.Fatalf("pending queue after abort = %#v, want queued and unconfirmed entries", queue)
 	}
 }
 
@@ -212,5 +215,62 @@ func TestRejectedEchoRacePreservesUnsentIdenticalInputs(t *testing.T) {
 				t.Fatalf("observed user messages = %d, want one", got)
 			}
 		})
+	}
+}
+
+func TestQueueAdmissionKeepsComposerAtCapacity(t *testing.T) {
+	for _, entriesFull := range []bool{false, true} {
+		m := NewModel(Config{NoColor: true, NoAnimation: true, CanSubmitRunningPrompt: func() bool { return false }, ExecuteLine: func(Submission) TaskResultMsg {
+			t.Fatal("queue rejection attempted a send")
+			return TaskResultMsg{}
+		}})
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		m.beginLiveTurn(SubmissionModeDefault, false, time.Now())
+		count, text := 1, strings.Repeat("x", pendingPromptMaxBytes-128)
+		if entriesFull {
+			count, text = pendingPromptMaxEntries, "waiting"
+		}
+		for i := range count {
+			if !m.pendingQueue.enqueue(pendingPromptEnqueueOptions{localID: m.allocateSubmissionID(), operationID: fmt.Sprint(i), execLine: text, deferUntilIdle: true}) {
+				t.Fatal("could not fill queue")
+			}
+		}
+		m.restoreHistoryEntry("a new prompt with an attachment", []inputAttachment{{Kind: attachmentKindImage, Name: "draft.png", Offset: 5}})
+		original := m.textarea.Value()
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if len(m.pendingQueue) != count || m.pendingQueue[0].operationID != "0" || m.textarea.Value() != original || len(m.inputAttachments) != 1 || !strings.Contains(m.hint, "Pending input limit reached") {
+			t.Fatalf("rejection did not preserve queue and composer (entry limit=%t, count=%d, composer=%q, hint=%q)", entriesFull, len(m.pendingQueue), m.textarea.Value(), m.hint)
+		}
+		if len(m.history) != 0 || len(m.submissionDispatches) != 0 {
+			t.Fatal("rejected prompt entered history or was scheduled")
+		}
+	}
+}
+
+func TestDeferredSubmissionKeepsItsSlotAtCapacity(t *testing.T) {
+	var sent []Submission
+	m := NewModel(Config{NoColor: true, NoAnimation: true, ExecuteLine: func(s Submission) TaskResultMsg {
+		sent = append(sent, s)
+		return TaskResultMsg{}
+	}})
+	for i := range pendingPromptMaxEntries {
+		m.pendingQueue.enqueue(pendingPromptEnqueueOptions{localID: m.allocateSubmissionID(), operationID: fmt.Sprint(i), execLine: "queued prompt", deferUntilIdle: true})
+	}
+	m.textarea.SetValue("new draft")
+	m.beginLiveTurn(SubmissionModeDefault, false, time.Now())
+	dispatch := submissionDispatchMessageForTest(t, m.finishLiveTurn(time.Now(), false, nil))
+	m.sessionObservationRecovering = true
+	m.Update(dispatch)
+	if !m.pendingQueue[0].canDispatchAfterIdle() || m.pendingQueue[0].operationID != "0" || len(m.pendingQueue) != pendingPromptMaxEntries || m.textarea.Value() != "new draft" || len(sent) != 0 {
+		t.Fatal("dispatch during recovery lost or reordered queued input, or changed composer")
+	}
+	m.sessionObservationRecovering = false
+	m.stopLiveTurn()
+	pending, _ := m.pendingQueue.nextDeferred()
+	_, cmd := m.submitPendingPromptAsIdle(pending)
+	_, execute := m.Update(submissionDispatchMessageForTest(t, cmd))
+	m.Update(execute())
+	if len(sent) != 1 || sent[0].OperationID != "0" || len(m.pendingQueue) != pendingPromptMaxEntries || m.textarea.Value() != "new draft" {
+		t.Fatal("retry did not dispatch the original operation and preserve composer and queue")
 	}
 }

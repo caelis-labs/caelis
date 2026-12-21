@@ -795,11 +795,8 @@ func TestFeedBrokerCapturesFallbackAndSpoolHighWaterAtomically(t *testing.T) {
 
 func TestFeedCanonicalReplacementSupportsLongSession(t *testing.T) {
 	reader := &checkpointPageReader{}
-	events := make([]*session.Event, maxFeedReplacementPageEvents+1)
-	for index := range events {
-		events[index] = durableProtocolEvent(uint64(index+1), "message")
-		events[index].ID = fmt.Sprintf("event-%d", index+1)
-	}
+	const count = 16384 + 1
+	events := numberedDurableProtocolEvents(count)
 	reader.setEvents(events...)
 	codec, err := NewCursorCodec(CursorCodecConfig{Secret: make([]byte, 32)})
 	if err != nil {
@@ -829,15 +826,18 @@ func TestFeedCanonicalReplacementSupportsLongSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		if replaced {
+			if delivery.Kind != FeedDeliveryReplaceEnd || replacement != nil {
+				t.Fatalf("unexpected replacement commit at %s", delivery.Kind)
+			}
 			replacement = assembled
+		} else if len(assembled) != 0 {
+			t.Fatalf("%s returned %d events outside the replacement commit", delivery.Kind, len(assembled))
 		}
 	}
 	if err := result.Subscription.Err(); err != nil {
 		t.Fatalf("long canonical replacement: %v", err)
 	}
-	if len(replacement) != len(events) {
-		t.Fatalf("replacement event count = %d, want %d", len(replacement), len(events))
-	}
+	assertReplacementMatchesProjection(t, events, replacement)
 }
 
 func TestFeedDeliveryAssemblerDiscardsIncompleteReplacement(t *testing.T) {

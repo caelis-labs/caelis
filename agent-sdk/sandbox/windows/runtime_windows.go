@@ -270,6 +270,10 @@ func (r *runtime) Run(ctx context.Context, req sandbox.CommandRequest) (sandbox.
 		return executil.WaitSession(ctx, session, req.Stdin)
 	}
 	result := sandbox.CommandResult{Route: sandbox.RouteSandbox, Backend: sandbox.BackendWindows, ExitCode: -1}
+	if err := r.validateCommandWorkDir(req.Dir); err != nil {
+		result.Error = err.Error()
+		return result, err
+	}
 	releaseUse, err := r.beginRuntimeUse()
 	if err != nil {
 		result.Error = err.Error()
@@ -339,6 +343,9 @@ func (r *runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 		return nil, err
 	}
 	req.Dir = sandbox.CommandDirectory(r.cfg.CWD, req.Dir)
+	if err := r.validateCommandWorkDir(req.Dir); err != nil {
+		return nil, err
+	}
 	releaseUse, err := r.beginRuntimeUse()
 	if err != nil {
 		return nil, fmt.Errorf("impl/sandbox/windows: start command: %w", err)
@@ -501,11 +508,7 @@ func (r *runtime) restrictedShellCommand(ctx context.Context, req sandbox.Comman
 	if err != nil {
 		return nil, 0, fmt.Errorf("impl/sandbox/windows: create restricted token: %w", err)
 	}
-	dir := strings.TrimSpace(req.Dir)
-	if dir == "" {
-		dir = r.cfg.CWD
-	}
-	cmd.Dir = dir
+	cmd.Dir = r.commandWorkDir(req.Dir)
 	env, err := sandboxEnvironment(policy, r.cfg, req)
 	if err != nil {
 		_ = token.Close()
@@ -515,6 +518,22 @@ func (r *runtime) restrictedShellCommand(ctx context.Context, req sandbox.Comman
 	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token)}
 	win32.ConfigureHiddenConsole(cmd)
 	return cmd, token, nil
+}
+
+func (r *runtime) commandWorkDir(dir string) string {
+	if dir = strings.TrimSpace(dir); dir != "" {
+		return dir
+	}
+	return r.cfg.CWD
+}
+
+func (r *runtime) validateCommandWorkDir(dir string) error {
+	dir = r.commandWorkDir(dir)
+	// The restricted token owns access decisions inside Host receipt authority.
+	if r.hostReceiptAuthorityRoot != "" && capability.IsPathUnder(dir, r.hostReceiptAuthorityRoot) {
+		return nil
+	}
+	return executil.ValidateCommandWorkDir(dir)
 }
 
 type workspacePolicy struct {

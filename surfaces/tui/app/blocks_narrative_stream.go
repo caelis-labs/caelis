@@ -221,7 +221,7 @@ func (s *narrativeStreamState) append(events []SubagentEvent, kind SubagentEvent
 			return events
 		}
 		chunk = s.prependPending(target, chunk, false)
-		appendNarrativeEventChunk(&events[idx], kind, chunk, at, appendDeltaStreamChunk)
+		appendNarrativeEventChunk(&events[idx], kind, chunk, at)
 		return events
 	}
 	if !shouldStartNarrativeStreamEvent(kind, chunk) {

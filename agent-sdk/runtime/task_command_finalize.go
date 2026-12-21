@@ -79,11 +79,7 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 	exactOutputDelta := ""
 	finalOutputCursor := max(task.outputCursorLocked(), int64(len([]byte(finalOutputText))))
 	if task.outputState.exact {
-		originalOutputBytes := len([]byte(task.output))
-		exactOutputDelta = commandObservationWindow(task.output)
-		if len([]byte(exactOutputDelta)) < originalOutputBytes {
-			task.metadata["output_window_truncated"] = true
-		}
+		exactOutputDelta = task.output
 		finalOutputCursor = task.outputCursorLocked()
 	}
 	task.outputState.frontier.model = max(task.outputState.frontier.model, finalOutputCursor)
@@ -130,7 +126,8 @@ func (tm *taskRuntime) finalizeTerminalCommand(
 		}
 	}
 	task.emitOutputTerminalLocked(state, status, commandExitCodeAvailable(state, result.ExitCode, resultErr))
-	snapshot := commandObservationSnapshot(task.snapshotLocked(status), exactStartCursor, exactOutputDelta)
+	truncated := task.outputState.exact && exactStartCursor > 0
+	snapshot := commandObservationSnapshot(task.snapshotLocked(status), exactStartCursor, exactOutputDelta, truncated)
 	entry := task.entrySnapshot(tm.runtime.now())
 	// A peer wait can reopen the yielded handle before this batch commits
 	// its tool events. Cancel may never emit a result. Keep the bounded

@@ -191,4 +191,3 @@ gate. Use `make quality` for an optional full local run. See
 ## License
 
 This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
-

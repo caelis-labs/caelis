@@ -471,7 +471,8 @@ func (tm *taskRuntime) observeRunningCommand(
 	if phase != "" {
 		task.metadata["command_phase"] = phase
 	}
-	outputStartCursor := max(task.outputState.frontier.model, task.outputState.frontier.base)
+	frontier := task.outputState.frontier
+	outputStartCursor := max(frontier.model, frontier.base)
 	outputDelta := task.outputFromCursorLocked(outputStartCursor)
 	latestOutput := compactLatestOutput(outputDelta)
 	outputCursor := task.outputCursorLocked()
@@ -501,7 +502,8 @@ func (tm *taskRuntime) observeRunningCommand(
 	if task.outputState.exact {
 		observationDelta = outputDelta
 	}
-	snapshot := commandObservationSnapshot(task.snapshotLocked(status), outputStartCursor, observationDelta)
+	truncated := task.outputState.exact && frontier.model < frontier.base
+	snapshot := commandObservationSnapshot(task.snapshotLocked(status), outputStartCursor, observationDelta, truncated)
 	entry := task.entrySnapshot(tm.runtime.now())
 	task.mu.Unlock()
 	if err := tm.persistTaskEntry(ctx, entry); err != nil {

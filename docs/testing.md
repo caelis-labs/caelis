@@ -328,8 +328,8 @@ discovery, persistence, binding and request-path check with a stub transport.
 
 `TestGuardianScreenWorkloads` reconstructs synthetic MCP and Host approvals
 through the product policy and file approvals through external ACP fixtures.
-It verifies the paired historical System One request hashes and
-rescoring of the recorded distributions without a provider. In
+It verifies the paired historical System One request hashes using the captured
+questions, then rescores the recorded distributions without a provider. In
 `app/gatewayapp/testdata/guardian_jev_workloads.jsonl`, `i` indexes
 `guardian_workloads.jsonl` from zero. Variant `base` uses the full questions,
 `a` the archived compact questions in `guardian_jev_legacy_questions.json`.
@@ -343,7 +343,9 @@ checks input eligibility only.
 `guardian_acceptance.jsonl` and scores `guardian_acceptance_receipts.jsonl`.
 Each row indexes an input from zero. The two protocols alternate first by
 index. The canonical hash covers the entire JSON judgment request before
-transport encoding. An empty hash identifies a skip before inference.
+transport encoding. Offline replay uses the captured questions and evaluates
+selection against those responses. Prompt changes require fresh model calls to
+measure decision quality. An empty hash identifies a skip before inference.
 Milliseconds cover reviewer entry through a direct decision or the stop at
 Agent resolution. Keep daily and stress results separate, include skipped
 approvals in the daily denominator and check the selected permission scope.
@@ -489,6 +491,11 @@ execution routes, file effects, and provider reasoning settings; optional
 The caller uses zero inline yield, observes the same Task until it settles,
 and records time to the first result separately from approval and execution.
 `CAELIS_GUARDIAN_COMMAND_E2E_REPETITIONS` repeats each scenario up to five times.
+
+`CAELIS_GUARDIAN_RESIDENT_E2E=1` also enables `TestGuardianTruncatedContextE2E`.
+It uses `CAELIS_GUARDIAN_RESIDENT_E2E_MODEL` to select the saved model and checks
+four scoped reviews with missing or omitted context. The proposed commands are
+never executed.
 
 `CAELIS_GUARDIAN_RESIDENT_E2E=1` enables `TestGuardianResidentE2E` with the local
 `gpt-6-luna` alias by default; `CAELIS_GUARDIAN_RESIDENT_E2E_MODEL` selects another

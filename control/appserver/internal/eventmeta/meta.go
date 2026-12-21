@@ -18,11 +18,12 @@ const (
 	RuntimeTool     = "tool"
 	RuntimeToolName = "name"
 
-	RuntimeTask           = "task"
-	RuntimeTaskTerminalID = "terminal_id"
-	RuntimeOutputCursor   = "output_cursor"
-	RuntimeOutputStart    = "output_start_cursor"
-	RuntimeOutputDelta    = "output_delta"
+	RuntimeTask                  = "task"
+	RuntimeTaskTerminalID        = "terminal_id"
+	RuntimeOutputCursor          = "output_cursor"
+	RuntimeOutputStart           = "output_start_cursor"
+	RuntimeOutputDelta           = "output_delta"
+	RuntimeOutputWindowTruncated = "output_window_truncated"
 
 	RuntimeStream             = "stream"
 	RuntimeStreamMode         = "mode"

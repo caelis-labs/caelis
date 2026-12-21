@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/acl"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows/internal/capability"
@@ -53,6 +55,31 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(root)
 	}
 	os.Exit(code)
+}
+
+func TestInvalidCommandWorkDir(t *testing.T) {
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runtime{cfg: sandbox.Config{CWD: work}}
+	for _, dir := range []string{"missing", "file", filepath.Join("file", "child")} {
+		for _, tty := range []bool{false, true} {
+			req := sandbox.CommandRequest{Command: "exit 0", Dir: dir, TTY: tty}
+			result, err := r.Run(context.Background(), req)
+			if !errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), fmt.Sprintf("%q", filepath.Join(work, dir))) || result.Backend != sandbox.BackendWindows || result.ExitCode != -1 {
+				t.Fatalf("Run(%q, TTY=%v) = %+v, %v", dir, tty, result, err)
+			}
+			session, err := r.Start(context.Background(), req)
+			if session != nil || !errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), fmt.Sprintf("%q", filepath.Join(work, dir))) {
+				t.Fatalf("Start(%q, TTY=%v) = %v, %v", dir, tty, session, err)
+			}
+		}
+	}
+	r.hostReceiptAuthorityRoot = filepath.Join(work, "authority")
+	if err := r.validateCommandWorkDir(filepath.Join(r.hostReceiptAuthorityRoot, "missing")); err != nil {
+		t.Fatalf("Host authority workdir bypassed native reporting: %v", err)
+	}
 }
 
 func TestRequiresElevatedACLRepairOnlyForTypedWriteAccessDenial(t *testing.T) {

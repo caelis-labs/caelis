@@ -153,4 +153,3 @@ make commit-check
 ## 许可证
 
 本项目采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。
-

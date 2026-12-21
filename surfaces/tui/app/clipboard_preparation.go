@@ -118,12 +118,30 @@ func (m *Model) checkImagePreparations() {
 		if job.submitted {
 			return true
 		}
-		if m.quit || !slices.ContainsFunc(m.imageDraft(job), func(item inputAttachment) bool { return item.preparation == job }) {
+		if m.quit || !m.hasImageDraft(job) {
 			job.cancel()
 			return true
 		}
 		return false
 	})
+}
+
+func (m *Model) hasImageDraft(job *imagePreparation) bool {
+	matches := func(item inputAttachment) bool { return item.preparation == job }
+	if slices.ContainsFunc(m.imageDraft(job), matches) {
+		return true
+	}
+	for _, draft := range m.sessionDrafts {
+		if slices.ContainsFunc(draft.attachments, matches) {
+			return true
+		}
+		for _, child := range draft.children {
+			if slices.ContainsFunc(child.attachments, matches) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *Model) finishImagePreparation(job *imagePreparation) tea.Cmd {

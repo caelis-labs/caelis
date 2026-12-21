@@ -1,3 +1,5 @@
 npm-debug.log*
 packages/*/runtime/
+/LICENSE
+/packages/*/LICENSE
 *.tgz

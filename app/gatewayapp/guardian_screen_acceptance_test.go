@@ -11,8 +11,8 @@ import (
 	"github.com/caelis-labs/caelis/control/modelconfig"
 )
 
-// Keep the final corpus separate from development. Bind every distribution to
-// the exact provider-specific questions, projected dialogue, action and options.
+// Replay historical responses with their captured questions. The request digest
+// still checks the projected dialogue, action and options.
 func TestGuardianScreenAcceptance(t *testing.T) {
 	cases := readGuardianWorkloads(t, "testdata/guardian_acceptance.jsonl")
 	file, err := os.Open("testdata/guardian_acceptance_receipts.jsonl")
@@ -23,6 +23,10 @@ func TestGuardianScreenAcceptance(t *testing.T) {
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
 	protocols := map[string]string{"jev": string(modelconfig.APISystemOne), "luna": string(modelconfig.APIOpenAIDecisions)}
+	questions := map[string]map[string]judgment.Question{
+		"jev":  recordedGuardianQuestions(t, "guardian_screen_acceptance_jev_questions"),
+		"luna": recordedGuardianQuestions(t, "guardian_screen_acceptance_base_questions"),
+	}
 	seen := map[string]bool{}
 	totals := map[string][3]int{}
 	var pairs []guardianHintPair
@@ -58,6 +62,7 @@ func TestGuardianScreenAcceptance(t *testing.T) {
 			totals[group] = n
 			continue
 		}
+		request = withRecordedGuardianQuestions(request, questions[r.V])
 		raw, encodeErr := json.Marshal(request)
 		if err != nil || encodeErr != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != r.Canonical || r.MS <= 0 || r.Resp.Usage.InputTokens <= 0 {
 			t.Fatalf("%s: request or receipt mismatch: %v %v", key, err, encodeErr)

@@ -86,7 +86,7 @@ func WithoutPublishedContent(events []eventstream.Envelope, published agentsdk.P
 
 func withoutPublishedTerminalContent(meta map[string]any) map[string]any {
 	meta = eventmeta.WithoutTerminalOutput(meta)
-	return eventmeta.WithoutRuntimeSectionKeys(meta, eventmeta.RuntimeTask, eventmeta.RuntimeOutputDelta)
+	return eventmeta.WithoutRuntimeSectionKeys(meta, eventmeta.RuntimeTask, eventmeta.RuntimeOutputDelta, eventmeta.RuntimeOutputWindowTruncated)
 }
 
 // SessionEventTransport carries live transport ids that are unavailable from
@@ -361,6 +361,9 @@ func projectSessionEventToACPEnvelopes(base eventstream.Envelope, sessionEvent *
 		}
 		if len(updateMeta) > 0 {
 			next.Meta = mergeACPEventMeta(updateMeta, next.Meta)
+		}
+		if tool, ok := update.(eventstream.ToolCallUpdate); ok {
+			next.Meta = withoutDuplicateCommandObservation(next.Meta, tool.Meta)
 		}
 		out = append(out, next)
 	}

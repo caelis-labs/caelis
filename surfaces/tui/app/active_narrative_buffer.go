@@ -9,18 +9,39 @@ import (
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
-const activeNarrativeDisplayBytes = 256 * 1024
+const (
+	activeNarrativeDisplayBytes   = 256 * 1024
+	activeNarrativeRetentionSlack = 16 * 1024
+	activeNarrativePromotionBatch = 4 * 1024
+	narrativeOmissionMarker       = "[Earlier narrative omitted]\n"
+)
 
 func boundedNarrativeDisplay(text string) string {
-	if len([]byte(text)) <= activeNarrativeDisplayBytes {
+	if len(text) <= activeNarrativeDisplayBytes {
 		return text
 	}
-	raw := []byte(text)
-	start := len(raw) - activeNarrativeDisplayBytes
-	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+	return narrativeOmissionMarker + text[narrativeTailStart(text, activeNarrativeDisplayBytes):]
+}
+
+func narrativeTailStart(text string, displayBytes int) int {
+	start := len(text) - displayBytes + len(narrativeOmissionMarker)
+	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
 	}
-	return "[Earlier narrative omitted]\n" + string(raw[start:])
+	return start
+}
+
+// Reclaim some headroom at once so appending a small delta can reuse the
+// rendered prefix. Prefer a nearby paragraph boundary outside fenced code.
+func activeNarrativeTailStart(raw string) int {
+	start := narrativeTailStart(raw, activeNarrativeDisplayBytes-activeNarrativeRetentionSlack)
+	searchEnd := min(len(raw), start+activeNarrativeRetentionSlack/2)
+	for boundary := range streamingMarkdownBoundaries(raw[:searchEnd]) {
+		if boundary >= start {
+			return boundary
+		}
+	}
+	return start
 }
 
 type activeNarrativeBuffer struct {
@@ -41,40 +62,55 @@ type activeNarrativeBuffer struct {
 
 var activeNarrativeStreamID atomic.Uint64
 
-func (b *activeNarrativeBuffer) SetText(text string) {
+func (b *activeNarrativeBuffer) SetText(text string) string {
 	if b == nil {
-		return
+		return ""
 	}
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	text = boundedNarrativeDisplay(normalizeNarrativeLineEndings(text))
 	stableRaw, tailRaw := splitStableStreamingMarkdown(text)
-	if b.stablePrefixRaw == stableRaw && b.tailRaw == tailRaw {
-		return
+	if b.stablePrefixRaw != stableRaw || b.tailRaw != tailRaw {
+		b.stablePrefixRaw = stableRaw
+		b.tailRaw = tailRaw
+		b.version++
 	}
-	bounded := boundedNarrativeDisplay(stableRaw + tailRaw)
-	stableRaw, tailRaw = splitStableStreamingMarkdown(bounded)
-	b.stablePrefixRaw = stableRaw
-	b.tailRaw = tailRaw
-	b.version++
+	return text
 }
 
-func (b *activeNarrativeBuffer) Append(text string) {
+func (b *activeNarrativeBuffer) Append(text string) string {
 	if b == nil || text == "" {
-		return
+		return b.Text()
 	}
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	combinedTail := b.tailRaw + text
-	stableRaw, tailRaw := splitStableStreamingMarkdownContinuation(combinedTail, b.stablePrefixRaw != "")
-	if strings.TrimSpace(stableRaw) != "" {
-		b.stablePrefixRaw += stableRaw
-		b.tailRaw = tailRaw
-	} else {
-		b.tailRaw = combinedTail
+	text = normalizeNarrativeLineEndings(text)
+	raw := b.stablePrefixRaw + b.tailRaw + text
+	stableBytes := len(b.stablePrefixRaw)
+	if len(raw) > activeNarrativeDisplayBytes {
+		start := activeNarrativeTailStart(raw)
+		raw = narrativeOmissionMarker + raw[start:]
+		stableBytes -= start
+		// Only the start moves when clipping stable text. Keep its known end
+		// boundary so subsequent appends only scan the unstable suffix.
+		if stableBytes > 0 {
+			stableBytes += len(narrativeOmissionMarker)
+		} else {
+			stableBytes = 0
+		}
 	}
-	if len([]byte(b.stablePrefixRaw))+len([]byte(b.tailRaw)) > activeNarrativeDisplayBytes {
-		bounded := boundedNarrativeDisplay(b.stablePrefixRaw + b.tailRaw)
-		b.stablePrefixRaw, b.tailRaw = "", bounded
+	// Small paragraph promotions also invalidate the exact prefix cache.
+	// Batch them once reparsing the existing prefix becomes expensive.
+	minimumPromotion := 1
+	if stableBytes >= activeNarrativeDisplayBytes/2 {
+		minimumPromotion = activeNarrativePromotionBatch
 	}
+	if len(raw)-stableBytes >= minimumPromotion {
+		promoted, _ := splitStableStreamingMarkdownContinuation(raw[stableBytes:], stableBytes > 0)
+		if len(promoted) >= minimumPromotion {
+			stableBytes += len(promoted)
+		}
+	}
+	b.stablePrefixRaw = raw[:stableBytes]
+	b.tailRaw = raw[stableBytes:]
 	b.version++
+	return raw
 }
 
 // Seal promotes the complete raw tail into the stable Glamour prefix. It is a

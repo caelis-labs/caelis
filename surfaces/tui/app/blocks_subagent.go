@@ -168,31 +168,23 @@ func closeLatestReasoningTiming(events []SubagentEvent, occurredAt time.Time) {
 	}
 }
 
-func appendNarrativeEventChunk(ev *SubagentEvent, kind SubagentEventKind, chunk string, at time.Time, merge func(string, string) string) {
+func appendNarrativeEventChunk(ev *SubagentEvent, kind SubagentEventKind, chunk string, at time.Time) {
 	if ev == nil {
 		return
 	}
-	if merge == nil {
-		merge = appendDeltaStreamChunk
-	}
-	previous := ev.Text
-	text := boundedNarrativeDisplay(normalizeNarrativeLineEndings(merge(previous, chunk)))
 	ev.Kind = kind
-	ev.Text = text
 	if ev.ActiveBuffer == nil {
 		ev.ActiveBuffer = &activeNarrativeBuffer{}
-		ev.ActiveBuffer.SetText(text)
-	} else if strings.HasPrefix(text, previous) && ev.ActiveBuffer.Text() == previous {
-		ev.ActiveBuffer.Append(strings.TrimPrefix(text, previous))
-	} else {
-		ev.ActiveBuffer.SetText(text)
+		ev.Text = ev.ActiveBuffer.SetText(ev.Text + chunk)
+	} else if chunk != "" {
+		ev.Text = ev.ActiveBuffer.Append(chunk)
 	}
 	markNarrativeTiming(ev, at)
 }
 
 func newNarrativeEventChunk(kind SubagentEventKind, chunk string, at time.Time) SubagentEvent {
 	ev := SubagentEvent{Kind: kind}
-	appendNarrativeEventChunk(&ev, kind, chunk, at, appendDeltaStreamChunk)
+	appendNarrativeEventChunk(&ev, kind, chunk, at)
 	return ev
 }
 
@@ -200,11 +192,10 @@ func replaceNarrativeEventFinal(ev *SubagentEvent, text string, at time.Time) {
 	if ev == nil {
 		return
 	}
-	ev.Text = boundedNarrativeDisplay(normalizeNarrativeLineEndings(text))
 	if ev.ActiveBuffer == nil {
 		ev.ActiveBuffer = &activeNarrativeBuffer{}
 	}
-	ev.ActiveBuffer.SetText(ev.Text)
+	ev.Text = ev.ActiveBuffer.SetText(text)
 	ev.ActiveBuffer.Seal()
 	markNarrativeTiming(ev, at)
 }

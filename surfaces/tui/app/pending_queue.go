@@ -24,6 +24,7 @@ type pendingPrompt struct {
 	displayLine string
 	attachments []Attachment
 	state       pendingPromptState
+	unconfirmed bool
 }
 
 type pendingPromptQueue []pendingPrompt
@@ -44,67 +45,53 @@ type pendingPromptEnqueueOptions struct {
 	deferUntilIdle bool
 }
 
-func (q *pendingPromptQueue) enqueue(opts pendingPromptEnqueueOptions) {
-	if q == nil {
-		return
-	}
+// enqueue admits new input without evicting existing intents. A deferred
+// intent already owns its queue slot, including while its send is scheduled.
+func (q *pendingPromptQueue) enqueue(opts pendingPromptEnqueueOptions) bool {
 	state := pendingPromptQueued
 	if !opts.deferUntilIdle {
 		state = pendingPromptDispatchScheduled
 	}
-	*q = append(*q, pendingPrompt{
+	for i, pending := range *q {
+		if pending.localID == opts.localID && opts.localID != 0 {
+			if !pending.canDispatchAfterIdle() {
+				return false
+			}
+			pending.turnID, pending.initial, pending.state = opts.turnID, opts.initial, state
+			(*q)[i] = pending
+			return true
+		}
+	}
+	pending := pendingPrompt{
 		turnID:      opts.turnID,
 		localID:     opts.localID,
 		operationID: opts.operationID,
 		initial:     opts.initial,
 		execLine:    strings.TrimSpace(opts.execLine),
 		displayLine: opts.displayLine,
-		attachments: cloneAttachments(opts.attachments),
+		attachments: opts.attachments,
 		state:       state,
-	})
-	q.trimToBudget()
+	}
+	if len(*q) >= pendingPromptMaxEntries || pendingPromptQueueBytes(*q)+pending.bytes() > pendingPromptMaxBytes {
+		return false
+	}
+	pending.attachments = cloneAttachments(pending.attachments)
+	*q = append(*q, pending)
+	return true
 }
 
-func (q *pendingPromptQueue) trimToBudget() {
-	if q == nil {
-		return
+func (p pendingPrompt) bytes() int {
+	total := len(p.execLine) + len(p.displayLine) + 64
+	for _, attachment := range p.attachments {
+		total += len(attachment.Name) + 32
 	}
-	for len(*q) > pendingPromptMaxEntries || pendingPromptQueueBytes(*q) > pendingPromptMaxBytes {
-		index := -1
-		for i, pending := range *q {
-			if pending.state == pendingPromptQueued {
-				index = i
-				break
-			}
-		}
-		if index < 0 {
-			// A gateway outage must not turn dispatched payloads into an
-			// unbounded retention exception. Drop the oldest dispatched identity
-			// once the bounded queue is exhausted; late echoes are harmlessly
-			// treated as already reconciled.
-			for i, pending := range *q {
-				if pending.state == pendingPromptDispatched || pending.state == pendingPromptUnknown {
-					*q = slices.Delete(*q, i, i+1)
-					index = i
-					break
-				}
-			}
-			if index < 0 {
-				break
-			}
-			continue
-		}
-		*q = slices.Delete(*q, index, index+1)
-	}
+	return total
 }
 
 func pendingPromptQueueBytes(queue pendingPromptQueue) int {
 	total := 0
 	for _, pending := range queue {
-		total += len([]byte(pending.execLine)) + len([]byte(pending.displayLine)) + 64
-		for _, attachment := range pending.attachments {
-			total += len([]byte(attachment.Name)) + 32
-		}
+		total += pending.bytes()
 	}
 	return total
 }
@@ -139,33 +126,33 @@ func (q *pendingPromptQueue) removeLocalID(localID uint64) (pendingPrompt, bool)
 	return pendingPrompt{}, false
 }
 
-func (q *pendingPromptQueue) markDispatched(localID uint64) bool {
-	if q == nil || localID == 0 {
-		return false
-	}
-	for i := range *q {
-		pending := &(*q)[i]
-		if pending.localID != localID || !pending.dispatchScheduled() {
-			continue
+func (q pendingPromptQueue) scheduled(localID uint64) *pendingPrompt {
+	if localID != 0 {
+		for i := range q {
+			if q[i].localID == localID && q[i].dispatchScheduled() {
+				return &q[i]
+			}
 		}
-		pending.state = pendingPromptDispatched
-		return true
 	}
-	return false
+	return nil
 }
 
-func (q *pendingPromptQueue) takeScheduled(localID uint64) (pendingPrompt, bool) {
-	if q == nil || localID == 0 {
+func (q pendingPromptQueue) markDispatched(localID uint64) bool {
+	pending := q.scheduled(localID)
+	if pending == nil {
+		return false
+	}
+	pending.state = pendingPromptDispatched
+	return true
+}
+
+func (q pendingPromptQueue) deferScheduled(localID uint64) (pendingPrompt, bool) {
+	pending := q.scheduled(localID)
+	if pending == nil {
 		return pendingPrompt{}, false
 	}
-	for i, pending := range *q {
-		if pending.localID != localID || !pending.dispatchScheduled() {
-			continue
-		}
-		*q = append((*q)[:i], (*q)[i+1:]...)
-		return pending, true
-	}
-	return pendingPrompt{}, false
+	pending.deferUntilIdle()
+	return *pending, true
 }
 
 func (q pendingPromptQueue) visibleCount() int {
@@ -178,60 +165,44 @@ func (q pendingPromptQueue) visibleCount() int {
 	return count
 }
 
-func (q pendingPromptQueue) nextIndex(match func(pendingPrompt) bool) (int, bool) {
-	if match == nil {
-		return -1, false
+func (q *pendingPromptQueue) onTurnEnd(aborted bool) (pendingPrompt, bool) {
+	if aborted {
+		q.retainAfterAbort()
+		return pendingPrompt{}, false
 	}
-	for i, pending := range q {
-		if match(pending) {
-			return i, true
+	return q.nextDeferred()
+}
+
+func (q pendingPromptQueue) nextDeferred() (pendingPrompt, bool) {
+	for _, pending := range q {
+		if pending.canDispatchAfterIdle() {
+			return pending, true
 		}
 	}
-	return -1, false
+	return pendingPrompt{}, false
 }
 
-func (q *pendingPromptQueue) onTurnEnd(canDispatchDeferred bool, clearOnAbort bool) (pendingPrompt, bool) {
-	if q == nil {
-		return pendingPrompt{}, false
-	}
-	var next pendingPrompt
-	hasNext := false
-	if canDispatchDeferred {
-		next, hasNext = q.takeNextDeferred()
-	}
-	if !hasNext && clearOnAbort {
-		q.discardQueuedAfterAbort()
-	}
-	return next, hasNext
-}
-
-func (q *pendingPromptQueue) takeNextDeferred() (pendingPrompt, bool) {
-	if q == nil || len(*q) == 0 {
-		return pendingPrompt{}, false
-	}
-	i, ok := q.nextIndex(func(p pendingPrompt) bool {
-		return p.canDispatchAfterIdle()
-	})
-	if !ok {
-		return pendingPrompt{}, false
-	}
-	pending := (*q)[i]
-	*q = append((*q)[:i], (*q)[i+1:]...)
-	return pending, true
-}
-
-func (q *pendingPromptQueue) discardQueuedAfterAbort() {
-	if q == nil || len(*q) == 0 {
-		return
-	}
-	// Aborting a Turn does not prove that a dispatched write had no
-	// effect. Keep its identity for a late echo or a replacement history.
-	*q = slices.DeleteFunc(*q, func(p pendingPrompt) bool { return p.state < pendingPromptDispatched || p.operationID == "" })
+func (q *pendingPromptQueue) retainAfterAbort() {
+	// Aborting a Turn neither consumes deferred input nor proves that a
+	// dispatched write had no effect. An expired dispatch timer cannot send
+	// queued input, and a later echo can still reconcile unresolved input.
+	*q = slices.DeleteFunc(*q, func(p pendingPrompt) bool { return p.operationID == "" && p.state >= pendingPromptDispatched })
 	for i := range *q {
-		if (*q)[i].state == pendingPromptDispatched {
-			(*q)[i].state = pendingPromptUnknown
+		p := &(*q)[i]
+		switch p.state {
+		case pendingPromptDispatchScheduled:
+			p.deferUntilIdle()
+		case pendingPromptDispatched:
+			p.state = pendingPromptUnknown
+			p.unconfirmed = true
+		case pendingPromptAccepted:
+			p.unconfirmed = true
 		}
 	}
+}
+
+func (p *pendingPrompt) deferUntilIdle() {
+	p.turnID, p.state, p.unconfirmed = "", pendingPromptQueued, false
 }
 
 func (p pendingPrompt) canDispatchAfterIdle() bool {

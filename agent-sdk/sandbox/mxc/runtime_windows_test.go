@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/windows"
 	winapi "golang.org/x/sys/windows"
@@ -46,6 +48,31 @@ func TestMain(m *testing.M) {
 		os.Exit(code)
 	}
 	os.Exit(m.Run())
+}
+
+func TestInvalidCommandWorkDir(t *testing.T) {
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runtimeState{cfg: sandbox.Config{CWD: work}}
+	for _, dir := range []string{"missing", "file", filepath.Join("file", "child")} {
+		for _, tty := range []bool{false, true} {
+			req := sandbox.CommandRequest{Command: "exit 0", Dir: dir, TTY: tty}
+			result, err := r.Run(context.Background(), req)
+			if !errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), fmt.Sprintf("%q", filepath.Join(work, dir))) || result.Backend != sandbox.BackendWindowsMXC || result.ExitCode != -1 {
+				t.Fatalf("Run(%q, TTY=%v) = %+v, %v", dir, tty, result, err)
+			}
+			session, err := r.Start(context.Background(), req)
+			if session != nil || !errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), fmt.Sprintf("%q", filepath.Join(work, dir))) {
+				t.Fatalf("Start(%q, TTY=%v) = %v, %v", dir, tty, session, err)
+			}
+		}
+	}
+	fs := filesystemRequest{Denied: []string{filepath.Join(work, "hidden")}}
+	if err := fs.validateCommandWorkDir(filepath.Join(work, "hidden", "missing")); err != nil {
+		t.Fatalf("denied workdir bypassed native reporting: %v", err)
+	}
 }
 
 func TestProtectedAliases(t *testing.T) {
