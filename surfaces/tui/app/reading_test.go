@@ -71,7 +71,7 @@ func TestReadingCodeAndListCells(t *testing.T) {
 	}
 	const src = "func Label() string {\n    return \"hello\"\n}"
 	block := render("```go\n" + src + "\n```")
-	for _, want := range []string{"38;2;242;175;202", "38;2;169;199;255", "38;2;166;218;170", sgrBackgroundCode(t, theme.CodeBlockBg), sgrBackgroundCode(t, theme.TableBorder)} {
+	for _, want := range []string{"38;2;242;175;202", "38;2;169;199;255", "38;2;166;218;170", sgrBackgroundCode(t, theme.CodeBlockBg)} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("missing %s in %q", want, block)
 		}

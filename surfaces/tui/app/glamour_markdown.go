@@ -30,7 +30,6 @@ type narrativeMarkdown struct {
 	markdown goldmark.Markdown
 	width    int
 	codeBg   color.Color
-	rail     color.Color
 	items    renderer.Renderer
 }
 
@@ -202,15 +201,13 @@ func (r *narrativeMarkdown) renderList(out *bytes.Buffer, source []byte, list *a
 	return nil
 }
 
-// A background-only gutter keeps box drawing characters out of selections.
-// Give long source lines the full width, including their original indentation.
 func (r *narrativeMarkdown) codeLines(code string) string {
 	wrapped := hardWrapDisplayLine(code, r.width)
 	if r.codeBg == nil || r.width < 4 {
 		return wrapped
 	}
 	body := strings.TrimSuffix(strings.TrimPrefix(wrapped, "\n"), "\n")
-	return strings.Repeat(" ", r.width) + "\n" + tuikit.PaintCodeBlock(body, r.width, r.codeBg, r.rail) + "\n"
+	return strings.Repeat(" ", r.width) + "\n" + tuikit.PaintCodeBlock(body, r.width, r.codeBg, nil) + "\n"
 }
 
 func (r *narrativeMarkdown) needsWrap(node ast.Node, source []byte) bool {
