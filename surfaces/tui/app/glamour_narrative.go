@@ -182,10 +182,8 @@ func getGlamourRendererLocked(width int, theme tuikit.Theme, roleStyle tuikit.Li
 		TableWrap:        boolPtr(true),
 		InlineTableLinks: true,
 	})
-
 	if theme.Profile >= colorprofile.ANSI256 && !theme.NoColor {
 		renderer.codeBg = theme.CodeBlockBg
-		renderer.rail = theme.TableBorder
 	}
 	storeGlamourRenderer(key, renderer)
 	return renderer
