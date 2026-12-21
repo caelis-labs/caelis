@@ -146,6 +146,11 @@ async function packPackage(packageDir, manifest, tempDir, run) {
   if (packed.integrity !== integrity) {
     throw new Error(`npm pack integrity mismatch for ${manifest.name}@${manifest.version}`);
   }
+  const license = await fs.readFile(new URL('../../LICENSE', import.meta.url));
+  const { stdout: packedLicense } = await run('tar', ['-xOzf', tarball, 'package/LICENSE'], { encoding: 'buffer' });
+  if (!license.equals(packedLicense)) {
+    throw new Error(`npm pack license mismatch for ${manifest.name}@${manifest.version}`);
+  }
   return { tarball, integrity };
 }
 

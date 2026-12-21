@@ -3,7 +3,6 @@ package projection
 import (
 	"encoding/json"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
@@ -90,35 +89,67 @@ func withRuntimeCommandObservation(update eventstream.ToolCallUpdate, meta map[s
 	if !known || profile.result != projectedResultCommand || !trustedRuntimeTaskResult(meta) {
 		return update
 	}
-	if _, ok := eventmeta.TerminalOutput(update.Meta); ok {
-		return update
-	}
 	taskMeta := eventmeta.RuntimeSection(meta, eventmeta.RuntimeTask)
-	delta, ok := taskMeta[eventmeta.RuntimeOutputDelta].(string)
-	if !ok || delta == "" {
+	delta, start, end := exactRuntimeCommandDelta(taskMeta)
+	output, hasOutput := eventmeta.TerminalOutput(update.Meta)
+	if hasOutput && output.Data != delta {
 		return update
 	}
-	delta = boundedTerminalObservation(delta)
+	truncated, _ := taskMeta[eventmeta.RuntimeOutputWindowTruncated].(bool)
+	if delta == "" {
+		if raw, _ := taskMeta[eventmeta.RuntimeOutputDelta].(string); raw != "" || truncated {
+			// Older snapshots could truncate a delta without advancing its start
+			// cursor. Their bytes cannot represent the claimed range.
+			update.Meta = eventmeta.WithoutRuntimeSectionKeys(update.Meta, eventmeta.RuntimeTask, eventmeta.RuntimeOutputDelta)
+			update.Meta = eventmeta.WithRuntimeSection(update.Meta, eventmeta.RuntimeTask, map[string]any{
+				eventmeta.RuntimeOutputWindowTruncated: true,
+			})
+		}
+		return update
+	}
 	terminalID := strings.TrimSpace(update.ToolCallID)
 	if info, ok := eventmeta.TerminalInfo(update.Meta); ok {
-		terminalID = strings.TrimSpace(info.TerminalID)
+		terminalID = info.TerminalID
 	}
-	update.Meta = eventmeta.WithTerminalOutput(update.Meta, terminalID, delta)
+	rangeMeta := map[string]any{eventmeta.RuntimeOutputStart: start, eventmeta.RuntimeOutputCursor: end}
+	if truncated {
+		rangeMeta[eventmeta.RuntimeOutputWindowTruncated] = true
+	}
+	update.Meta = eventmeta.WithoutRuntimeSectionKeys(update.Meta, eventmeta.RuntimeTask, eventmeta.RuntimeOutputDelta)
+	update.Meta = eventmeta.WithRuntimeSection(update.Meta, eventmeta.RuntimeTask, rangeMeta)
+	if !hasOutput {
+		update.Meta = eventmeta.WithTerminalOutput(update.Meta, terminalID, delta)
+	}
 	return update
 }
 
-const terminalObservationBytes = 64 * 1024
+func exactRuntimeCommandDelta(taskMeta map[string]any) (string, int64, int64) {
+	delta, _ := taskMeta[eventmeta.RuntimeOutputDelta].(string)
+	start, hasStart := eventmeta.Int64(taskMeta, eventmeta.RuntimeOutputStart)
+	end, hasEnd := eventmeta.Int64(taskMeta, eventmeta.RuntimeOutputCursor)
+	if !hasStart || !hasEnd || start < 0 || end < start || end-start != int64(len(delta)) {
+		return "", 0, 0
+	}
+	return delta, start, end
+}
 
-func boundedTerminalObservation(text string) string {
-	if len([]byte(text)) <= terminalObservationBytes {
-		return text
+// Keep terminal bytes in the normalized update alone so one recovery window
+// fits in a Session feed record even when JSON escaping expands its bytes.
+func withoutDuplicateCommandObservation(meta, updateMeta map[string]any) map[string]any {
+	output, ok := eventmeta.TerminalOutput(updateMeta)
+	if !ok || !trustedRuntimeTaskResult(meta) {
+		return meta
 	}
-	raw := []byte(text)
-	start := len(raw) - terminalObservationBytes
-	for start < len(raw) && !utf8.RuneStart(raw[start]) {
-		start++
+	taskMeta := eventmeta.RuntimeSection(meta, eventmeta.RuntimeTask)
+	delta, _, _ := exactRuntimeCommandDelta(taskMeta)
+	if delta == "" || output.Data != delta {
+		return meta
 	}
-	return "[Earlier output omitted]\n" + string(raw[start:])
+	meta = eventmeta.WithoutRuntimeSectionKeys(meta, eventmeta.RuntimeTask, eventmeta.RuntimeOutputDelta)
+	if outer, ok := eventmeta.TerminalOutput(meta); ok && outer == output {
+		meta = eventmeta.WithoutTerminalOutput(meta)
+	}
+	return meta
 }
 
 func taskBackedRunningCommandUpdate(name string, status string, meta map[string]any) bool {

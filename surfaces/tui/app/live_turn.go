@@ -92,7 +92,11 @@ func (m *Model) finishLiveTurn(endedAt time.Time, interrupted bool, err error) t
 	participantFailureAlreadyRendered := m.activeParticipantTurnHasFailureNotice(err)
 	participantFooterAlreadyRendered := m.finalizeActiveParticipantTurn(interrupted, err)
 	m.captureLiveTurnDuration(endedAt)
-	nextPending, hasNextPending := m.pendingQueue.onTurnEnd(err == nil && !interrupted, err != nil || interrupted)
+	aborted := err != nil || interrupted
+	nextPending, hasNextPending := m.pendingQueue.onTurnEnd(aborted)
+	if aborted {
+		m.markViewportStructureDirty()
+	}
 	m.runningInterruptRequested = false
 	m.sandboxProgress = nil
 	m.stopLiveTurn()

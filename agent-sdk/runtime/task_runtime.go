@@ -309,6 +309,9 @@ func taskToolMeta(snapshot taskapi.Snapshot) map[string]any {
 	if delta, ok := snapshot.Metadata["output_delta"].(string); ok && delta != "" {
 		taskMeta["output_delta"] = delta
 	}
+	if truncated, _ := snapshot.Metadata["output_window_truncated"].(bool); truncated {
+		taskMeta["output_window_truncated"] = true
+	}
 	if snapshot.Kind == taskapi.KindSubagent && snapshot.EventCursor >= 0 {
 		taskMeta["event_cursor"] = snapshot.EventCursor
 	}

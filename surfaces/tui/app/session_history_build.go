@@ -91,7 +91,9 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 		!build.start.replacement && !build.start.recovery && !retainedDraft
 	if claimDraft {
 		m.saveSessionDraft()
-		m.sessionDrafts[build.start.state.SessionID] = m.sessionDrafts[""]
+		if draft, ok := m.sessionDrafts[""]; ok {
+			m.sessionDrafts[build.start.state.SessionID] = draft
+		}
 	}
 	m.beginDeferredViewportSync()
 	defer m.endDeferredViewportSync()

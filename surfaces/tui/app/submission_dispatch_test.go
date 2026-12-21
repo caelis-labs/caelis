@@ -1,11 +1,16 @@
 package tuiapp
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
 func TestExecutableSubmissionsShareRenderYieldBeforeDispatch(t *testing.T) {
@@ -289,12 +294,13 @@ func TestActiveSubmissionAbortBeforeDispatchIsNoop(t *testing.T) {
 	dispatch := submissionDispatchMessageForTest(t, cmd)
 
 	_ = model.finishLiveTurn(time.Unix(221, 0), true, nil)
-	if len(model.pendingQueue) != 0 {
-		t.Fatalf("abort retained pending queue: %#v", model.pendingQueue)
+	if len(model.pendingQueue) != 1 || !model.pendingQueue[0].canDispatchAfterIdle() {
+		t.Fatalf("abort did not preserve unsent intent: %#v", model.pendingQueue)
 	}
+	dispatch.imageErr = errors.New("image preparation failed after the turn ended")
 	_, executeCmd := model.Update(dispatch)
-	if executeCmd != nil || calls != 0 {
-		t.Fatalf("late dispatch after abort = cmd:%v calls:%d, want no-op", executeCmd != nil, calls)
+	if executeCmd != nil || calls != 0 || len(model.pendingQueue) != 1 {
+		t.Fatalf("late dispatch after abort = cmd:%v calls:%d pending:%d, want no-op", executeCmd != nil, calls, len(model.pendingQueue))
 	}
 }
 
@@ -303,11 +309,11 @@ func TestPendingScheduledExtractionUsesLocalIDForDuplicateImages(t *testing.T) {
 		{localID: 41, execLine: "inspect", attachments: []Attachment{{Name: "a.png"}}, state: pendingPromptDispatchScheduled},
 		{localID: 42, execLine: "inspect", attachments: []Attachment{{Name: "b.png"}}, state: pendingPromptDispatchScheduled},
 	}
-	got, ok := queue.takeScheduled(42)
+	got, ok := queue.deferScheduled(42)
 	if !ok || got.attachments[0].Name != "b.png" {
-		t.Fatalf("takeScheduled(42) = %#v, %v", got, ok)
+		t.Fatalf("deferScheduled(42) = %#v, %v", got, ok)
 	}
-	if len(queue) != 1 || queue[0].localID != 41 || queue[0].attachments[0].Name != "a.png" {
+	if len(queue) != 2 || !queue[0].dispatchScheduled() || !queue[1].canDispatchAfterIdle() {
 		t.Fatalf("remaining duplicate queue = %#v", queue)
 	}
 }
@@ -380,4 +386,50 @@ func submissionDispatchMessageForTest(t *testing.T, cmd tea.Cmd) submissionDispa
 	}
 	t.Fatalf("command returned %T, want submissionDispatchMsg", msg)
 	return submissionDispatchMsg{}
+}
+
+func TestSubmissionDispatchRetainsSourceQueueWhenNavigationWins(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reattach bool
+	}{{name: "source detached"}, {name: "source reattached while idle", reattach: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &observingControlService{feed: newObservationTestFeed("source")}
+			sender := &ProgramSender{Send: func(tea.Msg) {}}
+			defer sender.Close()
+			cfg := ConfigFromControlService(service, sender, Config{NoAnimation: true, PromptRouterFactory: controlprompt.New})
+			m := NewModel(cfg)
+			_, m.viewGeneration = sender.replaceSessionView(context.Background(), "source")
+			m.currentSessionID = "source"
+			_, cmd := m.submitLine("keep this in source")
+			dispatch := submissionDispatchMessageForTest(t, cmd)
+			_, execute := m.Update(dispatch)
+			_, nextGeneration := sender.replaceSessionView(context.Background(), "destination")
+			m.Update(sessionViewStartMsg{generation: nextGeneration, state: appserver.SessionState{SessionID: "destination"}})
+			m.Update(sessionHistoryReadyMsg{})
+			if tc.reattach {
+				_, nextGeneration = sender.replaceSessionView(context.Background(), "source")
+				m.Update(sessionViewStartMsg{generation: nextGeneration, state: appserver.SessionState{SessionID: "source"}})
+				m.Update(sessionHistoryReadyMsg{})
+				if m.turnRunning() {
+					t.Fatal("reattachment started a turn before the fence reply")
+				}
+			}
+			m.textarea.SetValue("current composer draft")
+			_, cmd = m.Update(execute())
+			queue := m.sessionDrafts["source"].pending
+			if tc.reattach {
+				queue = m.pendingQueue
+			} else if len(m.pendingQueue) != 0 {
+				t.Fatal("input crossed into the destination queue")
+			}
+			pending, ok := queue.nextDeferred()
+			if !ok || pending.operationID != dispatch.submission.OperationID || pending.execLine != "keep this in source" {
+				t.Fatalf("source queue lost the undispatched input: %#v", queue)
+			}
+			if cmd != nil || service.submits.Load() != 0 || m.textarea.Value() != "current composer draft" {
+				t.Fatal("stale dispatch sent input or changed the composer")
+			}
+		})
+	}
 }

@@ -16,7 +16,9 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/backend/fsboundary"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/backend/policy"
+	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/executil"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/winproc"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox/internal/winps"
 	"golang.org/x/sys/windows"
@@ -115,6 +117,9 @@ func (r *runtimeState) request(ctx context.Context, req sandbox.CommandRequest, 
 		return nil, err
 	}
 	fs := r.filesystemRequest(dir, p)
+	if err := fs.validateCommandWorkDir(dir); err != nil {
+		return nil, err
+	}
 	system, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
 		return nil, err
@@ -178,6 +183,18 @@ func (r *runtimeState) request(ctx context.Context, req sandbox.CommandRequest, 
 		"ui":               map[string]any{"disable": false, "clipboard": "none", "injection": false},
 		"processContainer": container,
 	})
+}
+
+func (fs filesystemRequest) validateCommandWorkDir(dir string) error {
+	// Leave denied working directories to native enforcement. Resolve missing
+	// suffixes too so the check also respects protection behind a junction.
+	denied := func(path string) bool {
+		return slices.ContainsFunc(fs.Denied, func(root string) bool { return within(root, path) })
+	}
+	if denied(dir) || (len(fs.Denied) != 0 && denied(fsboundary.ResolvePathWithSymlinks(dir))) {
+		return nil
+	}
+	return executil.ValidateCommandWorkDir(dir)
 }
 
 func workspaceAncestors(writable, covered []string) []string {

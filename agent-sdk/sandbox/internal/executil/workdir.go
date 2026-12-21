@@ -17,7 +17,7 @@ func ValidateCommandWorkDir(dir string) error {
 	}
 	info, err := os.Stat(dir)
 	if err == nil && !info.IsDir() {
-		err = syscall.ENOTDIR
+		return commandWorkDirError(dir, "is not a directory", syscall.ENOTDIR)
 	}
 	return invalidCommandWorkDir(dir, err)
 }
@@ -48,12 +48,16 @@ func CommandWorkDirStartError(dir string, err error) error {
 func invalidCommandWorkDir(dir string, err error) error {
 	var reason string
 	switch {
-	case errors.Is(err, syscall.ENOTDIR):
-		reason = "is not a directory"
 	case errors.Is(err, os.ErrNotExist):
 		reason = "does not exist"
+	case errors.Is(err, syscall.ENOTDIR):
+		reason = "is not a directory"
 	default:
 		return nil
 	}
+	return commandWorkDirError(dir, reason, err)
+}
+
+func commandWorkDirError(dir, reason string, err error) error {
 	return errorcode.Wrap(errorcode.InvalidArgument, fmt.Sprintf("Working directory %q %s. Command did not start.", dir, reason), err)
 }

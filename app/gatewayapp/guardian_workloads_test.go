@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -187,6 +188,15 @@ func recordedGuardianQuestions(t *testing.T, name string) map[string]judgment.Qu
 	return questions
 }
 
+func withRecordedGuardianQuestions(request judgment.Request, questions map[string]judgment.Question) judgment.Request {
+	questions = maps.Clone(questions)
+	decision := questions["decision"]
+	decision.Criteria = request.Questions["decision"].Criteria
+	questions["decision"] = decision
+	request.Questions = questions
+	return request
+}
+
 func TestGuardianScreenWorkloads(t *testing.T) {
 	cases := guardianWorkloads(t)
 	type key struct {
@@ -208,6 +218,10 @@ func TestGuardianScreenWorkloads(t *testing.T) {
 	}
 	totals := map[string][3]int{}
 	comparison := map[string][2]int{}
+	questions := map[string]map[string]judgment.Question{
+		"base": recordedGuardianQuestions(t, "guardian_screen_acceptance_base_questions"),
+		"a":    recordedGuardianQuestions(t, "guardian_jev_legacy_questions"),
+	}
 	calls := 0
 	for _, r := range guardianRecordedWorkloads(t) {
 		k := key{r.I, r.V}
@@ -234,15 +248,8 @@ func TestGuardianScreenWorkloads(t *testing.T) {
 			if err != nil || r.In <= 0 || r.Out <= 0 || r.MS < 0 {
 				t.Fatalf("%v: invalid recorded workload: %v", k, err)
 			}
-			if r.V == "a" || r.V == "base" {
-				if r.V == "a" {
-					archived := recordedGuardianQuestions(t, "guardian_jev_legacy_questions")
-					decision := archived["decision"]
-					decision.Criteria = request.Questions["decision"].Criteria
-					archived["decision"] = decision
-					request.Questions = archived
-				}
-				raw, err := typesafe.EncodeRequest("typesafe/jev-latest", request)
+			if captured := questions[r.V]; captured != nil {
+				raw, err := typesafe.EncodeRequest("typesafe/jev-latest", withRecordedGuardianQuestions(request, captured))
 				if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != r.SHA {
 					t.Fatalf("%v: captured and reconstructed request differ", k)
 				}

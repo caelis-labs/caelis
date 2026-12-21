@@ -504,11 +504,7 @@ func TestScopedQualityFailsClosed(t *testing.T) {
 		"VULN_RESULT: ${{ needs.govulncheck.result }}", "GO_RESULT: ${{ needs.go-quality.result }}",
 		"SANDBOX_RESULT: ${{ needs.linux-sandbox.result }}",
 		"bash scripts/ci_result.sh",
-		"sudo apt-get install -y bubblewrap", "CAELIS_LINUX_SANDBOX_SMOKE_E2E: '1'",
-		"https://mirror.its.umich.edu/ubuntu", "https://archive.ubuntu.com/ubuntu",
-		"curl --fail --silent --show-error --location", "signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg", "timeout-minutes: 5", "timeout 8 getent ahostsv4",
-		"Dir::Etc::sourcelist=$apt_source", "Dir::Etc::sourceparts=-",
-		"APT::Update::Error-Mode=any", "trap 'rm -f",
+		"bash scripts/install_ci_bubblewrap.sh", "CAELIS_LINUX_SANDBOX_SMOKE_E2E: '1'", "timeout-minutes: 5",
 		"go test -count=1 -timeout=3m ./agent-sdk/sandbox/bwrap",
 	} {
 		if !strings.Contains(quality, want) {

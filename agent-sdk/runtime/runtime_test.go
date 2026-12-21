@@ -4025,10 +4025,56 @@ func TestCompletedCommandObservationKeepsExactInterleavedCallbackOutput(t *testi
 	}
 }
 
+func TestRunningCommandObservationKeepsExactContiguousRanges(t *testing.T) {
+	t.Parallel()
+
+	running := true
+	sessionHandle := &yieldProbeSandboxSession{statusRunning: &running}
+	task := &commandTask{
+		ref:     taskapi.Ref{TaskID: "task-1", TerminalID: sessionHandle.Terminal().TerminalID},
+		session: sessionHandle,
+		state:   taskapi.StateRunning,
+		running: true,
+		outputState: commandOutputState{
+			callback: true,
+			exact:    true,
+		},
+	}
+	tasks := newTaskRuntime(&Runtime{clock: time.Now}, nil)
+	status := sandbox.SessionStatus{Running: true}
+	var cursor int64
+	for _, tc := range []struct{ omitted, retained string }{
+		{retained: "first\n"},
+		{retained: strings.Repeat("完成 stdout\n stderr \n", 8192)},
+		{omitted: "omitted é\n", retained: strings.Repeat("x", commandLiveOutputBufferCapBytes)},
+		{retained: " last\n"},
+	} {
+		start := cursor + int64(len(tc.omitted))
+		cursor = start + int64(len(tc.retained))
+		task.appendSandboxOutput(sandbox.OutputChunk{Stream: "stdout", Text: tc.omitted + tc.retained, Cursor: cursor})
+		snapshot, err := tasks.reconcileCommandStatus(t.Context(), task, status)
+		if err != nil {
+			t.Fatalf("reconcileCommandStatus() error = %v", err)
+		}
+		meta := toolbinding.RuntimeSection(taskToolMeta(snapshot), "task")
+		delta, _ := meta["output_delta"].(string)
+		if meta["output_start_cursor"] != start || meta["output_cursor"] != cursor || delta != tc.retained {
+			t.Fatalf("observation [%v, %v) = %d bytes, want exact [%d, %d)", meta["output_start_cursor"], meta["output_cursor"], len(delta), start, cursor)
+		}
+		if truncated, _ := meta["output_window_truncated"].(bool); truncated != (tc.omitted != "") {
+			t.Fatalf("observation [%d, %d) gap = %v, want %v", start, cursor, truncated, tc.omitted != "")
+		}
+		if latest, _ := snapshot.Result["latest_output"].(string); len(delta) > 64<<10 && len(latest) >= len(delta) {
+			t.Fatal("model preview retained the full observation")
+		}
+	}
+}
+
 func TestCompletedCommandObservationKeepsAbsoluteCursorWhenResultIsCapped(t *testing.T) {
 	t.Parallel()
 
-	exact := strings.Repeat("x", commandLiveOutputBufferCapBytes+4096)
+	const omitted = "omitted é\n"
+	exact := omitted + strings.Repeat("x", commandLiveOutputBufferCapBytes-5) + " tail"
 	cappedResult := exact[len(exact)-1024:]
 	running := false
 	sessionHandle := &yieldProbeSandboxSession{
@@ -4071,11 +4117,12 @@ func TestCompletedCommandObservationKeepsAbsoluteCursorWhenResultIsCapped(t *tes
 	if got, _ := taskInt64Value(snapshot.Metadata["output_cursor"]); got != int64(len([]byte(exact))) {
 		t.Fatalf("terminal output_cursor = %d, want absolute total %d", got, len([]byte(exact)))
 	}
-	if delta, _ := snapshot.Metadata["output_delta"].(string); len([]byte(delta)) > commandObservationOutputBytes {
-		t.Fatalf("terminal output_delta bytes = %d, want at most %d", len([]byte(delta)), commandObservationOutputBytes)
+	meta := toolbinding.RuntimeSection(taskToolMeta(snapshot), "task")
+	if delta, _ := meta["output_delta"].(string); delta != exact[wantStart:] {
+		t.Fatalf("terminal output_delta = %d bytes, want exact retained range of %d bytes", len(delta), len(exact)-int(wantStart))
 	}
-	if truncated, _ := snapshot.Metadata["output_window_truncated"].(bool); !truncated {
-		t.Fatal("terminal output_delta missing bounded-window marker")
+	if meta["output_window_truncated"] != true {
+		t.Fatal("terminal output_delta missing bounded-window marker in tool metadata")
 	}
 
 	entry, err := store.Get(context.Background(), task.ref.TaskID)

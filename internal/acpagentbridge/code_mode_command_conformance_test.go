@@ -30,6 +30,7 @@ import (
 	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
 	"github.com/caelis-labs/caelis/control/taskstream"
 	runtimeacp "github.com/caelis-labs/caelis/internal/acpagentbridge"
+	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
 )
 
 func TestMain(m *testing.M) {
@@ -60,9 +61,27 @@ func TestRuntimeAgentCodeModeRunCommandOutput(t *testing.T) {
 			cwd := t.TempDir()
 			llm := &codeModeCommandModel{script: "await RunCommand(" + string(args) + ");"}
 			acpAgent := newCodeModeCommandAgent(t, cwd, llm, tc.taskStream)
-			notifications := promptCodeModeCommand(t, cwd, acpAgent, newPromptRecorder(allowOncePermissionResponse()))
-			childID := codeModeCommandCallID(t, notifications)
-			if got := strings.Join(terminalOutputPayloads(notifications, childID), ""); got != want {
+			recorder := &codeModeCommandStreamRecorder{promptRecorder: newPromptRecorder(allowOncePermissionResponse())}
+			if tc.taskStream {
+				recorder.terminalClosed = make(chan string, 1)
+			}
+			promptCodeModeCommand(t, cwd, acpAgent, recorder)
+			childID := codeModeCommandCallID(t, recorder.Notifications())
+			if tc.taskStream {
+				// Prompt can return before the detached stream delivers its last bytes.
+				// Check the accumulated output after the stream closes to catch duplicates.
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+				select {
+				case closedID := <-recorder.terminalClosed:
+					if closedID != childID {
+						t.Fatalf("TaskStream closed terminal %q, want %q", closedID, childID)
+					}
+				case <-timer.C:
+					t.Fatal("nested RunCommand TaskStream did not deliver its terminal exit")
+				}
+			}
+			if got := strings.Join(terminalOutputPayloads(recorder.Notifications(), childID), ""); got != want {
 				t.Fatalf("nested RunCommand terminal output = %q, want exactly %q", got, want)
 			}
 		})
@@ -85,7 +104,8 @@ func TestRuntimeAgentCodeModeRunCommandTaskStream(t *testing.T) {
 	recorder := &codeModeCommandStreamRecorder{promptRecorder: newPromptRecorder(allowOncePermissionResponse()), want: want, seen: make(chan struct{}, 1)}
 	llm := &codeModeCommandModel{script: "await RunCommand(" + string(args) + ");", waitOutput: recorder.seen}
 	acpAgent := newCodeModeCommandAgent(t, cwd, llm, true)
-	notifications := promptCodeModeCommand(t, cwd, acpAgent, recorder)
+	promptCodeModeCommand(t, cwd, acpAgent, recorder)
+	notifications := recorder.Notifications()
 	childID := codeModeCommandCallID(t, notifications)
 	if got := strings.Join(terminalOutputPayloads(notifications, childID), ""); got != want {
 		t.Fatalf("nested RunCommand TaskStream output = %q, want exactly %q", got, want)
@@ -155,12 +175,7 @@ func newCodeModeCommandAgent(t *testing.T, cwd string, llm model.LLM, stream boo
 	return acpAgent
 }
 
-type codeModeCommandCallbacks interface {
-	runtimeacp.PromptCallbacks
-	Notifications() []eventstream.SessionNotification
-}
-
-func promptCodeModeCommand(t *testing.T, cwd string, acpAgent *runtimeacp.RuntimeAgent, recorder codeModeCommandCallbacks) []eventstream.SessionNotification {
+func promptCodeModeCommand(t *testing.T, cwd string, acpAgent *runtimeacp.RuntimeAgent, recorder runtimeacp.PromptCallbacks) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -185,7 +200,6 @@ func promptCodeModeCommand(t *testing.T, cwd string, acpAgent *runtimeacp.Runtim
 	if err != nil || response.StopReason != acpsdk.StopReasonEndTurn {
 		t.Fatalf("Prompt() = %+v, %v; want end turn", response, err)
 	}
-	return recorder.Notifications()
 }
 
 func codeModeCommandCallID(t *testing.T, notifications []eventstream.SessionNotification) string {
@@ -231,17 +245,30 @@ func (codeModeTaskAuthorizer) AuthorizeTaskStream(context.Context, taskstream.Pr
 
 type codeModeCommandStreamRecorder struct {
 	*promptRecorder
-	want string
-	seen chan struct{}
+	want           string
+	seen           chan struct{}
+	terminalClosed chan string
 }
 
 func (r *codeModeCommandStreamRecorder) SessionUpdate(ctx context.Context, n eventstream.SessionNotification) error {
 	if err := r.promptRecorder.SessionUpdate(ctx, n); err != nil {
 		return err
 	}
-	if update, ok := n.Update.(eventstream.ToolCallUpdate); ok && strings.Contains(strings.Join(terminalOutputPayloads(r.Notifications(), update.ToolCallID), ""), r.want) {
+	update, ok := n.Update.(eventstream.ToolCallUpdate)
+	if !ok {
+		return nil
+	}
+	if r.seen != nil && strings.Contains(strings.Join(terminalOutputPayloads(r.Notifications(), update.ToolCallID), ""), r.want) {
 		select {
 		case r.seen <- struct{}{}:
+		default:
+		}
+	}
+	// The TaskStream exit is a sparse update on the mounted terminal. The
+	// parent tool result carries RawOutput and can arrive before this exit.
+	if exit, ok := acpmeta.ReadTerminalExit(update.Meta); ok && exit.TerminalID == update.ToolCallID && update.RawOutput == nil {
+		select {
+		case r.terminalClosed <- update.ToolCallID:
 		default:
 		}
 	}

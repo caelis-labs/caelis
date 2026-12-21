@@ -19,13 +19,15 @@ func appliedInputForTest(id, text string) eventstream.Envelope {
 	return eventstream.Envelope{Kind: eventstream.KindSessionUpdate, SessionID: "s", ScopeID: "t", TurnID: "t", EventID: "event-" + id, InputOperationID: id, InputStatus: "applied", Update: eventstream.ContentChunk{SessionUpdate: eventstream.UpdateUserMessage, Content: eventstream.TextContent{Type: "text", Text: text}}}
 }
 
-func TestPendingPromptPreviewOmitsDeliveryStatus(t *testing.T) {
+func TestPendingPromptPreviewDeliveryCue(t *testing.T) {
 	m := NewModel(Config{NoColor: true})
-	for _, state := range []pendingPromptState{pendingPromptQueued, pendingPromptDispatched, pendingPromptAccepted, pendingPromptUnknown} {
+	for state, cue := range map[pendingPromptState]string{
+		pendingPromptQueued: "[queued]", pendingPromptDispatchScheduled: "[pending]",
+		pendingPromptDispatched: "[pending]", pendingPromptAccepted: "[pending]", pendingPromptUnknown: "[unconfirmed]",
+	} {
 		rows := (pendingPrompt{operationID: "op", displayLine: "请检查这段中文占位文本", state: state}).preview(m.blockRenderContext(80))
-		plain := joinRenderedPlain(rows)
-		if !strings.Contains(plain, "请检查这段中文占位文本") || strings.Contains(plain, "accepted") || strings.Contains(plain, "sending") || strings.Contains(plain, "queued") || strings.Contains(plain, "delivery unknown") {
-			t.Fatalf("state %v preview = %q, want prompt without delivery status", state, plain)
+		if plain := joinRenderedPlain(rows); !strings.Contains(plain, cue+" 请检查这段中文占位文本") {
+			t.Fatalf("state %v preview = %q, want prompt with %s cue", state, plain, cue)
 		}
 	}
 }
@@ -44,7 +46,7 @@ func TestInputPreviewUntilRewrittenEcho(t *testing.T) {
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	frame := ansi.Strip(m.View().Content)
 	t.Logf("Enter: running=%v calls=%d composer=%q pending=%d\n%s", m.turnRunning(), calls, m.textarea.Value(), len(m.pendingQueue), frame)
-	if !m.turnRunning() || calls != 0 || m.textarea.Value() != "" || !strings.Contains(frame, raw) || cmd == nil {
+	if !m.turnRunning() || calls != 0 || m.textarea.Value() != "" || !strings.Contains(frame, "[pending] "+raw) || cmd == nil {
 		t.Fatal("unexpected first frame")
 	}
 	dispatch := submissionDispatchMessageForTest(t, cmd)
@@ -61,6 +63,14 @@ func TestInputPreviewUntilRewrittenEcho(t *testing.T) {
 	if len(m.pendingQueue) != 1 || m.pendingQueue[0].state != pendingPromptAccepted || countUserNarrativeBlocksForTest(m, raw) != 0 {
 		t.Fatal("ACK is not a durable echo")
 	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "[pending] "+raw) {
+		t.Fatal("accepted receipt cleared pending cue before the echo")
+	}
+	m.finishLiveTurn(time.Now(), true, nil)
+	m.Update(ack)
+	if !strings.Contains(ansi.Strip(m.View().Content), "[unconfirmed] "+raw) {
+		t.Fatal("abort or late receipt hid the unresolved prompt")
+	}
 	m = applyACPEnvelopeForTest(t, m, appliedInputForTest(dispatch.submission.OperationID, "回传改写"))
 	m.Update(ack)
 	if len(m.pendingQueue) != 0 {
@@ -68,7 +78,7 @@ func TestInputPreviewUntilRewrittenEcho(t *testing.T) {
 	}
 	frame = ansi.Strip(m.View().Content)
 	t.Logf("after echo calls=%d\n%s", calls, frame)
-	if !strings.Contains(frame, "回传改写") || strings.Contains(frame, raw) {
+	if !strings.Contains(frame, "回传改写") || strings.Contains(frame, raw) || strings.Contains(frame, "[pending]") || strings.Contains(frame, "[unconfirmed]") {
 		t.Fatal("echo render")
 	}
 }
@@ -203,7 +213,7 @@ func TestInputPreviewUnknownQueriesOriginalReceiptOnly(t *testing.T) {
 	if len(m.pendingQueue) != 1 || m.pendingQueue[0].state != pendingPromptUnknown || m.textarea.Value() != "" {
 		t.Fatal("lost or retriable pending input")
 	}
-	if _, ok := m.pendingQueue.takeNextDeferred(); ok {
+	if _, ok := m.pendingQueue.nextDeferred(); ok {
 		t.Fatal("redispatch after reconnect")
 	}
 	foreign := client.result

@@ -250,6 +250,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		return m, m.handleEarlierHistory(page)
 	}
 	switch scoped := msg.(type) {
+	case submissionUndispatchedMsg:
+		m.deferUndispatchedPrompt(scoped)
+		return m, nil
 	case inputReceiptMsg:
 		m.observeInputReceipt(scoped.result)
 		if scoped.result.Outcome == appserver.OutcomeUnknown {
@@ -362,7 +365,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		recovery := m.sessionHistory != nil && m.sessionHistory.start.recovery
 		commitCmd := m.commitSessionHistory()
 		if !recovery && !m.turnRunning() {
-			if pending, ok := m.pendingQueue.takeNextDeferred(); ok {
+			if pending, ok := m.pendingQueue.nextDeferred(); ok {
 				next, cmd := m.submitPendingPromptAsIdle(pending)
 				return next, tea.Batch(commitCmd, cmd)
 			}

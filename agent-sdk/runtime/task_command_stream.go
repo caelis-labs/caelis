@@ -145,9 +145,6 @@ func (t *commandTask) appendOutputLocked(text string) {
 		}
 		raw = raw[dropped:]
 		t.outputState.frontier.base += int64(dropped)
-		if t.outputState.frontier.model < t.outputState.frontier.base {
-			t.outputState.frontier.model = t.outputState.frontier.base
-		}
 	}
 	t.output = string(raw)
 	if t.outputObserver != nil {

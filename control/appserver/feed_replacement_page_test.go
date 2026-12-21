@@ -516,6 +516,28 @@ func (r *limitedPageReader) EventsPage(ctx context.Context, req session.EventPag
 	return r.checkpointPageReader.EventsPage(ctx, req)
 }
 
+func TestFeedReplacementAssemblerCommitsHistoryAbove64MiB(t *testing.T) {
+	const pages = 65
+	notice := strings.Repeat("x", 1<<20)
+	var assembler FeedDeliveryAssembler
+	if _, _, err := assembler.Accept(FeedDelivery{Kind: FeedDeliveryReplaceBegin, Source: FeedSourceReplacement, SnapshotID: "snapshot"}); err != nil {
+		t.Fatal(err)
+	}
+	for page := range uint32(pages) {
+		events, replaced, err := assembler.Accept(FeedDelivery{
+			Kind: FeedDeliveryReplacePage, Source: FeedSourceReplacement, SnapshotID: "snapshot", Page: page,
+			Events: []eventstream.Envelope{testPackedEnvelope(fmt.Sprint(page), notice)},
+		})
+		if err != nil || replaced || len(events) != 0 {
+			t.Fatalf("page %d returned %d events, replaced=%t, err=%v", page, len(events), replaced, err)
+		}
+	}
+	events, replaced, err := assembler.Accept(FeedDelivery{Kind: FeedDeliveryReplaceEnd, Source: FeedSourceReplacement, SnapshotID: "snapshot", Page: pages})
+	if err != nil || !replaced || len(events) != pages || assembler.Pending() {
+		t.Fatalf("end returned %d events, replaced=%t, err=%v, pending=%t", len(events), replaced, err, assembler.Pending())
+	}
+}
+
 func TestFeedReplacementStreamingAssemblerRetainsOnlyTransactionState(t *testing.T) {
 	var a FeedDeliveryAssembler
 	if _, _, err := a.AcceptPage(FeedDelivery{Kind: FeedDeliveryReplaceBegin, Source: FeedSourceReplacement, SnapshotID: "snapshot"}); err != nil {

@@ -7,6 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const publisher = import('../scripts/publish-release.mjs');
+const canonicalLicense = fs.readFileSync(path.join(__dirname, '../../LICENSE'));
 const hash = (bytes) => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
 const expected = hash('signed archive');
 const metadata = (version, integrity) => JSON.stringify({ version, 'dist.integrity': integrity });
@@ -33,10 +34,19 @@ function fixture(t) {
   });
   const state = { latest: '1.2.2', published: new Map(), attempts: [], packed: [], views: [], fail: null, afterUpload: null };
   async function run(command, args, options) {
+    if (command === 'tar') {
+      assert.deepEqual([args[0], args[2], options.encoding], ['-xOzf', 'package/LICENSE', 'buffer']);
+      const packed = JSON.parse(fs.readFileSync(args[1]));
+      return { stdout: Buffer.from(packed.license, 'base64') };
+    }
     assert.equal(command, 'npm');
     if (args[0] === 'pack') {
       const manifest = JSON.parse(fs.readFileSync(path.join(options.cwd, 'package.json')));
-      const bytes = Buffer.from(JSON.stringify({ ...manifest, payload: fs.readFileSync(path.join(options.cwd, 'payload'), 'utf8') }));
+      const bytes = Buffer.from(JSON.stringify({
+        ...manifest,
+        payload: fs.readFileSync(path.join(options.cwd, 'payload'), 'utf8'),
+        license: (state.license ?? canonicalLicense).toString('base64'),
+      }));
       const filename = 'packed.tgz';
       fs.writeFileSync(path.join(args[args.indexOf('--pack-destination') + 1], filename), bytes);
       state.packed.push(manifest.name);
@@ -96,6 +106,15 @@ test('partial six-platform publication resumes only with identical bytes', async
   state.readError = npmError('ENETUNREACH');
   await assert.rejects(publish(packages[0]), /timed out after 120s/);
   assert.equal(state.attempts.length, 7); // An outage cannot mean absent.
+});
+
+test('publication stops before registry access if packed license bytes differ', async (t) => {
+  const { publishPackage } = await publisher;
+  const { packages, state, run } = fixture(t);
+  state.license = Buffer.from('stale license');
+  await assert.rejects(publishPackage(packages[0], { run }), /npm pack license mismatch/);
+  assert.deepEqual(state.views, []);
+  assert.deepEqual(state.attempts, []);
 });
 
 test('release tag and registry version must match the staged package', async (t) => {

@@ -342,7 +342,7 @@ func ConfigFromControlService(service ControlServices, sender *ProgramSender, ba
 					defer sender.sessionCommands.Unlock()
 					_, generation := sender.sessionView()
 					if generation != sub.viewGeneration && !isSessionSelectionLine(sub.Text) {
-						return executeLineResult{queued: true}
+						return executeLineResult{undispatched: &submissionUndispatchedMsg{localID: sub.localID, operationID: sub.OperationID}}
 					}
 				}
 			}
@@ -544,11 +544,15 @@ func refreshStatusSnapshot(ctx context.Context, service controlprompt.StatusServ
 // ---------------------------------------------------------------------------
 
 type executeLineResult struct {
-	completion TaskResultMsg
-	queued     bool
+	completion   TaskResultMsg
+	queued       bool
+	undispatched *submissionUndispatchedMsg
 }
 
 func (r executeLineResult) commandMessage() tea.Msg {
+	if r.undispatched != nil {
+		return *r.undispatched
+	}
 	if r.queued {
 		return nil
 	}

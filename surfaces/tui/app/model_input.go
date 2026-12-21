@@ -1383,18 +1383,11 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		return m, nil
 	}
 	if strings.EqualFold(strings.TrimSpace(execLine), "/resume") {
-		m.resetComposerAfterOverlayOpen()
+		m.clearSessionSelectionCommand(execLine)
 		return m, m.openSessionPicker()
 	}
 	if isSessionSelectionLine(execLine) {
-		m.resetComposerAfterOverlayOpen()
-		m.dismissWelcomeCard()
-		m.setViewportFollowState(viewportFollowTail)
-		m.appendUserNarrativeBlock(NewUserNarrativeBlock(strings.TrimSpace(firstNonEmpty(displayLine, execLine))))
-		cmd := m.executeLineCmd(Submission{Text: execLine})
-		m.ensureViewportLayout()
-		m.syncViewportContent()
-		return m, cmd
+		return m, m.executeLineCmd(Submission{Text: execLine, DisplayText: firstNonEmpty(displayLine, execLine)})
 	}
 	if m.sessionObservationRecovering {
 		return m, m.showHint(sessionObservationRecoveryHint, hintOptions{priority: HintPriorityHigh})
@@ -1426,18 +1419,15 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		localID = m.allocateSubmissionID()
 	}
 	attachments = cloneAttachments(attachments)
-	submitImages(attachments)
 	operationID := opts.operationID
 	switch mode {
 	case SubmissionModeOverlay:
 		m.openBTWOverlay(execLine)
 	default:
-		m.dismissWelcomeCard()
 		if m.cfg.ExecuteLine != nil && m.previewUserInput(execLine) {
 			if operationID == "" {
 				operationID = uuid.NewString()
 			}
-			m.markViewportStructureDirty()
 		}
 		if alreadyRunning || operationID != "" {
 			// Keep the typed text for presentation. Attachment markers are rebuilt
@@ -1446,7 +1436,7 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 			if raw := m.textarea.Value(); opts.recordHistory && len(m.inputAttachments) == 0 && len(attachments) == 0 && strings.TrimSpace(raw) == execLine && raw != "" {
 				preview = raw
 			}
-			m.pendingQueue.enqueue(pendingPromptEnqueueOptions{
+			if !m.pendingQueue.enqueue(pendingPromptEnqueueOptions{
 				turnID:         resolved.target.TurnID,
 				operationID:    operationID,
 				initial:        !alreadyRunning,
@@ -1455,9 +1445,16 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 				displayLine:    preview,
 				attachments:    attachments,
 				deferUntilIdle: deferUntilIdle,
-			})
+			}) {
+				return m, m.showHint("Pending input limit reached. Shorten the prompt or wait for pending input to clear.", hintOptions{
+					priority: HintPriorityHigh, clearOnMessage: true, clearAfter: systemHintDuration,
+				})
+			}
+			m.markViewportStructureDirty()
 		}
+		m.dismissWelcomeCard()
 	}
+	submitImages(attachments)
 	m.setViewportFollowState(viewportFollowTail)
 
 	// History stores expanded paste text + image attachments only.
@@ -1590,11 +1587,39 @@ func resolveSubmissionModes(uiMode SubmissionMode, alreadyRunning bool, canSubmi
 	}
 }
 
+func (m *Model) isTypedSessionSelectionCommand(line string) bool {
+	return len(m.inputAttachments) == 0 && strings.TrimSpace(m.textarea.Value()) == strings.TrimSpace(line)
+}
+
+func (m *Model) clearSessionSelectionCommand(line string) {
+	if m.isTypedSessionSelectionCommand(line) {
+		m.resetComposerAfterOverlayOpen()
+	}
+}
+
 func (m *Model) executeLineCmd(submission Submission) tea.Cmd {
 	var loading tea.Cmd
 	if isSessionSelectionLine(submission.Text) {
 		if m.sessionSwitchPending {
 			return nil
+		}
+		command, destination, _, _ := controlprompt.ParseSlash(submission.Text)
+		if command != "resume" {
+			destination = ""
+		}
+		sameSession := command == "resume" && destination == m.currentSessionID
+		if !sameSession && !m.canSaveSessionDraft(destination, m.isTypedSessionSelectionCommand(submission.Text)) {
+			return m.showHint("Session draft limit reached. Clear this Session’s draft before switching.", hintOptions{
+				priority: HintPriorityHigh, clearOnMessage: true, clearAfter: systemHintDuration,
+			})
+		}
+		m.clearSessionSelectionCommand(submission.Text)
+		if submission.DisplayText != "" {
+			m.dismissWelcomeCard()
+			m.setViewportFollowState(viewportFollowTail)
+			m.appendUserNarrativeBlock(NewUserNarrativeBlock(strings.TrimSpace(submission.DisplayText)))
+			m.ensureViewportLayout()
+			m.syncViewportContent()
 		}
 		m.sessionSwitchPending = true
 		if m.sessionHistory != nil {

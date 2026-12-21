@@ -19,6 +19,43 @@ type submissionDispatchMsg struct {
 	turnGeneration uint64
 }
 
+// The Control bridge reports this when navigation wins the dispatch lock.
+// It carries the original identity even if its Session is already unmounted.
+type submissionUndispatchedMsg struct {
+	localID     uint64
+	operationID string
+}
+
+// A late fence reply restores the unsent intent. Deferred input drains on
+// successful Turn completion or an explicit reattachment, where the model
+// knows the current Session and can use ordinary idle admission.
+func (m *Model) deferUndispatchedPrompt(msg submissionUndispatchedMsg) {
+	if msg.localID == 0 || msg.operationID == "" {
+		return
+	}
+	deferPrompt := func(queue pendingPromptQueue) bool {
+		for i := range queue {
+			p := &queue[i]
+			if p.localID == msg.localID && p.operationID == msg.operationID &&
+				(p.state == pendingPromptDispatched || p.state == pendingPromptUnknown) {
+				p.deferUntilIdle()
+				return true
+			}
+		}
+		return false
+	}
+	if deferPrompt(m.pendingQueue) {
+		m.markViewportStructureDirty()
+		m.syncViewportContent()
+		return
+	}
+	for _, draft := range m.sessionDrafts {
+		if deferPrompt(draft.pending) {
+			return
+		}
+	}
+}
+
 type scheduledSubmissionDispatch struct {
 	turnGeneration uint64
 	mode           SubmissionMode
@@ -131,14 +168,16 @@ func (m *Model) handleSubmissionDispatch(msg submissionDispatchMsg) (tea.Model, 
 		return m, nil
 	}
 	submission := cloneSubmission(msg.submission)
+	if submission.OperationID != "" && m.pendingQueue.scheduled(submission.localID) == nil {
+		return m, nil
+	}
 	if m.sessionObservationRecovering || m.sessionHistoryFailed || submission.viewGeneration != m.viewGeneration {
 		// This render-yield request has not been sent. Keep it explicitly queued;
 		// recovery must never retarget it to a new Host or active Turn.
-		m.pendingQueue.removeLocalID(submission.localID)
-		m.pendingQueue.enqueue(pendingPromptEnqueueOptions{
-			operationID: submission.OperationID, localID: submission.localID, execLine: submission.Text, displayLine: submission.DisplayText,
-			attachments: submission.Attachments, deferUntilIdle: true,
-		})
+		if _, ok := m.pendingQueue.deferScheduled(submission.localID); ok {
+			m.markViewportStructureDirty()
+			m.syncViewportContent()
+		}
 		return m, nil
 	}
 	if msg.imageErr != nil {
@@ -167,10 +206,10 @@ func (m *Model) handleSubmissionDispatch(msg submissionDispatchMsg) (tea.Model, 
 
 	// A successful terminal may overtake the render yield. Recover only the
 	// exact still-undispatched prompt and submit it as ordinary idle work. An
-	// abort clears the pending entry, making this message a no-op. If another
+	// abort returns the entry to the queue, making this message a no-op. If another
 	// Turn has started meanwhile, forceIdle queues the prompt behind that Turn
 	// rather than steering a different exact target.
-	pending, ok := m.pendingQueue.takeScheduled(submission.localID)
+	pending, ok := m.pendingQueue.deferScheduled(submission.localID)
 	if !ok {
 		return m, nil
 	}
