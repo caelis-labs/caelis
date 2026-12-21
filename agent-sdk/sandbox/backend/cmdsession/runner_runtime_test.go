@@ -3,6 +3,7 @@ package cmdsession
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 )
 
@@ -161,10 +163,44 @@ func TestSessionWaitDoesNotConsumeExitForResult(t *testing.T) {
 	}
 }
 
+func TestRuntimeRejectsInvalidWorkdirBeforeLaunching(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := &waitResultTestRunner{}
+	rt := NewRuntime(RuntimeConfig{CWD: cwd, Backend: sandbox.BackendSeatbelt, Runner: runner})
+	for _, tt := range []struct {
+		dir, reason string
+	}{
+		{"missing", "does not exist"},
+		{"file", "is not a directory"},
+	} {
+		req := sandbox.CommandRequest{Command: "pwd", Dir: tt.dir}
+		result, runErr := rt.Run(t.Context(), req)
+		if result.Route != sandbox.RouteSandbox || result.Backend != sandbox.BackendSeatbelt {
+			t.Fatalf("Run(%q) returned the wrong route: %+v", tt.dir, result)
+		}
+		req.TTY = true
+		_, startErr := rt.Start(t.Context(), req)
+		for _, err := range []error{runErr, startErr} {
+			if !errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), fmt.Sprintf("%q %s", filepath.Join(cwd, tt.dir), tt.reason)) {
+				t.Fatalf("workdir %q error = %v", tt.dir, err)
+			}
+		}
+	}
+	if runner.request.Command != "" {
+		t.Fatalf("runner received invalid request: %+v", runner.request)
+	}
+}
+
 func TestRuntimeIsolatesRunnerCommandRequest(t *testing.T) {
 	for _, method := range []string{"Run", "Start"} {
 		t.Run(method, func(t *testing.T) {
 			cwd := t.TempDir()
+			if err := os.Mkdir(filepath.Join(cwd, "workspace"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			runner := &waitResultTestRunner{session: &AsyncSession{ID: "test"}}
 			rt := NewRuntime(RuntimeConfig{CWD: cwd, Backend: sandbox.BackendBwrap, Runner: runner})
 			var output sandbox.OutputChunk

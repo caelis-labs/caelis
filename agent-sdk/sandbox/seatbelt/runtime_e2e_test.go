@@ -6,10 +6,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 )
 
@@ -30,6 +32,10 @@ func TestSandboxedCommandTTYSmoke(t *testing.T) {
 		Permission: sandbox.PermissionWorkspaceWrite, Network: sandbox.NetworkDisabled,
 	}
 
+	missing := filepath.Join(workspace, "missing")
+	if _, err := rt.Start(ctx, sandbox.CommandRequest{Command: "pwd", Dir: missing, Constraints: constraints}); !errorcode.Is(err, errorcode.InvalidArgument) || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("Start with a missing workdir = %v", err)
+	}
 	nonTTY, err := rt.Start(ctx, sandbox.CommandRequest{
 		Command: "if IFS= read -r line; then printf unexpected; else printf stdin-eof; fi",
 		Dir:     workspace, Constraints: constraints,

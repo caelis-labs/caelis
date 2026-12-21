@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/sandboxmeta"
 	"github.com/caelis-labs/caelis/agent-sdk/internal/toolpresentation"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
@@ -227,6 +228,11 @@ func defaultRunCommandConstraints(runtime sandbox.Runtime) sandbox.Constraints {
 }
 
 func runCommandPayloadForCommand(command string, result sandbox.CommandResult, err error) map[string]any {
+	if errorcode.Is(err, errorcode.InvalidArgument) {
+		payload := tool.ErrorPayload(err)
+		payload["state"] = "failed"
+		return payload
+	}
 	merged := runCommandMergedOutput(result.Stdout, result.Stderr)
 	payload := map[string]any{}
 	if commandResultCancelled(result, err) {

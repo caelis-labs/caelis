@@ -236,6 +236,10 @@ func (t runtimeCommandTool) Call(ctx context.Context, call tool.Call) (tool.Resu
 	}
 	if err != nil {
 		if strings.TrimSpace(snapshot.Ref.TaskID) != "" {
+			if isCommandToolError(err) && errorcode.Is(err, errorcode.InvalidArgument) {
+				result, _ := taskSnapshotToolResult(ctx, snapshot)
+				return result, tool.WrapError(tool.ErrorCodeInvalidInput, tool.FailedReply(err.Error()), "")
+			}
 			payload := taskToolPayload(snapshot)
 			if hint := commanddiag.Hint(commanddiag.Input{
 				Command: command, Error: strings.TrimSpace(err.Error()), ExitCode: 1,
