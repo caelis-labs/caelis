@@ -73,7 +73,7 @@ func TestApplicationGuardianUsesOnlyOwnDialogueAndExactActionWithoutQueryTools(t
 			t.Fatalf("reviewer request exposes %q: %s", absent, text)
 		}
 	}
-	if !strings.Contains(text, "No filesystem, shell, network, external tools or independent retrieval are available") {
+	if !strings.Contains(text, "No filesystem, shell, network or independent retrieval is available") {
 		t.Fatalf("reviewer did not state its actual evidence boundary: %s", text)
 	}
 	_, q, release, err := reviewer.acquireResident(ctx, active.SessionRef)

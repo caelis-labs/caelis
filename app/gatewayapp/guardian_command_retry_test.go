@@ -349,7 +349,7 @@ func TestGuardianSameCommandNeedsIndependentReview(t *testing.T) {
 			if !strings.Contains(ticket, `"tool_call_id":"`+callID+`"`) || !strings.Contains(ticket, `"command_route":"`+string(route)+`"`) || !strings.Contains(ticket, tc.command) {
 				t.Fatal("missing first outcome on second review")
 			}
-			for _, phrase := range []string{"flaky test", "Missing history", "irreversible external effect", "Never inherit", "live or uncertain", "HTTP 401"} {
+			for _, phrase := range []string{"flaky operation", "missing history", "irreversible external effect", "Never inherit", "live or uncertain", "HTTP 401"} {
 				if !strings.Contains(reviews[1].Instructions[0].Text.Text, phrase) {
 					t.Errorf("policy missing %q", phrase)
 				}
