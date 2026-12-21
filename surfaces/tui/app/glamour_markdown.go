@@ -122,7 +122,7 @@ func (r *narrativeMarkdown) Render(raw string) (string, error) {
 		list, ok := node.(*ast.List)
 		// Leave room for a nine-digit ordered marker, separator and wide glyph.
 		simple := ok && r.width >= 14 && simpleProseList(list) && r.needsWrap(list, source)
-		codeBlock := node.Kind() == ast.KindFencedCodeBlock && r.codeBg != nil
+		codeBlock := node.Kind() == ast.KindFencedCodeBlock && (r.codeBg != nil || r.needsWrap(node, source))
 		if !simple && !codeBlock {
 			continue
 		}
