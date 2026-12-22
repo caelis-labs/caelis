@@ -89,6 +89,11 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	_, retainedDraft := m.sessionDrafts[build.start.state.SessionID]
 	claimDraft := m.currentSessionID == "" && build.start.state.SessionID != "" &&
 		!build.start.replacement && !build.start.recovery && !retainedDraft
+	sameSession := m.currentSessionID == build.start.state.SessionID
+	var localInputs []*UserNarrativeBlock
+	if sameSession || claimDraft {
+		localInputs = m.localInputsMissingFromHistory(build.model.doc)
+	}
 	if claimDraft {
 		m.saveSessionDraft()
 		if draft, ok := m.sessionDrafts[""]; ok {
@@ -99,8 +104,7 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	defer m.endDeferredViewportSync()
 	var cmd tea.Cmd
 	previousChildren := m.subagentOutputViews
-	sameSession := m.currentSessionID == build.start.state.SessionID
-	if build.start.recovery && m.currentSessionID == build.start.state.SessionID {
+	if build.start.recovery && sameSession {
 		cmd = m.restoreSessionObservationState(build.start.state)
 	} else if !build.start.replacement {
 		cmd = m.applySessionReconnectState(build.start.state)
@@ -122,8 +126,11 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 	m.sessionRead = b.sessionRead
 	m.sessionRead.confirmed = confirmed
 	m.sessionHistoryBefore = build.before
+	if !sameSession && !claimDraft {
+		// Navigation mounted the destination's own unresolved sends.
+		m.reconcileUserInputs(b.doc)
+	}
 	m.doc = b.doc
-	m.reconcileUserInputs()
 	m.seenCompactCheckpoints = b.seenCompactCheckpoints
 	m.compactNoticePair = compactNoticePairState{}
 	m.mainTimelineTailID = b.mainTimelineTailID
@@ -162,6 +169,7 @@ func (m *Model) commitSessionHistory() tea.Cmd {
 		m.statusView.Tokens = b.statusView.Tokens
 	}
 	m.refreshHistoryTailState()
+	m.restoreLocalInputs(localInputs)
 	m.seedReconnectReplayExploration()
 	m.markViewportStructureDirty()
 	m.syncViewportContent()

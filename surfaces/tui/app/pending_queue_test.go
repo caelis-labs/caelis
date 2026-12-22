@@ -111,9 +111,6 @@ func TestActiveTurnPromptAbortWithoutEchoClearsPending(t *testing.T) {
 			if len(model.pendingQueue) != 0 {
 				t.Fatalf("pendingQueue after %s = %#v, want abort to drop unconsumed mid-turn prompt", tc.name, model.pendingQueue)
 			}
-			if model.pendingQueue.visibleCount() != 0 {
-				t.Fatalf("visible pending after %s = %d, want 0", tc.name, model.pendingQueue.visibleCount())
-			}
 
 			model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
 				Kind:      eventstream.KindSessionUpdate,
@@ -153,7 +150,7 @@ func TestEscCancelledLifecycleClearsPendingWithoutEcho(t *testing.T) {
 	if got := countUserNarrativeBlocksForTest(model, prompt); got != 0 {
 		t.Fatalf("user prompt blocks after Esc cancel = %d, want 0", got)
 	}
-	if len(model.pendingQueue) != 0 || model.pendingQueue.visibleCount() != 0 {
+	if len(model.pendingQueue) != 0 {
 		t.Fatalf("pendingQueue after Esc cancel = %#v, want empty", model.pendingQueue)
 	}
 }

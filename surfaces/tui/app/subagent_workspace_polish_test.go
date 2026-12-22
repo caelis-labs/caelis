@@ -181,7 +181,7 @@ func TestSubagentWorkspaceChromeAndSharedActivity(t *testing.T) {
 	now := time.Now()
 	activity := runningActivityState{Phase: runningPhaseToolWait, Target: runningTargetShell, StartedAt: now.Add(-10 * time.Second)}
 	m.runningActivity = activity
-	if got, want := m.renderActivityHint(activity, now, maxInt(1, m.fixedRowContentWidth()-2), 0), m.buildRunningHintTextAt(now); got != want {
+	if got, want := m.renderActivityHint(activity, now, maxInt(1, m.fixedRowContentWidth()-2)), m.buildRunningHintTextAt(now); got != want {
 		t.Fatal("main/child activity presentation diverges")
 	}
 	descriptor := m.subagentRosterTasks[state.callID]

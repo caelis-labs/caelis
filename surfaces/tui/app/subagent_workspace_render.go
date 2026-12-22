@@ -28,7 +28,7 @@ func (m *Model) renderPaneHint(view *subagentOutputView, state *subagentOutputOv
 			if notice != "" {
 				remaining -= displayColumns(notice) + 3
 			}
-			label = m.renderActivityHint(view.activity.visible(true), time.Now(), maxInt(1, remaining), 0)
+			label = m.renderActivityHint(view.activity.visible(true), time.Now(), maxInt(1, remaining))
 		case subagentOutputUnknown:
 			label = m.theme.WarnStyle().Render("? Outcome unconfirmed")
 		case subagentOutputFailed:

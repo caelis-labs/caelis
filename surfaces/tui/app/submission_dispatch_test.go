@@ -141,6 +141,9 @@ func TestActiveSubmissionTerminalBeforeDispatchFallsBackToIdleOnce(t *testing.T)
 		t.Fatal("idle fallback dispatch returned no execution command")
 	}
 	_ = executeCmd()
+	if countUserNarrativeBlocksForTest(model, "inspect [image #1] image") != 1 {
+		t.Fatal("idle fallback duplicated or dropped steer")
+	}
 	if len(calls) != 1 || calls[0].Mode != SubmissionModeDefault || calls[0].Attachments[0].Name != "fallback.png" {
 		t.Fatalf("idle fallback calls = %#v, want one exact default submission", calls)
 	}
@@ -208,7 +211,7 @@ func TestInterruptDuringRenderYieldRevokesActiveTurnDispatch(t *testing.T) {
 	if !model.turnRunning() {
 		t.Fatal("interrupt ended the existing Runtime Turn before its terminal lifecycle")
 	}
-	if len(model.pendingQueue) != 0 || len(model.submissionDispatches) != 0 {
+	if len(model.pendingQueue) != 0 || len(model.submissionDispatches) != 0 || countUserNarrativeBlocksForTest(model, "cancel steer before dispatch") != 0 {
 		t.Fatalf("interrupt retained scheduled steer: pending=%#v dispatches=%#v", model.pendingQueue, model.submissionDispatches)
 	}
 	if interruptCmd == nil {
@@ -344,10 +347,11 @@ func BenchmarkRunningSubmissionFirstFeedback(b *testing.B) {
 		model.setInputText("benchmark running submission")
 		model.syncTextareaFromInput()
 		_, cmd := model.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
-		if cmd == nil || model.pendingQueue.visibleCount() != 1 {
-			b.Fatal("running Enter did not produce pending feedback")
+		if cmd == nil || len(model.pendingQueue) != 1 {
+			b.Fatal("running Enter did not schedule input")
 		}
 		_ = model.View()
+		model.removeLocalInput(model.pendingQueue[0].operationID)
 		model.pendingQueue = nil
 		model.submissionDispatches = nil
 		model.history = nil

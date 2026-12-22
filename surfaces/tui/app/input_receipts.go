@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/caelis-labs/caelis/control/appserver"
-	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
 type inputReceiptMsg struct{ result appserver.CommandResult }
@@ -33,46 +32,28 @@ func (m *Model) lookupInputReceipt(id string) tea.Cmd {
 
 type localCommandRoutedMsg string
 
-// A preview is a viewport tail, so it cannot end the current assistant
-// narrative or enter replay. Only the canonical echo renders as applied input.
-func (p pendingPrompt) preview(ctx BlockRenderContext) []RenderedRow {
-	text := firstNonEmpty(p.displayLine, p.execLine)
-	prefix := "[pending] "
-	if p.canDispatchAfterIdle() {
-		prefix = "[queued] "
-	}
-	unconfirmed := p.state == pendingPromptUnknown || p.unconfirmed
-	if unconfirmed {
-		prefix = "[unconfirmed] "
-	}
-	if ctx.Width < displayColumns(prefix)+3 {
-		prefix = "… "
-		if unconfirmed {
-			prefix = "? "
-		}
-	}
-	return RenderTextWithContext(ctx, TextRenderRequest{
-		Kind: TextUser, Mode: RenderPlain, Raw: tuikit.SanitizeLogText(text),
-		Prefix: prefix, BlockID: "preview:" + p.operationID, LineStyle: tuikit.LineStyleUser,
-	}).Rows
-}
-
-func (m *Model) discardCommandPreview(id string) {
+func (m *Model) discardRoutedInput(id string) {
 	for _, p := range m.pendingQueue {
 		if p.operationID == id && id != "" {
 			m.pendingQueue.removeLocalID(p.localID)
-			m.markViewportStructureDirty()
+			m.removeLocalInput(id)
 			m.syncViewportContent()
 			return
 		}
 	}
 }
 
-// Receipt order is independent of the Session feed. A durable echo retires
-// the intent, so a late acknowledgement cannot resurrect it.
-func (m *Model) observeInputReceipt(r appserver.CommandResult) {
+// Admission releases capacity even when the Session feed lags or never
+// delivers the applied event. Only unresolved sends can still change state.
+func (m *Model) observeInputReceipt(r appserver.CommandResult) tea.Cmd {
 	if r.OperationID == "" || (r.SessionID != "" && m.currentSessionID != "" && r.SessionID != m.currentSessionID) {
-		return
+		return nil
+	}
+	if r.Outcome == appserver.OutcomeCommitted || r.Outcome == appserver.OutcomeAccepted {
+		if r.Target.TurnID != "" {
+			m.confirmInput(r.OperationID, r.Target.TurnID)
+		}
+		return nil
 	}
 	for i := range m.pendingQueue {
 		p := &m.pendingQueue[i]
@@ -80,41 +61,60 @@ func (m *Model) observeInputReceipt(r appserver.CommandResult) {
 			continue
 		}
 		switch r.Outcome {
-		case appserver.OutcomeCommitted, appserver.OutcomeAccepted:
-			if r.Target.TurnID == "" || (p.turnID != "" && r.Target.TurnID != p.turnID) {
-				return
-			}
-			p.turnID = r.Target.TurnID
-			p.state = pendingPromptAccepted
 		case appserver.OutcomeRejected, appserver.OutcomeConflicted:
-			if p.state == pendingPromptAccepted {
-				return
-			}
 			m.handleFailedSubmission(Submission{localID: p.localID, OperationID: p.operationID}, r.Outcome)
 			m.ensureViewportLayout()
+			m.syncViewportContent()
 		case appserver.OutcomeUnknown:
-			if p.state == pendingPromptAccepted {
-				return
-			}
 			p.state = pendingPromptUnknown
-		default:
-			return
+			return m.lookupInputReceipt(r.OperationID)
 		}
-		m.markViewportStructureDirty()
-		m.syncViewportContent()
-		return
+		break
 	}
+	return nil
 }
 
-// Reconcile only at the history swap. A failed private build must not
-// consume visible submissions. An earlier page may also supply a missing echo.
-func (m *Model) reconcileUserInputs() {
-	if len(m.pendingQueue) == 0 {
-		return
+// Only committed history can retire a send. Return the matched local blocks
+// for callers that prepend a page instead of replacing the document.
+func (m *Model) reconcileUserInputs(history *Document) []string {
+	var matched []string
+	for _, b := range history.Blocks() {
+		user, ok := b.(*UserNarrativeBlock)
+		if !ok || user.operationID == "" {
+			continue
+		}
+		if local := m.confirmInput(user.operationID, user.inputTurnID); local != nil {
+			local.awaitingEcho = false
+			matched = append(matched, user.operationID)
+		}
 	}
-	for _, b := range m.doc.Blocks() {
-		if user, ok := b.(*UserNarrativeBlock); ok && m.pendingQueue.matchGatewayEcho(user.operationID, user.inputTurnID) {
-			m.markViewportStructureDirty()
+	return matched
+}
+
+// Preserve submission order across a same-session rebuild, including sends
+// that have left the queue but have no applied event in either view.
+func (m *Model) localInputsMissingFromHistory(history *Document) []*UserNarrativeBlock {
+	m.reconcileUserInputs(history)
+	var local []*UserNarrativeBlock
+	for _, block := range m.doc.Blocks() {
+		if user, ok := block.(*UserNarrativeBlock); ok && user.awaitingEcho {
+			local = append(local, user)
+		}
+	}
+	return local
+}
+
+func (m *Model) restoreLocalInputs(local []*UserNarrativeBlock) {
+	for _, block := range local {
+		m.appendUserNarrativeBlock(block)
+	}
+	// A saved Session draft may contain unresolved sends without a mounted block.
+	for _, input := range m.pendingQueue {
+		if m.localInput(input.operationID) != nil {
+			continue
+		}
+		if block := input.localInputBlock(); block != nil {
+			m.appendUserNarrativeBlock(block)
 		}
 	}
 }
@@ -125,7 +125,7 @@ func (m *Model) handleFailedSubmission(submission Submission, outcome appserver.
 		return
 	}
 	for _, p := range m.pendingQueue {
-		if p.localID == submission.localID && (p.operationID != submission.OperationID || p.state == pendingPromptAccepted) {
+		if p.localID == submission.localID && p.operationID != submission.OperationID {
 			return
 		}
 	}
@@ -133,7 +133,7 @@ func (m *Model) handleFailedSubmission(submission Submission, outcome appserver.
 	if !ok {
 		return
 	}
-	m.markViewportStructureDirty()
+	m.removeLocalInput(pending.operationID)
 	// A new draft always wins. The rejected input remains in composer history.
 	if m.textarea.Value() != "" || len(m.inputAttachments) != 0 {
 		return

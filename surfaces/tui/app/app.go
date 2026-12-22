@@ -18,7 +18,6 @@ import (
 	"github.com/charmbracelet/colorprofile"
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
-	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/uipreferences"
@@ -254,13 +253,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.deferUndispatchedPrompt(scoped)
 		return m, nil
 	case inputReceiptMsg:
-		m.observeInputReceipt(scoped.result)
-		if scoped.result.Outcome == appserver.OutcomeUnknown {
-			return m, m.lookupInputReceipt(scoped.result.OperationID)
-		}
-		return m, nil
+		return m, m.observeInputReceipt(scoped.result)
 	case localCommandRoutedMsg:
-		m.discardCommandPreview(string(scoped))
+		m.discardRoutedInput(string(scoped))
 		return m, nil
 	case sessionViewMessage:
 		if scoped.generation != m.viewGeneration {

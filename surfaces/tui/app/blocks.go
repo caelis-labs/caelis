@@ -46,13 +46,16 @@ func NewSpacerBlock() *TranscriptBlock {
 }
 
 // ---------------------------------------------------------------------------
-// UserNarrativeBlock — finalized user message rendered as plain text.
+// UserNarrativeBlock retains the full display text independently of folding.
 // ---------------------------------------------------------------------------
 
 type UserNarrativeBlock struct {
 	operationID, inputTurnID string
+	awaitingEcho             bool // local display survives same-session recovery until applied
 	observedMessage          string
 	observedReplacement      bool
+	spacerID                 string
+	expanded                 bool
 	id                       string
 	Raw                      string // user's display text (without the "> " prefix)
 }
@@ -64,18 +67,7 @@ func NewUserNarrativeBlock(text string) *UserNarrativeBlock {
 func (b *UserNarrativeBlock) BlockID() string { return b.id }
 func (b *UserNarrativeBlock) Kind() BlockKind { return BlockTranscript }
 func (b *UserNarrativeBlock) Render(ctx BlockRenderContext) []RenderedRow {
-	if b.Raw == "" {
-		return nil
-	}
-	return RenderTextWithContext(ctx, TextRenderRequest{
-		Kind:           TextUser,
-		Mode:           RenderPlain,
-		MarkdownPolicy: MarkdownNone,
-		Raw:            b.Raw,
-		Prefix:         userNarrativePrefix,
-		BlockID:        b.id,
-		LineStyle:      tuikit.LineStyleUser,
-	}).Rows
+	return renderUserRows(b.id, b.Raw, userNarrativePrefix, ctx.Width, ctx.Theme, userMessageFoldToken, b.expanded)
 }
 
 // ---------------------------------------------------------------------------

@@ -73,12 +73,12 @@ func (m *Model) buildRunningHintTextAt(now time.Time) string {
 	if m.width > 0 {
 		width = maxInt(1, m.fixedRowContentWidth()-2)
 	}
-	return m.renderActivityHint(m.runningActivity, now, width, m.pendingQueue.visibleCount())
+	return m.renderActivityHint(m.runningActivity, now, width)
 }
 
 // renderActivityHint shares presentation across panes without sharing their
-// activity or pending-input state. Width excludes the spinner and its space.
-func (m *Model) renderActivityHint(activity runningActivityState, now time.Time, width, pending int) string {
+// activity state. Width excludes the spinner and its space.
+func (m *Model) renderActivityHint(activity runningActivityState, now time.Time, width int) string {
 	prefix := m.theme.SpinnerStyle().Render(m.runningFrame())
 	text, style := m.runningActivityStyle(activity)
 	if text == "" {
@@ -88,9 +88,6 @@ func (m *Model) renderActivityHint(activity runningActivityState, now time.Time,
 	parts := []string{text}
 	if activity.Phase.showsElapsed() {
 		parts = append(parts, formatRunningActivityElapsed(now, activity.StartedAt))
-	}
-	if pending > 0 {
-		parts = append(parts, fmt.Sprintf("%d pending", pending))
 	}
 	text = strings.Join(parts, " · ")
 	if width > 0 {

@@ -12,8 +12,8 @@ import (
 )
 
 // Control commands (especially credential and plugin wizards) must never
-// enter the raw preview path. Dynamic commands are resolved asynchronously.
-func (m *Model) previewUserInput(line string) bool {
+// enter the raw transcript. Dynamic commands are resolved asynchronously.
+func (m *Model) tracksPromptOperation(line string) bool {
 	switch slashCommandName(line) {
 	case "connect", "plugin":
 		return false
@@ -22,7 +22,7 @@ func (m *Model) previewUserInput(line string) bool {
 }
 
 // slashCommandEcho selects the transcript text for commands that complete in
-// the TUI. Agent, Skill, and prompt input take their echo from Control.
+// the TUI. Prompt input has its own operation ID.
 func (m *Model) slashCommandEcho(execLine, displayLine string) string {
 	name, _, _, ok := controlprompt.ParseSlash(execLine)
 	if !ok || !m.isCommandAvailable(name) {
@@ -64,8 +64,9 @@ func (m *Model) appendUserNarrativeBlock(block *UserNarrativeBlock) {
 	}
 	m.mainTimelineBarrier()
 	userLine := userNarrativePrefix + block.Raw
+	block.spacerID = ""
 	if m.hasCommittedLine {
-		m.insertSpacing(tuikit.LineStyleUser, userLine)
+		block.spacerID = m.insertSpacing(tuikit.LineStyleUser, userLine)
 	}
 	m.appendMainTranscriptBlock(block)
 	m.lastCommittedStyle = tuikit.LineStyleUser
@@ -95,14 +96,84 @@ func userNarrativeBlockID(event TranscriptEvent) string {
 	return ""
 }
 
-// applyGatewayUserEcho is the sole owner of formal user document blocks.
+const localInputPrefix = "user:local:"
+
+func localInputBlockID(operationID string) string {
+	return localInputPrefix + operationID
+}
+
+// Idle slash input waits for Control routing. During a Turn, configured
+// commands have already been filtered out before admission.
+// Ordinary prompts keep the local text even if the Host rewrites the echo.
+func (p pendingPrompt) localInputBlock() *UserNarrativeBlock {
+	if p.operationID == "" || (p.initial && slashCommandName(p.execLine) != "") {
+		return nil
+	}
+	block := NewUserNarrativeBlock(tuikit.SanitizeLogText(firstNonEmpty(p.displayLine, p.execLine)))
+	block.id = localInputBlockID(p.operationID)
+	block.awaitingEcho = true
+	return block
+}
+
+func (m *Model) commitLocalInput(p pendingPrompt) tea.Cmd {
+	block := p.localInputBlock()
+	if block == nil {
+		return nil
+	}
+	// Earlier stream fragments belong before the local user barrier.
+	cmd := tea.Batch(m.drainPendingRenderEvents(time.Now()), m.flushPendingLogChunks())
+	m.flushStream()
+	m.appendUserNarrativeBlock(block)
+	m.markViewportStructureDirty()
+	return cmd
+}
+
+func (m *Model) removeLocalInput(operationID string) {
+	block := m.localInput(operationID)
+	if block == nil {
+		return
+	}
+	m.doc.Remove(block.BlockID())
+	if block.spacerID != "" {
+		m.doc.Remove(block.spacerID)
+	}
+	m.refreshHistoryTailState()
+	m.markViewportStructureDirty()
+}
+
+func (m *Model) localInput(operationID string) *UserNarrativeBlock {
+	id := localInputBlockID(operationID)
+	if _, exists := m.doc.index[id]; !exists {
+		return nil
+	}
+	local, _ := m.doc.Find(id).(*UserNarrativeBlock)
+	return local
+}
+
+// The first confirmation releases the send slot. Later applied events can
+// still find the original display block without retaining a second queue.
+func (m *Model) confirmInput(operationID, turnID string) *UserNarrativeBlock {
+	if operationID == "" {
+		return nil
+	}
+	local := m.localInput(operationID)
+	if m.pendingQueue.retireDispatched(operationID, turnID) && local != nil {
+		local.operationID, local.inputTurnID = operationID, turnID
+	}
+	if local == nil || local.operationID != operationID || local.inputTurnID != turnID {
+		return nil
+	}
+	return local
+}
+
 func (m *Model) applyGatewayUserEcho(opts gatewayUserEchoOptions) tea.Model {
 	displayLine := strings.TrimSpace(opts.displayLine)
 	operationID := ""
 	if (opts.event.Scope == ACPProjectionMain || opts.event.Scope == ACPProjectionParticipant) && opts.event.InputStatus == "applied" && (m.currentSessionID == "" || opts.event.SessionID == m.currentSessionID) {
 		operationID = opts.event.InputOperationID
-		if m.pendingQueue.matchGatewayEcho(operationID, opts.event.TurnID) {
-			m.markViewportStructureDirty()
+		if local := m.confirmInput(operationID, opts.event.TurnID); local != nil {
+			local.awaitingEcho = false
+			return m
 		}
 	}
 	messageKey := ""
@@ -135,9 +206,6 @@ func (m *Model) applyGatewayUserEcho(opts gatewayUserEchoOptions) tea.Model {
 		}
 	}
 	if displayLine == "" && !opts.event.Replacement {
-		if operationID != "" {
-			m.syncViewportContent()
-		}
 		return m
 	}
 	blockID := userNarrativeBlockID(opts.event)

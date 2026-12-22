@@ -636,7 +636,6 @@ func (m *Model) handleTaskResultMsg(msg TaskResultMsg) (tea.Model, tea.Cmd) {
 			m.ensureViewportLayout()
 			m.syncViewportContent()
 		}
-		// Only a durable echo promotes the local preview to a transcript block.
 		return m, nil
 	}
 	if msg.SuppressTurnDivider {

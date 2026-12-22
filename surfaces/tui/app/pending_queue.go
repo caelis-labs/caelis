@@ -11,7 +11,6 @@ const (
 	pendingPromptQueued pendingPromptState = iota
 	pendingPromptDispatchScheduled
 	pendingPromptDispatched
-	pendingPromptAccepted
 	pendingPromptUnknown
 )
 
@@ -24,7 +23,6 @@ type pendingPrompt struct {
 	displayLine string
 	attachments []Attachment
 	state       pendingPromptState
-	unconfirmed bool
 }
 
 type pendingPromptQueue []pendingPrompt
@@ -96,9 +94,9 @@ func pendingPromptQueueBytes(queue pendingPromptQueue) int {
 	return total
 }
 
-// Only durable input may consume a dispatched intent. Text, attachment
-// names, ACK order and the current position in the queue are not identities.
-func (q *pendingPromptQueue) matchGatewayEcho(operationID, turnID string) bool {
+// Either a successful receipt or an applied event retires the exact send.
+// Never infer identity from text, attachment names or acknowledgement order.
+func (q *pendingPromptQueue) retireDispatched(operationID, turnID string) bool {
 	if operationID == "" {
 		return false
 	}
@@ -120,7 +118,7 @@ func (q *pendingPromptQueue) removeLocalID(localID uint64) (pendingPrompt, bool)
 		if pending.localID != localID {
 			continue
 		}
-		*q = append((*q)[:i], (*q)[i+1:]...)
+		*q = slices.Delete(*q, i, i+1)
 		return pending, true
 	}
 	return pendingPrompt{}, false
@@ -155,16 +153,6 @@ func (q pendingPromptQueue) deferScheduled(localID uint64) (pendingPrompt, bool)
 	return *pending, true
 }
 
-func (q pendingPromptQueue) visibleCount() int {
-	count := 0
-	for _, p := range q {
-		if !p.initial && p.state != pendingPromptUnknown {
-			count++
-		}
-	}
-	return count
-}
-
 func (q *pendingPromptQueue) onTurnEnd(aborted bool) (pendingPrompt, bool) {
 	if aborted {
 		q.retainAfterAbort()
@@ -194,15 +182,12 @@ func (q *pendingPromptQueue) retainAfterAbort() {
 			p.deferUntilIdle()
 		case pendingPromptDispatched:
 			p.state = pendingPromptUnknown
-			p.unconfirmed = true
-		case pendingPromptAccepted:
-			p.unconfirmed = true
 		}
 	}
 }
 
 func (p *pendingPrompt) deferUntilIdle() {
-	p.turnID, p.state, p.unconfirmed = "", pendingPromptQueued, false
+	p.turnID, p.state = "", pendingPromptQueued
 }
 
 func (p pendingPrompt) canDispatchAfterIdle() bool {

@@ -94,9 +94,6 @@ func (m *Model) finishLiveTurn(endedAt time.Time, interrupted bool, err error) t
 	m.captureLiveTurnDuration(endedAt)
 	aborted := err != nil || interrupted
 	nextPending, hasNextPending := m.pendingQueue.onTurnEnd(aborted)
-	if aborted {
-		m.markViewportStructureDirty()
-	}
 	m.runningInterruptRequested = false
 	m.sandboxProgress = nil
 	m.stopLiveTurn()

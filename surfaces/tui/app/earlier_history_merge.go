@@ -3,8 +3,10 @@ package tuiapp
 // Prepending preserves the live blocks and their identities. Existing viewport
 // anchoring then relocates both the top row and selection after layout changes.
 func (m *Model) prependSessionHistory(older *Model) {
+	for _, id := range m.reconcileUserInputs(older.doc) {
+		m.removeLocalInput(id)
+	}
 	m.doc = prependHistoryDocument(older.doc, m.doc)
-	m.reconcileUserInputs()
 	m.seenCompactCheckpoints = mergeHistoryMap(m.seenCompactCheckpoints, older.seenCompactCheckpoints)
 	m.mainAnchorBlockIDs = mergeHistoryMap(m.mainAnchorBlockIDs, older.mainAnchorBlockIDs)
 	m.participantTurnIDs = mergeHistoryMap(m.participantTurnIDs, older.participantTurnIDs)

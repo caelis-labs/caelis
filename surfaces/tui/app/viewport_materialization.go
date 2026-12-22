@@ -15,7 +15,11 @@ func estimatedViewportBlockLines(block Block, width int) int {
 	}
 	switch b := block.(type) {
 	case *UserNarrativeBlock:
-		return max(1, textLines(b.Raw))
+		lines := max(1, textLines(b.Raw))
+		if !b.expanded {
+			return min(acpTerminalPanelMaxLines, lines)
+		}
+		return lines
 	case *TranscriptBlock:
 		return max(1, textLines(b.Raw))
 	case *MainACPTurnBlock:

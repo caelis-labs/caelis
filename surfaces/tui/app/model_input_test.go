@@ -581,7 +581,7 @@ func TestFixedFooterHitboxAccountsForComposerChromeRows(t *testing.T) {
 	}
 }
 
-func TestSubmissionWaitsForCanonicalUserEcho(t *testing.T) {
+func TestWithoutExecutionCallbackOnlyGatewayInputIsShown(t *testing.T) {
 	t.Parallel()
 	for _, line := range []string{"ordinary prompt", "/breeze inspect", "/orbit implement", "/zenith explain", "/review"} {
 		t.Run(line, func(t *testing.T) {
@@ -1468,6 +1468,9 @@ func TestRunningExactSlashControlIsBlockedButGluedSlashIsPrompt(t *testing.T) {
 		const prompt = "/status这个命令怎么用?"
 		next, cmd := model.submitInteractiveLine(prompt, prompt, nil)
 		model = next.(*Model)
+		if countUserNarrativeBlocksForTest(model, prompt) != 1 {
+			t.Fatal("running slash-like prose should appear immediately")
+		}
 		if cmd == nil || !findAndRunTaskResult(cmd(), model) {
 			t.Fatal("running glued Slash prose did not submit")
 		}
