@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.97.3](https://github.com/caelis-labs/caelis/compare/v0.97.2...v0.97.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* **gatewayapp:** skip legacy sessions during model disconnect ([#459](https://github.com/caelis-labs/caelis/issues/459)) ([d687e5a](https://github.com/caelis-labs/caelis/commit/d687e5a812ac9ecf40a9d055e59a364049674f8e))
+* **tui:** show local prompts and steers immediately and fold long input ([#461](https://github.com/caelis-labs/caelis/issues/461)) ([466070c](https://github.com/caelis-labs/caelis/commit/466070c2356101b9f965b11a74e79683624cd4ff))
+
 ## [0.97.2](https://github.com/caelis-labs/caelis/compare/v0.97.1...v0.97.2) (2026-12-21)
 
 
