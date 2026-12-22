@@ -21,7 +21,7 @@ func TestSessionDraftNavigationExchangesSavedDestination(t *testing.T) {
 	}
 	m.sessionDrafts["destination"] = sessionDraft{
 		text: "destination draft", cursor: 5,
-		pending:  pendingPromptQueue{{operationID: "destination-op", execLine: "destination queue", state: pendingPromptAccepted}},
+		pending:  pendingPromptQueue{{operationID: "destination-op", execLine: "destination queue", state: pendingPromptUnknown}},
 		children: map[string]sessionComposerDraft{"hidden": {text: "child draft"}},
 	}
 	m.restoreHistoryEntry("source draft", []inputAttachment{{Kind: attachmentKindImage, Name: "source.png", Offset: 3}})

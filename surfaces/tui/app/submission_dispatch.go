@@ -45,8 +45,6 @@ func (m *Model) deferUndispatchedPrompt(msg submissionUndispatchedMsg) {
 		return false
 	}
 	if deferPrompt(m.pendingQueue) {
-		m.markViewportStructureDirty()
-		m.syncViewportContent()
 		return
 	}
 	for _, draft := range m.sessionDrafts {
@@ -124,7 +122,10 @@ func (m *Model) revokeSubmissionDispatchesForTurn(turnGeneration uint64) {
 				}
 			}
 		}
-		m.markViewportStructureDirty()
+		m.removeLocalInput(pending.operationID)
+	}
+	if m.viewportStructureDirty {
+		m.syncViewportContent()
 	}
 }
 
@@ -174,14 +175,11 @@ func (m *Model) handleSubmissionDispatch(msg submissionDispatchMsg) (tea.Model, 
 	if m.sessionObservationRecovering || m.sessionHistoryFailed || submission.viewGeneration != m.viewGeneration {
 		// This render-yield request has not been sent. Keep it explicitly queued;
 		// recovery must never retarget it to a new Host or active Turn.
-		if _, ok := m.pendingQueue.deferScheduled(submission.localID); ok {
-			m.markViewportStructureDirty()
-			m.syncViewportContent()
-		}
+		m.pendingQueue.deferScheduled(submission.localID)
 		return m, nil
 	}
 	if msg.imageErr != nil {
-		// Nothing reached Control. Reject only this preview and let any
+		// Nothing reached Control. Reject only this input and let any
 		// independent follow-up take the normal idle queue path.
 		m.handleFailedSubmission(submission, appserver.OutcomeRejected)
 		m.commitLine(terminalErrorLine(msg.imageErr))

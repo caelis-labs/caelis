@@ -208,26 +208,29 @@ func (m *Model) removeTransientLogLine() {
 	m.refreshHistoryTailState()
 }
 
-func (m *Model) insertSpacing(style tuikit.LineStyle, line string) {
+func (m *Model) insertSpacing(style tuikit.LineStyle, line string) string {
 	if m.doc.Len() == 0 {
-		return
+		return ""
 	}
 	if strings.TrimSpace(line) == "" {
-		return
+		return ""
 	}
 	if strings.TrimSpace(m.lastCommittedRaw) == "" {
-		return
+		return ""
 	}
 	// Check if last block already produces empty content.
 	last := m.doc.Last()
 	if last != nil {
 		if tb, ok := last.(*TranscriptBlock); ok && strings.TrimSpace(tb.Raw) == "" {
-			return
+			return ""
 		}
 	}
 	if shouldInsertBlockGap(m.lastCommittedStyle, style) {
-		m.doc.Append(NewSpacerBlock())
+		spacer := NewSpacerBlock()
+		m.doc.Append(spacer)
+		return spacer.BlockID()
 	}
+	return ""
 }
 
 func shouldInsertBlockGap(prev tuikit.LineStyle, current tuikit.LineStyle) bool {

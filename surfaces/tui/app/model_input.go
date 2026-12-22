@@ -1419,12 +1419,13 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		localID = m.allocateSubmissionID()
 	}
 	attachments = cloneAttachments(attachments)
+	var renderCmd tea.Cmd
 	operationID := opts.operationID
 	switch mode {
 	case SubmissionModeOverlay:
 		m.openBTWOverlay(execLine)
 	default:
-		if m.cfg.ExecuteLine != nil && m.previewUserInput(execLine) {
+		if m.cfg.ExecuteLine != nil && m.tracksPromptOperation(execLine) {
 			if operationID == "" {
 				operationID = uuid.NewString()
 			}
@@ -1432,9 +1433,9 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 		if alreadyRunning || operationID != "" {
 			// Keep the typed text for presentation. Attachment markers are rebuilt
 			// by the composer and must never expose the internal token characters.
-			preview := displayLine
+			localText := displayLine
 			if raw := m.textarea.Value(); opts.recordHistory && len(m.inputAttachments) == 0 && len(attachments) == 0 && strings.TrimSpace(raw) == execLine && raw != "" {
-				preview = raw
+				localText = raw
 			}
 			if !m.pendingQueue.enqueue(pendingPromptEnqueueOptions{
 				turnID:         resolved.target.TurnID,
@@ -1442,7 +1443,7 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 				initial:        !alreadyRunning,
 				localID:        localID,
 				execLine:       execLine,
-				displayLine:    preview,
+				displayLine:    localText,
 				attachments:    attachments,
 				deferUntilIdle: deferUntilIdle,
 			}) {
@@ -1450,7 +1451,9 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 					priority: HintPriorityHigh, clearOnMessage: true, clearAfter: systemHintDuration,
 				})
 			}
-			m.markViewportStructureDirty()
+			if opts.localID == 0 {
+				renderCmd = m.commitLocalInput(m.pendingQueue[len(m.pendingQueue)-1])
+			}
 		}
 		m.dismissWelcomeCard()
 	}
@@ -1511,7 +1514,7 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 	m.syncViewportContent()
 
 	if deferUntilIdle {
-		return m, nil
+		return m, renderCmd
 	}
 	if m.cfg.ExecuteLine == nil {
 		if !alreadyRunning {
@@ -1522,6 +1525,7 @@ func (m *Model) submitLineWithDisplayAndAttachmentsOptions(execLine string, disp
 	cmds := []tea.Cmd{
 		m.scheduleSubmissionDispatch(submission),
 		m.scheduleSpinnerTick(),
+		renderCmd,
 	}
 	return m, tea.Batch(cmds...)
 }
@@ -1730,6 +1734,15 @@ func (m *Model) allowsBTWSubmission() bool {
 }
 
 func (m *Model) tryToggleFoldToken(blockID string, token string) bool {
+	if token == userMessageFoldToken {
+		block, ok := m.doc.Find(blockID).(*UserNarrativeBlock)
+		if !ok {
+			return false
+		}
+		block.expanded = !block.expanded
+		m.markViewportBlockDirty(blockID)
+		return true
+	}
 	if key, ok := strings.CutPrefix(strings.TrimSpace(token), "acp_reasoning:"); ok {
 		return m.tryToggleACPReasoningToken(blockID, key)
 	}

@@ -111,11 +111,71 @@ func (m *Model) mainTimelineBarrier() {
 	}
 	if m.doc != nil {
 		if block, _ := m.doc.Find(blockID).(*MainACPTurnBlock); block != nil {
-			block.closeNarrativeStream()
+			// A steer can precede the Host's snapshot of the current message.
+			// End live append routing but keep typed snapshot targets.
+			block.advanceNarrativeBoundary()
 			m.markViewportBlockDirty(block.BlockID())
 		}
 	}
 	m.mainTimelineTailID = ""
+}
+
+// mainNarrativeBlock keeps deltas in arrival order. A typed snapshot can
+// repair a message split by local input before the Host applied that input.
+// Only the newest fragment receives the portion still missing from the view.
+func (m *Model) mainNarrativeBlock(event TranscriptEvent, text string) (*MainACPTurnBlock, string) {
+	if (!event.Replacement && !event.Final) || event.MessageID == "" || event.TurnID == "" || m.restoringHistory() {
+		return m.ensureMainTimelineBlock(event), text
+	}
+	kind := SEAssistant
+	if event.NarrativeKind == TranscriptNarrativeReasoning {
+		kind = SEReasoning
+	}
+	identity := narrativeSourceIdentityFromTranscriptEvent(event).stableKey()
+	blocks := m.doc.Blocks()
+	start := len(blocks)
+scan:
+	for start > 0 {
+		switch b := blocks[start-1].(type) {
+		case *UserNarrativeBlock:
+			// Only local submissions can run ahead of the Host's snapshot.
+			if !strings.HasPrefix(b.id, localInputPrefix) {
+				break scan
+			}
+		case *MainACPTurnBlock:
+			if b.TurnKey != event.TurnID || b.Historical || !b.EndedAt.IsZero() {
+				break scan
+			}
+		}
+		start--
+	}
+	var owner *MainACPTurnBlock
+	var index int
+	for _, item := range blocks[start:] {
+		b, ok := item.(*MainACPTurnBlock)
+		if !ok {
+			continue
+		}
+		i, found := b.narrativeStream.finalTargetIndex(b.Events, kind, identity)
+		if !found {
+			continue
+		}
+		if owner != nil {
+			earlier := &owner.Events[index]
+			if rest, ok := strings.CutPrefix(text, earlier.Text); ok {
+				text = rest
+			} else {
+				// A rewrite invalidated this fragment of the same typed message.
+				replaceNarrativeEventFinal(earlier, "", event.OccurredAt)
+				m.markViewportBlockDirty(owner.BlockID())
+			}
+		}
+		owner, index = b, i
+	}
+	if owner == nil {
+		owner = m.ensureMainTimelineBlock(event)
+	}
+	return owner, text
 }
 
 func (m *Model) finalizeMainTimelineTail(interrupted bool, err error) {

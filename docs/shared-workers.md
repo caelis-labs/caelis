@@ -72,17 +72,26 @@ Both live delivery and replay expose `input_operation_id` and
 An applied event proves a durable input. It does not establish that a model
 request consumed it.
 
-The TUI shows a local preview for queued and pending input. After an abort or
-an unknown outcome, dispatched input without a canonical echo remains
-unconfirmed. The TUI reconciles these previews by operation ID, including after
-history replacement.
+The TUI adds each local prompt or steering message to the transcript at
+submission. Click a message longer than five display lines to expand or
+collapse it. The collapsed view shows the first two lines, the number of
+omitted lines and the last two lines.
+
+A successful receipt or an applied event releases the input’s queue slot
+and byte budget, whichever arrives first. The TUI uses the operation and
+Turn IDs on the transcript entry to match late echoes without moving the
+submitted text. When rebuilding the same Session, the TUI keeps local inputs
+that still await an echo and reconciles them with incoming history.
+
+An unknown outcome keeps the original operation in the queue for receipt
+lookup. A visible message alone proves neither delivery nor permission to retry.
 
 Input kept in the local queue has not been sent. The TUI can dispatch it as
 ordinary idle input after a successful Turn or when explicitly reattaching to
 an idle Session. If a Session change prevents a scheduled send, the input
 returns to its original Session's queue. A late confirmation that the send
 was skipped leaves the input queued until one of those dispatch points. Drafts
-and previews belong to the current terminal process.
+and unsent input belong to the current terminal process.
 
 ## Steering receipts
 

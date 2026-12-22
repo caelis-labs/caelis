@@ -391,14 +391,13 @@ func (m *Model) handleDirectedParticipantUserMessage(event TranscriptEvent) tea.
 }
 
 func (m *Model) applyTranscriptMainNarrative(event TranscriptEvent) (tea.Model, tea.Cmd) {
-	block := m.ensureMainTimelineBlock(event)
+	block, text := m.mainNarrativeBlock(event, tuikit.SanitizeLogText(transcriptNarrativeText(event)))
 	if block == nil {
 		return m, nil
 	}
 	if !event.OccurredAt.IsZero() && (block.StartedAt.IsZero() || event.OccurredAt.Before(block.StartedAt)) {
 		block.StartedAt = event.OccurredAt
 	}
-	text := tuikit.SanitizeLogText(transcriptNarrativeText(event))
 	source := narrativeSourceIdentityFromTranscriptEvent(event)
 	if event.NarrativeKind == TranscriptNarrativeReasoning {
 		if event.Final {

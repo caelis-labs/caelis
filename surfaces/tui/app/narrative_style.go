@@ -12,8 +12,13 @@ import (
 const userNarrativePrefix = "> "
 
 func renderPlainUserRows(blockID, raw, rolePrefix string, width int, theme tuikit.Theme) []RenderedRow {
-	raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
-	raw = strings.TrimSpace(raw)
+	return renderUserRows(blockID, raw, rolePrefix, width, theme, "", false)
+}
+
+const userMessageFoldToken = "user_message"
+
+func renderUserRows(blockID, raw, rolePrefix string, width int, theme tuikit.Theme, foldToken string, expanded bool) []RenderedRow {
+	raw = strings.TrimSpace(normalizeTextRenderRaw(raw))
 	if raw == "" {
 		return nil
 	}
@@ -25,24 +30,23 @@ func renderPlainUserRows(blockID, raw, rolePrefix string, width int, theme tuiki
 	pad := userNarrativeOuterPad()
 	markerWidth := displayColumns(pad) + displayColumns(prompt)
 	bodyWidth := maxInt(1, width-markerWidth)
-	rows := make([]RenderedRow, 0, strings.Count(raw, "\n")+3)
+	lines := strings.Split(hardWrapDisplayLine(raw, bodyWidth), "\n")
+	if len(lines) <= acpTerminalPanelMaxLines {
+		foldToken = ""
+	} else if foldToken != "" && !expanded {
+		lines = previewLines(lines, bodyWidth)
+	}
+	rows := make([]RenderedRow, 0, len(lines)+2)
 	if chrome {
 		rows = append(rows, userSurfacePadRow(blockID, width, theme))
 	}
-	first := true
-	for _, line := range strings.Split(raw, "\n") {
-		segments := strings.Split(hardWrapDisplayLine(line, bodyWidth), "\n")
-		if len(segments) == 0 {
-			segments = []string{line}
-		}
-		for _, segment := range segments {
-			marker := prompt
-			if !first {
-				marker = strings.Repeat(" ", displayColumns(prompt))
-			}
-			first = false
-			rows = append(rows, userSurfaceRow(blockID, pad, marker, segment, width, theme, markerWidth))
-		}
+	marker := prompt
+	indent := strings.Repeat(" ", displayColumns(prompt))
+	for _, line := range lines {
+		row := userSurfaceRow(blockID, pad, marker, line, width, theme, markerWidth)
+		row.ClickToken = foldToken
+		rows = append(rows, row)
+		marker = indent
 	}
 	if chrome {
 		rows = append(rows, userSurfacePadRow(blockID, width, theme))

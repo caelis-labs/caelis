@@ -514,15 +514,6 @@ func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
 	}
 
 	streamStyled, streamPlain, streamBlockIDs := m.renderStreamViewportLines(ctx)
-	for _, p := range m.pendingQueue {
-		if p.operationID == "" {
-			continue
-		}
-		styled, plain, ids := renderedRowsToViewportLineSlices(p.preview(ctx))
-		streamStyled = append(streamStyled, styled...)
-		streamPlain = append(streamPlain, plain...)
-		streamBlockIDs = append(streamBlockIDs, ids...)
-	}
 	styledLines = append(styledLines, streamStyled...)
 	plainLines = append(plainLines, streamPlain...)
 	selectionIndents = append(selectionIndents, make([]int, len(streamPlain))...)
@@ -865,6 +856,7 @@ func viewportBlockRenderKeys(block Block, ctx BlockRenderContext) (string, strin
 		builder.addBool(b.PreStyled)
 	case *UserNarrativeBlock:
 		builder.addString(b.Raw)
+		builder.addBool(b.expanded)
 	case *ParticipantTurnBlock:
 		builder.addString(b.SessionID)
 		builder.addBool(b.ChildPane)

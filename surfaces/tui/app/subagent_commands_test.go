@@ -104,7 +104,7 @@ func TestTeamCommandAndAliasRemainUnavailableWhileRunning(t *testing.T) {
 		model := NewModel(Config{Commands: DefaultCommands()})
 		model.beginLiveTurn(SubmissionModeDefault, false, time.Now())
 		_, _ = model.submitInteractiveLine(command, command, nil)
-		if model.subagentOverlay != nil || model.pendingQueue.visibleCount() != 0 || !strings.Contains(ansi.Strip(model.hint), "unavailable while running") {
+		if model.subagentOverlay != nil || len(model.pendingQueue) != 0 || !strings.Contains(ansi.Strip(model.hint), "unavailable while running") {
 			t.Fatalf("%s bypassed running command gate: overlay=%#v hint=%q", command, model.subagentOverlay, model.hint)
 		}
 	}

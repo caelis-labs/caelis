@@ -3169,8 +3169,8 @@ func TestInputCorrelationRequiresOperationID(t *testing.T) {
 		displayLine: "@bela hello",
 		state:       pendingPromptDispatched,
 	})
-	if model.pendingQueue.matchGatewayEcho("", "   ") {
-		t.Fatal("pendingQueue.matchGatewayEcho(empty) = true, want false")
+	if model.pendingQueue.retireDispatched("", "   ") {
+		t.Fatal("pendingQueue.retireDispatched(empty) = true, want false")
 	}
 	if len(model.pendingQueue) != 1 {
 		t.Fatalf("pendingQueue = %#v, want preserved queue", model.pendingQueue)
@@ -3185,8 +3185,8 @@ func TestInputCorrelationPreservesQueueOnMismatch(t *testing.T) {
 		pendingPrompt{execLine: "first pending", displayLine: "first pending", state: pendingPromptDispatched},
 		pendingPrompt{execLine: "second pending", displayLine: "second pending", state: pendingPromptDispatched},
 	)
-	if model.pendingQueue.matchGatewayEcho("unrelated echo", "t") {
-		t.Fatal("pendingQueue.matchGatewayEcho(unrelated) = true, want false")
+	if model.pendingQueue.retireDispatched("unrelated echo", "t") {
+		t.Fatal("pendingQueue.retireDispatched(unrelated) = true, want false")
 	}
 	if len(model.pendingQueue) != 2 {
 		t.Fatalf("pendingQueue = %#v, want preserved queue on mismatch", model.pendingQueue)
@@ -3269,7 +3269,7 @@ func TestAcceptedActiveTurnPromptDisplaysBeforeFollowupMainOutput(t *testing.T) 
 	if got := countUserNarrativeBlocksForTest(model, prompt); got != 0 {
 		t.Fatalf("user prompt blocks after ContinueRunning = %d, want 0 until insertion echo", got)
 	}
-	if got := model.pendingQueue.visibleCount(); got != 1 {
+	if got := len(model.pendingQueue); got != 1 {
 		t.Fatalf("visible pending prompts = %d, want 1 until insertion echo", got)
 	}
 	model = applyACPEnvelopeForTest(t, model, eventstream.Envelope{
@@ -3446,7 +3446,7 @@ func TestAcceptedActiveTurnPendingPromptsRenderOnlyOnEvents(t *testing.T) {
 	if got := countUserNarrativeBlocksForTest(model, "second guidance"); got != 1 {
 		t.Fatalf("second guidance blocks = %d, want one", got)
 	}
-	if got := model.pendingQueue.visibleCount(); got != 0 {
+	if got := len(model.pendingQueue); got != 0 {
 		t.Fatalf("visible pending prompts = %d, want none after both render", got)
 	}
 }

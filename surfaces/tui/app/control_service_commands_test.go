@@ -59,12 +59,12 @@ func TestConfigFromControlServiceRunningEnterUsesLocalAdmissionSnapshot(t *testi
 		t.Fatal("running Enter called the storage-backed AgentStatus path")
 	default:
 	}
-	if got := model.pendingQueue.visibleCount(); got != 1 {
+	if got := len(model.pendingQueue); got != 1 {
 		t.Fatalf("pending count = %d, want 1 before dispatch", got)
 	}
 	frame := ansi.Strip(model.View().Content)
-	if !strings.Contains(frame, "1 pending") {
-		t.Fatalf("first feedback frame missing pending count:\n%s", frame)
+	if strings.Count(frame, "steer without status round trip") != 1 || strings.Contains(frame, "pending") {
+		t.Fatalf("unexpected first steer frame:\n%s", frame)
 	}
 	if !model.spinnerTickScheduled {
 		t.Fatal("running Enter did not leave the spinner tick scheduled")

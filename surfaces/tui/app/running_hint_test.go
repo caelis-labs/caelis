@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestRunningHintShowsStableActivityElapsedAndPending(t *testing.T) {
+func TestRunningHintShowsActivityWithoutQueueStatus(t *testing.T) {
 	m := NewModel(Config{NoColor: true})
 	m.width = 100
 	m.liveTurn.Active = true
@@ -26,8 +26,8 @@ func TestRunningHintShowsStableActivityElapsedAndPending(t *testing.T) {
 	)
 
 	got := ansi.Strip(m.buildRunningHintTextAt(time.Unix(112, 0)))
-	if !strings.Contains(got, "Waiting on participant · 12s · 2 pending") {
-		t.Fatalf("running hint = %q, want stable activity, elapsed time, and pending suffix", got)
+	if !strings.Contains(got, "Waiting on participant · 12s") || strings.Contains(got, "pending") {
+		t.Fatalf("running hint = %q, want stable activity, elapsed time only", got)
 	}
 	if strings.Contains(got, "Esc") {
 		t.Fatalf("running hint = %q, want no interrupt affordance", got)
@@ -101,24 +101,27 @@ func TestFirstSessionEnvelopePreservesResponseClock(t *testing.T) {
 	}
 }
 
-func TestPendingPromptIsOnlySummarizedInRunningHint(t *testing.T) {
+func TestPendingQueueAddsNoViewportOrHintContent(t *testing.T) {
 	m := NewModel(Config{NoColor: true, NoAnimation: true})
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = updated.(*Model)
 	m.beginLiveTurn(SubmissionModeDefault, false, time.Now())
 	fixedHeight := m.preComposerFixedHeight()
 	m.pendingQueue = append(m.pendingQueue, pendingPrompt{
+		operationID: "queued-id",
 		execLine:    "do not preview this queued prompt",
 		displayLine: "do not preview this queued prompt",
 		state:       pendingPromptQueued,
 	})
+	m.markViewportStructureDirty()
+	m.syncViewportContent()
 
 	frame := ansi.Strip(m.View().Content)
 	if strings.Contains(frame, "do not preview this queued prompt") {
 		t.Fatalf("frame exposed the pending prompt body:\n%s", frame)
 	}
-	if !strings.Contains(frame, "Waiting for response · 0.1s · 1 pending") {
-		t.Fatalf("frame = %q, want pending count appended to the running hint", frame)
+	if !strings.Contains(frame, "Waiting for response · 0.1s") || strings.Contains(frame, "pending") {
+		t.Fatalf("frame = %q, want only the running activity", frame)
 	}
 	if got := m.preComposerFixedHeight(); got != fixedHeight {
 		t.Fatalf("preComposerFixedHeight() = %d, want %d without a pending drawer reservation", got, fixedHeight)

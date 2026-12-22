@@ -214,8 +214,7 @@ func renderACPTranscriptRows(blockID string, events []SubagentEvent, status stri
 				lastGroup = acpTranscriptGroupNotice
 			}
 		case SEUserInput:
-			input := UserNarrativeBlock{id: blockID, Raw: ev.Text}
-			inputRows := input.Render(ctx)
+			inputRows := renderPlainUserRows(blockID, ev.Text, userNarrativePrefix, ctx.Width, ctx.Theme)
 			if len(inputRows) > 0 {
 				rows = appendACPTranscriptGroupGap(rows, blockID, lastGroup, acpTranscriptGroupAgentCommunication, false)
 				rows = appendACPTranscriptSemanticRows(rows, blockID, inputRows, &pendingSemanticGap)
@@ -810,8 +809,13 @@ func summarizeACPToolPanelText(text string, final bool, wrapWidth ...int) string
 		}
 		return strings.Join(lines, "\n")
 	}
+	return strings.Join(previewLines(lines, wrapWidth...), "\n")
+}
+
+// previewLines shares the five-row Shell layout with wrapped user messages.
+func previewLines(lines []string, wrapWidth ...int) []string {
 	if len(lines) <= acpTerminalPanelMaxLines {
-		return strings.Join(lines, "\n")
+		return lines
 	}
 	hidden := len(lines) - 4
 	out := make([]string, 0, acpTerminalPanelMaxLines)
@@ -822,7 +826,7 @@ func summarizeACPToolPanelText(text string, final bool, wrapWidth ...int) string
 	}
 	out = append(out, marker)
 	out = append(out, lines[len(lines)-2], lines[len(lines)-1])
-	return strings.Join(out, "\n")
+	return out
 }
 
 func toolOutputSummaryLines(text string, wrapWidth ...int) []string {

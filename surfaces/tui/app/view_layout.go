@@ -27,7 +27,7 @@ func (m *Model) computeLayout() (int, int) {
 func (m *Model) bottomSectionHeight() int {
 	lines := 0
 
-	// Spacer + optional plan + optional pending queue + hint row + gap.
+	// Spacer + optional plan + hint row + gap.
 	lines += m.preComposerFixedHeight()
 	lines += m.promptModalReservedHeight()
 
@@ -424,8 +424,8 @@ func (m *Model) flushPendingOffscreenViewportSync(now time.Time) tea.Cmd {
 
 // ensureViewportLayout reconciles the viewport height with the current
 // bottom-section layout. Call this from Update() after any state change
-// that may affect bottomSectionHeight (textarea resize, drawer toggle,
-// pending queue change, etc.). Moving this out of View() avoids
+// that may affect bottomSectionHeight, such as resizing the textarea
+// or changing the plan. Moving this out of View() avoids
 // mutating viewport state during rendering, which can cause the scroll
 // offset and visible content to desynchronize for one or more frames —
 // producing the "invisible but selectable text" artefact.
