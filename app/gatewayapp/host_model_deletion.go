@@ -269,6 +269,9 @@ func (s *controlCommandBackend) repairDeletedModelSessionSelections(
 		}
 		for _, summary := range listed.Sessions {
 			active, err := s.composition.sessions.Session(ctx, summary.SessionRef)
+			if errors.Is(err, session.ErrUnsupportedLegacyFormat) {
+				continue
+			}
 			if err != nil {
 				reconcileErr = errors.Join(reconcileErr, fmt.Errorf("Session %q state: %w", summary.SessionID, err))
 				continue
