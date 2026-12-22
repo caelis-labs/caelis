@@ -1,8 +1,13 @@
 package gatewayapp
 
 import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +115,7 @@ func TestDeleteModelsMixedProfilesPreservesConnectionAndSiblingSession(t *testin
 		t.Fatal(err)
 	}
 	beforeContext := guardianReceiptParentModelContext(t, selectedSession, beforeEvents)
+	legacy := modelDeletionSessionWithVersion(t, stack, "legacy-v1", 1)
 
 	revision, err := stack.ControlStatus().ConfigurationRevision(ctx)
 	if err != nil {
@@ -128,6 +134,9 @@ func TestDeleteModelsMixedProfilesPreservesConnectionAndSiblingSession(t *testin
 	result, err := commands.DeleteModels(ctx, principal, request)
 	if err != nil || result.Outcome != appserver.OutcomeCommitted || result.Revision != revision+1 || result.Detail != "" {
 		t.Fatalf("mixed batch = %#v, %v", result, err)
+	}
+	if _, err := stack.composition.sessions.Session(ctx, legacy.SessionRef); !errors.Is(err, session.ErrUnsupportedLegacyFormat) {
+		t.Fatalf("explicit legacy Session read = %v", err)
 	}
 	if recovered, err := commands.DeleteModels(ctx, principal, request); err != nil || !reflect.DeepEqual(recovered, result) {
 		t.Fatalf("ledger recovery = %#v, %v; want %#v", recovered, err, result)
@@ -188,4 +197,59 @@ func TestDeleteModelsMixedProfilesPreservesConnectionAndSiblingSession(t *testin
 		t.Fatalf("last ACP profile removal = %#v, %v", last, err)
 	}
 	assertCatalog(selected, sibling, provider.ID)
+}
+
+func TestDeleteModelsReportsNonLegacySessionError(t *testing.T) {
+	ctx := t.Context()
+	stack := newStackForToolTest(t, assembly.ResolvedAssembly{})
+	profiles, err := stack.connectTestModels([]ModelConfig{{Provider: "ollama", Model: "remove-me"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := modelDeletionSessionWithVersion(t, stack, "legacy-v1", 1)
+	broken := modelDeletionSessionWithVersion(t, stack, "unknown-version", 999)
+	revision, err := stack.ControlStatus().ConfigurationRevision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := appserver.Principal{ID: stack.composition.authorities.userID}
+	result, err := stack.ConfigurationCommands().DeleteModels(ctx, principal, appserver.DeleteModelsRequest{
+		WriteBase:  appserver.WriteBase{OperationID: "remove-with-unreadable", ExpectedRevision: &revision},
+		ProfileIDs: []string{profiles[0].ID},
+	})
+	if err != nil || result.Outcome != appserver.OutcomeCommitted || !strings.Contains(result.Detail, broken.SessionID) || strings.Contains(result.Detail, legacy.SessionID) {
+		t.Fatalf("removal with unreadable Sessions = %#v, %v", result, err)
+	}
+}
+
+func modelDeletionSessionWithVersion(t *testing.T, stack *Stack, id string, version int) session.Session {
+	t.Helper()
+	active, err := startGatewayAppTestSession(t.Context(), stack, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := filepath.Glob(filepath.Join(stack.composition.authorities.storeDir, "sessions", "*", "*", "*", "*", "rollout-*-"+active.SessionID+".json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("Session document for %s = %v, %v", id, matches, err)
+	}
+	data, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["version"], err = json.Marshal(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(matches[0], data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return active
 }
