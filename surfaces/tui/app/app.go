@@ -49,6 +49,7 @@ func newModelWithTheme(cfg Config, theme tuikit.Theme) *Model {
 	delegate := list.NewDefaultDelegate()
 	configurePaletteDelegateStyles(&delegate, theme)
 	palette := list.New(nil, delegate, 20, 10)
+	palette.SetShowTitle(false)
 	palette.SetShowHelp(false)
 	palette.SetShowStatusBar(false)
 	palette.SetFilteringEnabled(true)
@@ -156,12 +157,8 @@ func configurePaletteDelegateStyles(delegate *list.DefaultDelegate, theme tuikit
 	}
 	delegate.Styles.NormalTitle = theme.TextStyle().Padding(0, 0, 0, 2)
 	delegate.Styles.NormalDesc = theme.HelpHintTextStyle().Padding(0, 0, 0, 2)
-	selected := theme.SelectionStyle().
-		Border(lipgloss.NormalBorder(), false, false, false, true).
-		BorderForeground(theme.PanelBorder).
-		Padding(0, 0, 0, 1)
-	delegate.Styles.SelectedTitle = selected.Bold(true)
-	delegate.Styles.SelectedDesc = selected
+	delegate.Styles.SelectedTitle = theme.Tokens().Accent.Border(lipgloss.Border{Left: ">"}, false, false, false, true).BorderForeground(theme.Tokens().Accent.GetForeground()).PaddingLeft(1)
+	delegate.Styles.SelectedDesc = delegate.Styles.NormalDesc
 	delegate.Styles.DimmedTitle = theme.HelpHintTextStyle().Padding(0, 0, 0, 2)
 	delegate.Styles.DimmedDesc = theme.MutedTextStyle().Padding(0, 0, 0, 2)
 	delegate.Styles.FilterMatch = lipgloss.NewStyle().Underline(true)
@@ -451,7 +448,7 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 		m.reconcileSubagentPaneFocus()
 		m.syncTextareaChrome()
 		m.help.SetWidth(maxInt(20, m.fixedRowWidth()/2))
-		paletteWidth := minInt(maxInt(30, m.fixedRowWidth()-4), maxInt(30, m.width-12))
+		paletteWidth := m.completionOverlayInnerWidth()
 		m.palette.SetSize(paletteWidth, maxInt(8, minInt(16, m.height-10)))
 
 		vpHeight, _ := m.computeLayout()

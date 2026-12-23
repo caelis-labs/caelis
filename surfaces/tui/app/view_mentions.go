@@ -6,5 +6,5 @@ func (m *Model) renderMentionListGeometry(geometry completionOverlayGeometry, ca
 		display := completionCandidateDisplay(candidates[i])
 		lines = append(lines, m.renderCompletionTextLine(display, "", i == geometry.selected))
 	}
-	return m.renderCompletionOverlay(geometry, lines)
+	return renderComposerChoices(geometry.width, lines)
 }

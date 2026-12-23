@@ -75,7 +75,7 @@ func TestConnectOverlayOpeningScreen(t *testing.T) {
 					connectPress(m, "down")
 				}
 				frame := m.renderWizardOverlay()
-				if plain := ansi.Strip(frame); strings.Contains(plain, "/connect ›") || strings.Contains(plain, "▏Search") {
+				if plain := ansi.Strip(frame); strings.Contains(plain, "Connect ›") || strings.Contains(plain, "▏Search") {
 					t.Fatalf("opening screen includes extra title or search text:\n%s", plain)
 				}
 				line := styledLineContaining(t, frame, detail)
@@ -90,9 +90,6 @@ func TestConnectOverlayOpeningScreen(t *testing.T) {
 				left := screen.CellAt(displayColumns(plain[:labelPos]), 0)
 				right := screen.CellAt(displayColumns(plain[:strings.Index(plain, detail)]), 0)
 				bg := m.theme.ModalBg
-				if selected {
-					bg = m.theme.CommandActiveStyle().GetBackground()
-				}
 				fg := m.theme.ReadableTextColor(m.theme.CommandSubText, bg)
 				if !colorInSet(right.Style.Fg, []color.Color{fg}) || colorInSet(left.Style.Fg, []color.Color{fg}) {
 					t.Fatalf("selected=%v: label foreground %v, detail foreground %v, want muted detail %v", selected, left.Style.Fg, right.Style.Fg, fg)
@@ -113,13 +110,13 @@ func TestConnectSeparatesDefaultEndpointAndAPIKey(t *testing.T) {
 	connectPaste(m, "deepseek")
 	connectPress(m, "enter")
 	frame := wizardVisibleText(m.renderWizardOverlay())
-	if !strings.Contains(frame, "/connect › deepseek › Endpoint") || !strings.Contains(frame, "› default") ||
+	if !strings.Contains(frame, "Connect › deepseek › Endpoint") || !strings.Contains(frame, "> default") ||
 		!strings.Contains(frame, endpoint) || !strings.Contains(frame, "+ Custom endpoint") || strings.Contains(frame, "Paste key") {
 		t.Fatalf("endpoint picker should preselect the default and offer a custom URL:\n%s", frame)
 	}
 	connectPress(m, "enter")
 	frame = ansi.Strip(m.renderWizardOverlay())
-	if !strings.Contains(frame, "/connect › deepseek › default › API key") || !strings.Contains(frame, "Paste key") ||
+	if !strings.Contains(frame, "Connect › deepseek › default › API key") || !strings.Contains(frame, "Paste key") ||
 		strings.Contains(frame, endpoint) || len(m.wizardOverlay.fields) != 1 || m.wizard.state["baseurl"] != endpoint {
 		t.Fatalf("key step should contain only the credential field:\n%s", frame)
 	}
@@ -322,7 +319,7 @@ func TestWizardOverlayCustomEndpointAndSavedCredential(t *testing.T) {
 			t.Fatal("custom endpoint did not open URL form")
 		}
 		connectPress(m, "enter")
-		if frame := ansi.Strip(m.renderWizardOverlay()); !strings.Contains(frame, "/connect › xiaomi › custom.example › API key") {
+		if frame := ansi.Strip(m.renderWizardOverlay()); !strings.Contains(frame, "Connect › xiaomi › custom.example › API key") {
 			t.Fatalf("custom destination missing from credential breadcrumb:\n%s", frame)
 		}
 		connectPress(m, "esc")
@@ -592,7 +589,7 @@ func TestWizardOverlayFramesBoundedAndComposerVisible(t *testing.T) {
 			if strings.Count(frame, "\n")+1 > size[1] {
 				t.Fatalf("height overflow:\n%s", frame)
 			}
-			if strings.Count(frame, "/connect") != 1 {
+			if strings.Count(frame, "Connect") != 1 {
 				t.Fatalf("duplicate connect prompts:\n%s", frame)
 			}
 		})

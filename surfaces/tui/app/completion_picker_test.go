@@ -201,15 +201,8 @@ func TestRenderSlashArgListKeepsSelectedHintContrast(t *testing.T) {
 	uv.NewStyledString(line).Draw(screen, screen.Bounds())
 	identity := screen.CellAt(identityX, 0)
 	hint := screen.CellAt(hintX, 0)
-	if identity == nil || identity.Style.Attrs&uv.AttrBold == 0 {
-		t.Fatalf("selected identity cell = %#v, want bold", identity)
-	}
-	if hint == nil || hint.Style.Attrs&uv.AttrBold != 0 {
-		t.Fatalf("selected hint cell = %#v, want non-bold", hint)
-	}
-	if !colorInSet(identity.Style.Bg, []color.Color{model.theme.CommandActive}) ||
-		!colorInSet(hint.Style.Bg, []color.Color{model.theme.CommandActive}) {
-		t.Fatalf("selected row backgrounds = identity %v hint %v, want %v", identity.Style.Bg, hint.Style.Bg, model.theme.CommandActive)
+	if identity == nil || hint == nil || identity.Style.Bg != nil || hint.Style.Bg != nil || !colorInSet(identity.Style.Fg, []color.Color{model.theme.Accent}) || !colorInSet(hint.Style.Fg, []color.Color{model.theme.ReadableTextColor(model.theme.CommandSubText, model.theme.AppBg)}) {
+		t.Fatalf("focus and hint colors: %#v %#v", identity, hint)
 	}
 	if got := displayColumns(ansi.Cut(plain, identityX, identityX+identityWidth)); got != identityWidth {
 		t.Fatalf("selected identity width = %d, want %d", got, identityWidth)

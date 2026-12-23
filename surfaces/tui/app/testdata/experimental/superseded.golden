@@ -1,15 +1,12 @@
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│  Experimental features                                                                           │
-│  Host defaults · next Runtime activation · no App restart                                        │
-│  Loaded from saved settings · Space edits; Enter saves.                                          │
-│  Current Runtime: all off.                                                                       │
-│                                                                                                  │
-│  › [ ] Async compact              Prepare a context checkpoint in the background.                │
-│    [ ] Idle compact               Compact completed context while idle.                          │
-│                                                                                                  │
-│  Save/read error: saved values changed before readback; your selections are retained             │
-│                                                                                                  │
-│  ↑↓ move · Space toggle · Enter save · Esc discard and close                                     │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+   Experimental features
+
+   Saved host defaults · Applies on next Runtime activation · No restart
+   Current Runtime: all off.
+
+   > [ ] Async compact    Prepare a context checkpoint in the background.
+     [ ] Idle compact     Compact completed context while idle.
+
+   Save/read error: saved values changed before readback; your selections are retained
+
+   ↑↓ move   Space toggle   Esc discard and close                                [Save ↵]

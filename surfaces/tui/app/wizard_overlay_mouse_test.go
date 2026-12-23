@@ -102,7 +102,7 @@ func TestWizardRowsFollowHoverWithoutMovingOrEditing(t *testing.T) {
 	g := m.wizardOverlay.geometry
 	m.Update(tea.MouseMotionMsg{X: g.contentX + 1, Y: g.rows[1]})
 	frame := m.View().Content
-	if m.slashArgIndex != 1 || m.wizardStepKey() != "source" || len(*submissions) != 0 || !strings.Contains(ansi.Strip(frame), "› local acp agent") {
+	if m.slashArgIndex != 1 || m.wizardStepKey() != "source" || len(*submissions) != 0 || !strings.Contains(ansi.Strip(frame), "> local acp agent") {
 		t.Fatal("hover did not select the ACP row without activation")
 	}
 	if m.wizardOverlay.geometry.rows[1] != g.rows[1] {

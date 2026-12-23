@@ -140,7 +140,7 @@ func TestThemePickerMouseTargetsTrackResizeAndShortWindow(t *testing.T) {
 			m.handleKey(keyPress("down"))
 			frame := m.View().Content
 			layout := m.themePickerLayout()
-			layoutHeight := 2*layout.border + 3 + layout.count + len(layout.hints)
+			layoutHeight := 2*layout.pad + 3 + layout.count + len(layout.hints)
 			if got := strings.Count(m.renderThemePicker(), "\n") + 1; got != layoutHeight || m.promptModalReservedHeight() != 0 {
 				t.Fatalf("picker height: rendered %d, layout %d", got, layoutHeight)
 			}
@@ -181,7 +181,7 @@ func assertThemePickerHoverFrame(t *testing.T, m *Model, point tea.Mouse, frames
 			t.Fatal(err)
 		}
 	}
-	want := colorprofile.ANSI256.Convert(m.theme.SelectionStyle().GetBackground())
+	want := colorprofile.ANSI256.Convert(m.theme.ModalBg)
 	wr, wg, wb, _ := want.RGBA()
 	g := m.themePicker.geometry
 	for x := g.choices.Min.X; x < g.choices.Max.X; x++ {

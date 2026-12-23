@@ -2,7 +2,7 @@ package tuiapp
 
 import (
 	"image/color"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -14,22 +14,22 @@ import (
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
-func TestSubagentConfigurationOverlayPaintsOneBackgroundAcrossStyledRows(t *testing.T) {
+func TestSubagentConfigurationOverlayHasNoBackground(t *testing.T) {
 	model, _ := newSubagentOverlayTestModel(t)
 	model.theme = subagentOverlayBackgroundTestTheme()
 	model.themeCacheKey = ""
 
 	frame := model.renderSubagentOverlay()
 	geometry := model.subagentOverlay.geometry
-	panel := frame[:strings.LastIndexByte(frame, '\n')]
-	assertOverlayCellBackgrounds(
-		t,
-		panel,
-		geometry.width,
-		geometry.height-1,
-		model.theme.ModalBg,
-		model.theme.SelectionBg,
-	)
+	screen := uv.NewScreenBuffer(geometry.width, geometry.height)
+	uv.NewStyledString(frame).Draw(screen, screen.Bounds())
+	for y := range geometry.height {
+		for x := range geometry.width {
+			if c := screen.CellAt(x, y); c != nil && c.Style.Bg != nil {
+				t.Fatalf("unexpected background at %d,%d", x, y)
+			}
+		}
+	}
 }
 
 func TestSubagentRosterOverlayPaintsOneBackgroundAcrossStyledRows(t *testing.T) {
