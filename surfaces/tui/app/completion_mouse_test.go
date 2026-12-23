@@ -59,7 +59,10 @@ func TestSlashCompletionMouseHoverChangesOnlyRenderedSelection(t *testing.T) {
 	if before == after {
 		t.Fatal("hover did not change the rendered selection style")
 	}
-	if ansi.Strip(before) != ansi.Strip(after) {
+	if !strings.Contains(ansi.Strip(before), "› /theme") || !strings.Contains(ansi.Strip(after), "› /bravo") {
+		t.Fatalf("selection marker did not follow the hovered command: %s", ansi.Strip(after))
+	}
+	if strings.Replace(ansi.Strip(before), "›", " ", 1) != strings.Replace(ansi.Strip(after), "›", " ", 1) {
 		t.Fatalf("hover changed completion text:\nbefore=%q\nafter=%q", ansi.Strip(before), ansi.Strip(after))
 	}
 }
@@ -186,7 +189,7 @@ func TestSlashCompletionMouseClickWorksWithoutBorder(t *testing.T) {
 }
 
 func TestSlashCompletionGeometryFitsShortTerminal(t *testing.T) {
-	model := newSlashCompletionMouseTestModel(t, 120, 14, numberedSlashCommands("command", 12))
+	model := newSlashCompletionMouseTestModel(t, 120, 9, numberedSlashCommands("command", 12))
 	_, geometry, ok := model.activeCompletionGeometry()
 	if !ok {
 		t.Fatal("completion geometry unavailable")
@@ -194,8 +197,9 @@ func TestSlashCompletionGeometryFitsShortTerminal(t *testing.T) {
 	if geometry.top < 0 {
 		t.Fatalf("completion top = %d, want non-negative", geometry.top)
 	}
-	if bottom := geometry.top + geometry.height; bottom > model.height-model.bottomSectionHeight() {
-		t.Fatalf("completion bottom = %d, overlaps fixed bottom starting at %d", bottom, model.height-model.bottomSectionHeight())
+	start, _, _ := model.inputAreaBounds()
+	if bottom := geometry.top + geometry.height; bottom != start {
+		t.Fatalf("completion bottom = %d, want composer start %d", bottom, start)
 	}
 	if geometry.candidateCount <= 0 || geometry.candidateCount >= completionOverlayVisibleItems {
 		t.Fatalf("visible candidates = %d, want a reduced positive short-terminal window", geometry.candidateCount)
@@ -225,6 +229,7 @@ func TestCompletionGeometryMatchesRenderedOverlay(t *testing.T) {
 			}
 			for offset, line := range lines {
 				plain := strings.TrimSpace(strings.Trim(ansi.Strip(line), "│"))
+				plain = strings.TrimPrefix(plain, "› ")
 				if !strings.HasPrefix(plain, "/") && plain != "Commands" && plain != "Agents" {
 					continue
 				}
@@ -416,4 +421,80 @@ func clickCompletionCandidate(t *testing.T, model *Model, visibleRow int) tea.Cm
 	_, _ = model.handleMouse(tea.MouseClickMsg(point))
 	_, cmd := model.handleMouse(tea.MouseReleaseMsg(point))
 	return cmd
+}
+
+func TestSlashMenuAnchorsToComposer(t *testing.T) {
+	for _, tc := range []struct {
+		width, height int
+		input         string
+	}{{168, 40, "/"}, {44, 16, "\n\n/re"}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.width, tc.height), func(t *testing.T) {
+			m := newCompletionMouseTestModel(t, tc.width, tc.height, Config{
+				Commands:       []string{"help", "resume", "review"},
+				CommandDetails: map[string]string{"resume": "Open sessions", "review": "Review changes"},
+			})
+			m.setInputText(tc.input)
+			m.syncTextareaFromInput()
+			m.refreshSlashCommands()
+			rows := strings.Split(ansi.Strip(m.View().Content), "\n")
+			top := len(rows) - len(strings.Split(m.renderInputBar(), "\n")) - 1 // status bar
+			if !strings.Contains(rows[top-1], "tab fill") {
+				t.Fatalf("expected shortcuts immediately above composer at row %d:\n%s", top, strings.Join(rows, "\n"))
+			}
+			_, g, ok := m.activeCompletionGeometry()
+			if !ok || g.top+g.height != top || strings.TrimSpace(rows[g.top]) != "Commands" {
+				t.Fatalf("menu bounds %+v do not match frame:\n%s", g, strings.Join(rows, "\n"))
+			}
+			if tc.input != "/" && (m.textarea.Height() < 3 || strings.Contains(strings.Join(rows, "\n"), "/help")) {
+				t.Fatal("expected a filtered menu over multiline input")
+			}
+			resume, review := -1, -1
+			for y, row := range rows[:top] {
+				if strings.Contains(row, "/resume") {
+					resume = y
+				}
+				if strings.Contains(row, "/review") {
+					review = y
+				}
+			}
+			column := func(row, text string) int {
+				before, _, found := strings.Cut(row, text)
+				if !found {
+					t.Fatalf("missing %q in %q", text, row)
+				}
+				return displayColumns(before)
+			}
+			if resume < 0 || review != resume+1 || column(rows[resume], "Open sessions") != column(rows[review], "Review changes") {
+				t.Fatalf("misaligned descriptions:\n%s", strings.Join(rows, "\n"))
+			}
+			p := tea.Mouse{X: column(rows[review], "/review"), Y: review}
+			_, _ = m.Update(tea.MouseMotionMsg(p))
+			if m.slashCandidates[m.slashIndex] != "/review" {
+				t.Fatal("hover missed painted row")
+			}
+			p.Button = tea.MouseLeft
+			_, _ = m.Update(tea.MouseClickMsg(p))
+			_, _ = m.Update(tea.MouseReleaseMsg(p))
+			if m.textarea.Value() != "/review " {
+				t.Fatalf("clicked review, got %q", m.textarea.Value())
+			}
+		})
+	}
+}
+
+func TestSlashMenuStaysClosedAfterPendingRefresh(t *testing.T) {
+	for _, key := range []string{"enter", "tab"} {
+		t.Run(key, func(t *testing.T) {
+			m := newCompletionMouseTestModel(t, 44, 16, Config{Commands: []string{"review"}})
+			m.setInputText("/rev")
+			m.syncTextareaFromInput()
+			m.refreshSlashCommands()
+			pending := m.requestCompletionRefresh()
+			_, _ = m.Update(keyPress(key))
+			_, _ = m.Update(pending())
+			if m.textarea.Value() != "/review " || m.slashMenuOpen() {
+				t.Fatalf("after %s and delayed refresh: input=%q, candidates=%v", key, m.textarea.Value(), m.slashCandidates)
+			}
+		})
+	}
 }
