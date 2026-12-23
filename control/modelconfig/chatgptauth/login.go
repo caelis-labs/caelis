@@ -172,6 +172,9 @@ func (m *Manager) registration(ctx context.Context) (storedCredentials, error) {
 		return storedCredentials{}, err
 	}
 	defer lock.Close()
+	if err := m.recoverLocked(ctx); err != nil {
+		return storedCredentials{}, err
+	}
 	saved, err := readStoredCredentials(m.credentialPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return saved, err

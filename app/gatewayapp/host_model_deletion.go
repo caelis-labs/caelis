@@ -144,10 +144,7 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 	}
 	doc.Models = candidate.providerConfig()
 
-	isChatGPT := func(c ProviderEndpointConfig) bool {
-		return c.Provider == "chatgpt" && c.CredentialRef == modelconfig.ChatGPTOAuthCredentialRef
-	}
-	signOut := slices.ContainsFunc(beforeDoc.Models.ProviderEndpoints, isChatGPT) && !slices.ContainsFunc(doc.Models.ProviderEndpoints, isChatGPT)
+	signOut := hasChatGPTEndpoint(beforeDoc) && !hasChatGPTEndpoint(doc)
 	if signOut {
 		release, err := s.beginHostModelAuthentication("chatgpt")
 		if err != nil {
@@ -172,12 +169,23 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 		}
 	}()
 
-	result, err = s.commitConfiguration(ctx, doc, "model")
-	if err != nil {
-		return result, err
+	commit := func() error {
+		var commitErr error
+		result, commitErr = s.commitConfiguration(ctx, doc, "model")
+		return commitErr
 	}
-	if signOut && s.composition.authorities.chatGPTAuth != nil {
-		result.Warning = errors.Join(result.Warning, s.composition.authorities.chatGPTAuth.SignOut(context.WithoutCancel(ctx)))
+	if signOut {
+		auth := s.composition.authorities.chatGPTAuth
+		if auth == nil {
+			return result, errors.New("ChatGPT authentication unavailable")
+		}
+		failure, warning := auth.Retire(context.WithoutCancel(ctx), commit)
+		if failure != nil {
+			return result, failure
+		}
+		result.Warning = errors.Join(result.Warning, warning)
+	} else if err = commit(); err != nil {
+		return result, err
 	}
 	result.Warning = errors.Join(
 		result.Warning,
@@ -404,4 +412,10 @@ func (s *runtimeComposition) applyDeletedModelProfiles(ctx context.Context, plac
 		gateway.Resolver().SetModelLookup(s.lookup, s.lookup.DefaultID())
 	}
 	return nil
+}
+
+func hasChatGPTEndpoint(doc AppConfig) bool {
+	return slices.ContainsFunc(doc.Models.ProviderEndpoints, func(c ProviderEndpointConfig) bool {
+		return c.Provider == "chatgpt" && c.CredentialRef == modelconfig.ChatGPTOAuthCredentialRef
+	})
 }

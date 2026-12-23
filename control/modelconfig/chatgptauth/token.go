@@ -7,12 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 type tokenResponse struct {
@@ -139,31 +136,8 @@ func (m *Manager) verifyRotationLocked(ctx context.Context, client *http.Client,
 
 // SignOut ends the renewable session and retains only the host and registration.
 func (m *Manager) SignOut(ctx context.Context) error {
-	m.loginMu.Lock()
-	defer m.loginMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	// Local logout must finish even if a concurrent refresh exhausts the
-	// caller's deadline. Only the remote revocation is time limited.
-	lock, err := filelock.Acquire(context.WithoutCancel(ctx), m.credentialPath+".lock")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	s, err := readStoredCredentials(m.credentialPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var warning error
-	revokeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if s.RefreshToken != "" && !m.revoke(revokeCtx, s) {
-		warning = errors.New("ChatGPT remote revocation unconfirmed; disconnect Caelis in ChatGPT Settings")
-	}
-	return errors.Join(warning, m.clearTokensLocked(s))
+	err, warning := m.Retire(ctx, nil)
+	return errors.Join(err, warning)
 }
 
 func (m *Manager) clearTokensLocked(s storedCredentials) error {

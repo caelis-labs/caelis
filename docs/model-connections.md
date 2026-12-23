@@ -66,8 +66,10 @@ cancellation. Retrying `/connect chatgpt` automatically replaces a legacy
 Base64URL host ID if registration stopped before a client ID, identity or
 credentials were saved. Keep the credential file in place.
 Renewal checks the same identity. Removing the last ChatGPT model through
-`/disconnect` revokes the refresh token and clears local tokens while retaining
-the registration. If revocation cannot be confirmed, disconnect Caelis in
+`/disconnect` takes the grant out of use before saving the deletion, retains the
+registration and attempts remote revocation. After an interruption the Host
+checks the saved endpoint before restoring or clearing the pending grant.
+A sign-in awaiting model selection remains valid. If revocation cannot be confirmed, disconnect Caelis in
 ChatGPT settings.
 
 The picker first signs in or reuses a valid grant. Hosts advertising
