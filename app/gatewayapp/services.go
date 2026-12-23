@@ -140,9 +140,8 @@ func (s ModelService) Config(alias string) (ModelConfig, bool) {
 	return s.composition.ModelConfig(alias)
 }
 
-// authenticateModelProvider runs the Control-owned interactive authentication
-// effect behind the recoverable Host configuration command. It is deliberately
-// not exposed through ModelService: discovery and completion are read-only.
+// authenticateModelProvider checks authentication at configuration time,
+// including for direct requests that bypass the ChatGPT account picker.
 func (s *controlCommandBackend) authenticateModelProvider(ctx context.Context, req modelconfig.AuthenticateRequest) error {
 	if s == nil {
 		return fmt.Errorf("gatewayapp: control command backend is unavailable")

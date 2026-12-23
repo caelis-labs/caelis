@@ -72,6 +72,9 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 		modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{
 			Provider: "chatgpt", Phase: modelconfig.AuthProgressOpeningBrowser, VerificationURL: authorizationURL,
 		})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// A manual browser link remains available when the desktop opener fails.
 		_ = m.browserOpener(authorizationURL)
 	}

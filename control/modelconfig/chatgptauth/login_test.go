@@ -1,6 +1,7 @@
 package chatgptauth
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -20,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/caelis-labs/caelis/control/modelconfig"
 )
 
 func TestRegistrationRenewalAndSignOut(t *testing.T) {
@@ -254,5 +257,27 @@ func TestAuthenticatedTransportRefreshesOnceAndRetiresRevokedGrant(t *testing.T)
 	after, err := readStoredCredentials(path)
 	if err != nil || after != saved.registration() || calls != 2 {
 		t.Fatal("revocation must preserve only registration")
+	}
+}
+
+func TestChatGPTCancelBeforeOpeningBrowser(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = modelconfig.WithAuthProgress(ctx, func(progress modelconfig.AuthProgress) {
+		if progress.Phase == modelconfig.AuthProgressOpeningBrowser {
+			cancel()
+		}
+	})
+	opened := false
+	manager, err := NewManager(Options{
+		CredentialPath: DefaultCredentialPath(t.TempDir()),
+		Headless:       func() bool { return false },
+		BrowserOpener:  func(string) error { opened = true; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.EnsureAuthenticated(ctx, LoginOptions{OpenBrowser: true, CallbackTimeout: time.Second}); !errors.Is(err, context.Canceled) || opened {
+		t.Fatalf("browser opened=%v after cancellation, err=%v", opened, err)
 	}
 }

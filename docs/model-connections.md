@@ -72,9 +72,9 @@ order, excluding models already connected on the endpoint. Labels use
 `display_name` and requests use `slug`. Connecting checks availability again.
 After cancellation, an empty list or a failed request, go back and select
 ChatGPT again to retry. Bundled metadata only fills gaps for visible models.
-Reported limits,
-input modalities and reasoning levels override bundled defaults. New variants
-inherit no optional capabilities by name. Dated snapshots can inherit defaults.
+Reported limits, input modalities and reasoning levels override bundled defaults.
+New variants inherit no optional capabilities by name. Dated snapshots can
+inherit defaults.
 
 Inference uses streaming `/v1/responses` with `store: false`. Each turn sends
 history, encrypted reasoning when available, and tool results by call ID.
@@ -92,8 +92,9 @@ independent.
 [The native catalog](../control/modelcatalog/catalog.json) is the single editable
 source for offline recommendation order, limits, image input, reasoning controls and
 request-speed choices. Entries use the connection namespace (`chatgpt`,
-`xai`, `deepseek` or `xiaomi`) and the upstream model ID. The most specific model
-prefix wins within that namespace. Custom and gateway endpoints do not inherit
+`xai`, `deepseek` or `xiaomi`) and the upstream model ID. ChatGPT uses the account order and
+checks exact IDs and dated snapshots. Other native connections use the most
+specific matching prefix. Custom and gateway endpoints do not inherit
 metadata from an upstream vendor name.
 
 Edit this JSON directly to add or update a native model; no generator, remote

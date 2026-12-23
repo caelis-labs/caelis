@@ -167,6 +167,9 @@ func (m *Manager) HasCredentials(_ context.Context) bool {
 func (m *Manager) EnsureAuthenticated(ctx context.Context, opts LoginOptions) error {
 	m.loginMu.Lock()
 	defer m.loginMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	_, err := m.accessToken(ctx, opts.HTTPClient)
 	if !opts.OpenBrowser || (!errors.Is(err, ErrNoCredentials) && !errors.Is(err, ErrReauthenticationRequired)) {
 		return err

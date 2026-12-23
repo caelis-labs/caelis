@@ -284,10 +284,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 	for _, selection := range req.Models {
 		modelAPI, modelEndpointID := api, req.EndpointID
 		modelName, modelAlias := selection.Name, ""
-		defaults, err := ResolveModelDefaultsForEndpoint(template.Label, req.BaseURL, selection.Name)
-		if err != nil {
-			return nil, err
-		}
+		var defaults ModelDefaults
 		if template.API == model.APIChatGPT {
 			found := false
 			for _, entry := range discovered {
@@ -299,6 +296,12 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			}
 			if !found {
 				return nil, fmt.Errorf("model %q unavailable for this ChatGPT account; reopen /connect chatgpt", selection.Name)
+			}
+		} else {
+			var err error
+			defaults, err = ResolveModelDefaultsForEndpoint(template.Label, req.BaseURL, selection.Name)
+			if err != nil {
+				return nil, err
 			}
 		}
 		if template.Provider == "magpie" {
