@@ -640,6 +640,7 @@ export interface ConnectConfig {
 }
 
 export interface ConnectModelRequest {
+  authenticate_only?: boolean;
   config: ConnectConfig;
   expected_controller_epoch?: string;
   expected_revision?: Uint64Decimal;

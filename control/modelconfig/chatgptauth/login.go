@@ -109,6 +109,16 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	if id == "" || id == dynamicClient || (result.clientID != "" && id != result.clientID) {
 		return errors.New("missing or mismatched ChatGPT client ID")
 	}
+	// The callback completes registration even if the one-time code expires.
+	// Save only the issued client ID until identity and scope are verified.
+	if registration.ClientID == "" {
+		next := registration
+		next.ClientID = id
+		if err := m.saveRegistration(ctx, registration, next); err != nil {
+			return err
+		}
+		registration = next
+	}
 	t, err := m.grant(ctx, client, url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": {result.code}, "code_verifier": {verifier}, "redirect_uri": {redirect}})
 	if err != nil {
 		return err
@@ -122,11 +132,21 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	}
 	next := registration.registration()
 	next.AccountID = subject
-	next.ClientID = id
 	grantErr := next.install(t, m.now())
 	if grantErr != nil && registration.valid() {
 		return grantErr
 	}
+	if err := m.saveRegistration(ctx, registration, next); err != nil {
+		return err
+	}
+	if grantErr != nil {
+		return grantErr
+	}
+	modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{Provider: "chatgpt", Phase: modelconfig.AuthProgressAuthenticated})
+	return nil
+}
+
+func (m *Manager) saveRegistration(ctx context.Context, registration, next storedCredentials) error {
 	lock, err := filelock.Acquire(ctx, m.credentialPath+".lock")
 	if err != nil {
 		return err
@@ -139,14 +159,7 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	if current != registration {
 		return errors.New("ChatGPT registration changed during sign-in")
 	}
-	if err = writeStoredCredentials(m.credentialPath, next); err != nil {
-		return err
-	}
-	if grantErr != nil {
-		return grantErr
-	}
-	modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{Provider: "chatgpt", Phase: modelconfig.AuthProgressAuthenticated})
-	return nil
+	return writeStoredCredentials(m.credentialPath, next)
 }
 
 func (m *Manager) registration(ctx context.Context) (storedCredentials, error) {
@@ -222,8 +235,11 @@ func parseCallback(request *http.Request, expectedState string) callbackResult {
 	if request.Method != http.MethodGet || len(query["state"]) != 1 || len(query["client_id"]) > 1 || len(query["code"]) > 1 || len(actualState) != len(expectedState) || subtle.ConstantTimeCompare([]byte(actualState), []byte(expectedState)) != 1 {
 		return callbackResult{err: errUnexpectedCallback}
 	}
+	if query.Get("error") == "access_denied" {
+		return callbackResult{err: ErrAuthorizationDenied}
+	}
 	if query.Has("error") {
-		return callbackResult{err: errors.New("ChatGPT authorization denied")}
+		return callbackResult{err: errors.New("ChatGPT authorization failed")}
 	}
 	code := strings.TrimSpace(query.Get("code"))
 	if code == "" {

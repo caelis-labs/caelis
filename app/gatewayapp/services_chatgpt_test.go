@@ -93,14 +93,15 @@ func TestLastChatGPTDisconnectSignsOut(t *testing.T) {
 	}
 }
 
-func TestChatGPTConnectionModelsRequiresLoginAndRetries(t *testing.T) {
+func TestChatGPTConnectionModelsNeverStartsLogin(t *testing.T) {
 	path := chatgptauth.DefaultCredentialPath(t.TempDir())
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
 	var requests int
 	manager, err := chatgptauth.NewManager(chatgptauth.Options{
 		CredentialPath: path, Headless: func() bool { return false },
-		BrowserOpener: func(string) error { cancel(); return nil },
+		BrowserOpener: func(string) error { t.Fatal("catalog started login"); return nil },
 		HTTPClient: &http.Client{Transport: gatewayAppRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			requests++
 			if req.Header.Get("Authorization") != "Bearer fixture" || req.URL.String() != "https://api.openai.com/v1/models" {
@@ -121,8 +122,8 @@ func TestChatGPTConnectionModelsRequiresLoginAndRetries(t *testing.T) {
 	}
 	service := (&runtimeComposition{authorities: runtimeHostAuthorities{chatGPTAuth: manager}}).Models()
 	req := modelconfig.ConnectRequest{Provider: "chatgpt"}
-	if rows, err := service.ConnectionModels(ctx, req); !errors.Is(err, context.Canceled) || len(rows) > 0 || requests != 0 {
-		t.Fatalf("canceled login: %+v %v", rows, err)
+	if rows, err := service.ConnectionModels(t.Context(), req); !errors.Is(err, chatgptauth.ErrNoCredentials) || len(rows) > 0 || requests != 0 {
+		t.Fatalf("unauthenticated catalog: %+v %v", rows, err)
 	}
 	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"version":1,"host_id":"host","scope":"chatgpt.tokens.use.direct","client_id":"issued","refresh_token":"refresh","account_id":"subject","access_token":"fixture","expires_at":%d}`, time.Now().Add(time.Hour).Unix())), 0600); err != nil {
 		t.Fatal(err)
@@ -136,4 +137,9 @@ func TestChatGPTConnectionModelsRequiresLoginAndRetries(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].Name != "future" || rows[0].DisplayName != "New" || len(rows[0].Defaults.ReasoningLevels) > 0 || rows[1].Name != "gpt-6-luna" || len(rows[1].Defaults.ReasoningLevels) == 0 {
 		t.Fatalf("retry %+v %v", rows, err)
 	}
+}
+
+// SetChatGPTAuthForTest installs an isolated OAuth manager before a Host HTTP test.
+func SetChatGPTAuthForTest(stack *Stack, manager *chatgptauth.Manager) {
+	stack.composition.authorities.chatGPTAuth = manager
 }

@@ -609,6 +609,7 @@ type ConnectConfig struct {
 }
 
 type ConnectModelRequest struct {
+	AuthenticateOnly        *bool          `json:"authenticate_only,omitempty"`
 	Config                  ConnectConfig  `json:"config"`
 	ExpectedControllerEpoch *string        `json:"expected_controller_epoch,omitempty"`
 	ExpectedRevision        *Uint64Decimal `json:"expected_revision,omitempty"`

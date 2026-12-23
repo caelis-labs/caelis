@@ -79,6 +79,9 @@ func (m *Model) renderWizardOverlay() string {
 	}
 	if busy {
 		help = "esc back"
+		if m.slashArgLoadAuthURL != "" {
+			help = "ctrl+y copy link  esc back"
+		}
 	}
 	if s.pending {
 		help = ""

@@ -28,6 +28,10 @@ var contextOverflowKeywords = []string{
 }
 
 func statusError(resp *http.Response) error {
+	return statusErrorWithCodes(resp, nil)
+}
+
+func statusErrorWithCodes(resp *http.Response, codes map[string]responsesErrorClassification) error {
 	if resp == nil {
 		return errorcode.New(errorcode.Internal, "model: empty http response")
 	}
@@ -40,7 +44,7 @@ func statusError(resp *http.Response) error {
 	} else {
 		message = fmt.Sprintf("model: http status %d body=%s", resp.StatusCode, diagnostic)
 	}
-	base := newProviderHTTPError(resp.StatusCode, body, resp.Header, errorcode.New(httpErrorCode(resp.StatusCode), message))
+	base := newProviderHTTPError(resp.StatusCode, body, resp.Header, errorcode.New(httpErrorCode(resp.StatusCode), message), codes)
 	return classifyProviderRequestError(base, body, resp.StatusCode, true)
 }
 
@@ -101,7 +105,7 @@ func (e *providerHTTPError) Retryable() bool {
 	return e.code == errorcode.Unavailable || e.code == errorcode.Timeout || e.code == errorcode.RateLimited || e.code == errorcode.Overloaded
 }
 
-func newProviderHTTPError(status int, body string, header http.Header, cause error) error {
+func newProviderHTTPError(status int, body string, header http.Header, cause error, codes map[string]responsesErrorClassification) error {
 	code := httpErrorCode(status)
 	after := retryAfter(header, time.Now())
 	// Code is a string in compatible APIs and a number in Google's native
@@ -124,7 +128,9 @@ func newProviderHTTPError(status int, body string, header http.Header, cause err
 		terminal, delay := googleErrorDetails(payload.Error.Details)
 		after = max(after, delay)
 		if status != http.StatusUnauthorized && status != http.StatusForbidden && status != http.StatusPaymentRequired {
-			if class, ok := responsesTerminalErrorCodes[specific]; ok {
+			if class, ok := codes[specific]; ok {
+				code = class.errorCode
+			} else if class, ok := responsesTerminalErrorCodes[specific]; ok {
 				code = class.errorCode
 			} else if terminal != "" {
 				code = terminal

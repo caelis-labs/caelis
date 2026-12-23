@@ -159,7 +159,7 @@ func runGuardianE2EScenario(t *testing.T, modelAlias string, scenario guardianE2
 	t.Helper()
 	repo := t.TempDir()
 	scenario.setup(t, repo)
-	storeDir := isolatedGuardianE2EStore(t)
+	storeDir := isolatedGuardianE2EStore(t, modelAlias)
 
 	stack, err := gatewayapptest.NewStack(gatewayapp.Config{
 		AppName:      "caelis",
@@ -314,7 +314,7 @@ func guardianE2EModelAlias(t *testing.T, provider string) (string, bool) {
 	return "", false
 }
 
-func isolatedGuardianE2EStore(t *testing.T) string {
+func isolatedGuardianE2EStore(t *testing.T, alias string) string {
 	t.Helper()
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -383,18 +383,9 @@ func isolatedGuardianE2EStore(t *testing.T) string {
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("read credential directory: %v", err)
 	}
-	sourceCredentialPath := chatgptauth.DefaultCredentialPath(sourceRoot)
-	credential, err := os.ReadFile(sourceCredentialPath)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatalf("read ChatGPT OAuth credential: %v", err)
-	}
-	if err == nil {
-		destinationCredentialPath := chatgptauth.DefaultCredentialPath(root)
-		if err := os.MkdirAll(filepath.Dir(destinationCredentialPath), 0o700); err != nil {
-			t.Fatalf("create isolated ChatGPT credential directory: %v", err)
-		}
-		if err := os.WriteFile(destinationCredentialPath, credential, 0o600); err != nil {
-			t.Fatalf("write isolated ChatGPT OAuth credential: %v", err)
+	if strings.HasPrefix(strings.ToLower(alias), "chatgpt/") {
+		if err := chatgptauth.WriteAccessSnapshot(chatgptauth.DefaultCredentialPath(sourceRoot), chatgptauth.DefaultCredentialPath(root)); err != nil {
+			t.Fatal(err)
 		}
 	}
 	return root

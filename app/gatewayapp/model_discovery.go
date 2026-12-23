@@ -3,10 +3,8 @@ package gatewayapp
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/internal/version"
 )
 
@@ -19,9 +17,6 @@ func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.Conn
 	if ok && template.AuthFlow == modelconfig.AuthFlowChatGPTOAuth {
 		if s.composition == nil || s.composition.authorities.chatGPTAuth == nil {
 			return nil, fmt.Errorf("ChatGPT authentication unavailable")
-		}
-		if err := s.composition.authorities.chatGPTAuth.EnsureAuthenticated(ctx, chatgptauth.LoginOptions{OpenBrowser: true, CallbackTimeout: 5 * time.Minute}); err != nil {
-			return nil, err
 		}
 		return s.composition.chatGPTModels(ctx)
 	}

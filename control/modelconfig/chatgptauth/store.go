@@ -14,6 +14,10 @@ import (
 const credentialSchemaVersion = 1
 
 type storedCredentials struct {
+	AccessOnly bool `json:"access_only,omitempty"`
+	// A rotated grant cannot be used until its new ID token is verified.
+	PendingIdentity bool `json:"pending_identity,omitempty"`
+
 	HostID       string `json:"host_id"`
 	ClientID     string `json:"client_id"`
 	Scope        string `json:"scope,omitempty"`
@@ -43,8 +47,33 @@ func (s storedCredentials) registration() storedCredentials {
 }
 
 func (s storedCredentials) valid() bool {
+	return !s.AccessOnly && strings.TrimSpace(s.RefreshToken) != "" && s.hasIdentityAndScope()
+}
+
+func (s storedCredentials) hasIdentityAndScope() bool {
 	s = s.normalized()
-	return s.Version == credentialSchemaVersion && s.HostID != "" && s.ClientID != "" && s.ClientID != dynamicClient && s.RefreshToken != "" && s.AccountID != "" && hasPermission(s.Scope)
+	return s.Version == credentialSchemaVersion && s.HostID != "" && s.ClientID != "" && s.ClientID != dynamicClient && s.AccountID != "" && hasPermission(s.Scope)
+}
+
+// WriteAccessSnapshot gives a disposable Store only the current bearer token.
+// It cannot refresh, revoke, or replace the source grant on expiry or rejection.
+func WriteAccessSnapshot(source, destination string) error {
+	s, err := readStoredCredentials(source)
+	if err != nil {
+		return err
+	}
+	if !s.valid() || !accessCredentialsFromStored(s).usableAt(time.Now(), refreshSkew) {
+		return ErrNoCredentials
+	}
+	if _, err := os.Lstat(destination); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return os.ErrExist
+	}
+	s.AccessOnly = true
+	s.RefreshToken, s.IDToken = "", ""
+	return writeStoredCredentials(destination, s)
 }
 
 func (m *Manager) loadStoredLocked() error {
@@ -59,13 +88,17 @@ func (m *Manager) loadStoredLocked() error {
 	}
 
 	m.stored = stored
-	if access := accessCredentialsFromStored(stored); stored.valid() && access.token != m.rejectedAccessToken && access.usableAt(m.now(), refreshSkew) {
+	canUse := stored.valid() || (stored.AccessOnly && stored.RefreshToken == "" && stored.hasIdentityAndScope())
+	if access := accessCredentialsFromStored(stored); canUse && access.token != m.rejectedAccessToken && access.usableAt(m.now(), refreshSkew) {
 		m.access = access
 	}
 	return nil
 }
 
 func accessCredentialsFromStored(stored storedCredentials) accessCredentials {
+	if stored.PendingIdentity {
+		return accessCredentials{}
+	}
 	stored = stored.normalized()
 	access := accessCredentials{token: stored.AccessToken, accountID: stored.AccountID}
 	if stored.ExpiresAt > 0 {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -178,9 +177,7 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 		return result, err
 	}
 	if signOut && s.composition.authorities.chatGPTAuth != nil {
-		logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		result.Warning = errors.Join(result.Warning, s.composition.authorities.chatGPTAuth.SignOut(logoutCtx))
+		result.Warning = errors.Join(result.Warning, s.composition.authorities.chatGPTAuth.SignOut(context.WithoutCancel(ctx)))
 	}
 	result.Warning = errors.Join(
 		result.Warning,

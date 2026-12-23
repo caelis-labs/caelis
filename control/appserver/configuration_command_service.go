@@ -142,6 +142,12 @@ func validateConnectModelRequest(req ConnectModelRequest) error {
 	if err := validateHostModelWrite(req.WriteBase); err != nil {
 		return err
 	}
+	if req.AuthenticateOnly {
+		if req.Config.Provider != "chatgpt" || req.Config.Model != "" || req.Config.BaseURL != "" || req.Config.APIKey != "" || req.Config.EndpointID != "" || req.Config.AuthType != "" {
+			return errors.New("controlclient: authentication requires the ChatGPT preset without a model or endpoint overrides")
+		}
+		return nil
+	}
 	if strings.TrimSpace(req.Config.Provider) == "" || strings.TrimSpace(req.Config.Model) == "" {
 		return errors.New("controlclient: model provider and model are required")
 	}

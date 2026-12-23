@@ -2,6 +2,9 @@ package chatgptauth
 
 import "github.com/caelis-labs/caelis/agent-sdk/errorcode"
 
+// ErrAuthorizationDenied reports a validated OAuth denial before code exchange.
+var ErrAuthorizationDenied = errorcode.New(errorcode.PermissionDenied, "ChatGPT authorization denied")
+
 type terminalAuthenticationError struct {
 	cause error
 }

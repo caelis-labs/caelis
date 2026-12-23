@@ -361,6 +361,13 @@ func TestChatGPTFactoryRetriesTransientStreamFailures(t *testing.T) {
 		firstReply func(*testing.T, http.ResponseWriter)
 	}{
 		{
+			name: "temporary HTTP rate limit",
+			firstReply: func(_ *testing.T, w http.ResponseWriter) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, `{"error":{"code":"too_many_requests"}}`)
+			},
+		},
+		{
 			name: "provider failed without standard detail",
 			firstReply: func(t *testing.T, w http.ResponseWriter) {
 				writeChatGPTSSE(t, w, map[string]any{
@@ -458,10 +465,22 @@ func TestChatGPTFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		event    map[string]any
-		wantCode errorcode.Code
+		name       string
+		event      map[string]any
+		httpStatus int
+		wantCode   errorcode.Code
 	}{
+		{
+			name:       "HTTP plan usage exhausted",
+			httpStatus: http.StatusTooManyRequests,
+			event:      map[string]any{"error": map[string]any{"code": "subscription_sharing_usage_limit_exceeded", "type": "rate_limit_error"}},
+			wantCode:   errorcode.ResourceExhausted,
+		},
+		{
+			name:     "stream plan usage exhausted",
+			event:    map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"code": "subscription_sharing_usage_limit_exceeded"}}},
+			wantCode: errorcode.ResourceExhausted,
+		},
 		{
 			name: "invalid request",
 			event: map[string]any{
@@ -492,6 +511,11 @@ func TestChatGPTFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
 			var requests atomic.Int32
 			server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
+				if tt.httpStatus != 0 {
+					w.WriteHeader(tt.httpStatus)
+					_ = json.NewEncoder(w).Encode(tt.event)
+					return
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				writeChatGPTSSE(t, w, tt.event)
 			}))

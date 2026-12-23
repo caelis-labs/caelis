@@ -24,7 +24,7 @@ import (
 )
 
 // This opt-in sends only synthetic application work to one configured ChatGPT
-// provider. Configuration and credentials are copied into a disposable Store;
+// provider. A disposable Store receives only configuration and a short-lived token;
 // the user's Sessions and credential manager are never opened or mutated.
 func TestApplicationLiveNativeHTTP(t *testing.T) {
 	if os.Getenv("CAELIS_APPLICATION_LIVE_E2E") != "1" {
@@ -93,15 +93,7 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "config.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	credential, err := os.ReadFile(chatgptauth.DefaultCredentialPath(source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialPath := chatgptauth.DefaultCredentialPath(store)
-	if err := os.MkdirAll(filepath.Dir(credentialPath), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(credentialPath, credential, 0600); err != nil {
+	if err := chatgptauth.WriteAccessSnapshot(chatgptauth.DefaultCredentialPath(source), chatgptauth.DefaultCredentialPath(store)); err != nil {
 		t.Fatal(err)
 	}
 	host := startApplicationHTTPHost(t, store, workspace, nil)

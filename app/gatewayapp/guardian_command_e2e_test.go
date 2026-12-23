@@ -502,14 +502,7 @@ func guardianLiveModelConfig(t *testing.T, alias string, client *http.Client) Mo
 	}
 	if cfg.CredentialRef == modelconfig.ChatGPTOAuthCredentialRef {
 		path := chatgptauth.DefaultCredentialPath(t.TempDir())
-		raw, err := os.ReadFile(chatgptauth.DefaultCredentialPath(source))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
+		if err := chatgptauth.WriteAccessSnapshot(chatgptauth.DefaultCredentialPath(source), path); err != nil {
 			t.Fatal(err)
 		}
 		auth, err := chatgptauth.NewManager(chatgptauth.Options{CredentialPath: path})

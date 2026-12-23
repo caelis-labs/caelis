@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/internal/version"
@@ -36,6 +38,14 @@ func (s *controlCommandBackend) executeHostModelConfigurationCommand(ctx context
 		}
 		if releaseAuthentication != nil {
 			defer releaseAuthentication()
+		}
+		if req.AuthenticateOnly {
+			err := s.authenticateModelProvider(ctx, modelconfig.AuthenticateRequest{
+				Provider: req.Config.Provider, OpenBrowser: true, CallbackTimeout: 5 * time.Minute,
+			})
+			return configurationCommandResult(expectedConfigurationRevision(req.ExpectedRevision)), classifyHostModelMutationError(
+				configurationMutation{EffectStarted: !errors.Is(err, chatgptauth.ErrAuthorizationDenied)}, err,
+			)
 		}
 		configs, authenticationStarted, assembleErr := s.assembleHostModelConnect(ctx, req.Config, candidate)
 		if assembleErr != nil {

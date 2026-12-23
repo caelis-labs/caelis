@@ -754,6 +754,13 @@ func TestHostModelConnectRejectsConcurrentOAuthWithoutSecondEffect(t *testing.T)
 	if commandErr == nil || result.Outcome != appserver.OutcomeConflicted || errorcode.CodeOf(commandErr) != errorcode.Conflict {
 		t.Fatalf("ConnectModel(concurrent OAuth) = %#v, %v", result, commandErr)
 	}
+	result, commandErr = stack.ConfigurationCommands().ConnectModel(ctx, appserver.Principal{ID: stack.composition.authorities.userID}, appserver.ConnectModelRequest{
+		WriteBase: appserver.WriteBase{OperationID: "picker-concurrent-oauth", ExpectedRevision: &expected},
+		Config:    appserver.ConnectConfig{Provider: "chatgpt"}, AuthenticateOnly: true,
+	})
+	if result.Outcome != appserver.OutcomeConflicted || !errorcode.Is(commandErr, errorcode.Conflict) {
+		t.Fatalf("picker bypassed concurrent OAuth gate: %#v, %v", result, commandErr)
+	}
 	after, revisionErr := stack.ControlStatus().ConfigurationRevision(ctx)
 	if revisionErr != nil || after != expected {
 		t.Fatalf("configuration revision after rejected OAuth = %d, %v; want %d", after, revisionErr, expected)

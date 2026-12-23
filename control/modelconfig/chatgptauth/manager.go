@@ -160,7 +160,7 @@ func (m *Manager) HasCredentials(_ context.Context) bool {
 	if err := m.loadStoredLocked(); err != nil {
 		return false
 	}
-	return m.stored.valid()
+	return m.stored.valid() && !m.stored.PendingIdentity
 }
 
 // EnsureAuthenticated renews an existing session or starts an explicit login.
@@ -242,7 +242,20 @@ func (m *Manager) refreshWithFileLockLocked(ctx context.Context, client *http.Cl
 		return ErrNoCredentials
 	}
 	m.stored = latest
-
+	// Terminal refresh and identity failures invalidate the rotating grant.
+	defer func() {
+		if errors.Is(err, ErrReauthenticationRequired) {
+			if clearErr := m.clearTokensLocked(m.stored); clearErr != nil {
+				err = clearErr
+			}
+		}
+	}()
+	if latest.PendingIdentity {
+		if err := m.verifyRotationLocked(ctx, client, latest); err != nil {
+			return err
+		}
+		latest = m.stored
+	}
 	latestAccess := accessCredentialsFromStored(latest)
 	if latestAccess.token != m.rejectedAccessToken && latestAccess.usableAt(m.now(), refreshSkew) {
 		m.access = latestAccess

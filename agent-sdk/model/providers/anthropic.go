@@ -281,7 +281,7 @@ func classifyAnthropicGenerationError(err error, allowInBandRecovery bool) error
 			status = http.StatusBadRequest
 			allowOverflowRecovery = allowInBandRecovery
 		}
-		classified := newProviderHTTPError(status, apiErr.RawJSON(), header, err)
+		classified := newProviderHTTPError(status, apiErr.RawJSON(), header, err, nil)
 		return classifyProviderRequestError(classified, apiErr.RawJSON(), status, allowOverflowRecovery)
 	}
 	return err

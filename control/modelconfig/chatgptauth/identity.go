@@ -27,17 +27,18 @@ func fetchJSON(ctx context.Context, client *http.Client, target string, dst any)
 	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(dst)
 }
 
+var errInvalidIDToken = errors.New("invalid ChatGPT ID token")
+
 func (m *Manager) verifyID(ctx context.Context, client *http.Client, token, id, nonce string) (string, error) {
-	invalid := errors.New("invalid ChatGPT ID token")
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return "", invalid
+		return "", errInvalidIDToken
 	}
 	decode := base64.RawURLEncoding.DecodeString
 	header, err := decode(parts[0])
 	var h struct{ Alg, Kid string }
 	if err != nil || json.Unmarshal(header, &h) != nil || h.Alg != "RS256" || h.Kid == "" {
-		return "", invalid
+		return "", errInvalidIDToken
 	}
 	var keys struct {
 		Keys []struct{ Kty, Alg, Use, Kid, N, E string }
@@ -53,14 +54,14 @@ func (m *Manager) verifyID(ctx context.Context, client *http.Client, token, id, 
 		n, nerr := decode(k.N)
 		e, eerr := decode(k.E)
 		if key != nil || k.Kty != "RSA" || (k.Alg != "" && k.Alg != "RS256") || (k.Use != "" && k.Use != "sig") || nerr != nil || eerr != nil || len(e) > 4 {
-			return "", invalid
+			return "", errInvalidIDToken
 		}
 		key = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
 	}
 	sig, err := decode(parts[2])
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if key == nil || key.N.BitLen() < 2048 || err != nil || rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], sig) != nil {
-		return "", invalid
+		return "", errInvalidIDToken
 	}
 	var claims struct {
 		Iss, Sub, Nonce, Azp string
@@ -70,13 +71,13 @@ func (m *Manager) verifyID(ctx context.Context, client *http.Client, token, id, 
 	raw, err := decode(parts[1])
 	now := m.now().Unix()
 	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Iss != m.issuer || strings.TrimSpace(claims.Sub) == "" || claims.Exp <= now || claims.Iat > now+5 || claims.Nbf > now+5 || (nonce != "" && claims.Nonce != nonce) || (claims.Azp != "" && claims.Azp != id) {
-		return "", invalid
+		return "", errInvalidIDToken
 	}
 	var audience string
 	var audiences []string
 	if json.Unmarshal(claims.Aud, &audience) != nil || audience != id {
 		if json.Unmarshal(claims.Aud, &audiences) != nil || !slices.Contains(audiences, id) || (len(audiences) > 1 && claims.Azp != id) {
-			return "", invalid
+			return "", errInvalidIDToken
 		}
 	}
 	return claims.Sub, nil

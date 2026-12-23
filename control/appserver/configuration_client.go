@@ -51,9 +51,15 @@ type SessionPresentationConfigRequest struct {
 	Value    string `json:"value"`
 }
 
+// CapabilityChatGPTSignIn advertises authentication before ChatGPT model discovery.
+const CapabilityChatGPTSignIn = "chatgpt-sign-in-v1"
+
+// ConnectModelRequest either prepares ChatGPT credentials for the picker or
+// connects the selected models. AuthenticateOnly leaves the Host revision intact.
 type ConnectModelRequest struct {
 	WriteBase
-	Config ConnectConfig `json:"config"`
+	Config           ConnectConfig `json:"config"`
+	AuthenticateOnly bool          `json:"authenticate_only,omitempty"`
 }
 
 type UseModelRequest struct {

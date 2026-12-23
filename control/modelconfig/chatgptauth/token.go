@@ -86,17 +86,7 @@ func (m *Manager) grant(ctx context.Context, client *http.Client, form url.Value
 	return t, err
 }
 
-func (m *Manager) refreshLocked(ctx context.Context, client *http.Client) (result error) {
-	// A terminal refresh failure invalidates the entire rotating token set.
-	// Transient failures leave the last durable grant untouched.
-	defer func() {
-		if errors.Is(result, ErrReauthenticationRequired) {
-			if err := m.clearTokensLocked(m.stored); err != nil {
-				result = err
-			}
-		}
-	}()
-
+func (m *Manager) refreshLocked(ctx context.Context, client *http.Client) error {
 	s := m.stored
 	t, err := m.grant(ctx, client, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.RefreshToken}, "client_id": {s.ClientID}})
 	if err != nil {
@@ -108,16 +98,9 @@ func (m *Manager) refreshLocked(ctx context.Context, client *http.Client) (resul
 	if t.RefreshToken == "" {
 		t.RefreshToken = s.RefreshToken
 	}
-	if t.IDToken == "" {
+	s.PendingIdentity = t.IDToken != ""
+	if !s.PendingIdentity {
 		t.IDToken = s.IDToken
-	} else {
-		sub, err := m.verifyID(ctx, client, t.IDToken, s.ClientID, "")
-		if err != nil {
-			return err
-		}
-		if sub != s.AccountID {
-			return ErrReauthenticationRequired
-		}
 	}
 	if err = s.install(t, m.now()); err != nil {
 		return err
@@ -126,8 +109,31 @@ func (m *Manager) refreshLocked(ctx context.Context, client *http.Client) (resul
 		return err
 	}
 	m.stored = s
-	m.access = accessCredentialsFromStored(s)
+	if s.PendingIdentity {
+		// Persist before the JWKS request. A transient failure or restart must
+		// resume verification without exchanging the consumed token again.
+		if err := m.verifyRotationLocked(ctx, client, s); err != nil {
+			return err
+		}
+	}
+	m.access = accessCredentialsFromStored(m.stored)
 	m.rejectedAccessToken = ""
+	return nil
+}
+
+func (m *Manager) verifyRotationLocked(ctx context.Context, client *http.Client, s storedCredentials) error {
+	sub, err := m.verifyID(ctx, client, s.IDToken, s.ClientID, "")
+	if errors.Is(err, errInvalidIDToken) || (err == nil && sub != s.AccountID) {
+		return ErrReauthenticationRequired
+	}
+	if err != nil {
+		return err
+	}
+	s.PendingIdentity = false
+	if err := writeStoredCredentials(m.credentialPath, s); err != nil {
+		return err
+	}
+	m.stored = s
 	return nil
 }
 
@@ -137,7 +143,9 @@ func (m *Manager) SignOut(ctx context.Context) error {
 	defer m.loginMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	lock, err := filelock.Acquire(ctx, m.credentialPath+".lock")
+	// Local logout must finish even if a concurrent refresh exhausts the
+	// caller's deadline. Only the remote revocation is time limited.
+	lock, err := filelock.Acquire(context.WithoutCancel(ctx), m.credentialPath+".lock")
 	if err != nil {
 		return err
 	}
@@ -150,7 +158,9 @@ func (m *Manager) SignOut(ctx context.Context) error {
 		return err
 	}
 	var warning error
-	if s.RefreshToken != "" && !m.revoke(ctx, s) {
+	revokeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if s.RefreshToken != "" && !m.revoke(revokeCtx, s) {
 		warning = errors.New("ChatGPT remote revocation unconfirmed; disconnect Caelis in ChatGPT Settings")
 	}
 	return errors.Join(warning, m.clearTokensLocked(s))

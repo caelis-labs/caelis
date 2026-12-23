@@ -26,6 +26,11 @@ import (
 )
 
 func TestRegistrationRenewalAndSignOut(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkRegistrationLifecycle(t, false) })
+	t.Run("recover expired code and unavailable JWKS", func(t *testing.T) { checkRegistrationLifecycle(t, true) })
+}
+
+func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 	ctx := t.Context()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -34,7 +39,8 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 	encode := base64.RawURLEncoding.EncodeToString
 	var auth url.Values
 	var issuer string
-	var renewals, revocations atomic.Int32
+	var renewals, revocations, exchanges atomic.Int32
+	var failJWKS atomic.Bool
 	var subject = "subject"
 	var mu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +48,10 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/.well-known/jwks.json":
+			if failJWKS.Swap(false) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			fmt.Fprintf(w, `{"keys":[{"kid":"fixture","kty":"RSA","n":%q,"e":"AQAB"}]}`, encode(key.N.Bytes()))
 		case "/.well-known/openid-configuration":
 			fmt.Fprintf(w, `{"revocation_endpoint":%q}`, issuer+"/revoke")
@@ -54,16 +64,23 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 			if r.FormValue("client_id") != "issued" || r.FormValue("resource") != resource {
 				t.Error("invalid client or resource")
 			}
-			if r.FormValue("grant_type") == "refresh_token" {
+			refresh := r.FormValue("grant_type") == "refresh_token"
+			if refresh {
 				if r.FormValue("refresh_token") != "initial" || r.FormValue("scope") != "" {
 					t.Error("bad refresh request")
 				}
 				renewals.Add(1)
-				fmt.Fprint(w, `{"access_token":"new","refresh_token":"rotated","expires_in":3600}`)
+				if !recoverFailures {
+					fmt.Fprint(w, `{"access_token":"new","refresh_token":"rotated","expires_in":3600}`)
+					return
+				}
+			} else if recoverFailures && exchanges.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":"invalid_grant"}`)
 				return
 			}
 			digest := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-			if encode(digest[:]) != auth.Get("code_challenge") || r.FormValue("redirect_uri") != auth.Get("redirect_uri") || r.FormValue("code") != "code" {
+			if !refresh && (encode(digest[:]) != auth.Get("code_challenge") || r.FormValue("redirect_uri") != auth.Get("redirect_uri") || r.FormValue("code") != "code") {
 				t.Error("bad exchange")
 			}
 			claims, _ := json.Marshal(map[string]any{"iss": issuer, "aud": "issued", "sub": subject, "exp": time.Now().Add(time.Hour).Unix(), "nonce": auth.Get("nonce")})
@@ -74,7 +91,11 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "first", RefreshToken: "initial", IDToken: data + "." + encode(sig), Scope: oauthScope, ExpiresIn: 3600})
+			tokens := tokenResponse{AccessToken: "first", RefreshToken: "initial", IDToken: data + "." + encode(sig), Scope: oauthScope, ExpiresIn: 3600}
+			if refresh {
+				tokens.AccessToken, tokens.RefreshToken = "new", "rotated"
+			}
+			_ = json.NewEncoder(w).Encode(tokens)
 		default:
 			t.Errorf("unexpected endpoint %s", r.URL.Path)
 		}
@@ -92,6 +113,9 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 		q := u.Query()
 		if u.Path != "/api/accounts/authorize" || q.Get("resource") != resource || q.Get("nonce") == "" || q.Get("nonce") == auth.Get("nonce") || q.Get("state") == "" || q.Get("code_challenge_method") != "S256" || !hasPermission(q.Get("scope")) {
 			t.Fatal("invalid authorization request")
+		}
+		if auth != nil && (q.Get("state") == auth.Get("state") || q.Get("code_challenge") == auth.Get("code_challenge")) {
+			t.Error("authorization reused state or PKCE challenge")
 		}
 		auth = q
 		mu.Unlock()
@@ -120,6 +144,15 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	login := LoginOptions{OpenBrowser: true, CallbackTimeout: 5 * time.Second}
+	if recoverFailures {
+		if err = manager.EnsureAuthenticated(ctx, login); !errors.Is(err, ErrReauthenticationRequired) {
+			t.Fatalf("expired first code: %v", err)
+		}
+		pending, err := readStoredCredentials(path)
+		if err != nil || pending.ClientID != "issued" || pending.AccountID != "" || pending != pending.registration() {
+			t.Fatalf("expected only the issued registration after invalid_grant: %v", err)
+		}
+	}
 	if err = manager.EnsureAuthenticated(ctx, login); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +174,18 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 	if err = writeStoredCredentials(path, saved); err != nil {
 		t.Fatal(err)
 	}
+	if recoverFailures {
+		// The old token is consumed before the issuer becomes unavailable. Even
+		// after a restart, only the identity check may be retried.
+		failJWKS.Store(true)
+		if _, err := manager.accessToken(ctx, nil); err == nil || manager.HasCredentials(ctx) {
+			t.Fatal("unverified replacement became usable")
+		}
+		rotated, err := readStoredCredentials(path)
+		if err != nil || !rotated.PendingIdentity || rotated.RefreshToken != "rotated" || accessCredentialsFromStored(rotated).token != "" {
+			t.Fatalf("lost or activated an unverified rotation: %v", err)
+		}
+	}
 	other, err := NewManager(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -155,8 +200,8 @@ func TestRegistrationRenewalAndSignOut(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if renewals.Load() != 1 {
-		t.Fatal("duplicated refresh")
+	if renewals.Load() != 1 || !other.HasCredentials(ctx) {
+		t.Fatal("rotation did not recover through a single refresh")
 	}
 	if err = manager.SignOut(ctx); err != nil || revocations.Load() != 1 || other.HasCredentials(ctx) {
 		t.Fatalf("logout: %v", err)

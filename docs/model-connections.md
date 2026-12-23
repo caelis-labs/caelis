@@ -66,7 +66,16 @@ Renewal checks the same identity. Removing the last ChatGPT model through
 the registration. If revocation cannot be confirmed, disconnect Caelis in
 ChatGPT settings.
 
-The picker first signs in or reuses a valid grant. Caelis reads `GET /v1/models`
+The picker first signs in or reuses a valid grant. Hosts advertising
+`chatgpt-sign-in-v1` accept `authenticate_only: true` on the interactive
+`connect-model` command with `provider: "chatgpt"` and an empty `model`.
+This command prepares credentials without changing the Host model revision.
+Use the [authentication stream](#interactive-provider-authentication) to
+display the link on a headless Host. In the TUI, press `Ctrl+Y` to copy the full
+link while waiting for the callback. Wait for a committed receipt before
+querying the catalog. Catalog reads never start browser authorization.
+
+Caelis reads `GET /v1/models`
 without a shared cache. Only entries with `visibility: list` appear, in server
 order, excluding models already connected on the endpoint. Labels use
 `display_name` and requests use `slug`. Connecting checks availability again.

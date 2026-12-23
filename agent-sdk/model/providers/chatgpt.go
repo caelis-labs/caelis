@@ -131,7 +131,7 @@ func (l *chatGPTLLM) stream(ctx context.Context, req *model.Request, payload cha
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		err := statusError(resp)
+		err := statusErrorWithCodes(resp, chatGPTTerminalErrorCodes)
 		if errorcode.Is(err, errorcode.Unauthenticated) || errorcode.Is(err, errorcode.PermissionDenied) {
 			err = &chatGPTTerminalError{cause: err}
 		}

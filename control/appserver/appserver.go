@@ -111,7 +111,7 @@ func BindAppServerClients(services AppServerServices, principal Principal) (AppS
 	if err != nil {
 		return AppServerClients{}, err
 	}
-	bound.capabilities = append(bound.capabilities, CapabilityDeleteModels)
+	bound.capabilities = append(bound.capabilities, CapabilityDeleteModels, CapabilityChatGPTSignIn)
 	agents, err := BindAgentClient(services.Agents, principal)
 	if err != nil {
 		return AppServerClients{}, err

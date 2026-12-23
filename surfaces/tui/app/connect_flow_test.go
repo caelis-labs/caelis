@@ -265,10 +265,13 @@ func TestConnectWizardRunsChatGPTAuthenticationInBackgroundAndShowsBrowserGuidan
 	messages := make(chan tea.Msg, 4)
 	release := make(chan struct{})
 	sender := &ProgramSender{Send: func(msg tea.Msg) { messages <- msg }}
+	var copied string
+	loginURL := "https://auth.openai.com/api/accounts/authorize?test=1&state=" + strings.Repeat("x", 550)
 	m := NewModel(Config{
-		Context:       context.Background(),
-		ProgramSender: sender,
-		Wizards:       DefaultWizards(),
+		WriteClipboardText: func(text string) error { copied = text; return nil },
+		Context:            context.Background(),
+		ProgramSender:      sender,
+		Wizards:            DefaultWizards(),
 		SlashArgComplete: func(ctx context.Context, command string, _ string, _ int) ([]SlashArgCandidate, error) {
 			switch command {
 			case "connect-options":
@@ -279,7 +282,7 @@ func TestConnectWizardRunsChatGPTAuthenticationInBackgroundAndShowsBrowserGuidan
 				modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{
 					Provider:        "chatgpt",
 					Phase:           modelconfig.AuthProgressWaitingForBrowser,
-					VerificationURL: "https://auth.openai.com/api/accounts/authorize?test=1",
+					VerificationURL: loginURL,
 				})
 				<-release
 				return []SlashArgCandidate{{Value: "gpt-6-luna", Display: "GPT-6 Luna"}}, nil
@@ -321,6 +324,20 @@ func TestConnectWizardRunsChatGPTAuthenticationInBackgroundAndShowsBrowserGuidan
 		close(release)
 		t.Fatalf("renderModelAuthDrawer() = %q", got)
 	}
+	m.width, m.height = 60, 18
+	if got := ansi.Strip(m.renderWizardOverlay()); !strings.Contains(got, "ctrl+y copy link") {
+		close(release)
+		t.Fatalf("missing link action in narrow overlay: %q", got)
+	}
+	_, copyCmd := m.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+	if copyCmd != nil {
+		copyCmd()
+	}
+	if copied != loginURL {
+		close(release)
+		t.Fatal("copy did not preserve the full unwrapped URL")
+	}
+	m.width, m.height = 120, 30
 	if hint := ansi.Strip(m.buildHintText()); hint != "" {
 		close(release)
 		t.Fatalf("buildHintText() = %q", hint)
