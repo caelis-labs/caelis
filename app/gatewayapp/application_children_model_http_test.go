@@ -209,19 +209,27 @@ func TestSessionClosureCancelsProviderBeforeCollaborationEffect(t *testing.T) {
 	}
 	defer lease.Close(context.WithoutCancel(ctx))
 
-	if err := closeProfileTestSession(ctx, client, sid); err != nil {
-		t.Fatal(err)
-	}
-	close(provider.release)
-	// The original native Run stops under canonical Session closure.
+	// Close waits for our inspection lease. Observe cancellation while
+	// the provider is still blocked, then release the lease and join Close.
+	closed := make(chan error, 1)
+	go func() { closed <- closeProfileTestSession(ctx, client, sid) }()
 	for len(lease.KernelReads().TurnState().ActiveTurns()) > 0 {
 		select {
+		case err := <-closed:
+			t.Fatalf("Session close returned with the inspection lease held: %v", err)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
 
+	if err := lease.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	close(provider.release)
 	zero := uint64(0)
 	if _, err := host.stack.CollaborationService().ReadMessages(ctx, collaboration.Identity{Session: sid, Member: "parent"}, &zero, 128); !errors.Is(err, collaboration.ErrSessionClosed) {
 		t.Fatalf("closed Session collaboration read = %v", err)
