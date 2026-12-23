@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.98.0](https://github.com/caelis-labs/caelis/compare/v0.97.3...v0.98.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **models:** replace the direct Codex provider with ChatGPT sign-in ([#468](https://github.com/caelis-labs/caelis/issues/468))
+
+### Features
+
+* **models:** replace the direct Codex provider with ChatGPT sign-in ([#468](https://github.com/caelis-labs/caelis/issues/468)) ([a24f86c](https://github.com/caelis-labs/caelis/commit/a24f86ca8e6abfa90b71b3899692a0e77a27db9a))
+
+
+### Bug Fixes
+
+* **models:** recover damaged ChatGPT registrations and classify sign-in failures ([#471](https://github.com/caelis-labs/caelis/issues/471)) ([744fb43](https://github.com/caelis-labs/caelis/commit/744fb43331df3b51f6ca3ca2f83dbacab60739da))
+* **models:** repair ChatGPT host registration and streamed citations ([#469](https://github.com/caelis-labs/caelis/issues/469)) ([8f40bf6](https://github.com/caelis-labs/caelis/commit/8f40bf602c723e3c35f75e02a90fdff68fde175c))
+* **models:** retire ChatGPT grants across disconnect and restart ([#470](https://github.com/caelis-labs/caelis/issues/470)) ([90e51a0](https://github.com/caelis-labs/caelis/commit/90e51a04efb1c6da867d51c8f75af2261d64e3d3))
+* **tui:** anchor slash commands to the composer and simplify selection ([#462](https://github.com/caelis-labs/caelis/issues/462)) ([138aacd](https://github.com/caelis-labs/caelis/commit/138aacd61a3673f7c8b0b3e6507582a4eae51ee0))
+* **tui:** prevent stalled subagent history and output recovery ([#463](https://github.com/caelis-labs/caelis/issues/463)) ([5681531](https://github.com/caelis-labs/caelis/commit/56815317c529062f437d2036a6ce0fc17b8a9ac7))
+* **tui:** simplify slash command and skill suggestions ([#465](https://github.com/caelis-labs/caelis/issues/465)) ([5fb5020](https://github.com/caelis-labs/caelis/commit/5fb5020a9f908e4a5596b146e2c4d075cc2be4ef))
+* **tui:** unify composer selectors and centered overlays ([#466](https://github.com/caelis-labs/caelis/issues/466)) ([a573063](https://github.com/caelis-labs/caelis/commit/a5730633cbc487262df589ef228c113bedfc5184))
+
 ## [0.97.3](https://github.com/caelis-labs/caelis/compare/v0.97.2...v0.97.3) (2026-12-22)
 
 
