@@ -1,6 +1,10 @@
 package chatgptauth
 
-import "github.com/caelis-labs/caelis/agent-sdk/errorcode"
+import (
+	"errors"
+
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+)
 
 // ErrAuthorizationDenied reports a validated OAuth denial before code exchange.
 var ErrAuthorizationDenied = errorcode.New(errorcode.PermissionDenied, "ChatGPT authorization denied")
@@ -28,3 +32,23 @@ func (e *terminalAuthenticationError) Retryable() bool { return false }
 func (e *terminalAuthenticationError) ErrorCode() errorcode.Code {
 	return errorcode.Unauthenticated
 }
+
+// ErrPreparation identifies a failed attempt before any token exchange.
+var ErrPreparation = errors.New("ChatGPT sign-in preparation failed")
+
+// ErrDamaged identifies an invalid record eligible for confirmed quarantine.
+var ErrDamaged = errors.New("damaged ChatGPT credentials")
+
+// ErrVersion protects records from unsupported credential schemas.
+var ErrVersion = errors.New("unsupported ChatGPT credential version")
+
+// ErrStorage identifies inaccessible local credential storage.
+var ErrStorage = errors.New("ChatGPT credential storage unavailable")
+
+// ErrListener identifies loopback listener setup failure.
+var ErrListener = errors.New("ChatGPT callback listener unavailable")
+
+// exchangeState is scoped to one synchronous authentication attempt, including
+// silent refresh before browser sign-in.
+type exchangeState struct{ started bool }
+type exchangeKey struct{}

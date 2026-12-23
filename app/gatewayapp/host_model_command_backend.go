@@ -43,8 +43,9 @@ func (s *controlCommandBackend) executeHostModelConfigurationCommand(ctx context
 			err := s.authenticateModelProvider(ctx, modelconfig.AuthenticateRequest{
 				Provider: req.Config.Provider, OpenBrowser: true, CallbackTimeout: 5 * time.Minute,
 			})
+			started, err := classifyAuthentication(err)
 			return configurationCommandResult(expectedConfigurationRevision(req.ExpectedRevision)), classifyHostModelMutationError(
-				configurationMutation{EffectStarted: !errors.Is(err, chatgptauth.ErrAuthorizationDenied)}, err,
+				configurationMutation{EffectStarted: started}, err,
 			)
 		}
 		configs, authenticationStarted, assembleErr := s.assembleHostModelConnect(ctx, req.Config, candidate)
@@ -156,8 +157,9 @@ func (s *controlCommandBackend) assembleHostModelConnect(ctx context.Context, cf
 	authenticationStarted := false
 	reusableCredentialRef := ""
 	authenticate := func(ctx context.Context, req modelconfig.AuthenticateRequest) error {
-		authenticationStarted = true
-		return s.authenticateModelProvider(ctx, req)
+		var err error
+		authenticationStarted, err = classifyAuthentication(s.authenticateModelProvider(ctx, req))
+		return err
 	}
 	assembled, err := modelconfig.AssembleConnect(ctx, modelconfig.ConnectRequest{
 		Provider:                       cfg.Provider,
@@ -338,4 +340,27 @@ func classifyHostModelMutationError(result configurationMutation, err error) err
 		appserver.OutcomeUnknown,
 		errorcode.Wrap(errorcode.UnknownOutcome, "gatewayapp: Host model effect outcome cannot be proven", err),
 	)
+}
+
+// Once an exchange starts even a local persistence failure can leave a
+// rotated grant. Only a proven preparation failure is safe to reject.
+func classifyAuthentication(err error) (bool, error) {
+	if !errors.Is(err, chatgptauth.ErrPreparation) {
+		return true, err
+	}
+	if errors.Is(err, chatgptauth.ErrAuthorizationDenied) {
+		return false, chatgptauth.ErrAuthorizationDenied
+	}
+	kind := appserver.ErrorKindChatGPTPreparation
+	switch {
+	case errors.Is(err, chatgptauth.ErrDamaged):
+		kind = appserver.ErrorKindChatGPTCorrupt
+	case errors.Is(err, chatgptauth.ErrVersion):
+		kind = appserver.ErrorKindChatGPTVersion
+	case errors.Is(err, chatgptauth.ErrListener):
+		kind = appserver.ErrorKindChatGPTListener
+	case errors.Is(err, chatgptauth.ErrStorage):
+		kind = appserver.ErrorKindChatGPTStorage
+	}
+	return false, &appserver.ModelSignInError{Kind: kind}
 }

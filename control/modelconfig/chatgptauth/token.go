@@ -60,6 +60,9 @@ func request(ctx context.Context, client *http.Client, target string, form url.V
 }
 
 func (m *Manager) grant(ctx context.Context, client *http.Client, form url.Values) (tokenResponse, error) {
+	if state, ok := ctx.Value(exchangeKey{}).(*exchangeState); ok {
+		state.started = true
+	}
 	form.Set("resource", resource)
 	resp, err := request(ctx, client, m.issuer+"/api/accounts/oauth/token", form)
 	if err != nil {

@@ -903,6 +903,11 @@ const (
 	ErrorKindUnauthorized          ErrorKind = "unauthorized"
 	ErrorKindOperationConflict     ErrorKind = "operation_conflict"
 	ErrorKindStateRevisionConflict ErrorKind = "state_revision_conflict"
+	ErrorKindChatgptCorrupt        ErrorKind = "chatgpt_corrupt"
+	ErrorKindChatgptVersion        ErrorKind = "chatgpt_version"
+	ErrorKindChatgptListener       ErrorKind = "chatgpt_listener"
+	ErrorKindChatgptStorage        ErrorKind = "chatgpt_storage"
+	ErrorKindChatgptPreparation    ErrorKind = "chatgpt_preparation"
 )
 
 type ErrorResponse struct {

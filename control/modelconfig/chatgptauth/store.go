@@ -96,7 +96,7 @@ func (m *Manager) loadStoredLocked() error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return errors.Join(ErrStorage, err)
 	}
 
 	m.stored = stored
@@ -134,9 +134,17 @@ func readStoredCredentials(path string) (storedCredentials, error) {
 	if err != nil {
 		return storedCredentials{}, fmt.Errorf("chatgptauth: read credentials: %w", err)
 	}
+	// Inspect the schema before decoding fields that a newer version may change.
+	var header struct{ Version json.RawMessage }
+	if json.Unmarshal(data, &header) == nil && len(header.Version) > 0 {
+		var version int
+		if json.Unmarshal(header.Version, &version) != nil || version != 0 && version != credentialSchemaVersion {
+			return storedCredentials{}, errors.Join(ErrVersion, ErrReauthenticationRequired)
+		}
+	}
 	var stored storedCredentials
 	if err := json.Unmarshal(data, &stored); err != nil {
-		return storedCredentials{}, fmt.Errorf("chatgptauth: decode credentials: %w", errors.Join(ErrReauthenticationRequired, err))
+		return storedCredentials{}, fmt.Errorf("chatgptauth: decode credentials: %w", errors.Join(ErrDamaged, ErrReauthenticationRequired, err))
 	}
 	normalized := stored.normalized()
 	// Never let normalization or unrecognized fields disguise a damaged
@@ -145,12 +153,12 @@ func readStoredCredentials(path string) (storedCredentials, error) {
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if stored != normalized || decoder.Decode(&stored) != nil {
-			return storedCredentials{}, fmt.Errorf("chatgptauth: ambiguous pending registration: %w", ErrReauthenticationRequired)
+			return storedCredentials{}, fmt.Errorf("chatgptauth: ambiguous pending registration: %w", errors.Join(ErrDamaged, ErrReauthenticationRequired))
 		}
 	}
 	stored = normalized
 	if stored.HostID == "" || stored.Version != credentialSchemaVersion || stored.ClientID == dynamicClient {
-		return storedCredentials{}, fmt.Errorf("chatgptauth: credential file is incomplete or unsupported: %w", ErrReauthenticationRequired)
+		return storedCredentials{}, fmt.Errorf("chatgptauth: credential file is incomplete or unsupported: %w", errors.Join(ErrDamaged, ErrReauthenticationRequired))
 	}
 	return stored, nil
 }

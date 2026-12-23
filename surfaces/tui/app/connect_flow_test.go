@@ -1736,7 +1736,7 @@ func TestUnifiedChatGPTWizardRetriesAccountCatalog(t *testing.T) {
 		}
 		attempts++
 		if attempts == 1 {
-			return nil, errors.New("catalog unavailable")
+			return nil, &appserver.CommandReceiptError{Receipt: appserver.CommandResult{Outcome: appserver.OutcomeRejected, ErrorKind: appserver.ErrorKindChatGPTCorrupt}, Err: errors.New("secret-fixture")}
 		}
 		return []SlashArgCandidate{{Value: "future", Display: "Account Model", ModelMetadataComplete: true, ModelImageInputKnown: true}}, nil
 	}})
@@ -1749,6 +1749,10 @@ func TestUnifiedChatGPTWizardRetriesAccountCatalog(t *testing.T) {
 	runConnectTestCmd(m, cmd)
 	if m.wizardOverlay.err == "" || m.wizardRowCount() != 0 || strings.Contains(ansi.Strip(m.renderWizardOverlay()), "Custom model") {
 		t.Fatal("failed catalog exposed model choices")
+	}
+	rendered := ansi.Strip(m.renderWizardOverlay())
+	if !strings.Contains(rendered, "repair-chatgpt --confirm") || strings.Contains(rendered, "secret-fixture") {
+		t.Fatal(rendered)
 	}
 	runConnectTestCmd(m, m.acceptWizardOverlay())
 	if attempts != 2 || len(m.slashArgCandidates) != 1 || m.slashArgCandidates[0].Value != "future" || !strings.Contains(ansi.Strip(m.renderWizardOverlay()), "Account Model") {

@@ -18,9 +18,21 @@ import (
 var legacyHost = base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 
 func TestRegistrationAcrossCancelledSignIns(t *testing.T) {
-	for _, state := range []string{"fresh", "legacy"} {
+	for _, state := range []string{"fresh", "legacy", "repaired"} {
 		t.Run(state, func(t *testing.T) {
-			path := DefaultCredentialPath(t.TempDir())
+			root := t.TempDir()
+			path := DefaultCredentialPath(root)
+			if state == "repaired" {
+				if err := ensureCredentialDirectory(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := QuarantineDamaged(t.Context(), root); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if state == "legacy" {
 				if err := writeStoredCredentials(path, storedCredentials{Version: 1, HostID: legacyHost}); err != nil {
 					t.Fatal(err)

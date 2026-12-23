@@ -287,6 +287,21 @@ func (m *Model) finishWizardSubmission(msg TaskResultMsg) {
 }
 
 func (m *Model) wizardErrorText(err error) string {
+	var receipt *appserver.CommandReceiptError
+	if errors.As(err, &receipt) && receipt.Receipt.Outcome == appserver.OutcomeRejected {
+		switch receipt.Receipt.ErrorKind {
+		case appserver.ErrorKindChatGPTCorrupt:
+			return "ChatGPT credentials damaged. On the Host, run caelis repair-chatgpt --confirm to back up and reset, then /connect chatgpt."
+		case appserver.ErrorKindChatGPTVersion:
+			return "Unsupported ChatGPT credentials. Upgrade the Host before signing in."
+		case appserver.ErrorKindChatGPTListener:
+			return "Allow the Host to listen on IPv4 loopback, then retry ChatGPT sign-in."
+		case appserver.ErrorKindChatGPTStorage:
+			return "Check Host access to providers/chatgpt and owner-only permissions on auth.json."
+		case appserver.ErrorKindChatGPTPreparation:
+			return "ChatGPT sign-in could not be prepared. Check the Host and retry."
+		}
+	}
 	detail := err.Error()
 	var remote *httpclient.RemoteError
 	if errors.As(err, &remote) && remote.Detail != "" {

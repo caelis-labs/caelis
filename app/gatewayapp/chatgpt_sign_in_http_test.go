@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -124,5 +125,61 @@ func TestChatGPTSignInHTTP(t *testing.T) {
 	}
 	if after, err := host.stack.ControlStatus().ConfigurationRevision(t.Context()); err != nil || after != revision {
 		t.Fatalf("picker changed Host revision from %d to %d: %v", revision, after, err)
+	}
+
+	// Run each failure through the picker and ordinary connection. Re-read
+	// each receipt with the same operation ID to exercise ledger replay.
+	for _, tc := range []struct {
+		name, raw string
+		kind      appserver.ErrorKind
+		outcome   appserver.Outcome
+	}{
+		{"corrupt", "{", appserver.ErrorKindChatGPTCorrupt, appserver.OutcomeRejected},
+		{"storage", "directory", appserver.ErrorKindChatGPTStorage, appserver.OutcomeRejected},
+		{"version", `{"version":2,"host_id":[]}`, appserver.ErrorKindChatGPTVersion, appserver.OutcomeRejected},
+		{"listener", `{"version":1,"host_id":"host"}`, appserver.ErrorKindChatGPTListener, appserver.OutcomeRejected},
+		{"exchange", strings.Replace(saved, "access_token", "expired_token", 1), "", appserver.OutcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "storage" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Remove(path); err != nil {
+						t.Error(err)
+					}
+				})
+			} else if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			auth, err := chatgptauth.NewManager(chatgptauth.Options{CredentialPath: path, Listen: func(string, string) (net.Listener, error) { return nil, errors.New("secret-fixture") }, HTTPClient: &http.Client{Transport: profileFixtureTransport(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return nil, errors.New("https://secret-fixture")
+			})}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gatewayapp.SetChatGPTAuthForTest(host.stack, auth)
+			_, err = adapter.CompleteSlashArg(t.Context(), "connect-model:"+state, "", 20)
+			var receipt *appserver.CommandReceiptError
+			if !errors.As(err, &receipt) || receipt.Receipt.Outcome != tc.outcome || receipt.Receipt.ErrorKind != tc.kind || receipt.Receipt.Detail != "" || strings.Contains(err.Error(), "secret-fixture") {
+				t.Fatalf("picker diagnosis: %v", err)
+			}
+			req := appserver.ConnectModelRequest{WriteBase: appserver.WriteBase{OperationID: "direct-" + tc.name, ExpectedRevision: &revision}, Config: appserver.ConnectConfig{Provider: "chatgpt", Model: "gpt-6-luna"}}
+			for range 2 {
+				result, err := c.ConnectModel(t.Context(), req)
+				if err == nil || result.Outcome != tc.outcome || result.ErrorKind != tc.kind || strings.Contains(err.Error()+result.Detail, "secret-fixture") {
+					t.Fatalf("direct diagnosis: %+v %v", result, err)
+				}
+			}
+			if tc.name == "exchange" && calls.Load() != 2 {
+				t.Fatalf("exchange count %d", calls.Load())
+			}
+		})
 	}
 }

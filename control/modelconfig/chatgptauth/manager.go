@@ -164,13 +164,23 @@ func (m *Manager) HasCredentials(_ context.Context) bool {
 }
 
 // EnsureAuthenticated renews an existing session or starts an explicit login.
-func (m *Manager) EnsureAuthenticated(ctx context.Context, opts LoginOptions) error {
+func (m *Manager) EnsureAuthenticated(ctx context.Context, opts LoginOptions) (failure error) {
+	state := &exchangeState{}
+	ctx = context.WithValue(ctx, exchangeKey{}, state)
+	defer func() {
+		if failure != nil && !state.started {
+			failure = errors.Join(ErrPreparation, failure)
+		}
+	}()
 	m.loginMu.Lock()
 	defer m.loginMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	_, err := m.accessToken(ctx, opts.HTTPClient)
+	if errors.Is(err, ErrVersion) || errors.Is(err, ErrDamaged) {
+		return err
+	}
 	if !opts.OpenBrowser || (!errors.Is(err, ErrNoCredentials) && !errors.Is(err, ErrReauthenticationRequired)) {
 		return err
 	}
