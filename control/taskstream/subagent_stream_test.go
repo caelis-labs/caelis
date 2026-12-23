@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
@@ -134,6 +135,35 @@ func TestChildReplayAndLiveShareOneSpoolAcrossIdleAndReopen(t *testing.T) {
 	}
 	if history.loads.Load() != 1 {
 		t.Fatal("reopen reloaded provider instead of retained spool")
+	}
+}
+
+func TestChildHistoryMissingReplayIdentityStopsBeforeProviderLoad(t *testing.T) {
+	for _, missing := range []string{"session_id", "target"} {
+		t.Run(missing, func(t *testing.T) {
+			entry, spool := restoredTaskFixture(), newTaskStreamTestSpool(t)
+			delete(entry.Metadata, missing)
+			delete(entry.Spec, missing)
+			recorder, history := NewRecorder(spool, nil), &spoolReplayFixture{}
+			defer recorder.Close(context.Background())
+			service, err := New(Config{Tasks: newTaskStreamTestStore(entry), Spool: spool, Recorder: recorder,
+				Sessions: history, SubagentHistory: history, Authorizer: taskStreamTestAuthorizer{}, Secret: taskStreamTestSecret})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result, err := service.Subscribe(ctx, Principal{ID: "owner"}, SubscribeRequest{
+				SessionID: entry.Session.SessionID, TaskID: entry.TaskID, Follow: true, HistorySnapshot: true, HistoryTurns: 16,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer result.Subscription.Close()
+			if _, open := <-result.Subscription.Deliveries(); open || !errorcode.Is(result.Subscription.Err(), errorcode.FailedPrecondition) || history.loads.Load() != 0 {
+				t.Fatalf("missing %s: delivery=%t, error=%v, provider loads=%d", missing, open, result.Subscription.Err(), history.loads.Load())
+			}
+		})
 	}
 }
 

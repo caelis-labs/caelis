@@ -25,9 +25,18 @@ func (s *service) loadProviderSubagentHistory(
 	if s == nil || s.sessions == nil || s.subagentHistory == nil || entry == nil {
 		return session.LoadedSession{}, errorcode.New(errorcode.Unavailable, "taskstream: provider-owned subagent history is unavailable")
 	}
+	// A starting producer can still publish its anchor or complete spool. Once
+	// settled, retrying an incomplete replay identity cannot recover history.
+	identityError := errorcode.Unavailable
+	if !entry.Running && task.IsTerminalState(entry.State) {
+		identityError = errorcode.FailedPrecondition
+	}
+	if strings.TrimSpace(childSessionID) == "" {
+		return session.LoadedSession{}, errorcode.New(identityError, "Child history has no recorded Session ID")
+	}
 	target := taskHistoryTarget(entry)
 	if err := task.ValidateTarget(target); err != nil {
-		return session.LoadedSession{}, err
+		return session.LoadedSession{}, errorcode.Wrap(identityError, "Child history has no valid recorded target", err)
 	}
 	parent, err := s.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: entry.Session, Limit: 1})
 	if err != nil {

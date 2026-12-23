@@ -33,6 +33,7 @@ type childProjectionKey struct {
 
 type subagentOutputView struct {
 	streamRecovering bool
+	streamStop       childStreamStop
 	retentionUpdates int
 	retentionBlocks  int
 	lastViewed       time.Time

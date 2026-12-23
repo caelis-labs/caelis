@@ -263,6 +263,10 @@ func (m *Model) closeSubagentOutputOverlay() {
 		// A later cold reopen must be allowed to hydrate the directory's current
 		// terminal activity even when no new live frame was observed locally.
 		view.liveActivityID = ""
+		view.history = nil
+		view.streamStop = childStreamOpen
+		view.streamRecovering = false
+		m.cancelEarlierHistory(callID)
 	}
 }
 
@@ -587,14 +591,22 @@ func (m *Model) subagentOutputRows(view *subagentOutputView, width, height int) 
 		rows, fixedRows, entries = m.renderSubagentOutputDocument(view, ctx, previous)
 	}
 	if len(rows) == 0 {
-		label := "Waiting for participant output…"
+		label := ""
 		switch {
 		case view == nil:
 			label = "Participant transcript is unavailable."
-		case m.subagentOutputCurrentStatus(view) != subagentOutputRunning && m.subagentOutputHistoryPending(view):
+		case view.outputUnavailable():
+			label = "Participant history is unavailable. Reopen to retry."
+		case m.subagentOutputCurrentStatus(view) == subagentOutputRunning:
+			label = "Waiting for participant output…"
+		case view.streamRecovering:
+			label = "Retrying participant history…"
+		case m.subagentOutputHistoryPending(view):
 			label = "Loading participant history…"
-		case m.subagentOutputCurrentStatus(view) != subagentOutputRunning:
-			label = ""
+		case view.historyResolved:
+			label = "No participant history."
+		case m.subagentOutputOverlay != nil && m.subagentOutputOverlay.callID == view.callID:
+			label = "Participant history is unavailable."
 		}
 		rows = []RenderedRow{StyledPlainRow(
 			"subagent-output",

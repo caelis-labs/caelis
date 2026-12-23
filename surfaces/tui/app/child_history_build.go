@@ -47,15 +47,19 @@ func (m *Model) handleChildHistoryPage(msg taskStreamBatchMsg) (bool, tea.Cmd) {
 		if build == nil {
 			return true, nil
 		}
-		// Parent-feed decisions can arrive after replacement began, even after
-		// the matching tool's page. Join current decisions before committing.
-		build.approvalReviews = view.approvalReviews.clone()
-		build.restoreChildReviews()
 		view.history = nil
 		view.historyBefore = msg.before
-		view.document, view.turnBlocks, view.turnID = build.document, build.turnBlocks, build.turnID
-		view.block, view.activity = build.block, build.activity
-		view.seenProjections, view.liveNarratives = build.seenProjections, build.liveNarratives
+		// An empty display window provides a live boundary, but has no
+		// replacement text for output already shown in this participant pane.
+		if subagentOutputViewHasTranscript(build) || !subagentOutputViewHasTranscript(view) {
+			// Parent-feed decisions can arrive after replacement began, even after
+			// the matching tool's page. Join current decisions before committing.
+			build.approvalReviews = view.approvalReviews.clone()
+			build.restoreChildReviews()
+			view.document, view.turnBlocks, view.turnID = build.document, build.turnBlocks, build.turnID
+			view.block, view.activity = build.block, build.activity
+			view.seenProjections, view.liveNarratives = build.seenProjections, build.liveNarratives
+		}
 		view.renderCache = subagentOutputRenderCache{}
 		view.historyResolved = true
 		view.streamRecovering = false

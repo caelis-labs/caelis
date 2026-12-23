@@ -257,6 +257,9 @@ func (m *Model) reconcileTaskStreamOwner(callID, rawHandle string) {
 	if callID == "" {
 		return
 	}
+	if view := m.subagentOutputViews[callID]; view != nil && wanted && view.streamStop != childStreamOpen {
+		return
+	}
 	if taskID := strings.TrimSpace(m.taskStreamIDsByCallID[callID]); taskID != "" {
 		m.wantResolvedTaskStream(taskID, wanted)
 		return
@@ -343,25 +346,29 @@ func (m *Model) handleTaskStreamResolved(msg taskStreamResolvedMsg) (tea.Model, 
 		return m, nil
 	}
 	if msg.err != nil || strings.TrimSpace(msg.taskID) == "" {
-		if taskStreamRetryable(msg.err) && m.taskStreamRetryWithinBudget(msg.callID, time.Now()) {
-			m.taskStreamResolveRetries[msg.callID]++
-			return m, taskStreamResolveRetryCmd(msg, m.taskStreamResolveRetries[msg.callID])
+		if demand == taskStreamDemandVisibleSubagent {
+			if taskStreamRetryable(msg.err) {
+				m.taskStreamResolveRetries[msg.callID]++
+				return m, m.retryChildObservation(msg.callID, m.taskStreamResolveRetries[msg.callID], msg.err, func(reset bool) tea.Msg {
+					return taskStreamResolveRetryMsg{sessionID: msg.sessionID, callID: msg.callID, handle: msg.handle, token: msg.token, resetRecovery: reset}
+				})
+			}
+			m.stopChildObservation(msg.callID, childStreamRejected)
+		} else {
+			if taskStreamRetryable(msg.err) && m.taskStreamRetryWithinBudget(msg.callID, time.Now()) {
+				m.taskStreamResolveRetries[msg.callID]++
+				return m, taskStreamResolveRetryCmd(msg, m.taskStreamResolveRetries[msg.callID])
+			}
+			m.taskStreamResolveTokens[msg.callID] = 0
+			m.taskStreamRecoveryDeadline(msg.callID, time.Now())
+			m.taskStreamRecovery[msg.callID] = time.Now()
 		}
-		if taskStreamRetryable(msg.err) && demand == taskStreamDemandVisibleSubagent {
-			m.setTaskStreamRecovering(msg.callID, true)
-			return m, tea.Tick(taskStreamRecoveryCooldown, func(time.Time) tea.Msg {
-				return taskStreamResolveRetryMsg{sessionID: msg.sessionID, callID: msg.callID, handle: msg.handle, token: msg.token, resetRecovery: true}
-			})
-		}
-		m.setTaskStreamRecovering(msg.callID, false)
-		m.taskStreamResolveTokens[msg.callID] = 0
-		m.taskStreamRecoveryDeadline(msg.callID, time.Now())
-		m.taskStreamRecovery[msg.callID] = time.Now()
 		return m, m.showHint(taskStreamUnavailableHint(msg.handle, msg.err), hintOptions{
 			priority: HintPriorityHigh, clearOnMessage: true, clearAfter: systemHintDuration,
 		})
 	}
 	delete(m.taskStreamResolveRetries, msg.callID)
+	delete(m.taskStreamResolveTokens, msg.callID)
 	m.taskStreamHandlesByID[msg.taskID] = msg.handle
 	m.taskStreamIDsByCallID[msg.callID] = msg.taskID
 	m.taskStreamCallIDsByID[msg.taskID] = msg.callID
@@ -410,7 +417,7 @@ func (m *Model) wantResolvedTaskStream(taskID string, wanted bool) {
 		m.taskStreamWanted[taskID] = false
 		return
 	}
-	if deadline := m.taskStreamRecovery[m.taskStreamCallIDsByID[taskID]]; !deadline.IsZero() && !time.Now().Before(deadline) {
+	if deadline := m.taskStreamRecovery[m.taskStreamCallIDsByID[taskID]]; demand != taskStreamDemandVisibleSubagent && !deadline.IsZero() && !time.Now().Before(deadline) {
 		return
 	}
 	if m.taskStreamWanted[taskID] && (m.taskStreamSubscriptions[taskID] != nil || m.taskStreamTokens[taskID] != 0) {
@@ -509,7 +516,7 @@ func (m *Model) startTaskStreamForwarder(
 		for {
 			events, cursor, activityID, replacement, open, readErr := mailbox.read(ctx, sub.Deliveries())
 			var phase taskstream.DeliveryKind
-			if mailbox.streamPages {
+			if mailbox.streamPages && open {
 				phase = mailbox.kind
 			}
 			if phase == taskstream.DeliveryReplaceBegin {
@@ -520,7 +527,7 @@ func (m *Model) startTaskStreamForwarder(
 				followingSince = time.Time{}
 				watchdog.Reset(max(0, time.Until(deadline)))
 			}
-			if len(events) > 0 || replacement || cursor != "" || activityID != "" || mailbox.streamPages && mailbox.kind == taskstream.DeliveryReplaceBegin {
+			if len(events) > 0 || replacement || cursor != "" || activityID != "" || phase == taskstream.DeliveryReplaceBegin {
 				cfg.ProgramSender.SendMsg(taskStreamBatchMsg{
 					sessionID: sessionID, taskID: taskID, token: token, events: events,
 					cursor: cursor, activityID: activityID, replacement: replacement,
@@ -537,9 +544,8 @@ func (m *Model) startTaskStreamForwarder(
 			if !open {
 				if cause := context.Cause(ctx); cause != nil {
 					readErr = cause
-				}
-				if readErr == nil {
-					readErr = sub.Err()
+				} else if streamErr := sub.Err(); streamErr != nil {
+					readErr = streamErr
 				}
 				cfg.ProgramSender.SendMsg(taskStreamClosedMsg{
 					sessionID: sessionID, taskID: taskID, token: token,
@@ -578,6 +584,10 @@ func (m *Model) handleTaskStreamOpened(msg taskStreamOpenedMsg) (tea.Model, tea.
 func (m *Model) handleTaskStreamBatch(msg taskStreamBatchMsg) (tea.Model, tea.Cmd) {
 	if m == nil || msg.sessionID != m.currentSessionID || !m.taskStreamWanted[msg.taskID] ||
 		m.taskStreamTokens[msg.taskID] != msg.token {
+		return m, nil
+	}
+	if msg.phase == taskstream.DeliveryStatus {
+		// A status heartbeat proves neither history commit nor live progress.
 		return m, nil
 	}
 	if handled, cmd := m.handleChildHistoryPage(msg); handled {
@@ -643,7 +653,8 @@ func (m *Model) handleTaskStreamClosed(msg taskStreamClosedMsg) (tea.Model, tea.
 		return m, nil
 	}
 	callID := m.taskStreamCallIDsByID[msg.taskID]
-	if since := m.taskStreamFollowing[msg.taskID]; !since.IsZero() && time.Since(since) >= 5*time.Second {
+	since := m.taskStreamFollowing[msg.taskID]
+	if !since.IsZero() && time.Since(since) >= 5*time.Second {
 		delete(m.taskStreamRecovery, callID)
 		delete(m.taskStreamRetries, msg.taskID)
 	}
@@ -664,33 +675,32 @@ func (m *Model) handleTaskStreamClosed(msg taskStreamClosedMsg) (tea.Model, tea.
 		m.wantResolvedTaskStream(msg.taskID, false)
 		return m, nil
 	}
-	if demand == taskStreamDemandVisibleSubagent && m.taskStreamWanted[msg.taskID] && (msg.err == nil || taskStreamRetryable(msg.err)) {
-		m.setTaskStreamRecovering(callID, true)
-		m.taskStreamRetries[msg.taskID]++
-		if !m.taskStreamRetryWithinBudget(callID, time.Now()) || msg.err == nil && m.taskStreamRetries[msg.taskID] > taskStreamCleanExitRetries {
-			// Keep a pending token so roster refreshes cannot bypass the cooldown.
-			// Observation retries never send input or change execution state.
-			return m, tea.Tick(taskStreamRecoveryCooldown, func(time.Time) tea.Msg {
-				return taskStreamSubscribeRetryMsg{sessionID: msg.sessionID, taskID: msg.taskID, token: msg.token, resetRecovery: true}
+	if demand == taskStreamDemandVisibleSubagent {
+		view := m.subagentOutputViews[callID]
+		if msg.err == nil && !since.IsZero() && m.subagentOutputCurrentStatus(view) != subagentOutputRunning {
+			m.stopChildObservation(callID, childStreamFinished)
+			return m, nil
+		}
+		if msg.err == nil || taskStreamRetryable(msg.err) {
+			// Keep the generation while waiting so directory refreshes cannot
+			// bypass backoff and a hidden pane invalidates the pending retry.
+			m.taskStreamRetries[msg.taskID]++
+			return m, m.retryChildObservation(callID, m.taskStreamRetries[msg.taskID], msg.err, func(reset bool) tea.Msg {
+				return taskStreamSubscribeRetryMsg{sessionID: msg.sessionID, taskID: msg.taskID, token: msg.token, resetRecovery: reset}
 			})
 		}
-		m.taskStreamTokens[msg.taskID] = 0
-		return m, taskStreamSubscribeRetryCmd(msg.sessionID, msg.taskID, m.taskStreamRetries[msg.taskID])
-	}
-	// Delivery failures are local to this panel. A valid cursor prefers the
-	// retained trace; Control may answer a cache miss with an atomic replacement,
-	// which this panel applies through the delivery assembler before retrying.
-	if taskStreamRetryable(msg.err) && m.taskStreamWanted[msg.taskID] && demand.wanted() && m.taskStreamRetryWithinBudget(callID, time.Now()) {
+		m.stopChildObservation(callID, childStreamRejected)
+	} else if taskStreamRetryable(msg.err) && m.taskStreamWanted[msg.taskID] && m.taskStreamRetryWithinBudget(callID, time.Now()) {
 		m.taskStreamRetries[msg.taskID]++
 		m.taskStreamTokens[msg.taskID] = 0
 		return m, taskStreamSubscribeRetryCmd(msg.sessionID, msg.taskID, m.taskStreamRetries[msg.taskID])
-	}
-	if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
-		m.setTaskStreamRecovering(callID, false)
+	} else if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 		m.taskStreamTokens[msg.taskID] = 0
 		m.taskStreamWanted[msg.taskID] = false
 		m.taskStreamRecoveryDeadline(callID, time.Now())
 		m.taskStreamRecovery[callID] = time.Now()
+	}
+	if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 		handle := m.taskStreamHandlesByID[msg.taskID]
 		return m, m.showHint(taskStreamUnavailableHint(handle, msg.err), hintOptions{
 			priority: HintPriorityHigh, clearOnMessage: true, clearAfter: systemHintDuration,
@@ -720,8 +730,8 @@ func (m *Model) handleTaskStreamSubscribeRetry(msg taskStreamSubscribeRetryMsg) 
 	if msg.resetRecovery {
 		delete(m.taskStreamRecovery, m.taskStreamCallIDsByID[msg.taskID])
 		delete(m.taskStreamRetries, msg.taskID)
-		m.taskStreamTokens[msg.taskID] = 0
 	}
+	m.taskStreamTokens[msg.taskID] = 0
 	m.wantResolvedTaskStream(msg.taskID, true)
 	return m, nil
 }

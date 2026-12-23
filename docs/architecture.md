@@ -169,11 +169,14 @@ gauge fallback.
 
 Task observation is independently delivered and never joins the Session feed, so
 a slow Task observer cannot delay or reclassify the parent Turn. Visible child
-Task subscriptions retry transient observation failures,
-first with bounded fast retries and then a cooldown between recovery windows.
-They retain the mounted transcript and committed cursor, stop when hidden or
-access is permanently rejected, and never resubmit execution. Unknown execution
-outcomes and reconnecting output are displayed separately from execution failure.
+Tasks keep a healthy subscription across activities. Running Tasks retry transient
+observation failures with bounded fast retries and a cooldown between recovery
+windows. For a finished activity, the TUI bounds retries and distinguishes an
+empty history from an unavailable one. Reopening the pane or starting another
+activity can resume observation. Hiding the pane or losing access stops retries.
+Observation failures retain the mounted transcript and committed cursor and
+never resubmit execution. Unknown execution outcomes and reconnecting output
+are displayed separately from execution failure.
 
 Host-private adapters depend on focused services. They must not retain a concrete
 `gatewayapp.Stack`, a Runtime lease, the root Runtime composition, or bound Stack
