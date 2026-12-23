@@ -7,6 +7,11 @@ import "errors"
 type ErrorKind string
 
 const (
+	ErrorKindChatGPTCorrupt        ErrorKind = "chatgpt_corrupt"
+	ErrorKindChatGPTVersion        ErrorKind = "chatgpt_version"
+	ErrorKindChatGPTListener       ErrorKind = "chatgpt_listener"
+	ErrorKindChatGPTStorage        ErrorKind = "chatgpt_storage"
+	ErrorKindChatGPTPreparation    ErrorKind = "chatgpt_preparation"
 	ErrorKindSessionClosed         ErrorKind = "session_closed"
 	ErrorKindUnauthorized          ErrorKind = "unauthorized"
 	ErrorKindOperationConflict     ErrorKind = "operation_conflict"
@@ -15,6 +20,10 @@ const (
 
 // ErrorKindOf returns the stable Control identity for a known domain error.
 func ErrorKindOf(err error) ErrorKind {
+	var signIn *ModelSignInError
+	if errors.As(err, &signIn) {
+		return signIn.Kind
+	}
 	switch {
 	case errors.Is(err, ErrSessionClosed):
 		return ErrorKindSessionClosed
@@ -28,3 +37,8 @@ func ErrorKindOf(err error) ErrorKind {
 		return ""
 	}
 }
+
+// ModelSignInError carries an allowlisted diagnosis across the command ledger.
+type ModelSignInError struct{ Kind ErrorKind }
+
+func (e *ModelSignInError) Error() string { return "ChatGPT sign-in failed" }

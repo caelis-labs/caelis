@@ -857,7 +857,7 @@ export interface ErrorEnvelope {
   turn_id?: string;
 }
 
-export type ErrorKind = "session_closed" | "unauthorized" | "operation_conflict" | "state_revision_conflict";
+export type ErrorKind = "session_closed" | "unauthorized" | "operation_conflict" | "state_revision_conflict" | "chatgpt_corrupt" | "chatgpt_version" | "chatgpt_listener" | "chatgpt_storage" | "chatgpt_preparation";
 
 export interface ErrorResponse {
   code: ErrorCode;

@@ -46,12 +46,12 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	}
 	registration, err := m.registration(ctx)
 	if err != nil {
-		return err
+		return errors.Join(ErrStorage, err)
 	}
 
 	listener, err := m.listen("tcp", callbackAddress)
 	if err != nil {
-		return fmt.Errorf("chatgptauth: listen for oauth callback on %s: %w", callbackAddress, err)
+		return fmt.Errorf("chatgptauth: listen for oauth callback on %s: %w", callbackAddress, errors.Join(ErrListener, err))
 	}
 	redirect := "http://" + listener.Addr().String() + "/auth/callback"
 	authorizationURL := m.authorizationURL(registration, state, nonce, challenge, redirect)
