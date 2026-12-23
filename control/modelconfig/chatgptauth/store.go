@@ -2,6 +2,7 @@ package chatgptauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -88,11 +89,14 @@ func WriteAccessSnapshot(source, destination string) error {
 	return writeStoredCredentials(destination, s)
 }
 
-func (m *Manager) loadStoredLocked() error {
+func (m *Manager) loadStoredLocked(ctx context.Context) error {
 	m.access = accessCredentials{}
+	m.stored = storedCredentials{}
+	if err := m.RecoverRetirement(ctx); err != nil {
+		return err
+	}
 	stored, err := readStoredCredentials(m.credentialPath)
 	if errors.Is(err, os.ErrNotExist) {
-		m.stored = storedCredentials{}
 		return nil
 	}
 	if err != nil {
@@ -204,21 +208,7 @@ func writeStoredCredentials(path string, stored storedCredentials) error {
 	}
 	// Directory fsync makes the rename durable on Unix. Windows does not
 	// support syncing a directory handle through os.File.Sync.
-	if runtime.GOOS != "windows" {
-		directory, err := os.Open(dir)
-		if err != nil {
-			return fmt.Errorf("chatgptauth: open credential directory for sync: %w", err)
-		}
-		syncErr := directory.Sync()
-		closeErr := directory.Close()
-		if syncErr != nil {
-			return fmt.Errorf("chatgptauth: sync credential directory: %w", syncErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("chatgptauth: close credential directory: %w", closeErr)
-		}
-	}
-	return nil
+	return syncParent(path)
 }
 
 func ensureCredentialDirectory(path string) error {

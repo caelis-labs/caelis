@@ -143,3 +143,26 @@ func TestChatGPTConnectionModelsNeverStartsLogin(t *testing.T) {
 func SetChatGPTAuthForTest(stack *Stack, manager *chatgptauth.Manager) {
 	stack.composition.authorities.chatGPTAuth = manager
 }
+
+func TestChatGPTRetirementAtHostStartup(t *testing.T) {
+	root, work := t.TempDir(), t.TempDir()
+	path := chatgptauth.DefaultCredentialPath(root)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".retiring", []byte(`{"version":1,"host_id":"host","client_id":"client","account_id":"subject","scope":"chatgpt.tokens.use.direct","refresh_token":"fixture-secret"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stack, err := newGatewayAppTestStack(t, Config{AppName: "caelis", UserID: "state-test", StoreDir: root, WorkspaceKey: work, WorkspaceCWD: work, ApprovalMode: "auto-review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stack.Close()
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), "fixture-secret") || !strings.Contains(string(data), "subject") {
+		t.Fatal("startup did not retire grant")
+	}
+	if _, err := os.Stat(path + ".retiring"); !os.IsNotExist(err) {
+		t.Fatal("pending grant left behind")
+	}
+}

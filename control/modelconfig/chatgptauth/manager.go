@@ -45,6 +45,10 @@ var (
 // points for focused tests; production callers normally set only
 // CredentialPath.
 type Options struct {
+	// Connected reads canonical endpoint reachability during interrupted retirement.
+	Connected func(context.Context) (bool, error)
+	// Warn reports interrupted remote revocation without exposing credential data.
+	Warn           func(string)
 	HTTPClient     *http.Client
 	Issuer         string
 	CredentialPath string
@@ -66,6 +70,8 @@ type LoginOptions struct {
 // Manager owns the saved refresh and access tokens for the single ChatGPT
 // account configured under one Caelis state directory.
 type Manager struct {
+	connected      func(context.Context) (bool, error)
+	warn           func(string)
 	issuer         string
 	credentialPath string
 	httpClient     *http.Client
@@ -138,6 +144,8 @@ func NewManager(opts Options) (*Manager, error) {
 		listen = net.Listen
 	}
 	return &Manager{
+		connected:      opts.Connected,
+		warn:           opts.Warn,
 		issuer:         issuer,
 		credentialPath: credentialPath,
 		httpClient:     httpClient,
@@ -151,13 +159,13 @@ func NewManager(opts Options) (*Manager, error) {
 
 // HasCredentials reports whether a structurally valid single-account refresh
 // credential is available. It never performs network I/O or refreshes tokens.
-func (m *Manager) HasCredentials(_ context.Context) bool {
+func (m *Manager) HasCredentials(ctx context.Context) bool {
 	if m == nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.loadStoredLocked(); err != nil {
+	if err := m.loadStoredLocked(ctx); err != nil {
 		return false
 	}
 	return m.stored.valid() && !m.stored.PendingIdentity
@@ -204,7 +212,7 @@ func (m *Manager) accessToken(ctx context.Context, clientOverride *http.Client) 
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.loadStoredLocked(); err != nil {
+	if err := m.loadStoredLocked(ctx); err != nil {
 		return accessCredentials{}, err
 	}
 	if m.access.usableAt(m.now(), refreshSkew) {

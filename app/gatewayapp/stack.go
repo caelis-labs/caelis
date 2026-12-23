@@ -462,9 +462,21 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	}
 	chatGPTAuth, err := chatgptauth.NewManager(chatgptauth.Options{
 		CredentialPath: chatgptauth.DefaultCredentialPath(storeDir),
+		Connected: func(ctx context.Context) (bool, error) {
+			current, err := configStore.LoadContext(ctx)
+			return hasChatGPTEndpoint(current), err
+		},
+		Warn: func(message string) {
+			if runtimeDiagnostics != nil {
+				runtimeDiagnostics.Warn(message)
+			}
+		},
 	})
 	if err != nil {
 		return nil, err
+	}
+	if err := chatGPTAuth.RecoverRetirement(context.Background()); err != nil && runtimeDiagnostics != nil {
+		runtimeDiagnostics.Warn("ChatGPT retirement pending")
 	}
 	grokAuth, err := grokauth.NewManager(grokauth.Options{
 		CredentialPath: grokauth.DefaultCredentialPath(storeDir),
