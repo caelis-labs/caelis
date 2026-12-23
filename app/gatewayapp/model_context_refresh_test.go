@@ -16,8 +16,8 @@ func TestReloadedModelUsesSavedWindowBeforeCatalogDefault(t *testing.T) {
 		saved         []int
 	}{
 		{
-			config: ModelConfig{Provider: "openai-codex", Model: "gpt-6.1-sol", BaseURL: modelconfig.CodexOAuthBaseURL,
-				CredentialRef: modelconfig.CodexOAuthCredentialRef, MaxOutputTok: 32768},
+			config: ModelConfig{Provider: "chatgpt", Model: "gpt-6.1-sol", BaseURL: modelconfig.ChatGPTOAuthBaseURL,
+				CredentialRef: modelconfig.ChatGPTOAuthCredentialRef, MaxOutputTok: 32768},
 			defaultWindow: 258400,
 			saved:         []int{0, 475000, 272000, 500000, 1000000},
 		},

@@ -103,8 +103,8 @@ func SpeedModesForConfig(cfg Config) []modelcatalog.SpeedMode {
 	switch cfg.API {
 	case model.APIOpenAI:
 		provider = "openai"
-	case model.APIOpenAICodex:
-		provider = "openai-codex"
+	case model.APIChatGPT:
+		provider = "chatgpt"
 	default:
 		return nil
 	}
@@ -112,7 +112,7 @@ func SpeedModesForConfig(cfg Config) []modelcatalog.SpeedMode {
 		return nil
 	}
 	baseURL := NormalizeBaseURL(cfg.BaseURL)
-	root := CodexOAuthBaseURL
+	root := ChatGPTOAuthBaseURL
 	if provider == "openai" {
 		root = "https://api.openai.com/v1"
 	}

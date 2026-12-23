@@ -223,9 +223,9 @@ func TestLoadIsolatesMalformedPersistedMCPServerButKeepsIdentityChecks(t *testin
 
 func currentValidationFixture() AppConfig {
 	model := modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider:               "openai-codex",
-		Model:                  "gpt-5.6-sol",
-		CredentialRef:          modelconfig.CodexOAuthCredentialRef,
+		Provider:               "chatgpt",
+		Model:                  "gpt-6-luna",
+		CredentialRef:          modelconfig.ChatGPTOAuthCredentialRef,
 		ReasoningMode:          "effort",
 		ReasoningLevels:        []string{"low", "high"},
 		DefaultReasoningEffort: "high",

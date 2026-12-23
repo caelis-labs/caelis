@@ -1,15 +1,10 @@
-package codexauth
+package chatgptauth
 
 import (
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-)
-
-const (
-	codexBackendPath = "/backend-api/codex"
-	codexUsagePath   = "/backend-api/wham/usage"
 )
 
 type authenticatedTransport struct {
@@ -36,10 +31,10 @@ func (t *authenticatedTransport) ResetConnectionsForRetry(cause error) {
 
 func (t *authenticatedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if request == nil {
-		return nil, fmt.Errorf("codexauth: request is nil")
+		return nil, fmt.Errorf("chatgptauth: request is nil")
 	}
-	if !allowedCodexRequest(request) {
-		return nil, fmt.Errorf("codexauth: refusing to send OAuth credentials outside maintained ChatGPT endpoints")
+	if !allowedChatGPTRequest(request) {
+		return nil, fmt.Errorf("chatgptauth: refusing to send OAuth credentials outside maintained ChatGPT endpoints")
 	}
 	credentials, err := t.accessCredentials(request)
 	if err != nil {
@@ -51,7 +46,7 @@ func (t *authenticatedTransport) RoundTrip(request *http.Request) (*http.Respons
 	}
 
 	// A backend can reject an access token before its local expiry. Requests
-	// created by the maintained Codex provider are replayable, so refresh once
+	// created by the maintained ChatGPT provider are replayable, so refresh once
 	// and hide that stale-token boundary from the caller. Never retry a body the
 	// caller cannot recreate, and never retry a second 401.
 	t.manager.invalidateAccess(credentials.token)
@@ -91,7 +86,7 @@ func authenticatedRequest(request *http.Request, credentials accessCredentials) 
 	clone := request.Clone(request.Context())
 	clone.Header = request.Header.Clone()
 	clone.Header.Set("Authorization", "Bearer "+credentials.token)
-	clone.Header.Set("ChatGPT-Account-ID", credentials.accountID)
+
 	return clone
 }
 
@@ -102,7 +97,7 @@ func replayAuthenticatedRequest(request *http.Request, credentials accessCredent
 	}
 	body, err := request.GetBody()
 	if err != nil {
-		return nil, fmt.Errorf("codexauth: recreate request body after access token refresh: %w", err)
+		return nil, fmt.Errorf("chatgptauth: recreate request body after access token refresh: %w", err)
 	}
 	clone.Body = body
 	return clone, nil
@@ -112,16 +107,16 @@ func requestReplayable(request *http.Request) bool {
 	return request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 }
 
-func allowedCodexRequest(request *http.Request) bool {
+func allowedChatGPTRequest(request *http.Request) bool {
 	if request == nil || request.URL == nil {
 		return false
 	}
-	if !strings.EqualFold(request.URL.Scheme, "https") || !strings.EqualFold(request.URL.Hostname(), "chatgpt.com") {
+	if !strings.EqualFold(request.URL.Scheme, "https") || !strings.EqualFold(request.URL.Hostname(), "api.openai.com") {
 		return false
 	}
 	if port := request.URL.Port(); port != "" && port != "443" {
 		return false
 	}
 	path := request.URL.EscapedPath()
-	return path == codexUsagePath || path == codexBackendPath || strings.HasPrefix(path, codexBackendPath+"/")
+	return request.URL.User == nil && (request.Host == "" || request.Host == request.URL.Host) && ((path == "/v1/models" && request.Method == "GET") || (path == "/v1/responses" && request.Method == "POST"))
 }

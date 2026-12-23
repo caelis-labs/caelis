@@ -15,7 +15,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/grokauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/providerusage"
 	"github.com/caelis-labs/caelis/control/workspacetrust"
@@ -140,19 +140,18 @@ func (s ModelService) Config(alias string) (ModelConfig, bool) {
 	return s.composition.ModelConfig(alias)
 }
 
-// authenticateModelProvider runs the Control-owned interactive authentication
-// effect behind the recoverable Host configuration command. It is deliberately
-// not exposed through ModelService: discovery and completion are read-only.
+// authenticateModelProvider checks authentication at configuration time,
+// including for direct requests that bypass the ChatGPT account picker.
 func (s *controlCommandBackend) authenticateModelProvider(ctx context.Context, req modelconfig.AuthenticateRequest) error {
 	if s == nil {
 		return fmt.Errorf("gatewayapp: control command backend is unavailable")
 	}
 	template, ok := modelconfig.LookupProvider(req.Provider)
-	if ok && template.AuthFlow == modelconfig.AuthFlowCodexOAuth {
-		if s.composition == nil || s.composition.authorities.codexAuth == nil {
-			return fmt.Errorf("gatewayapp: codex authentication is unavailable")
+	if ok && template.AuthFlow == modelconfig.AuthFlowChatGPTOAuth {
+		if s.composition == nil || s.composition.authorities.chatGPTAuth == nil {
+			return fmt.Errorf("gatewayapp: chatgpt authentication is unavailable")
 		}
-		return s.composition.authorities.codexAuth.EnsureAuthenticated(ctx, codexauth.LoginOptions{
+		return s.composition.authorities.chatGPTAuth.EnsureAuthenticated(ctx, chatgptauth.LoginOptions{
 			HTTPClient:      req.HTTPClient,
 			OpenBrowser:     req.OpenBrowser,
 			CallbackTimeout: req.CallbackTimeout,
@@ -190,7 +189,7 @@ func (s ModelService) ProviderUsage(ctx context.Context, modelAlias string) (pro
 		return providerusage.Snapshot{}, false, nil
 	}
 	switch config.CredentialRef {
-	case modelconfig.CodexOAuthCredentialRef, modelconfig.GrokOAuthCredentialRef:
+	case modelconfig.GrokOAuthCredentialRef:
 	default:
 		return providerusage.Snapshot{}, false, nil
 	}

@@ -38,7 +38,7 @@ func TestConnectOptionsListsAvailableACPCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"codex", "grok", "deepseek", "xiaomi", "magpie", "ollama", "custom"}
+		want := []string{"chatgpt", "grok", "deepseek", "xiaomi", "magpie", "ollama", "custom"}
 		if available {
 			want = append(want, "acp:codex:hosted")
 		}
@@ -58,7 +58,7 @@ func TestUnifiedConnectPresetsAndDeclaredModelTypes(t *testing.T) {
 		return models[:1], nil
 	}}}, "", "")
 	presets, err := driver.CompleteSlashArg(t.Context(), "connect-presets", "", 100)
-	if err != nil || !slices.Equal(slashCandidateValues(presets), []string{"codex", "grok", "deepseek", "xiaomi", "magpie", "ollama", "custom", "acp"}) {
+	if err != nil || !slices.Equal(slashCandidateValues(presets), []string{"chatgpt", "grok", "deepseek", "xiaomi", "magpie", "ollama", "custom", "acp"}) {
 		t.Fatalf("presets: %#v %v", presets, err)
 	}
 	if got := presets[len(presets)-1]; got.Display != "local acp agent" || got.Detail != "Run a local agent over ACP" {

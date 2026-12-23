@@ -195,6 +195,10 @@ func migrateLegacyProviders(models legacyPersistedModelConfig, report *Migration
 	}
 
 	for index, raw := range models.Profiles {
+		if retiredCodex(raw.Provider, raw.API, raw.CredentialRef) {
+			report.addDrop("provider_endpoint", raw.ID, "retired_provider")
+			continue
+		}
 		endpoint, source, hasSource, ok, err := convertLegacyProviderEndpoint(raw)
 		if err != nil || !ok {
 			report.addDrop("provider_endpoint", fmt.Sprintf("models.profiles[%d]", index), "invalid_record")
@@ -218,6 +222,10 @@ func migrateLegacyProviders(models legacyPersistedModelConfig, report *Migration
 	oldModelProfiles := map[string]string{}
 	aliasToCurrentID := map[string]string{}
 	for index, raw := range models.Configs {
+		if retiredCodex(raw.Provider, raw.API, raw.CredentialRef) {
+			report.addDrop("provider_model", raw.ID, "retired_provider")
+			continue
+		}
 		configured, endpoint, source, hasSource, ok, err := convertLegacyProviderModel(raw)
 		if err != nil || !ok {
 			report.addDrop("provider_model", fmt.Sprintf("models.configs[%d]", index), "invalid_record")

@@ -306,9 +306,9 @@ func TestACPProfileCommandDescriptionIncludesBoundModel(t *testing.T) {
 		Binding: agentbinding.Binding{
 			Handle: agentbinding.HandleOrbit, ProfileID: "provider:sol", Effort: "high",
 		},
-		Profile: modelprofile.ModelProfile{ID: "provider:sol", DisplayName: "openai-codex/gpt-5.6-sol"},
+		Profile: modelprofile.ModelProfile{ID: "provider:sol", DisplayName: "chatgpt/gpt-5.6-sol"},
 	})
-	for _, want := range []string{"General implementation", "openai-codex/gpt-5.6-sol", "[high]"} {
+	for _, want := range []string{"General implementation", "chatgpt/gpt-5.6-sol", "[high]"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("availableProfileDescription() = %q, want %q", detail, want)
 		}

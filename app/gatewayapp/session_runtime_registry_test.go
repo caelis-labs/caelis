@@ -3480,7 +3480,7 @@ func assertSessionRuntimeIsolationContract(t *testing.T, host *Stack, instance *
 		!sameSessionRuntimeReference(instance.authorities.controlFeeds, host.composition.authorities.controlFeeds) ||
 		!sameSessionRuntimeReference(instance.authorities.lifecycleCtx, host.composition.authorities.lifecycleCtx) ||
 		instance.authorities.approvalRecovery != host.composition.authorities.approvalRecovery ||
-		instance.authorities.codexAuth != host.composition.authorities.codexAuth ||
+		instance.authorities.chatGPTAuth != host.composition.authorities.chatGPTAuth ||
 		instance.authorities.grokAuth != host.composition.authorities.grokAuth ||
 		instance.authorities.apiKeyCredentials != host.composition.authorities.apiKeyCredentials ||
 		instance.authorities.providerUsage != host.composition.authorities.providerUsage ||
@@ -3557,5 +3557,41 @@ func assertWorkspaceRuntimeComposition(
 	}
 	if _, ok := skills[forbiddenSkill]; ok {
 		t.Fatalf("Session skill catalog contains foreign skill %q: %#v", forbiddenSkill, skills)
+	}
+}
+
+func TestRetiredSubscriptionSessionReconnectRequiresExplicitSelection(t *testing.T) {
+	ctx := t.Context()
+	stack, active := newLocalStateTestStack(t)
+	defer stack.Close()
+	if stack.composition.lookup.DefaultID() == "" {
+		t.Fatal("fixture needs an unrelated default")
+	}
+	const old = "openai-codex@default/openai-codex/gpt-6-luna"
+	_, err := stack.composition.sessions.UpdateState(ctx, session.UpdateStateRequest{
+		SessionRef: active.SessionRef, MutationGuard: session.ControlMutationGuard(session.ControlMutationPurposeConfiguration),
+		Update: func(state map[string]any) (map[string]any, error) {
+			return withSessionModel(state, old, "high", true), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, _, err := stack.sessionRuntimes.activateSession(ctx, active.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := stack.composition.sessions.SnapshotState(ctx, active.SessionRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kernelimpl.CurrentModelAlias(state); got != old {
+		t.Fatalf("silently changed retired selection to %q", got)
+	}
+	if _, err = runtime.instance.currentGateway().Resolver().ResolveTurn(ctx, kernelimpl.TurnIntent{SessionRef: active.SessionRef}); err == nil || !strings.Contains(err.Error(), old) {
+		t.Fatalf("retired session routed or failed for unrelated reason: %v", err)
+	}
+	if _, err = stack.composition.lookup.ResolveModel(ctx, old, 0); err == nil {
+		t.Fatal("retired model resolved")
 	}
 }

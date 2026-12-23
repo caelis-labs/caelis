@@ -7,11 +7,11 @@ import (
 )
 
 const (
-	// CodexOAuthBaseURL is the fixed ChatGPT Codex Responses API root used by
+	// ChatGPTOAuthBaseURL is the fixed ChatGPT Responses API root used by
 	// the maintained subscription-backed provider.
-	CodexOAuthBaseURL = "https://chatgpt.com/backend-api/codex"
-	// CodexOAuthCredentialRef selects the one Control-owned Codex OAuth account.
-	CodexOAuthCredentialRef = "codex:default"
+	ChatGPTOAuthBaseURL = "https://api.openai.com/v1"
+	// ChatGPTOAuthCredentialRef selects the one Control-owned ChatGPT OAuth account.
+	ChatGPTOAuthCredentialRef = "chatgpt:default"
 	// GrokOAuthBaseURL is the fixed Grok Build Responses API root used by the
 	// subscription-backed Grok OAuth provider.
 	GrokOAuthBaseURL = "https://cli-chat-proxy.grok.com/v1"
@@ -30,9 +30,8 @@ const (
 type AuthFlow string
 
 const (
-	// AuthFlowCodexOAuth uses the public Codex CLI OAuth client with browser and
-	// device-code login modes.
-	AuthFlowCodexOAuth AuthFlow = "codex_oauth"
+	// AuthFlowChatGPTOAuth uses Sign in with ChatGPT and browser PKCE.
+	AuthFlowChatGPTOAuth AuthFlow = "chatgpt_oauth"
 	// AuthFlowGrokOAuth uses xAI's public Grok Build OAuth client with browser
 	// PKCE and device-code login modes.
 	AuthFlowGrokOAuth AuthFlow = "grok_oauth"
@@ -71,7 +70,7 @@ type ProviderTemplate struct {
 }
 
 var providerTemplates = []ProviderTemplate{
-	{Label: "codex", Provider: "openai-codex", API: model.APIOpenAICodex, AuthType: model.AuthOAuthToken, AuthFlow: AuthFlowCodexOAuth, AuthDisplay: "browser/device oauth", Description: "Sign in with ChatGPT", DefaultBaseURL: CodexOAuthBaseURL, DefaultContextWindowTokens: 258400, DefaultMaxOutputTokens: 32768},
+	{Label: "chatgpt", Provider: "chatgpt", API: model.APIChatGPT, AuthType: model.AuthOAuthToken, AuthFlow: AuthFlowChatGPTOAuth, AuthDisplay: "browser oauth", Description: "Continue with ChatGPT", DefaultBaseURL: ChatGPTOAuthBaseURL, DefaultContextWindowTokens: 258400, DefaultMaxOutputTokens: 32768},
 	{Label: "grok", Provider: "xai", API: model.APIXAIResponses, AuthType: model.AuthOAuthToken, AuthFlow: AuthFlowGrokOAuth, AuthDisplay: "browser/device oauth", Description: "Sign in with Grok", DefaultBaseURL: GrokOAuthBaseURL, DefaultContextWindowTokens: 500000, DefaultMaxOutputTokens: 32768},
 	{Label: "deepseek", Provider: "deepseek", API: model.APIDeepSeek, AuthType: model.AuthAPIKey, Description: "Connect with a DeepSeek API key", DefaultBaseURL: "https://api.deepseek.com/anthropic", DefaultBaseURLAliases: []string{"https://api.deepseek.com/v1"}, DefaultContextWindowTokens: 1048576},
 	{Label: "xiaomi", Provider: "xiaomi", API: model.APIMimo, AuthType: model.AuthAPIKey, Description: "MiMo API and Token Plan endpoints", DefaultEndpointID: "api-cn", DefaultBaseURL: XiaomiAPIBaseURL, DefaultContextWindowTokens: 262144, Endpoints: []EndpointTemplate{

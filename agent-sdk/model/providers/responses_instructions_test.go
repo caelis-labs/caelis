@@ -25,8 +25,8 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 		{"OpenAI explicit", "openai", defaultOpenAIResponsesBaseURL + "/", "gpt-6.2-astra", "https://api.openai.com/v1/responses", model.APIOpenAI, responsesOrderedInstructions},
 		{"OpenAI older model", "openai", "", "gpt-6.1-sol", "https://api.openai.com/v1/responses", model.APIOpenAI, responsesOrderedInstructions},
 		{"OpenAI proxy", "openai", "https://api.openai.com.example.test/v1", "gpt-6.2-sol", "https://api.openai.com.example.test/v1/responses", model.APIOpenAI, responsesTopLevelInstructions},
-		{"Codex OAuth", "openai-codex", "", "gpt-6.2-sol", "https://chatgpt.com/backend-api/codex/responses", model.APIOpenAICodex, responsesOrderedInstructions},
-		{"Codex proxy", "openai-codex", "https://codex.example.test", "gpt-6.2-sol", "https://codex.example.test/responses", model.APIOpenAICodex, responsesTopLevelInstructions},
+		{"ChatGPT OAuth", "chatgpt", "", "gpt-6.2-sol", "https://api.openai.com/v1/responses", model.APIChatGPT, responsesOrderedInstructions},
+		{"ChatGPT proxy", "chatgpt", "https://codex.example.test", "gpt-6.2-sol", "https://codex.example.test/responses", model.APIChatGPT, responsesTopLevelInstructions},
 		{"compatible", "custom", "https://compat.example.test/v1", "gpt-6.2-sol", "https://compat.example.test/v1/responses", model.APIOpenAIResponses, responsesTopLevelInstructions},
 		{"Magpie unqualified", "magpie", "http://127.0.0.1:3425/v1", "gpt-6.2-sol", "http://127.0.0.1:3425/v1/responses", model.APIOpenAIResponses, responsesTopLevelInstructions},
 		{"Magpie Codex", "magpie", "http://127.0.0.1:3425/v1", "codex/gpt-6-luna", "http://127.0.0.1:3425/v1/responses", model.APIOpenAIResponses, responsesOrderedInstructions},
@@ -39,7 +39,7 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 			type requestBody struct {
 				Input        []json.RawMessage `json:"input"`
 				Instructions *string           `json:"instructions"`
-				Tools        []openAICodexTool `json:"tools"`
+				Tools        []chatGPTTool     `json:"tools"`
 				PromptCache  string            `json:"prompt_cache_key"`
 				Store        *bool             `json:"store"`
 				Stream       bool              `json:"stream"`
@@ -50,8 +50,8 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 				if r.Method != http.MethodPost || r.URL.String() != tc.endpoint {
 					t.Errorf("method/endpoint = %s %s, want POST %s", r.Method, r.URL, tc.endpoint)
 				}
-				if tc.api == model.APIOpenAICodex && (r.Header.Get("Authorization") != "Bearer access-token" || r.Header.Get("ChatGPT-Account-Id") != "account-1" || r.Header.Get("session-id") != "caelis-session-1") {
-					t.Error("Codex OAuth request lost authenticated account or Session affinity headers")
+				if tc.api == model.APIChatGPT && (r.Header.Get("Authorization") != "Bearer access-token" || r.Header.Get("ChatGPT-Account-Id") != "" || r.Header.Get("session-id") != "caelis-session-1") {
+					t.Error("ChatGPT OAuth request lost authenticated account or Session affinity headers")
 				}
 				var body requestBody
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -74,17 +74,17 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 				response := openAIResponsesCompletedJSON(tc.modelName, "ok")
 				if body.Stream {
 					w.Header().Set("Content-Type", "text/event-stream")
-					writeOpenAICodexSSE(t, w, map[string]any{"type": "response.completed", "response": response})
+					writeChatGPTSSE(t, w, map[string]any{"type": "response.completed", "response": response})
 				} else {
 					writeOpenAIResponsesJSON(t, w, response)
 				}
 			}))
 			client := fixture.Client()
 			auth := AuthConfig{Type: model.AuthAPIKey, Token: "fixture"}
-			if tc.api == model.APIOpenAICodex || tc.api == model.APIXAIResponses {
+			if tc.api == model.APIChatGPT || tc.api == model.APIXAIResponses {
 				auth = AuthConfig{Type: model.AuthOAuthToken}
-				if tc.api == model.APIOpenAICodex {
-					client.Transport = openAICodexTestAuthTransport{base: client.Transport}
+				if tc.api == model.APIChatGPT {
+					client.Transport = chatGPTTestAuthTransport{base: client.Transport}
 				}
 			}
 			llm, err := New(Config{Provider: tc.provider, API: tc.api, BaseURL: tc.baseURL, Model: tc.modelName, HTTPClient: client, Auth: auth})
@@ -92,7 +92,7 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			replay := model.NewReasoningPart("", model.ReasoningVisibilityTokenOnly)
-			replay.Reasoning.Replay = &model.ReplayMeta{Provider: tc.provider, Kind: openAICodexReplayKind, Token: "encrypted-state"}
+			replay.Reasoning.Replay = &model.ReplayMeta{Provider: tc.provider, Kind: chatGPTReplayKind, Token: "encrypted-state"}
 			request := model.Request{
 				BaseInstructionCount: 2,
 				Instructions:         []model.Part{model.NewTextPart(base), model.NewTextPart(skills)},
@@ -111,7 +111,7 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 					request.Messages = append(request.Messages, model.NewTextMessage(model.RoleUser, "continue"))
 					request.Instructions = append(request.Instructions, model.NewTextPart("repair the tool call"))
 				}
-				if _, _, _, err := collectOpenAICodexTestResponse(llm, &request); err != nil {
+				if _, _, _, err := collectChatGPTTestResponse(llm, &request); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -122,13 +122,19 @@ func TestResponsesInstructionPlacementOnWire(t *testing.T) {
 				t.Fatal("continuation moved existing input items")
 			}
 			for i, body := range bodies {
+				if tc.api == model.APIChatGPT {
+					if len(body.Tools) != 1 || body.Tools[0].Type != "namespace" {
+						t.Fatal("missing function namespace")
+					}
+					body.Tools = body.Tools[0].Tools
+				}
 				if body.Store == nil || *body.Store || body.ToolChoice != "auto" || len(body.Tools) != 2 || body.Tools[0].Name != "z_lookup" || body.Tools[1].Name != "a_read" {
 					t.Fatalf("request settings = %+v", body)
 				}
-				if tc.api == model.APIOpenAICodex && !body.Stream {
-					t.Fatal("Codex did not stream")
+				if tc.api == model.APIChatGPT && !body.Stream {
+					t.Fatal("ChatGPT did not stream")
 				}
-				if tc.placement == responsesOrderedInstructions || tc.api == model.APIOpenAICodex {
+				if tc.placement == responsesOrderedInstructions || tc.api == model.APIChatGPT {
 					if body.PromptCache != "caelis-session-1" {
 						t.Fatalf("affinity = %q", body.PromptCache)
 					}

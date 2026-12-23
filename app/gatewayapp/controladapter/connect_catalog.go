@@ -433,7 +433,7 @@ func buildConnectModelChoices(provider string, fallbackModels []modelconfig.Sele
 		}
 		out = append(out, connectModelChoice{
 			Name:             name,
-			Display:          connectDisplayModelRef(provider, name),
+			Display:          firstNonEmpty(modelChoice.DisplayName, connectDisplayModelRef(provider, name)),
 			Detail:           strings.TrimSpace(detail),
 			MetadataComplete: modelChoice.MetadataComplete,
 			ImageInputKnown:  modelChoice.ImageInputKnown,
@@ -489,6 +489,9 @@ func connectModelDefaults(ctx context.Context, driver *assembler, payload connec
 		if entry.Name == payload.Model {
 			return entry.Defaults, nil
 		}
+	}
+	if payload.Provider == "chatgpt" {
+		return modelconfig.ModelDefaults{}, fmt.Errorf("model is not in the ChatGPT account catalog")
 	}
 	return modelconfig.ResolveModelDefaultsForEndpoint(payload.Provider, payload.BaseURL, payload.Model)
 }

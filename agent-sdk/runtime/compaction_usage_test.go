@@ -165,7 +165,7 @@ func TestComputeUsageSnapshotForModelIgnoresNewerDifferentModelBaseline(t *testi
 		}
 	}
 	events := []*session.Event{
-		assistantEvent("main-usage", "openai-codex", "gpt-main", 80_000),
+		assistantEvent("main-usage", "chatgpt", "gpt-main", 80_000),
 		assistantEvent("guardian-usage", "deepseek", "guardian", 25_941),
 	}
 
@@ -173,7 +173,7 @@ func TestComputeUsageSnapshotForModelIgnoresNewerDifferentModelBaseline(t *testi
 		events,
 		258_400,
 		CompactionConfig{},
-		"openai-codex",
+		"chatgpt",
 		"gpt-main",
 		estimatePromptEventTokens,
 	)
@@ -204,7 +204,7 @@ func TestComputeUsageSnapshotForModelUsesRecordedRequestPrefixWithoutProviderUsa
 			Visibility: session.VisibilityCanonical,
 			Message:    &assistant,
 			Invocation: &session.EventInvocation{
-				Provider:                "openai-codex",
+				Provider:                "chatgpt",
 				Model:                   "gpt-main",
 				PromptPrefixFingerprint: "sha256:actual-request",
 				PromptPrefixTokens:      777,
@@ -216,7 +216,7 @@ func TestComputeUsageSnapshotForModelUsesRecordedRequestPrefixWithoutProviderUsa
 		events,
 		258_400,
 		CompactionConfig{EstimatedPromptPrefixTokens: 12_345},
-		"openai-codex",
+		"chatgpt",
 		"gpt-main",
 		estimatePromptEventTokens,
 	)
@@ -244,7 +244,7 @@ func TestComputeUsageSnapshotForModelKeepsRecordedPrefixAcrossCompact(t *testing
 			Visibility: session.VisibilityCanonical,
 			Message:    &assistant,
 			Invocation: &session.EventInvocation{
-				Provider:           "openai-codex",
+				Provider:           "chatgpt",
 				Model:              "gpt-main",
 				PromptPrefixTokens: 777,
 			},
@@ -262,7 +262,7 @@ func TestComputeUsageSnapshotForModelKeepsRecordedPrefixAcrossCompact(t *testing
 		events,
 		258_400,
 		CompactionConfig{EstimatedPromptPrefixTokens: 12_345},
-		"openai-codex",
+		"chatgpt",
 		"gpt-main",
 		estimatePromptEventTokens,
 	)
@@ -303,7 +303,7 @@ func TestComputeUsageSnapshotForModelDoesNotReuseDifferentModelRequestPrefix(t *
 		events,
 		258_400,
 		CompactionConfig{EstimatedPromptPrefixTokens: 321},
-		"openai-codex",
+		"chatgpt",
 		"gpt-main",
 		estimatePromptEventTokens,
 	)
@@ -522,7 +522,7 @@ func TestUsageForModelRequestKeepsProviderUsageAuthoritative(t *testing.T) {
 	assistant := assistantEvent("provider baseline")
 	assistant.ID = "a1"
 	assistant.Invocation = &session.EventInvocation{
-		Provider:                "openai-codex",
+		Provider:                "chatgpt",
 		Model:                   "gpt-5.6-sol",
 		PromptPrefixFingerprint: prefix.Fingerprint,
 		PromptPrefixTokens:      prefix.Tokens,
@@ -539,7 +539,7 @@ func TestUsageForModelRequestKeepsProviderUsageAuthoritative(t *testing.T) {
 	fresh.ID = "u2"
 	usage, _ := usageForModelRequest([]*session.Event{user, assistant, fresh}, identifiedCompactionModel{
 		staticModel:  staticModel{text: "ok"},
-		providerName: "openai-codex",
+		providerName: "chatgpt",
 		modelName:    "gpt-5.6-sol",
 	}, req, CompactionConfig{
 		DefaultContextWindowTokens: 1000,
@@ -570,7 +570,7 @@ func TestUsageForModelRequestAdjustsOnlyChangedPrefix(t *testing.T) {
 	assistant := assistantEvent("provider baseline")
 	assistant.ID = "a1"
 	assistant.Invocation = &session.EventInvocation{
-		Provider:                "openai-codex",
+		Provider:                "chatgpt",
 		Model:                   "gpt-5.6-sol",
 		PromptPrefixFingerprint: previousPrefix.Fingerprint,
 		PromptPrefixTokens:      previousPrefix.Tokens,
@@ -594,7 +594,7 @@ func TestUsageForModelRequestAdjustsOnlyChangedPrefix(t *testing.T) {
 	currentPrefix := requestmeta.ForRequest(currentRequest)
 	modelIdentity := identifiedCompactionModel{
 		staticModel:  staticModel{text: "ok"},
-		providerName: "openai-codex",
+		providerName: "chatgpt",
 		modelName:    "gpt-5.6-sol",
 	}
 	baseUsage := snapshotUsageWithResolvedWindowUsing(
@@ -787,7 +787,7 @@ func TestAPICacheAccountingSurvivesContextRoundTrip(t *testing.T) {
 		{model.APIAnthropic, "anthropic"},
 		{model.APIAnthropicCompatible, "custom"},
 		{model.APIOpenAI, "openai"},
-		{model.APIOpenAICodex, "openai-codex"},
+		{model.APIChatGPT, "chatgpt"},
 		{model.APIOpenAIResponses, "custom"},
 		// API accounting must override even a conflicting provider label.
 		{model.APIOpenAIResponses, "anthropic"},
@@ -821,7 +821,7 @@ func TestAPICacheAccountingSurvivesContextRoundTrip(t *testing.T) {
 				}
 				auth := providers.AuthConfig{Type: model.AuthAPIKey, Token: "fixture"}
 				contentType := "application/json"
-				if route.api == model.APIOpenAICodex {
+				if route.api == model.APIChatGPT {
 					auth = providers.AuthConfig{Type: model.AuthOAuthToken}
 					contentType = "text/event-stream"
 					wire = `data: {"type":"response.completed","response":` + wire + "}\n\n"

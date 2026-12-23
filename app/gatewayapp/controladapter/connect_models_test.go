@@ -12,6 +12,17 @@ import (
 	"github.com/caelis-labs/caelis/internal/controlprompt/connectwizard"
 )
 
+func accountFixture(ctx context.Context, req modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
+	if req.Provider != "chatgpt" {
+		return modelconfig.SelectableModels(ctx, req)
+	}
+	var rows []modelconfig.SelectableModel
+	for _, name := range modelcatalog.ListRecommendedModels("chatgpt") {
+		rows = append(rows, modelconfig.SelectableModel{Name: name})
+	}
+	return rows, nil
+}
+
 func TestConnectModelCompletionOmitsConnectedModelsOnSelectedEndpoint(t *testing.T) {
 	t.Parallel()
 
@@ -23,17 +34,17 @@ func TestConnectModelCompletionOmitsConnectedModelsOnSelectedEndpoint(t *testing
 		baseURL    string
 		wantModel  bool
 	}{
-		{name: "default endpoint", configured: ModelChoice{Provider: "openai-codex", Model: "gpt-6-astra", BaseURL: modelconfig.CodexOAuthBaseURL}},
-		{name: "implicit default", configured: ModelChoice{Provider: "openai-codex", Model: "gpt-6-astra"}, baseURL: modelconfig.CodexOAuthBaseURL},
-		{name: "normalized identity", configured: ModelChoice{Provider: " OPENAI-CODEX ", Model: " GPT-6-ASTRA ", BaseURL: modelconfig.CodexOAuthBaseURL + "/"}},
-		{name: "other provider", configured: ModelChoice{Provider: "openai", Model: "gpt-6-astra", BaseURL: modelconfig.CodexOAuthBaseURL}, wantModel: true},
-		{name: "other endpoint", configured: ModelChoice{Provider: "openai-codex", Model: "gpt-6-astra", BaseURL: "https://proxy.example.test/v1"}, wantModel: true},
-		{name: "ACP model", configured: ModelChoice{Backend: "acp", Provider: "openai-codex", Model: "gpt-6-astra"}, wantModel: true},
+		{name: "default endpoint", configured: ModelChoice{Provider: "chatgpt", Model: "gpt-6-astra", BaseURL: modelconfig.ChatGPTOAuthBaseURL}},
+		{name: "implicit default", configured: ModelChoice{Provider: "chatgpt", Model: "gpt-6-astra"}, baseURL: modelconfig.ChatGPTOAuthBaseURL},
+		{name: "normalized identity", configured: ModelChoice{Provider: " CHATGPT ", Model: " GPT-6-ASTRA ", BaseURL: modelconfig.ChatGPTOAuthBaseURL + "/"}},
+		{name: "other provider", configured: ModelChoice{Provider: "openai", Model: "gpt-6-astra", BaseURL: modelconfig.ChatGPTOAuthBaseURL}, wantModel: true},
+		{name: "other endpoint", configured: ModelChoice{Provider: "chatgpt", Model: "gpt-6-astra", BaseURL: "https://proxy.example.test/v1"}, wantModel: true},
+		{name: "ACP model", configured: ModelChoice{Backend: "acp", Provider: "chatgpt", Model: "gpt-6-astra"}, wantModel: true},
 		{name: "maintained endpoint alias", provider: "deepseek", model: "deepseek-v4-pro", configured: ModelChoice{Provider: "deepseek", Model: "deepseek-v4-pro", BaseURL: "https://api.deepseek.com/v1"}},
 		{name: "alias selected", provider: "deepseek", model: "deepseek-v4-pro", baseURL: "https://api.deepseek.com/v1", configured: ModelChoice{Provider: "deepseek", Model: "deepseek-v4-pro", BaseURL: "https://api.deepseek.com/anthropic"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+			driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{ConnectionModelsFn: accountFixture,
 				ListChoicesFn: func(_ context.Context, ref session.SessionRef) ([]ModelChoice, error) {
 					if ref.SessionID != "" {
 						t.Fatalf("Connect catalog requested Session override %q", ref.SessionID)
@@ -41,7 +52,7 @@ func TestConnectModelCompletionOmitsConnectedModelsOnSelectedEndpoint(t *testing
 					return []ModelChoice{tt.configured}, nil
 				},
 			}}, "", "")
-			state := connectwizard.ConnectWizardState{Provider: firstNonEmpty(tt.provider, "codex"), BaseURL: tt.baseURL}
+			state := connectwizard.ConnectWizardState{Provider: firstNonEmpty(tt.provider, "chatgpt"), BaseURL: tt.baseURL}
 			modelName := firstNonEmpty(tt.model, "gpt-6-astra")
 			models, err := driver.CompleteSlashArg(context.Background(), "connect-model:"+state.EncodeCompletionState(), modelName, 20)
 			if err != nil {
@@ -57,18 +68,18 @@ func TestConnectModelCompletionOmitsConnectedModelsOnSelectedEndpoint(t *testing
 func TestConnectModelCompletionRefreshesAfterConnectAndDisconnect(t *testing.T) {
 	t.Parallel()
 
-	const provider = "openai-codex"
+	const provider = "chatgpt"
 	recommended := modelcatalog.ListRecommendedModels(provider)
 	if len(recommended) < 4 {
 		t.Fatal("test requires four subscription recommendations")
 	}
 	configured := []ModelChoice{{Provider: provider, Model: recommended[0]}}
-	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{ConnectionModelsFn: accountFixture,
 		ListChoicesFn: func(context.Context, session.SessionRef) ([]ModelChoice, error) {
 			return slices.Clone(configured), nil
 		},
 	}}, "", "")
-	state := connectwizard.ConnectWizardState{Provider: "openai-codex"}
+	state := connectwizard.ConnectWizardState{Provider: "chatgpt"}
 	command := "connect-model:" + state.EncodeCompletionState()
 	assertFirst := func(want string) {
 		t.Helper()
@@ -93,12 +104,12 @@ func TestConnectModelCompletionReportsConfiguredCatalogFailure(t *testing.T) {
 	t.Parallel()
 
 	wantErr := errors.New("configured catalog unavailable")
-	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{ConnectionModelsFn: accountFixture,
 		ListChoicesFn: func(context.Context, session.SessionRef) ([]ModelChoice, error) {
 			return nil, wantErr
 		},
 	}}, "", "")
-	state := connectwizard.ConnectWizardState{Provider: "codex"}
+	state := connectwizard.ConnectWizardState{Provider: "chatgpt"}
 	models, err := driver.CompleteSlashArg(context.Background(), "connect-model:"+state.EncodeCompletionState(), "", 20)
 	if !errors.Is(err, wantErr) || len(models) != 0 {
 		t.Fatalf("model candidates = %#v, error = %v; want catalog failure", models, err)

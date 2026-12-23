@@ -1,6 +1,9 @@
-package codexauth
+package chatgptauth
 
 import "github.com/caelis-labs/caelis/agent-sdk/errorcode"
+
+// ErrAuthorizationDenied reports a validated OAuth denial before code exchange.
+var ErrAuthorizationDenied = errorcode.New(errorcode.PermissionDenied, "ChatGPT authorization denied")
 
 type terminalAuthenticationError struct {
 	cause error
@@ -8,7 +11,7 @@ type terminalAuthenticationError struct {
 
 func (e *terminalAuthenticationError) Error() string {
 	if e == nil || e.cause == nil {
-		return "codex oauth authentication failed"
+		return "chatgpt oauth authentication failed"
 	}
 	return e.cause.Error()
 }

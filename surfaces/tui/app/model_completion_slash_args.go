@@ -393,15 +393,23 @@ func asyncSlashArgCatalogKey(command string) string {
 	}, "\x00")
 }
 
+func connectModelPayload(command string) (connectwizard.ConnectWizardState, bool) {
+	prefix, payload, _ := strings.Cut(strings.TrimSpace(command), ":")
+	if prefix != "connect-model" && prefix != "connect-models" {
+		return connectwizard.ConnectWizardState{}, false
+	}
+	return connectwizard.ParseConnectWizardStatePayload(payload), true
+}
+
 func isAsyncSlashArgCommand(command string) bool {
 	command = strings.TrimSpace(command)
 	if command == "connect-options" || strings.HasPrefix(command, "connect-acp-model:") {
 		return true
 	}
-	if !strings.HasPrefix(command, "connect-model:") {
+	payload, ok := connectModelPayload(command)
+	if !ok {
 		return false
 	}
-	payload := connectwizard.ParseConnectWizardStatePayload(strings.TrimPrefix(command, "connect-model:"))
 	template, ok := modelconfig.LookupProvider(payload.Provider)
 	return ok && template.AuthFlow != ""
 }
@@ -410,8 +418,7 @@ func slashArgLoadLabel(command string) string {
 	if command == "connect-options" {
 		return "Loading connection options"
 	}
-	if strings.HasPrefix(strings.TrimSpace(command), "connect-model:") {
-		payload := connectwizard.ParseConnectWizardStatePayload(strings.TrimPrefix(strings.TrimSpace(command), "connect-model:"))
+	if payload, ok := connectModelPayload(command); ok {
 		provider := strings.TrimSpace(payload.Provider)
 		if provider == "" {
 			provider = "model provider"
@@ -428,7 +435,7 @@ func slashArgLoadLabel(command string) string {
 }
 
 func slashArgLoadFailureLabel(command string) string {
-	if strings.HasPrefix(strings.TrimSpace(command), "connect-model:") {
+	if _, ok := connectModelPayload(command); ok {
 		return "Model provider sign-in failed"
 	}
 	return "ACP Agent setup failed"
@@ -447,7 +454,7 @@ func shouldStopACPSetupAfterLoadError(command string, err error) bool {
 }
 
 func slashArgLoadCancelLabel(command string) string {
-	if strings.HasPrefix(strings.TrimSpace(command), "connect-model:") {
+	if _, ok := connectModelPayload(command); ok {
 		return "Model provider sign-in canceled."
 	}
 	return "ACP Agent setup canceled; no incomplete installation was activated."

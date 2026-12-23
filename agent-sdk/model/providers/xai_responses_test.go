@@ -69,7 +69,7 @@ func TestXAIResponsesToolLoopPreservesEncryptedReasoning(t *testing.T) {
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		if requestCount.Add(1) == 1 {
-			writeOpenAICodexSSE(t, w,
+			writeChatGPTSSE(t, w,
 				map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "summary": []any{}}},
 				map[string]any{"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "checking"},
 				map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "encrypted_content": "xai-encrypted", "summary": []any{map[string]any{"type": "summary_text", "text": "checking"}}}},
@@ -87,7 +87,7 @@ func TestXAIResponsesToolLoopPreservesEncryptedReasoning(t *testing.T) {
 			)
 			return
 		}
-		writeOpenAICodexSSE(t, w,
+		writeChatGPTSSE(t, w,
 			map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "msg_2", "type": "message", "content": []any{}}},
 			map[string]any{"type": "response.output_text.delta", "item_id": "msg_2", "output_index": 0, "delta": "sunny"},
 			map[string]any{"type": "response.completed", "response": map[string]any{
@@ -135,7 +135,7 @@ func TestXAIResponsesToolLoopPreservesEncryptedReasoning(t *testing.T) {
 		t.Fatalf("CapabilitiesOf(xai/grok-4.5) = %#v, %v", capabilities, ok)
 	}
 	tool := model.NewFunctionToolSpec("lookup", "lookup weather", map[string]any{"type": "object"})
-	first, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{
+	first, _, _, err := collectChatGPTTestResponse(llm, &model.Request{
 		Messages:  []model.Message{model.NewTextMessage(model.RoleUser, "check weather")},
 		Tools:     []model.ToolSpec{tool},
 		Reasoning: model.ReasoningConfig{Effort: "high"},
@@ -156,7 +156,7 @@ func TestXAIResponsesToolLoopPreservesEncryptedReasoning(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("tool calls = %#v", calls)
 	}
-	second, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{
+	second, _, _, err := collectChatGPTTestResponse(llm, &model.Request{
 		Messages: []model.Message{
 			model.NewTextMessage(model.RoleUser, "check weather"),
 			first.Message,

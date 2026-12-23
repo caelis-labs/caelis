@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -48,6 +49,38 @@ func (a *SessionClientAdapter) configureSessionMode(ctx context.Context, mode st
 		Mode: strings.TrimSpace(mode),
 	})
 	return a.observeCommittedSessionConfiguration(ctx, "session mode", result, err)
+}
+
+func (a *SessionClientAdapter) authenticateChatGPT(ctx context.Context) error {
+	if a.configClient == nil || a.statusClient == nil || a.sessionClient == nil {
+		return errors.New("ChatGPT sign-in requires a Control Host")
+	}
+	info, err := a.sessionClient.Initialize(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(info.Capabilities, appserver.CapabilityChatGPTSignIn) {
+		return errors.New("upgrade the Control Host to sign in with ChatGPT")
+	}
+	before, err := a.addressedStatus(ctx, "", false)
+	if err != nil {
+		return err
+	}
+	result, err := a.configClient.ConnectModel(ctx, appserver.ConnectModelRequest{
+		WriteBase: appserver.WriteBase{
+			OperationID:      "chatgpt-sign-in-" + uuid.NewString(),
+			ExpectedRevision: &before.Configuration.Revision,
+		},
+		Config:           appserver.ConnectConfig{Provider: "chatgpt"},
+		AuthenticateOnly: true,
+	})
+	if err == nil && result.Outcome == appserver.OutcomeCommitted {
+		return nil
+	}
+	if err == nil {
+		err = fmt.Errorf("ChatGPT sign-in outcome is %q", result.Outcome)
+	}
+	return &appserver.CommandReceiptError{Receipt: result, Err: err}
 }
 
 func (a *SessionClientAdapter) Connect(ctx context.Context, config controlprompt.ConnectConfig) (controlstatus.StatusSnapshot, error) {

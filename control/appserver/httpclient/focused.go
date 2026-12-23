@@ -113,6 +113,9 @@ func (c *Client) ConfigureSessionPresentation(ctx context.Context, req appserver
 	return c.doCommand(ctx, http.MethodPost, path, req.WriteBase, req)
 }
 func (c *Client) ConnectModel(ctx context.Context, req appserver.ConnectModelRequest) (appserver.CommandResult, error) {
+	if req.AuthenticateOnly {
+		return c.authenticateModel(ctx, req)
+	}
 	return c.doCommand(ctx, http.MethodPost, "/configuration/connect-model", req.WriteBase, req)
 }
 func (c *Client) UseModel(ctx context.Context, req appserver.UseModelRequest) (appserver.CommandResult, error) {

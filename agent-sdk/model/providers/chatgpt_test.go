@@ -18,11 +18,16 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
-const codexTestPixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+const chatgptTestPixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
-func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
+func TestChatGPTToolLoopPreservesEncryptedReasoning(t *testing.T) {
 	t.Parallel()
 
+	for _, name := range []string{"lookup", "mcp__plugin__server__lookup"} {
+		t.Run(name, func(t *testing.T) { checkChatGPTToolLoop(t, name) })
+	}
+}
+func checkChatGPTToolLoop(t *testing.T, name string) {
 	var mu sync.Mutex
 	var bodies []map[string]any
 	var requestCount atomic.Int32
@@ -35,9 +40,6 @@ func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer access-token" {
 			t.Errorf("Authorization = %q, want injected bearer", got)
-		}
-		if got := r.Header.Get("ChatGPT-Account-Id"); got != "account-1" {
-			t.Errorf("ChatGPT-Account-Id = %q, want account-1", got)
 		}
 		if got := r.Header.Get("session-id"); got != "caelis-session-1" {
 			t.Errorf("session-id = %q, want caelis-session-1", got)
@@ -53,26 +55,26 @@ func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		if requestCount.Add(1) == 1 {
-			writeOpenAICodexSSE(t, w,
+			writeChatGPTSSE(t, w,
 				map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "summary": []any{}}},
 				map[string]any{"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "checking"},
 				map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "encrypted_content": "encrypted-state", "summary": []any{map[string]any{"type": "summary_text", "text": "checking"}}}},
-				map[string]any{"type": "response.output_item.added", "output_index": 1, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": ""}},
+				map[string]any{"type": "response.output_item.added", "output_index": 1, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": name, "namespace": "caelis", "arguments": ""}},
 				map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 1, "delta": "{\"query\":"},
 				map[string]any{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 1, "delta": "\"weather\"}"},
-				map[string]any{"type": "response.output_item.done", "output_index": 1, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "lookup"}},
+				map[string]any{"type": "response.output_item.done", "output_index": 1, "item": map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": name, "namespace": "caelis"}},
 				map[string]any{"type": "response.completed", "response": map[string]any{
 					"model": "gpt-5.4", "status": "completed",
 					"output": []any{
 						map[string]any{"id": "rs_1", "type": "reasoning", "encrypted_content": "encrypted-state", "summary": []any{map[string]any{"type": "summary_text", "text": "checking"}}},
-						map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": "lookup"},
+						map[string]any{"id": "fc_1", "type": "function_call", "call_id": "call_1", "name": name, "namespace": "caelis"},
 					},
 					"usage": map[string]any{"input_tokens": 20, "input_tokens_details": map[string]any{"cached_tokens": 5}, "output_tokens": 8, "output_tokens_details": map[string]any{"reasoning_tokens": 3}, "total_tokens": 28},
 				}},
 			)
 			return
 		}
-		writeOpenAICodexSSE(t, w,
+		writeChatGPTSSE(t, w,
 			map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "msg_2", "type": "message", "content": []any{}}},
 			map[string]any{"type": "response.output_text.delta", "item_id": "msg_2", "output_index": 0, "delta": "sunny"},
 			map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"id": "msg_2", "type": "message", "content": []any{map[string]any{"type": "output_text", "text": "sunny"}}}},
@@ -89,10 +91,10 @@ func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
 	defer server.Close()
 
 	client := server.Client()
-	client.Transport = openAICodexTestAuthTransport{base: client.Transport}
+	client.Transport = chatGPTTestAuthTransport{base: client.Transport}
 	llm, err := New(Config{
-		Provider:   "openai-codex",
-		API:        model.APIOpenAICodex,
+		Provider:   "chatgpt",
+		API:        model.APIChatGPT,
 		Model:      "gpt-5.4",
 		BaseURL:    server.URL,
 		HTTPClient: client,
@@ -106,14 +108,14 @@ func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
 	user := model.NewMessage(
 		model.RoleUser,
 		model.NewTextPart("check weather"),
-		model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: codexTestPixelPNG}, "image/png", "pixel.png"),
+		model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceInline, Data: chatgptTestPixelPNG}, "image/png", "pixel.png"),
 	)
-	toolSpec := model.NewFunctionToolSpec("lookup", "lookup weather", map[string]any{
+	toolSpec := model.NewFunctionToolSpec(name, "lookup weather", map[string]any{
 		"type":       "object",
 		"properties": map[string]any{"query": map[string]any{"type": "string"}},
 		"required":   []string{"query"},
 	})
-	first, reasoningDelta, toolStarted, err := collectOpenAICodexTestResponse(llm, &model.Request{
+	first, reasoningDelta, toolStarted, err := collectChatGPTTestResponse(llm, &model.Request{
 		Instructions: []model.Part{model.NewTextPart("use tools")},
 		Messages:     []model.Message{user},
 		Tools:        []model.ToolSpec{toolSpec},
@@ -134,16 +136,16 @@ func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
 		t.Fatalf("Usage = %+v", first.Usage)
 	}
 	reasoning := first.Message.ReasoningParts()
-	if len(reasoning) != 1 || reasoning[0].Replay == nil || reasoning[0].Replay.Token != "encrypted-state" || reasoning[0].Replay.Kind != openAICodexReplayKind {
+	if len(reasoning) != 1 || reasoning[0].Replay == nil || reasoning[0].Replay.Token != "encrypted-state" || reasoning[0].Replay.Kind != chatGPTReplayKind {
 		t.Fatalf("reasoning = %#v, want encrypted replay", reasoning)
 	}
 	calls := first.Message.ToolCalls()
-	if len(calls) != 1 || calls[0].ID != "call_1" || calls[0].Args != "{\"query\":\"weather\"}" {
+	if len(calls) != 1 || calls[0].Name != name || calls[0].ID != "call_1" || calls[0].Args != "{\"query\":\"weather\"}" {
 		t.Fatalf("tool calls = %#v", calls)
 	}
 
-	toolResult := model.NewMessage(model.RoleTool, model.NewToolResultJSONPart("call_1", "lookup", map[string]any{"weather": "sunny"}, false))
-	second, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{
+	toolResult := model.NewMessage(model.RoleTool, model.NewToolResultJSONPart("call_1", name, map[string]any{"weather": "sunny"}, false))
+	second, _, _, err := collectChatGPTTestResponse(llm, &model.Request{
 		Messages: []model.Message{user, first.Message, toolResult},
 		Tools:    []model.ToolSpec{toolSpec},
 		Stream:   true,
@@ -162,16 +164,16 @@ func TestOpenAICodexToolLoopPreservesEncryptedReasoning(t *testing.T) {
 	if len(gotBodies) != 2 {
 		t.Fatalf("request bodies = %d, want 2", len(gotBodies))
 	}
-	assertOpenAICodexFirstRequest(t, gotBodies[0])
-	assertOpenAICodexReplayRequest(t, gotBodies[1])
+	assertChatGPTFirstRequest(t, gotBodies[0], name)
+	assertChatGPTReplayRequest(t, gotBodies[1], name)
 }
 
-func TestOpenAICodexTokenOnlyReasoningAndPrematureEOF(t *testing.T) {
+func TestChatGPTTokenOnlyReasoningAndPrematureEOF(t *testing.T) {
 	t.Parallel()
 
-	accumulator := newOpenAIResponsesAccumulator(openAICodexReplayProvider)
-	accumulator.applyItem(openAICodexOutputItem{ID: "rs_1", Type: "reasoning", EncryptedContent: "opaque"}, 0)
-	accumulator.applyItem(openAICodexOutputItem{ID: "msg_1", Type: "message", Content: []openAICodexOutputContent{{Type: "output_text", Text: "done"}}}, 1)
+	accumulator := newOpenAIResponsesAccumulator(chatGPTReplayProvider)
+	accumulator.applyItem(chatGPTOutputItem{ID: "rs_1", Type: "reasoning", EncryptedContent: "opaque"}, 0)
+	accumulator.applyItem(chatGPTOutputItem{ID: "msg_1", Type: "message", Content: []chatGPTOutputContent{{Type: "output_text", Text: "done"}}}, 1)
 	message, err := accumulator.message(false)
 	if err != nil {
 		t.Fatalf("message() error = %v", err)
@@ -180,31 +182,31 @@ func TestOpenAICodexTokenOnlyReasoningAndPrematureEOF(t *testing.T) {
 	if len(reasoning) != 1 || reasoning[0].Visibility != model.ReasoningVisibilityTokenOnly || reasoning[0].Replay == nil || reasoning[0].Replay.Token != "opaque" {
 		t.Fatalf("reasoning = %#v, want token-only replay", reasoning)
 	}
-	_, inputs, err := openAIResponsesInputs(nil, []model.Message{message}, openAICodexReplayProvider)
+	_, inputs, err := openAIResponsesInputs(nil, []model.Message{message}, chatGPTReplayProvider)
 	if err != nil {
 		t.Fatalf("openAIResponsesInputs() error = %v", err)
 	}
 	if len(inputs) != 2 {
 		t.Fatalf("len(inputs) = %d, want reasoning + assistant", len(inputs))
 	}
-	replay, ok := inputs[0].(openAICodexReasoningInput)
+	replay, ok := inputs[0].(chatGPTReasoningInput)
 	if !ok || replay.EncryptedContent != "opaque" || len(replay.Summary) != 0 {
 		t.Fatalf("replay input = %#v", inputs[0])
 	}
 
 	server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		writeOpenAICodexSSE(t, w, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": "partial"})
+		writeChatGPTSSE(t, w, map[string]any{"type": "response.output_text.delta", "item_id": "msg_1", "delta": "partial"})
 	}))
 	defer server.Close()
-	llm := newOpenAICodex(Config{Provider: "openai-codex", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
-	_, _, _, err = collectOpenAICodexTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}, Stream: true})
+	llm := newChatGPT(Config{Provider: "chatgpt", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
+	_, _, _, err = collectChatGPTTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}, Stream: true})
 	if err == nil || !strings.Contains(err.Error(), "ended before a terminal response") {
 		t.Fatalf("Generate() error = %v, want premature EOF", err)
 	}
 }
 
-func TestOpenAICodexToolStrategyExplicitlyDowngradesStrict(t *testing.T) {
+func TestChatGPTToolStrategyExplicitlyDowngradesStrict(t *testing.T) {
 	t.Parallel()
 
 	spec := model.NewFunctionToolSpec("closed", "closed schema", map[string]any{
@@ -214,9 +216,9 @@ func TestOpenAICodexToolStrategyExplicitlyDowngradesStrict(t *testing.T) {
 		"additionalProperties": false,
 	})
 	spec.Function.Strict = true
-	tools := openAICodexTools([]model.ToolSpec{spec}, openAICodexStrictFunctionTools)
+	tools := chatGPTTools([]model.ToolSpec{spec}, chatGPTStrictFunctionTools)
 	if len(tools) != 1 || tools[0].Strict {
-		t.Fatalf("Codex tools = %#v, want explicit strict downgrade", tools)
+		t.Fatalf("ChatGPT tools = %#v, want explicit strict downgrade", tools)
 	}
 }
 
@@ -231,14 +233,14 @@ func TestOpenAIResponsesInputsCarryViewImageToolResult(t *testing.T) {
 	_, inputs, err := openAIResponsesInputs(nil, []model.Message{
 		assistant,
 		imageToolResultMessageForTest("call_image", "ViewImage"),
-	}, openAICodexReplayProvider)
+	}, chatGPTReplayProvider)
 	if err != nil {
 		t.Fatalf("openAIResponsesInputs() error = %v", err)
 	}
 	if len(inputs) != 2 {
 		t.Fatalf("Responses inputs = %#v, want function call and output", inputs)
 	}
-	output, ok := inputs[1].(openAICodexFunctionOutputInput)
+	output, ok := inputs[1].(chatGPTFunctionOutputInput)
 	if !ok || output.Type != "function_call_output" || output.CallID != "call_image" {
 		t.Fatalf("Responses function output = %#v", inputs[1])
 	}
@@ -246,7 +248,7 @@ func TestOpenAIResponsesInputsCarryViewImageToolResult(t *testing.T) {
 	if !ok || len(content) != 2 {
 		t.Fatalf("Responses function output content = %#v", output.Output)
 	}
-	image, ok := content[1].(openAICodexInputImage)
+	image, ok := content[1].(chatGPTInputImage)
 	if !ok || image.Type != "input_image" || image.ImageURL != "data:image/png;base64,aW1n" {
 		t.Fatalf("Responses function output image = %#v", content[1])
 	}
@@ -262,14 +264,14 @@ func TestOpenAIResponsesToolOutputPreservesTextImageAndStructuredReceiptOrder(t 
 			model.NewJSONPart(json.RawMessage(`{"outcome":"failed","structuredContent":{"reason":"not found"}}`)),
 		},
 	}})
-	_, inputs, err := openAIResponsesInputs(nil, []model.Message{assistant, result}, openAICodexReplayProvider)
+	_, inputs, err := openAIResponsesInputs(nil, []model.Message{assistant, result}, chatGPTReplayProvider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(inputs) != 2 {
 		t.Fatalf("inputs = %#v", inputs)
 	}
-	output, ok := inputs[1].(openAICodexFunctionOutputInput)
+	output, ok := inputs[1].(chatGPTFunctionOutputInput)
 	if !ok || output.CallID != "call-1" {
 		t.Fatalf("function output = %#v", inputs[1])
 	}
@@ -277,28 +279,28 @@ func TestOpenAIResponsesToolOutputPreservesTextImageAndStructuredReceiptOrder(t 
 	if !ok || len(parts) != 3 {
 		t.Fatalf("function content = %#v", output.Output)
 	}
-	if first, ok := parts[0].(openAICodexInputText); !ok || first.Text != "Evidence" {
+	if first, ok := parts[0].(chatGPTInputText); !ok || first.Text != "Evidence" {
 		t.Fatalf("first part = %#v", parts[0])
 	}
-	if image, ok := parts[1].(openAICodexInputImage); !ok || image.ImageURL != "data:image/png;base64,aW1n" {
+	if image, ok := parts[1].(chatGPTInputImage); !ok || image.ImageURL != "data:image/png;base64,aW1n" {
 		t.Fatalf("image part = %#v", parts[1])
 	}
-	if receipt, ok := parts[2].(openAICodexInputText); !ok || receipt.Text != `{"outcome":"failed","structuredContent":{"reason":"not found"}}` {
+	if receipt, ok := parts[2].(chatGPTInputText); !ok || receipt.Text != `{"outcome":"failed","structuredContent":{"reason":"not found"}}` {
 		t.Fatalf("receipt part = %#v", parts[2])
 	}
 }
 
-func TestOpenAICodexOutputTextPreservesURLCitations(t *testing.T) {
+func TestChatGPTOutputTextPreservesURLCitations(t *testing.T) {
 	t.Parallel()
 
-	accumulator := newOpenAIResponsesAccumulator(openAICodexReplayProvider)
-	accumulator.applyItem(openAICodexOutputItem{
+	accumulator := newOpenAIResponsesAccumulator(chatGPTReplayProvider)
+	accumulator.applyItem(chatGPTOutputItem{
 		ID:   "msg-cited",
 		Type: "message",
-		Content: []openAICodexOutputContent{{
+		Content: []chatGPTOutputContent{{
 			Type: "output_text",
 			Text: "OpenAI docs",
-			Annotations: []openAICodexURLAnnotation{{
+			Annotations: []chatGPTURLAnnotation{{
 				Type:       "url_citation",
 				URL:        "https://developers.openai.com/api/docs/guides/tools-web-search",
 				Title:      "Web search",
@@ -317,7 +319,7 @@ func TestOpenAICodexOutputTextPreservesURLCitations(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexErrorsAreClassified(t *testing.T) {
+func TestChatGPTErrorsAreClassified(t *testing.T) {
 	t.Parallel()
 
 	t.Run("http auth is terminal", func(t *testing.T) {
@@ -327,8 +329,8 @@ func TestOpenAICodexErrorsAreClassified(t *testing.T) {
 			http.Error(w, `{"error":"expired"}`, http.StatusUnauthorized)
 		}))
 		defer server.Close()
-		llm := newOpenAICodex(Config{Provider: "openai-codex", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
-		_, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}})
+		llm := newChatGPT(Config{Provider: "chatgpt", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
+		_, _, _, err := collectChatGPTTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}})
 		if !errorcode.Is(err, errorcode.Unauthenticated) || model.IsRetryableLLMError(err) {
 			t.Fatalf("error = %v code=%q retryable=%v", err, errorcode.CodeOf(err), model.IsRetryableLLMError(err))
 		}
@@ -340,18 +342,18 @@ func TestOpenAICodexErrorsAreClassified(t *testing.T) {
 	t.Run("stream context overflow", func(t *testing.T) {
 		server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			writeOpenAICodexSSE(t, w, map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"code": "context_length_exceeded", "message": "context is too long"}}})
+			writeChatGPTSSE(t, w, map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"code": "context_length_exceeded", "message": "context is too long"}}})
 		}))
 		defer server.Close()
-		llm := newOpenAICodex(Config{Provider: "openai-codex", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
-		_, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}})
+		llm := newChatGPT(Config{Provider: "chatgpt", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
+		_, _, _, err := collectChatGPTTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}})
 		if !model.IsContextOverflow(err) {
 			t.Fatalf("error = %v, want context overflow", err)
 		}
 	})
 }
 
-func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
+func TestChatGPTFactoryRetriesTransientStreamFailures(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -359,9 +361,16 @@ func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
 		firstReply func(*testing.T, http.ResponseWriter)
 	}{
 		{
+			name: "temporary HTTP rate limit",
+			firstReply: func(_ *testing.T, w http.ResponseWriter) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, `{"error":{"code":"too_many_requests"}}`)
+			},
+		},
+		{
 			name: "provider failed without standard detail",
 			firstReply: func(t *testing.T, w http.ResponseWriter) {
-				writeOpenAICodexSSE(t, w, map[string]any{
+				writeChatGPTSSE(t, w, map[string]any{
 					"type":     "response.failed",
 					"response": map[string]any{"status": "failed", "error": nil},
 					"error":    map[string]any{"type": "server_error", "message": "Upstream provider error"},
@@ -371,7 +380,7 @@ func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
 		{
 			name: "transient code overrides terminal type",
 			firstReply: func(t *testing.T, w http.ResponseWriter) {
-				writeOpenAICodexSSE(t, w, map[string]any{
+				writeChatGPTSSE(t, w, map[string]any{
 					"type": "error",
 					"error": map[string]any{
 						"type":    "authentication_error",
@@ -396,7 +405,7 @@ func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
 					tt.firstReply(t, w)
 					return
 				}
-				writeOpenAICodexSSE(t, w, map[string]any{
+				writeChatGPTSSE(t, w, map[string]any{
 					"type": "response.completed",
 					"response": map[string]any{
 						"model":  "gpt-test",
@@ -417,8 +426,8 @@ func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
 
 			llm, err := New(Config{
 
-				Provider:   "openai-codex",
-				API:        model.APIOpenAICodex,
+				Provider:   "chatgpt",
+				API:        model.APIChatGPT,
 				Model:      "gpt-test",
 				BaseURL:    server.URL,
 				HTTPClient: server.Client(),
@@ -435,7 +444,7 @@ func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
 				t.Fatalf("New() error = %v", err)
 			}
 
-			response, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{
+			response, _, _, err := collectChatGPTTestResponse(llm, &model.Request{
 				Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")},
 				Stream:   true,
 			})
@@ -452,14 +461,26 @@ func TestOpenAICodexFactoryRetriesTransientStreamFailures(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
+func TestChatGPTFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		event    map[string]any
-		wantCode errorcode.Code
+		name       string
+		event      map[string]any
+		httpStatus int
+		wantCode   errorcode.Code
 	}{
+		{
+			name:       "HTTP plan usage exhausted",
+			httpStatus: http.StatusTooManyRequests,
+			event:      map[string]any{"error": map[string]any{"code": "subscription_sharing_usage_limit_exceeded", "type": "rate_limit_error"}},
+			wantCode:   errorcode.ResourceExhausted,
+		},
+		{
+			name:     "stream plan usage exhausted",
+			event:    map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"code": "subscription_sharing_usage_limit_exceeded"}}},
+			wantCode: errorcode.ResourceExhausted,
+		},
 		{
 			name: "invalid request",
 			event: map[string]any{
@@ -490,15 +511,20 @@ func TestOpenAICodexFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
 			var requests atomic.Int32
 			server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
+				if tt.httpStatus != 0 {
+					w.WriteHeader(tt.httpStatus)
+					_ = json.NewEncoder(w).Encode(tt.event)
+					return
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				writeOpenAICodexSSE(t, w, tt.event)
+				writeChatGPTSSE(t, w, tt.event)
 			}))
 			defer server.Close()
 
 			llm, err := New(Config{
 
-				Provider:   "openai-codex",
-				API:        model.APIOpenAICodex,
+				Provider:   "chatgpt",
+				API:        model.APIChatGPT,
 				Model:      "gpt-test",
 				BaseURL:    server.URL,
 				HTTPClient: server.Client(),
@@ -515,7 +541,7 @@ func TestOpenAICodexFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
 				t.Fatalf("New() error = %v", err)
 			}
 
-			_, _, _, err = collectOpenAICodexTestResponse(llm, &model.Request{
+			_, _, _, err = collectChatGPTTestResponse(llm, &model.Request{
 				Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")},
 				Stream:   true,
 			})
@@ -529,18 +555,18 @@ func TestOpenAICodexFactoryDoesNotRetryPermanentStreamFailure(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexFactoryRequiresInjectedOAuthClient(t *testing.T) {
+func TestChatGPTFactoryRequiresInjectedOAuthClient(t *testing.T) {
 	t.Parallel()
 
-	if _, err := New(Config{API: model.APIOpenAICodex, Model: "gpt-test"}); err == nil || !strings.Contains(err.Error(), "authenticated http client") {
+	if _, err := New(Config{API: model.APIChatGPT, Model: "gpt-test"}); err == nil || !strings.Contains(err.Error(), "authenticated http client") {
 		t.Fatalf("New() error = %v", err)
 	}
 }
 
-func TestOpenAICodexRequestAffinityBoundsLongSessionID(t *testing.T) {
+func TestChatGPTRequestAffinityBoundsLongSessionID(t *testing.T) {
 	t.Parallel()
 
-	if got := openAICodexRequestAffinity("caelis-session-1"); got != "caelis-session-1" {
+	if got := chatGPTRequestAffinity("caelis-session-1"); got != "caelis-session-1" {
 		t.Fatalf("short key = %q, want unchanged session affinity", got)
 	}
 
@@ -548,23 +574,23 @@ func TestOpenAICodexRequestAffinityBoundsLongSessionID(t *testing.T) {
 	if len(longAffinity) != 109 {
 		t.Fatalf("test Guardian affinity length = %d, want reported failure length 109", len(longAffinity))
 	}
-	got := openAICodexRequestAffinity(longAffinity)
-	if len(got) != openAICodexRequestAffinityMaxLength {
-		t.Fatalf("long key length = %d, want %d", len(got), openAICodexRequestAffinityMaxLength)
+	got := chatGPTRequestAffinity(longAffinity)
+	if len(got) != chatGPTRequestAffinityMaxLength {
+		t.Fatalf("long key length = %d, want %d", len(got), chatGPTRequestAffinityMaxLength)
 	}
-	if got != openAICodexRequestAffinity(longAffinity) {
+	if got != chatGPTRequestAffinity(longAffinity) {
 		t.Fatal("long key is not stable")
 	}
-	if got == openAICodexRequestAffinity(longAffinity+"other-session") {
+	if got == chatGPTRequestAffinity(longAffinity+"other-session") {
 		t.Fatal("distinct long affinities share a prompt cache key")
 	}
 }
 
-func TestOpenAICodexLongSessionAffinityIsBoundedOnWire(t *testing.T) {
+func TestChatGPTLongSessionAffinityIsBoundedOnWire(t *testing.T) {
 	t.Parallel()
 
 	longAffinity := strings.Repeat("s", 28) + "-approval-review-" + strings.Repeat("a", 64)
-	wantAffinity := openAICodexRequestAffinity(longAffinity)
+	wantAffinity := chatGPTRequestAffinity(longAffinity)
 	var gotHeader string
 	var gotPromptCache string
 	server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -578,7 +604,7 @@ func TestOpenAICodexLongSessionAffinityIsBoundedOnWire(t *testing.T) {
 		}
 		gotPromptCache = body.PromptCache
 		w.Header().Set("Content-Type", "text/event-stream")
-		writeOpenAICodexSSE(t, w, map[string]any{
+		writeChatGPTSSE(t, w, map[string]any{
 			"type": "response.completed",
 			"response": map[string]any{
 				"model": "gpt-test", "status": "completed", "output": []any{},
@@ -587,8 +613,8 @@ func TestOpenAICodexLongSessionAffinityIsBoundedOnWire(t *testing.T) {
 	}))
 	defer server.Close()
 
-	llm := newOpenAICodex(Config{
-		Provider:   "openai-codex",
+	llm := newChatGPT(Config{
+		Provider:   "chatgpt",
 		Model:      "gpt-test",
 		BaseURL:    server.URL,
 		HTTPClient: server.Client(),
@@ -607,19 +633,18 @@ func TestOpenAICodexLongSessionAffinityIsBoundedOnWire(t *testing.T) {
 	}
 }
 
-type openAICodexTestAuthTransport struct {
+type chatGPTTestAuthTransport struct {
 	base http.RoundTripper
 }
 
-func (t openAICodexTestAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t chatGPTTestAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	clone.Header = req.Header.Clone()
 	clone.Header.Set("Authorization", "Bearer access-token")
-	clone.Header.Set("ChatGPT-Account-Id", "account-1")
 	return t.base.RoundTrip(clone)
 }
 
-func writeOpenAICodexSSE(t *testing.T, w io.Writer, events ...map[string]any) {
+func writeChatGPTSSE(t *testing.T, w io.Writer, events ...map[string]any) {
 	t.Helper()
 	for _, event := range events {
 		raw, err := json.Marshal(event)
@@ -632,7 +657,7 @@ func writeOpenAICodexSSE(t *testing.T, w io.Writer, events ...map[string]any) {
 	}
 }
 
-func collectOpenAICodexTestResponse(llm model.LLM, req *model.Request) (*model.Response, string, bool, error) {
+func collectChatGPTTestResponse(llm model.LLM, req *model.Request) (*model.Response, string, bool, error) {
 	var response *model.Response
 	var reasoning strings.Builder
 	var toolStarted bool
@@ -663,7 +688,7 @@ func collectOpenAICodexTestResponse(llm model.LLM, req *model.Request) (*model.R
 	return response, reasoning.String(), toolStarted, nil
 }
 
-func assertOpenAICodexFirstRequest(t *testing.T, body map[string]any) {
+func assertChatGPTFirstRequest(t *testing.T, body map[string]any, name string) {
 	t.Helper()
 	if body["model"] != "gpt-5.4" || body["stream"] != true || body["store"] != false {
 		t.Fatalf("request basics = %#v", body)
@@ -678,8 +703,12 @@ func assertOpenAICodexFirstRequest(t *testing.T, body map[string]any) {
 	if len(tools) != 1 {
 		t.Fatalf("tools = %#v", body["tools"])
 	}
-	tool, _ := tools[0].(map[string]any)
-	if tool["type"] != "function" || tool["name"] != "lookup" {
+	ns := tools[0].(map[string]any)
+	if ns["type"] != "namespace" || ns["name"] != "caelis" {
+		t.Fatalf("namespace=%v", ns)
+	}
+	tool := ns["tools"].([]any)[0].(map[string]any)
+	if tool["type"] != "function" || tool["name"] != name {
 		t.Fatalf("flattened tool = %#v", tool)
 	}
 	if _, nested := tool["function"]; nested {
@@ -687,7 +716,7 @@ func assertOpenAICodexFirstRequest(t *testing.T, body map[string]any) {
 	}
 	input, _ := body["input"].([]any)
 	if body["instructions"] != "use tools" {
-		t.Fatalf("instructions = %#v, want top-level Codex instructions", body["instructions"])
+		t.Fatalf("instructions = %#v, want top-level ChatGPT instructions", body["instructions"])
 	}
 	if body["tool_choice"] != "auto" {
 		t.Fatalf("tool_choice = %#v, want auto", body["tool_choice"])
@@ -704,12 +733,12 @@ func assertOpenAICodexFirstRequest(t *testing.T, body map[string]any) {
 		t.Fatalf("user content = %#v", content)
 	}
 	image, _ := content[1].(map[string]any)
-	if image["type"] != "input_image" || image["image_url"] != "data:image/png;base64,"+codexTestPixelPNG {
+	if image["type"] != "input_image" || image["image_url"] != "data:image/png;base64,"+chatgptTestPixelPNG {
 		t.Fatalf("image input = %#v", image)
 	}
 }
 
-func assertOpenAICodexReplayRequest(t *testing.T, body map[string]any) {
+func assertChatGPTReplayRequest(t *testing.T, body map[string]any, name string) {
 	t.Helper()
 	input, _ := body["input"].([]any)
 	types := make([]string, 0, len(input))
@@ -730,12 +759,12 @@ func assertOpenAICodexReplayRequest(t *testing.T, body map[string]any) {
 	}
 	call, _ := input[2].(map[string]any)
 	output, _ := input[3].(map[string]any)
-	if call["call_id"] != "call_1" || output["call_id"] != "call_1" {
+	if body["previous_response_id"] != nil || body["store"] != false || body["stream"] != true || call["namespace"] != "caelis" || call["name"] != name || call["call_id"] != "call_1" || output["call_id"] != "call_1" {
 		t.Fatalf("tool replay = call %#v output %#v", call, output)
 	}
 }
 
-func TestOpenAICodexRequestMapsPersistentReasoningEffort(t *testing.T) {
+func TestChatGPTRequestMapsPersistentReasoningEffort(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range []struct {
@@ -747,7 +776,7 @@ func TestOpenAICodexRequestMapsPersistentReasoningEffort(t *testing.T) {
 		{effort: "", want: ""},
 	} {
 		t.Run(tt.effort, func(t *testing.T) {
-			payload, err := (&openAICodexLLM{name: "gpt-6.3-astra"}).buildRequest(t.Context(), &model.Request{
+			payload, err := (&chatGPTLLM{name: "gpt-6.3-astra"}).buildRequest(t.Context(), &model.Request{
 				Messages:  []model.Message{model.NewTextMessage(model.RoleUser, "hi")},
 				Reasoning: model.ReasoningConfig{Effort: tt.effort},
 			})
@@ -773,7 +802,7 @@ func TestOpenAICodexRequestMapsPersistentReasoningEffort(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexRequestSerializesPriorityServiceTier(t *testing.T) {
+func TestChatGPTRequestSerializesPriorityServiceTier(t *testing.T) {
 	t.Parallel()
 
 	messages := []model.Message{model.NewTextMessage(model.RoleUser, "hi")}
@@ -788,7 +817,7 @@ func TestOpenAICodexRequestSerializesPriorityServiceTier(t *testing.T) {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			payload, err := (&openAICodexLLM{name: "gpt-5.4"}).buildRequest(t.Context(), &model.Request{
+			payload, err := (&chatGPTLLM{name: "gpt-5.4"}).buildRequest(t.Context(), &model.Request{
 				Messages:    messages,
 				ServiceTier: tt.tier,
 			})
@@ -817,17 +846,17 @@ func TestOpenAICodexRequestSerializesPriorityServiceTier(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexRequestPreservesEmptyToolProperties(t *testing.T) {
+func TestChatGPTRequestPreservesEmptyToolProperties(t *testing.T) {
 	server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Tools []struct {
-				Name       string         `json:"name"`
-				Parameters map[string]any `json:"parameters"`
-			} `json:"tools"`
-		}
+		var body chatGPTRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		if len(body.Tools) != 1 {
+			t.Error("missing namespace")
+			return
+		}
+		body.Tools = body.Tools[0].Tools
 		if len(body.Tools) != 2 {
 			t.Errorf("tools = %d, want 2", len(body.Tools))
 		}
@@ -837,15 +866,15 @@ func TestOpenAICodexRequestPreservesEmptyToolProperties(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		writeOpenAICodexSSE(t, w, map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp_empty_tools", "status": "completed", "output": []any{}}})
+		writeChatGPTSSE(t, w, map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp_empty_tools", "status": "completed", "output": []any{}}})
 	}))
 	defer server.Close()
-	llm := newOpenAICodex(Config{Provider: "openai-codex", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
+	llm := newChatGPT(Config{Provider: "chatgpt", Model: "gpt-test", BaseURL: server.URL, HTTPClient: server.Client()})
 	req := &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")}, Stream: true}
 	for _, name := range []string{"ListThreads", "ReceiveMessages"} {
 		req.Tools = append(req.Tools, model.NewFunctionToolSpec(name, "No arguments", map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}, "additionalProperties": false}))
 	}
-	_, _, _, err := collectOpenAICodexTestResponse(llm, model.CloneRequest(req))
+	_, _, _, err := collectChatGPTTestResponse(llm, model.CloneRequest(req))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -871,19 +900,16 @@ func TestResponsesAudioInUserAndToolInputs(t *testing.T) {
 	if !model.DeriveContentRequiredCapabilities(model.Capabilities{}, &model.Request{Messages: []model.Message{result}}).AudioInput {
 		t.Fatal("nested audio not required")
 	}
-	codex, err := (&openAICodexLLM{audioInput: true}).buildRequest(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := (&chatGPTLLM{}).buildRequest(t.Context(), req); err == nil {
+		t.Fatal("ChatGPT preview accepted audio")
 	}
 	gateway, err := (&openAIResponsesLLM{audioInput: true}).buildRequest(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, input := range [][]any{codex.Input, gateway.Input} {
-		raw, err := json.Marshal(input)
-		if err != nil || strings.Count(string(raw), `"audio_url":"data:audio/wav;base64,YWJj"`) != 2 || strings.Count(string(raw), `"type":"input_audio"`) != 2 || strings.Contains(string(raw), "file_id") {
-			t.Fatalf("audio request %s: %v", raw, err)
-		}
+	raw, err := json.Marshal(gateway.Input)
+	if err != nil || strings.Count(string(raw), `"audio_url":"data:audio/wav;base64,YWJj"`) != 2 || strings.Count(string(raw), `"type":"input_audio"`) != 2 || strings.Contains(string(raw), "file_id") {
+		t.Fatalf("audio request %s: %v", raw, err)
 	}
 	if _, err := (&openAIResponsesLLM{}).buildRequest(t.Context(), req); err == nil {
 		t.Fatal("unconfigured endpoint accepted audio")
@@ -893,5 +919,28 @@ func TestResponsesAudioInUserAndToolInputs(t *testing.T) {
 		if _, err := responsesMedia(audio, true); err == nil {
 			t.Fatalf("accepted %#v", src)
 		}
+	}
+}
+
+func TestChatGPTUnknownModelUsesOnlyDeclaredCapabilities(t *testing.T) {
+	llm := newChatGPT(Config{Model: "new-model", ReasoningMode: "none"})
+	payload, err := llm.buildRequest(t.Context(), &model.Request{Messages: []model.Message{
+		model.NewTextMessage(model.RoleSystem, "instructions"),
+		model.NewTextMessage(model.RoleUser, "hello"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"system"`, `"reasoning"`, `"include"`, `"previous_response_id"`, `"max_output_tokens"`} {
+		if strings.Contains(string(raw), field) {
+			t.Fatalf("unexpected %s in %s", field, raw)
+		}
+	}
+	if !strings.Contains(string(raw), `"role":"developer"`) {
+		t.Fatal(string(raw))
 	}
 }

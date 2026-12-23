@@ -13,7 +13,7 @@ import (
 func TestExtractResponsesStreamErrorPreservesTypeCodeAndMessage(t *testing.T) {
 	t.Parallel()
 
-	var event openAICodexStreamWire
+	var event chatGPTStreamWire
 	if err := json.Unmarshal([]byte(
 		`{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_value","message":"Invalid field"}}}`,
 	), &event); err != nil {
@@ -29,7 +29,7 @@ func TestExtractResponsesStreamErrorPreservesTypeCodeAndMessage(t *testing.T) {
 	}
 }
 
-func TestOpenAICodexStreamErrorClassification(t *testing.T) {
+func TestChatGPTStreamErrorClassification(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -153,11 +153,11 @@ func TestOpenAICodexStreamErrorClassification(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var event openAICodexStreamWire
+			var event chatGPTStreamWire
 			if err := json.Unmarshal([]byte(tt.event), &event); err != nil {
 				t.Fatalf("decode event: %v", err)
 			}
-			err := responsesStreamError("openai codex", event, openAICodexTerminalErrorCodes)
+			err := responsesStreamError("chatgpt", event, chatGPTTerminalErrorCodes)
 			if got := errorcode.CodeOf(err); got != tt.wantCode {
 				t.Errorf("error code = %q, want %q; error = %v", got, tt.wantCode, err)
 			}
@@ -222,11 +222,11 @@ func TestResponsesStreamRateLimitRetryAfterFromMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var event openAICodexStreamWire
+			var event chatGPTStreamWire
 			if err := json.Unmarshal([]byte(tt.event), &event); err != nil {
 				t.Fatalf("decode event: %v", err)
 			}
-			err := responsesStreamError("openai codex", event, openAICodexTerminalErrorCodes)
+			err := responsesStreamError("chatgpt", event, chatGPTTerminalErrorCodes)
 			if got := errorcode.CodeOf(err); got != tt.wantCode {
 				t.Fatalf("error code = %q, want %q; error = %v", got, tt.wantCode, err)
 			}
@@ -280,7 +280,7 @@ func TestXAIResponsesStreamErrorsUseSharedWireButNotCodexPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var event openAICodexStreamWire
+			var event chatGPTStreamWire
 			if err := json.Unmarshal([]byte(tt.event), &event); err != nil {
 				t.Fatalf("decode event: %v", err)
 			}

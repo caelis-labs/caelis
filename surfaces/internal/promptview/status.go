@@ -230,10 +230,7 @@ func rateLimitUsageView(status controlstatus.StatusRateLimits) RateLimitUsageVie
 func defaultRateLimitBucket(provider string, bucket string) bool {
 	provider = strings.TrimSpace(provider)
 	bucket = strings.TrimSpace(bucket)
-	if provider != "" && strings.EqualFold(provider, bucket) {
-		return true
-	}
-	return strings.EqualFold(bucket, "codex") && strings.Contains(strings.ToLower(provider), "codex")
+	return provider != "" && strings.EqualFold(provider, bucket)
 }
 
 func rateLimitWindowLabel(window controlstatus.StatusRateLimitWindow) string {

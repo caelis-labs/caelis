@@ -83,7 +83,7 @@ func TestRenderConnectModelPickerShowsMaintainedCatalogModels(t *testing.T) {
 	model := NewModel(Config{Commands: DefaultCommands()})
 	model.width = 120
 	model.slashArgActive = true
-	model.slashArgCommand = "connect-model:" + (connectwizard.ConnectWizardState{Provider: "codex"}).EncodeCompletionState()
+	model.slashArgCommand = "connect-model:" + (connectwizard.ConnectWizardState{Provider: "chatgpt"}).EncodeCompletionState()
 	model.slashArgCandidates = []SlashArgCandidate{
 		{Value: "gpt-6-astra", Display: "gpt-6-astra", ModelMetadataComplete: true, ModelImageInputKnown: true},
 		{Value: "gpt-6-sol", Display: "gpt-6-sol", ModelMetadataComplete: true, ModelImageInputKnown: true},

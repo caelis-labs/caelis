@@ -20,7 +20,7 @@ type assembledBudgetModel struct {
 }
 
 func (m *assembledBudgetModel) ContextWindowTokens() int { return m.window }
-func (*assembledBudgetModel) ProviderName() string       { return "openai-codex" }
+func (*assembledBudgetModel) ProviderName() string       { return "chatgpt" }
 func (*assembledBudgetModel) Name() string               { return "gpt-5.6-sol" }
 
 func TestAssembledBudgetProtectsFreshInput(t *testing.T) {

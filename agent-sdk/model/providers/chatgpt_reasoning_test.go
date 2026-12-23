@@ -7,12 +7,12 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
-func TestOpenAICodexReasoningSummaryIndexesBecomeStepBoundaries(t *testing.T) {
+func TestChatGPTReasoningSummaryIndexesBecomeStepBoundaries(t *testing.T) {
 	t.Parallel()
 
 	server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		writeOpenAICodexSSE(t, w,
+		writeChatGPTSSE(t, w,
 			map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": "rs_1", "type": "reasoning", "summary": []any{}}},
 			map[string]any{"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "**Clarifying pause behavior**"},
 			map[string]any{"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 1, "delta": "**Analyzing scan errors**"},
@@ -34,13 +34,13 @@ func TestOpenAICodexReasoningSummaryIndexesBecomeStepBoundaries(t *testing.T) {
 	}))
 	defer server.Close()
 
-	llm := newOpenAICodex(Config{
-		Provider:   "openai-codex",
+	llm := newChatGPT(Config{
+		Provider:   "chatgpt",
 		Model:      "gpt-5.4",
 		BaseURL:    server.URL,
 		HTTPClient: server.Client(),
 	})
-	response, reasoningDelta, _, err := collectOpenAICodexTestResponse(llm, &model.Request{
+	response, reasoningDelta, _, err := collectChatGPTTestResponse(llm, &model.Request{
 		Messages: []model.Message{model.NewTextMessage(model.RoleUser, "check")},
 		Stream:   true,
 	})

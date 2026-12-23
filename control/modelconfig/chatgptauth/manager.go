@@ -1,6 +1,6 @@
-// Package codexauth owns Caelis Control's single-account Codex OAuth
+// Package chatgptauth owns Caelis Control's single-account ChatGPT OAuth
 // credentials and authenticated HTTP transport.
-package codexauth
+package chatgptauth
 
 import (
 	"context"
@@ -19,38 +19,25 @@ import (
 	"sync"
 	"time"
 
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/internal/retrytransport"
 	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 const (
-	// ClientID is the public OAuth client ID used by the Codex CLI.
-	ClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-	// DefaultIssuer is the OpenAI OAuth issuer used by Codex.
-	DefaultIssuer = "https://auth.openai.com"
-	// RedirectURI is the registered localhost callback used by the Codex CLI.
-	RedirectURI = "http://localhost:1455/auth/callback"
-	// DefaultCredentialRef identifies the single Control-owned Codex account.
-	DefaultCredentialRef = "codex:default"
-
-	callbackAddress = "localhost:1455"
-	refreshSkew     = 60 * time.Second
-	defaultLifetime = time.Hour
-	deviceCodeTTL   = 15 * time.Minute
+	dynamicClient = "dynamic_agent_client"
+	// DefaultIssuer is the trusted OpenAI authorization server.
+	DefaultIssuer   = "https://auth.openai.com"
+	resource        = "https://api.openai.com/v1"
+	callbackAddress = "127.0.0.1:0"
+	refreshSkew     = time.Minute
 )
 
 var (
-	// ErrNoCredentials indicates that interactive Codex authentication has not
-	// completed for this Caelis state directory.
-	ErrNoCredentials = errors.New("codex oauth credentials are unavailable; run /connect codex to sign in")
-	// ErrReauthenticationRequired indicates that the saved refresh token can no
-	// longer produce a usable access token.
-	ErrReauthenticationRequired = errors.New("codex oauth credentials must be renewed; run /connect codex to sign in again")
-	// ErrDeviceCodeUnavailable indicates that the configured OpenAI issuer does
-	// not expose the Codex device-code flow.
-	ErrDeviceCodeUnavailable = errors.New("codex device-code login is unavailable")
-
-	errBrowserLoginUnavailable = errors.New("codex browser login is unavailable")
+	// ErrNoCredentials indicates a missing or signed-out registration.
+	ErrNoCredentials = errors.New("run /connect chatgpt to sign in")
+	// ErrReauthenticationRequired indicates a grant that cannot be renewed.
+	ErrReauthenticationRequired = errors.New("run /connect chatgpt to renew access")
 )
 
 // Options configures one single-account OAuth manager. Issuer, HTTPClient,
@@ -68,17 +55,15 @@ type Options struct {
 	Listen         func(network string, address string) (net.Listener, error)
 }
 
-// LoginOptions controls one interactive login attempt. DeviceCode explicitly
-// selects device authorization; otherwise a detected headless environment or
-// an unavailable browser transparently falls back to it.
+// LoginOptions controls a browser authorization attempt.
 type LoginOptions struct {
-	HTTPClient      *http.Client
-	OpenBrowser     bool
-	DeviceCode      bool
+	HTTPClient  *http.Client
+	OpenBrowser bool
+
 	CallbackTimeout time.Duration
 }
 
-// Manager owns the saved refresh and access tokens for the single Codex
+// Manager owns the saved refresh and access tokens for the single ChatGPT
 // account configured under one Caelis state directory.
 type Manager struct {
 	issuer         string
@@ -90,9 +75,9 @@ type Manager struct {
 	random         io.Reader
 	listen         func(string, string) (net.Listener, error)
 
-	loginMu             sync.Mutex
-	mu                  sync.Mutex
-	loaded              bool
+	loginMu sync.Mutex
+	mu      sync.Mutex
+
 	stored              storedCredentials
 	access              accessCredentials
 	rejectedAccessToken string
@@ -104,17 +89,17 @@ type accessCredentials struct {
 	expiresAt time.Time
 }
 
-// DefaultCredentialPath returns the Control-owned Codex credential file below
+// DefaultCredentialPath returns the Control-owned ChatGPT credential file below
 // the supplied Caelis state directory.
 func DefaultCredentialPath(storeDir string) string {
 	storeDir = strings.TrimSpace(storeDir)
 	if storeDir == "" {
 		return ""
 	}
-	return filepath.Join(storeDir, "providers", "codex", "auth.json")
+	return filepath.Join(storeDir, "providers", "chatgpt", "auth.json")
 }
 
-// NewManager constructs a single-account Codex OAuth manager.
+// NewManager constructs a single-account ChatGPT OAuth manager.
 func NewManager(opts Options) (*Manager, error) {
 	issuer := strings.TrimRight(strings.TrimSpace(opts.Issuer), "/")
 	if issuer == "" {
@@ -122,11 +107,11 @@ func NewManager(opts Options) (*Manager, error) {
 	}
 	parsedIssuer, err := url.Parse(issuer)
 	if err != nil || parsedIssuer.Scheme == "" || parsedIssuer.Host == "" {
-		return nil, fmt.Errorf("codexauth: issuer must be an absolute URL")
+		return nil, fmt.Errorf("chatgptauth: issuer must be an absolute URL")
 	}
 	credentialPath := strings.TrimSpace(opts.CredentialPath)
 	if credentialPath == "" {
-		return nil, fmt.Errorf("codexauth: credential path is required")
+		return nil, fmt.Errorf("chatgptauth: credential path is required")
 	}
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
@@ -175,88 +160,36 @@ func (m *Manager) HasCredentials(_ context.Context) bool {
 	if err := m.loadStoredLocked(); err != nil {
 		return false
 	}
-	return m.stored.valid()
+	return m.stored.valid() && !m.stored.PendingIdentity
 }
 
-// EnsureAuthenticated refreshes an existing credential when possible and
-// otherwise completes either a localhost PKCE browser login or device-code
-// login, depending on the requested mode and host environment.
+// EnsureAuthenticated renews an existing session or starts an explicit login.
 func (m *Manager) EnsureAuthenticated(ctx context.Context, opts LoginOptions) error {
-	if m == nil {
-		return fmt.Errorf("codexauth: manager is nil")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	m.loginMu.Lock()
 	defer m.loginMu.Unlock()
-	_, authErr := m.accessToken(ctx, opts.HTTPClient)
-	if authErr == nil {
-		return nil
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if !errors.Is(authErr, ErrNoCredentials) && !errors.Is(authErr, ErrReauthenticationRequired) {
-		return authErr
+	_, err := m.accessToken(ctx, opts.HTTPClient)
+	if !opts.OpenBrowser || (!errors.Is(err, ErrNoCredentials) && !errors.Is(err, ErrReauthenticationRequired)) {
+		return err
 	}
-	preferDeviceCode := opts.DeviceCode || (m.headless != nil && m.headless())
-	if preferDeviceCode {
-		deviceErr := m.loginWithDeviceCode(ctx, opts)
-		if deviceErr == nil {
-			return nil
-		}
-		if opts.DeviceCode || !errors.Is(deviceErr, ErrDeviceCodeUnavailable) {
-			return deviceErr
-		}
-		if !opts.OpenBrowser {
-			return errors.Join(authErr, deviceErr)
-		}
-		// Match the official CLI fallback: keep the localhost callback server
-		// available without trying to launch a graphical browser. The progress
-		// URL lets a remote user finish this flow manually.
-		return m.login(ctx, opts, false)
-	}
-	if !opts.OpenBrowser {
-		return fmt.Errorf("codexauth: browser login is required: %w", authErr)
-	}
-	browserErr := m.login(ctx, opts, true)
-	if browserErr == nil || !errors.Is(browserErr, errBrowserLoginUnavailable) {
-		return browserErr
-	}
-	deviceErr := m.loginWithDeviceCode(ctx, opts)
-	if deviceErr == nil {
-		return nil
-	}
-	if errors.Is(deviceErr, ErrDeviceCodeUnavailable) {
-		manualBrowserErr := m.login(ctx, opts, false)
-		if manualBrowserErr == nil {
-			return nil
-		}
-		return errors.Join(browserErr, deviceErr, manualBrowserErr)
-	}
-	return errors.Join(browserErr, deviceErr)
+	return m.login(ctx, opts, !m.headless())
 }
 
 // AuthenticatedClient clones base and installs a request-time OAuth transport.
-// The transport is restricted to the Codex backend allowlist, refreshes the
+// The transport is restricted to the ChatGPT backend allowlist, refreshes the
 // saved access token with a 60-second expiry skew, and silently refreshes and
 // retries one replayable request when the backend rejects that token with 401.
 func (m *Manager) AuthenticatedClient(base *http.Client) (*http.Client, error) {
 	if m == nil {
-		return nil, fmt.Errorf("codexauth: manager is nil")
-	}
-	m.mu.Lock()
-	err := m.loadStoredLocked()
-	hasCredentials := err == nil && m.stored.valid()
-	m.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if !hasCredentials {
-		return nil, ErrNoCredentials
+		return nil, fmt.Errorf("chatgptauth: manager is nil")
 	}
 	if base == nil {
 		base = &http.Client{}
 	}
 	clone := *base
+	clone.CheckRedirect = noRedirect
 	transport := base.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -267,7 +200,7 @@ func (m *Manager) AuthenticatedClient(base *http.Client) (*http.Client, error) {
 
 func (m *Manager) accessToken(ctx context.Context, clientOverride *http.Client) (accessCredentials, error) {
 	if m == nil {
-		return accessCredentials{}, fmt.Errorf("codexauth: manager is nil")
+		return accessCredentials{}, fmt.Errorf("chatgptauth: manager is nil")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -293,11 +226,11 @@ func (m *Manager) accessToken(ctx context.Context, clientOverride *http.Client) 
 func (m *Manager) refreshWithFileLockLocked(ctx context.Context, client *http.Client) (err error) {
 	lock, err := filelock.Acquire(ctx, m.credentialPath+".lock")
 	if err != nil {
-		return fmt.Errorf("codexauth: acquire credential refresh lock: %w", err)
+		return fmt.Errorf("chatgptauth: acquire credential refresh lock: %w", err)
 	}
 	defer func() {
 		if closeErr := lock.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("codexauth: release credential refresh lock: %w", closeErr))
+			err = errors.Join(err, fmt.Errorf("chatgptauth: release credential refresh lock: %w", closeErr))
 		}
 	}()
 
@@ -305,12 +238,24 @@ func (m *Manager) refreshWithFileLockLocked(ctx context.Context, client *http.Cl
 	if err != nil {
 		return err
 	}
-	selectedAccountID := strings.TrimSpace(m.stored.AccountID)
-	if selectedAccountID != "" && latest.AccountID != selectedAccountID {
-		return fmt.Errorf("codexauth: stored ChatGPT account changed while refreshing: %w", ErrReauthenticationRequired)
+	if !latest.valid() {
+		return ErrNoCredentials
 	}
 	m.stored = latest
-	m.loaded = true
+	// Terminal refresh and identity failures invalidate the rotating grant.
+	defer func() {
+		if errors.Is(err, ErrReauthenticationRequired) {
+			if clearErr := m.clearTokensLocked(m.stored); clearErr != nil {
+				err = clearErr
+			}
+		}
+	}()
+	if latest.PendingIdentity {
+		if err := m.verifyRotationLocked(ctx, client, latest); err != nil {
+			return err
+		}
+		latest = m.stored
+	}
 	latestAccess := accessCredentialsFromStored(latest)
 	if latestAccess.token != m.rejectedAccessToken && latestAccess.usableAt(m.now(), refreshSkew) {
 		m.access = latestAccess
@@ -337,6 +282,8 @@ func (a accessCredentials) usableAt(now time.Time, skew time.Duration) bool {
 		a.expiresAt.After(now.Add(skew))
 }
 
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func openBrowser(target string) error {
 	var command string
 	var args []string
@@ -348,9 +295,11 @@ func openBrowser(target string) error {
 	default:
 		command, args = "xdg-open", []string{target}
 	}
-	if err := exec.Command(command, args...).Start(); err != nil {
-		return fmt.Errorf("codexauth: open browser: %w", err)
+	cmd := exec.Command(command, args...)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("chatgptauth: open browser: %w", err)
 	}
+	go func() { _ = cmd.Wait() }()
 	return nil
 }
 
@@ -367,4 +316,13 @@ func detectHeadlessEnvironment() bool {
 	default:
 		return false
 	}
+}
+
+// Models fetches the visible catalog with this manager's authenticated transport.
+func (m *Manager) Models(ctx context.Context) ([]modelconfig.SelectableModel, error) {
+	client, err := m.AuthenticatedClient(m.httpClient)
+	if err != nil {
+		return nil, err
+	}
+	return modelconfig.ChatGPTModels(ctx, client)
 }

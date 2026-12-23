@@ -22,12 +22,12 @@ const (
 )
 
 // xAI Responses has not been verified to accept strict function-tool
-// declarations. Keep this independent from the Codex OAuth strategy even
+// declarations. Keep this independent from the ChatGPT OAuth strategy even
 // though both dialects currently share the flattened wire shape.
 const xAIResponsesStrictFunctionTools = false
 
 // xAIResponsesLLM implements xAI's Responses dialect without inheriting the
-// ChatGPT-only headers, endpoint, or request-affinity semantics of Codex.
+// ChatGPT-only headers, endpoint, or request-affinity semantics.
 type xAIResponsesLLM struct {
 	name                  string
 	provider              string
@@ -205,15 +205,15 @@ func xAIResponsesReservedHeader(name string) bool {
 	}
 }
 
-func xAIResponsesRequestFromModel(req *model.Request, modelName string, maxOutputTok int) (openAICodexRequest, error) {
+func xAIResponsesRequestFromModel(req *model.Request, modelName string, maxOutputTok int) (chatGPTRequest, error) {
 	if req == nil {
-		return openAICodexRequest{}, fmt.Errorf("model: request is nil")
+		return chatGPTRequest{}, fmt.Errorf("model: request is nil")
 	}
 	if req.Reasoning.BudgetTokens > 0 {
-		return openAICodexRequest{}, errorcode.New(errorcode.Unsupported, "xai responses: reasoning token budgets are unsupported")
+		return chatGPTRequest{}, errorcode.New(errorcode.Unsupported, "xai responses: reasoning token budgets are unsupported")
 	}
 	if req.Output != nil && req.Output.Mode != "" && req.Output.Mode != model.OutputModeText {
-		return openAICodexRequest{}, &model.OutputSpecError{
+		return chatGPTRequest{}, &model.OutputSpecError{
 			Mode:   req.Output.Mode,
 			Detail: "xAI Responses structured output is not implemented",
 		}
@@ -223,9 +223,9 @@ func xAIResponsesRequestFromModel(req *model.Request, modelName string, maxOutpu
 	}
 	instructions, input, err := openAIResponsesInputs(req.Instructions, req.Messages, "xai")
 	if err != nil {
-		return openAICodexRequest{}, err
+		return chatGPTRequest{}, err
 	}
-	tools := openAICodexTools(req.Tools, xAIResponsesStrictFunctionTools)
+	tools := chatGPTTools(req.Tools, xAIResponsesStrictFunctionTools)
 	toolChoice := ""
 	if len(tools) > 0 {
 		toolChoice = "auto"
@@ -235,12 +235,12 @@ func xAIResponsesRequestFromModel(req *model.Request, modelName string, maxOutpu
 	}
 	effort := strings.TrimSpace(req.Reasoning.Effort)
 	var include []string
-	var reasoning *openAICodexReasoning
+	var reasoning *chatGPTReasoning
 	if effort != "" {
 		include = []string{"reasoning.encrypted_content"}
-		reasoning = &openAICodexReasoning{Effort: effort, Summary: "concise"}
+		reasoning = &chatGPTReasoning{Effort: effort, Summary: "concise"}
 	}
-	return openAICodexRequest{
+	return chatGPTRequest{
 		Model:        strings.TrimSpace(modelName),
 		Input:        input,
 		Instructions: instructions,

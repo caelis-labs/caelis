@@ -488,11 +488,11 @@ func TestModelPickerAppliesProfileLessProviderRow(t *testing.T) {
 func TestModelPickerMixedEffortStepGaugeHasNoUnreachableSlots(t *testing.T) {
 	candidates := []SlashArgCandidate{
 		{
-			Value: "codex/gpt-6-mini", Display: "codex/gpt-6-mini", ModelConfigID: "openai-codex/codex/gpt-6-mini", Detail: "openai-codex",
+			Value: "codex/gpt-6-mini", Display: "codex/gpt-6-mini", ModelConfigID: "chatgpt/codex/gpt-6-mini", Detail: "chatgpt",
 			ModelSelection: &appserver.ModelSelection{Efforts: []string{"low", "medium", "high"}, Effort: "high", Current: true},
 		},
 		{
-			Value: "codex/gpt-6.2-sol", Display: "codex/gpt-6.2-sol", ModelConfigID: "openai-codex/codex/gpt-6.2-sol", Detail: "openai-codex",
+			Value: "codex/gpt-6.2-sol", Display: "codex/gpt-6.2-sol", ModelConfigID: "chatgpt/codex/gpt-6.2-sol", Detail: "chatgpt",
 			ModelSelection: &appserver.ModelSelection{Efforts: []string{"none", "low", "medium", "high", "xhigh"}, Effort: "low"},
 		},
 	}

@@ -278,8 +278,8 @@ func migrationFixture() legacyAppConfig {
 func fixtureLegacyModel() legacyModelConfig {
 	current := normalizedFixtureModel()
 	return legacyModelConfig{
-		ID: current.ID, Alias: current.Alias, Provider: "openai-codex", ProfileID: current.ProviderEndpointID,
-		Model: "gpt-5.6", CredentialRef: modelconfig.CodexOAuthCredentialRef,
+		ID: current.ID, Alias: current.Alias, Provider: "chatgpt", ProfileID: current.ProviderEndpointID,
+		Model: "gpt-5.6", CredentialRef: modelconfig.ChatGPTOAuthCredentialRef,
 		Token: "must-not-persist", PersistToken: true,
 		ReasoningMode: "effort", ReasoningLevels: []string{"low", "high", "xhigh"}, DefaultReasoningEffort: "high",
 	}
@@ -287,7 +287,7 @@ func fixtureLegacyModel() legacyModelConfig {
 
 func normalizedFixtureModel() modelconfig.Config {
 	return modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider: "openai-codex", Model: "gpt-5.6", CredentialRef: modelconfig.CodexOAuthCredentialRef,
+		Provider: "chatgpt", Model: "gpt-5.6", CredentialRef: modelconfig.ChatGPTOAuthCredentialRef,
 		ReasoningMode: "effort", ReasoningLevels: []string{"low", "high", "xhigh"}, DefaultReasoningEffort: "high",
 	})
 }

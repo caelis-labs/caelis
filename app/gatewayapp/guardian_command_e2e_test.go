@@ -36,7 +36,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/shell"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/internal/kernel"
 	"github.com/caelis-labs/caelis/internal/sandboxrouter"
@@ -500,19 +500,12 @@ func guardianLiveModelConfig(t *testing.T, alias string, client *http.Client) Mo
 			break
 		}
 	}
-	if cfg.CredentialRef == modelconfig.CodexOAuthCredentialRef {
-		path := codexauth.DefaultCredentialPath(t.TempDir())
-		raw, err := os.ReadFile(codexauth.DefaultCredentialPath(source))
-		if err != nil {
+	if cfg.CredentialRef == modelconfig.ChatGPTOAuthCredentialRef {
+		path := chatgptauth.DefaultCredentialPath(t.TempDir())
+		if err := chatgptauth.WriteAccessSnapshot(chatgptauth.DefaultCredentialPath(source), path); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		auth, err := codexauth.NewManager(codexauth.Options{CredentialPath: path})
+		auth, err := chatgptauth.NewManager(chatgptauth.Options{CredentialPath: path})
 		if err != nil {
 			t.Fatal(err)
 		}

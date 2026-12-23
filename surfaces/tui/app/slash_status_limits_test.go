@@ -13,10 +13,10 @@ import (
 func TestRenderSlashStatusShowsSubscriptionLimits(t *testing.T) {
 	reset := time.Date(2026, time.July, 29, 7, 12, 0, 0, time.Local)
 	lines := renderSlashStatusLines(controlstatus.StatusSnapshot{RateLimits: controlstatus.StatusRateLimits{
-		Provider: "openai-codex",
+		Provider: "chatgpt",
 		Plan:     "pro",
 		Limits: []controlstatus.StatusRateLimit{{
-			ID: "codex",
+			ID: "chatgpt",
 			Windows: []controlstatus.StatusRateLimitWindow{{
 				UsedPercent: 22, DurationMinutes: int64((7 * 24 * time.Hour) / time.Minute), ResetsAt: reset,
 			}},

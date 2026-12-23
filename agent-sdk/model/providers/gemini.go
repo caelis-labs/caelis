@@ -259,7 +259,7 @@ func classifyGeminiGenerationError(err error, allowInBandRecovery bool) error {
 		raw, _ := json.Marshal(struct {
 			Error genai.APIError `json:"error"`
 		}{apiErr})
-		classified := newProviderHTTPError(apiErr.Code, string(raw), nil, err)
+		classified := newProviderHTTPError(apiErr.Code, string(raw), nil, err, nil)
 		return classifyProviderRequestError(classified, apiErr.Message, apiErr.Code, allowInBandRecovery)
 	}
 	return err

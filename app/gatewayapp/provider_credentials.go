@@ -33,8 +33,8 @@ func (s *controlCommandBackend) prepareProviderCredentials(ctx context.Context, 
 			continue
 		}
 		ref := strings.ToLower(strings.TrimSpace(configured.CredentialRef))
-		if ref == modelconfig.CodexOAuthCredentialRef {
-			return nil, nil, fmt.Errorf("gatewayapp: Codex OAuth model must not carry an API key")
+		if ref == modelconfig.ChatGPTOAuthCredentialRef {
+			return nil, nil, fmt.Errorf("gatewayapp: ChatGPT OAuth model must not carry an API key")
 		}
 		if ref == modelconfig.GrokOAuthCredentialRef {
 			return nil, nil, fmt.Errorf("gatewayapp: Grok OAuth model must not carry an API key")

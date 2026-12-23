@@ -553,6 +553,18 @@ func TestHostModelCommandsRejectInvalidScopeBeforeLedger(t *testing.T) {
 				WriteBase: WriteBase{OperationID: "controller-epoch", ExpectedRevision: &revision, ExpectedControllerEpoch: "epoch-1"}, Model: "mimo",
 			})
 		}},
+		{name: "authentication cannot also select a model", invoke: func(service *CommandService) (CommandResult, error) {
+			return service.ConnectModel(t.Context(), Principal{ID: "owner"}, ConnectModelRequest{
+				WriteBase: WriteBase{OperationID: "invalid-auth", ExpectedRevision: &revision}, AuthenticateOnly: true,
+				Config: ConnectConfig{Provider: "chatgpt", Model: "gpt-6-luna"},
+			})
+		}},
+		{name: "authentication endpoint override", invoke: func(service *CommandService) (CommandResult, error) {
+			return service.ConnectModel(t.Context(), Principal{ID: "owner"}, ConnectModelRequest{
+				WriteBase: WriteBase{OperationID: "invalid-origin", ExpectedRevision: &revision}, AuthenticateOnly: true,
+				Config: ConnectConfig{Provider: "chatgpt", BaseURL: "https://example.invalid"},
+			})
+		}},
 		{name: "missing connect model", invoke: func(service *CommandService) (CommandResult, error) {
 			return service.ConnectModel(context.Background(), Principal{ID: "owner"}, ConnectModelRequest{
 				WriteBase: WriteBase{OperationID: "missing-model", ExpectedRevision: &revision}, Config: ConnectConfig{Provider: "openai"},

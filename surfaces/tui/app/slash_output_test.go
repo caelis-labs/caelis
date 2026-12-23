@@ -128,16 +128,16 @@ func TestSlashTableOutputUsesSectionAndTableStyles(t *testing.T) {
 		Sections: []controlprompt.SlashTableSection{{
 			Title:   "Bindings",
 			Columns: []string{"Profile", "Binding"},
-			Rows:    [][]string{{"breeze", "Unbound"}, {"orbit", "openai-codex/gpt-5.6-sol [high]"}},
+			Rows:    [][]string{{"breeze", "Unbound"}, {"orbit", "chatgpt/gpt-5.6-sol [high]"}},
 		}},
 	}))
 	want := strings.Join([]string{
 		"Example",
 		"Bindings",
 		"  Profile  Binding",
-		"  ───────  ───────────────────────────────",
+		"  ───────  ──────────────────────────",
 		"  breeze   Unbound",
-		"  orbit    openai-codex/gpt-5.6-sol [high]",
+		"  orbit    chatgpt/gpt-5.6-sol [high]",
 	}, "\n")
 	if got := slashOutputPlainForTest(lines); got != want {
 		t.Fatalf("table output mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
@@ -192,7 +192,7 @@ func TestSlashNoticeOutputUsesAlignedPlainText(t *testing.T) {
 	model := NewModel(Config{})
 	model.handleUserMessageMsg(UserMessageMsg{Text: "/connect"})
 	next, _ := model.handleSlashNoticeMsg(SlashNoticeMsg{
-		Text:      "Connected openai-codex/gpt-5.6-sol",
+		Text:      "Connected chatgpt/gpt-5.6-sol",
 		Placement: SlashNoticeFeedback,
 	})
 	model = next.(*Model)
@@ -201,15 +201,15 @@ func TestSlashNoticeOutputUsesAlignedPlainText(t *testing.T) {
 	if !ok {
 		t.Fatalf("third block = %#v, want slash output block", model.doc.blocks[2])
 	}
-	if got := slashOutputPlainForTest(block.lines); got != "Connected openai-codex/gpt-5.6-sol" {
+	if got := slashOutputPlainForTest(block.lines); got != "Connected chatgpt/gpt-5.6-sol" {
 		t.Fatalf("notice = %q", got)
 	}
 	if !block.lines[0].Plain {
 		t.Fatalf("notice lines = %#v, want aligned explicit plain text", block.lines)
 	}
 
-	single := renderSlashNoticeLines(SlashNoticeMsg{Text: "Switched to openai-codex/gpt-5.6-sol"})
-	if len(single) != 1 || single[0].Text != "Switched to openai-codex/gpt-5.6-sol" || !single[0].Plain {
+	single := renderSlashNoticeLines(SlashNoticeMsg{Text: "Switched to chatgpt/gpt-5.6-sol"})
+	if len(single) != 1 || single[0].Text != "Switched to chatgpt/gpt-5.6-sol" || !single[0].Plain {
 		t.Fatalf("single-line notice = %#v", single)
 	}
 }

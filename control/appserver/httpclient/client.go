@@ -485,6 +485,18 @@ func (c *Client) ResolveApproval(ctx context.Context, request appserver.ResolveA
 	)
 }
 
+func commandHeaders(write appserver.WriteBase) (http.Header, error) {
+	if strings.TrimSpace(write.OperationID) == "" {
+		return nil, errors.New("control http client: remote command operation ID is required")
+	}
+	headers := make(http.Header)
+	headers.Set("Idempotency-Key", strings.TrimSpace(write.OperationID))
+	if write.ExpectedRevision != nil {
+		headers.Set("If-Match", strconv.Quote(strconv.FormatUint(*write.ExpectedRevision, 10)))
+	}
+	return headers, nil
+}
+
 func (c *Client) doCommand(
 	ctx context.Context,
 	method string,
@@ -492,13 +504,9 @@ func (c *Client) doCommand(
 	write appserver.WriteBase,
 	body any,
 ) (appserver.CommandResult, error) {
-	if strings.TrimSpace(write.OperationID) == "" {
-		return appserver.CommandResult{}, errors.New("control http client: remote command operation ID is required")
-	}
-	headers := make(http.Header)
-	headers.Set("Idempotency-Key", strings.TrimSpace(write.OperationID))
-	if write.ExpectedRevision != nil {
-		headers.Set("If-Match", strconv.Quote(strconv.FormatUint(*write.ExpectedRevision, 10)))
+	headers, err := commandHeaders(write)
+	if err != nil {
+		return appserver.CommandResult{}, err
 	}
 	response, err := c.doRequest(ctx, method, path, nil, body, headers)
 	if err != nil {
@@ -526,6 +534,10 @@ func (c *Client) doCommand(
 			Detail:     "HTTP status contradicts the Control command outcome",
 		}
 	}
+	return commandOutcome(result)
+}
+
+func commandOutcome(result appserver.CommandResult) (appserver.CommandResult, error) {
 	switch result.Outcome {
 	case appserver.OutcomeCommitted, appserver.OutcomeAccepted:
 		return result, nil
@@ -534,8 +546,9 @@ func (c *Client) doCommand(
 		if detail == "" {
 			detail = string(result.Outcome)
 		}
+		status, _ := commandOutcomeStatus(result.Outcome)
 		return result, appserver.NewOutcomeError(result.Outcome, &RemoteError{
-			StatusCode: response.StatusCode,
+			StatusCode: status,
 			Detail:     detail,
 			Code:       result.ErrorCode,
 			Kind:       result.ErrorKind,

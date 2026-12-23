@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
@@ -143,6 +144,17 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 	}
 	doc.Models = candidate.providerConfig()
 
+	isChatGPT := func(c ProviderEndpointConfig) bool {
+		return c.Provider == "chatgpt" && c.CredentialRef == modelconfig.ChatGPTOAuthCredentialRef
+	}
+	signOut := slices.ContainsFunc(beforeDoc.Models.ProviderEndpoints, isChatGPT) && !slices.ContainsFunc(doc.Models.ProviderEndpoints, isChatGPT)
+	if signOut {
+		release, err := s.beginHostModelAuthentication("chatgpt")
+		if err != nil {
+			return result, err
+		}
+		defer release()
+	}
 	credentialTxn, err := s.prepareProviderCredentialRetirement(
 		ctx,
 		retiredAPIKeyCredentialRefs(beforeDoc, doc),
@@ -163,6 +175,9 @@ func (s *controlCommandBackend) deleteModelSelection(ctx context.Context, doc Ap
 	result, err = s.commitConfiguration(ctx, doc, "model")
 	if err != nil {
 		return result, err
+	}
+	if signOut && s.composition.authorities.chatGPTAuth != nil {
+		result.Warning = errors.Join(result.Warning, s.composition.authorities.chatGPTAuth.SignOut(context.WithoutCancel(ctx)))
 	}
 	result.Warning = errors.Join(
 		result.Warning,

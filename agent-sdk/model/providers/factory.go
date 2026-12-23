@@ -10,7 +10,7 @@ import (
 var supportedAPITypes = map[model.APIType]struct{}{
 	model.APIOpenAI:              {},
 	model.APIOpenAIResponses:     {},
-	model.APIOpenAICodex:         {},
+	model.APIChatGPT:             {},
 	model.APIOpenAICompatible:    {},
 	model.APIOpenRouter:          {},
 	model.APIGemini:              {},
@@ -34,7 +34,7 @@ func defaultAuthType(api model.APIType) model.AuthType {
 	switch api {
 	case model.APIOllama:
 		return model.AuthNone
-	case model.APIOpenAICodex, model.APIXAIResponses:
+	case model.APIChatGPT, model.APIXAIResponses:
 		return model.AuthOAuthToken
 	case model.APIDeepSeek, model.APIMiniMax:
 		return model.AuthBearerToken
@@ -58,7 +58,7 @@ func New(cfg Config) (model.LLM, error) {
 			return nil, fmt.Errorf("providers: unsupported auth type %q", cfg.Auth.Type)
 		}
 	}
-	if cfg.API == model.APIOpenAICodex || cfg.API == model.APIXAIResponses {
+	if cfg.API == model.APIChatGPT || cfg.API == model.APIXAIResponses {
 		if cfg.Auth.Type != model.AuthOAuthToken {
 			return nil, fmt.Errorf("providers: %s requires oauth authentication", cfg.API)
 		}
@@ -68,7 +68,7 @@ func New(cfg Config) (model.LLM, error) {
 		if cfg.API == model.APIXAIResponses {
 			return model.WithRetry(newXAIResponses(cfg), cfg.Retry), nil
 		}
-		return model.WithRetry(newOpenAICodex(cfg), cfg.Retry), nil
+		return model.WithRetry(newChatGPT(cfg), cfg.Retry), nil
 	}
 
 	token, err := resolveToken(cfg.Auth)

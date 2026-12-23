@@ -74,7 +74,7 @@ func TestCoreCatalogIsOneValidatedSource(t *testing.T) {
 		}
 		seen[key] = true
 		switch e.Provider {
-		case "openai-codex", "xai", "deepseek", "xiaomi":
+		case "chatgpt", "xai", "deepseek", "xiaomi":
 		default:
 			t.Fatalf("non-core provider %s", e.Provider)
 		}
@@ -86,9 +86,9 @@ func TestCoreCatalogIsOneValidatedSource(t *testing.T) {
 			t.Fatalf("unsupported default effort: %s", key)
 		}
 	}
-	recommended := ListRecommendedModels("openai-codex")
+	recommended := ListRecommendedModels("chatgpt")
 	for name, window := range map[string]int{"gpt-6.3-astra": 258400, "gpt-6.2-sol": 475000, "gpt-6.2-astra": 258400} {
-		caps, ok := LookupModelCapabilities("openai-codex", name)
+		caps, ok := LookupModelCapabilities("chatgpt", name)
 		if !ok || !slices.Contains(recommended, name) || caps.ContextWindowTokens != window {
 			t.Fatalf("missing subscription recommendation or incorrect default window for %s", name)
 		}
@@ -107,9 +107,9 @@ func TestCoreCatalogIsOneValidatedSource(t *testing.T) {
 
 }
 func TestCatalogLookupReturnsDetachedCapabilities(t *testing.T) {
-	a, _ := LookupModelCapabilities("openai-codex", "gpt-6.1-sol")
+	a, _ := LookupModelCapabilities("chatgpt", "gpt-6.1-sol")
 	a.ReasoningEfforts[0] = "invalid"
-	b, _ := LookupModelCapabilities("openai-codex", "gpt-6.1-sol")
+	b, _ := LookupModelCapabilities("chatgpt", "gpt-6.1-sol")
 	if b.ReasoningEfforts[0] == "invalid" {
 		t.Fatal("caller changed catalog")
 	}

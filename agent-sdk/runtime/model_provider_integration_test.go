@@ -315,7 +315,7 @@ func TestResponsesPrefixThroughRepairToolFailureAndRecovery(t *testing.T) {
 	for _, route := range []responsesPrefixRoute{
 		{name: "official-responses-json", api: model.APIOpenAI, ordered: true},
 		{name: "compatible-responses-sse", api: model.APIOpenAIResponses, baseURL: "https://compatible.invalid/v1", stream: true},
-		{name: "codex-sse", api: model.APIOpenAICodex, stream: true, ordered: true},
+		{name: "codex-sse", api: model.APIChatGPT, stream: true, ordered: true},
 		{name: "xai-sse", api: model.APIXAIResponses, stream: true},
 	} {
 		t.Run(route.name, func(t *testing.T) {
@@ -360,7 +360,7 @@ func testResponsesPrefixThroughRepair(t *testing.T, route responsesPrefixRoute) 
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(payload))}, nil
 	})
 	auth := providers.AuthConfig{Type: model.AuthAPIKey, Token: "fixture"}
-	if route.api == model.APIOpenAICodex || route.api == model.APIXAIResponses {
+	if route.api == model.APIChatGPT || route.api == model.APIXAIResponses {
 		auth = providers.AuthConfig{Type: model.AuthOAuthToken}
 	}
 	llm, err := providers.New(providers.Config{

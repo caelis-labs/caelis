@@ -82,7 +82,7 @@ func (l *openAIResponsesLLM) Generate(ctx context.Context, req *model.Request) i
 		}
 		if l.instructionPlacement() == responsesOrderedInstructions {
 			if metadata, ok := model.ProviderRequestMetadataFromContext(ctx); ok {
-				payload.PromptCache = openAICodexRequestAffinity(metadata.SessionAffinity)
+				payload.PromptCache = chatGPTRequestAffinity(metadata.SessionAffinity)
 			}
 		}
 		raw, err := json.Marshal(payload)
@@ -135,7 +135,7 @@ func (l *openAIResponsesLLM) Generate(ctx context.Context, req *model.Request) i
 			readResponsesStream(runCtx, resp.Body, req, cfg, yield)
 			return
 		}
-		var wire openAICodexResponseWire
+		var wire chatGPTResponseWire
 		if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
 			yield(nil, fmt.Errorf("openai responses: decode response: %w", err))
 			return
@@ -146,7 +146,7 @@ func (l *openAIResponsesLLM) Generate(ctx context.Context, req *model.Request) i
 		switch wire.Status {
 		case "completed", "incomplete":
 		case "failed":
-			yield(nil, responsesStreamError(cfg.name, openAICodexStreamWire{Response: &wire}, nil))
+			yield(nil, responsesStreamError(cfg.name, chatGPTStreamWire{Response: &wire}, nil))
 			return
 		default:
 			yield(nil, errorcode.New(errorcode.Internal, fmt.Sprintf("openai responses: unexpected response status %q", wire.Status)))
@@ -164,7 +164,7 @@ func (l *openAIResponsesLLM) Generate(ctx context.Context, req *model.Request) i
 }
 
 type openAIResponsesRequest struct {
-	openAICodexRequest
+	chatGPTRequest
 	Text *openAIResponsesTextConfig `json:"text,omitempty"`
 }
 
@@ -210,9 +210,9 @@ func (l *openAIResponsesLLM) buildRequest(ctx context.Context, req *model.Reques
 	if err != nil {
 		return openAIResponsesRequest{}, err
 	}
-	payload := openAIResponsesRequest{openAICodexRequest: openAICodexRequest{
+	payload := openAIResponsesRequest{chatGPTRequest: chatGPTRequest{
 		Model: l.name, Input: input, Instructions: instructions,
-		Tools:        openAICodexTools(req.Tools, l.api == model.APIOpenAI),
+		Tools:        chatGPTTools(req.Tools, l.api == model.APIOpenAI),
 		MaxOutputTok: l.maxOutputTok, Store: false, Stream: req.Stream,
 		Include: []string{"reasoning.encrypted_content"}, ServiceTier: req.ServiceTier,
 	}}
@@ -225,7 +225,7 @@ func (l *openAIResponsesLLM) buildRequest(ctx context.Context, req *model.Reques
 	// A no-selector profile's canonical none leaves the endpoint's reasoning
 	// default intact. Effort-based models can still explicitly request none.
 	if effort := strings.TrimSpace(req.Reasoning.Effort); effort != "" && (effort != "none" || l.reasoningMode != "none") {
-		payload.Reasoning = &openAICodexReasoning{Effort: effort}
+		payload.Reasoning = &chatGPTReasoning{Effort: effort}
 		if l.api == model.APIOpenAI && effort != "none" {
 			payload.Reasoning.Summary = "auto"
 		}

@@ -86,7 +86,7 @@ func (l *xAIResponsesLLM) SearchWeb(ctx context.Context, req model.WebSearchRequ
 		return model.WebSearchResponse{}, err
 	}
 
-	var out openAICodexResponseWire
+	var out chatGPTResponseWire
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return model.WebSearchResponse{}, fmt.Errorf("xai responses: decode web search response: %w", err)
 	}
@@ -141,7 +141,7 @@ type xAIWebSearchAnnotation struct {
 	url   string
 }
 
-func xAIWebSearchResults(citations []string, items []openAICodexOutputItem) []model.WebSearchResult {
+func xAIWebSearchResults(citations []string, items []chatGPTOutputItem) []model.WebSearchResult {
 	annotations := xAIWebSearchAnnotations(items)
 	if len(citations) == 0 {
 		results := make([]model.WebSearchResult, 0, len(annotations))
@@ -150,7 +150,7 @@ func xAIWebSearchResults(citations []string, items []openAICodexOutputItem) []mo
 				RefID:  fmt.Sprintf("citation-%d", len(results)),
 				Title:  annotation.title,
 				URL:    annotation.url,
-				Source: openAICodexSearchHostname(annotation.url),
+				Source: chatGPTSearchHostname(annotation.url),
 			})
 		}
 		return results
@@ -175,13 +175,13 @@ func xAIWebSearchResults(citations []string, items []openAICodexOutputItem) []mo
 			RefID:  fmt.Sprintf("citation-%d", len(results)),
 			Title:  title,
 			URL:    citationURL,
-			Source: openAICodexSearchHostname(citationURL),
+			Source: chatGPTSearchHostname(citationURL),
 		})
 	}
 	return results
 }
 
-func xAIWebSearchAnnotations(items []openAICodexOutputItem) []xAIWebSearchAnnotation {
+func xAIWebSearchAnnotations(items []chatGPTOutputItem) []xAIWebSearchAnnotation {
 	var annotations []xAIWebSearchAnnotation
 	for _, item := range items {
 		if item.Type != "message" {
@@ -243,8 +243,8 @@ func xAIWebSearchCitations(citations []model.Citation, results []model.WebSearch
 	return citations
 }
 
-func xAIWebSearchResponseError(payload *openAICodexErrorPayload) error {
-	event := openAICodexStreamWire{Response: &openAICodexResponseWire{Error: payload}}
+func xAIWebSearchResponseError(payload *chatGPTErrorPayload) error {
+	event := chatGPTStreamWire{Response: &chatGPTResponseWire{Error: payload}}
 	err := xAIResponsesStreamError(event)
 	code := strings.ToLower(strings.TrimSpace(payload.Code))
 	switch {

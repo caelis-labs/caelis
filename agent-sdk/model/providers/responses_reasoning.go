@@ -16,10 +16,10 @@ const openAIResponsesReplayKindText = "reasoning_text"
 const openAIResponsesReasoningItemID = "openai_responses_item_id"
 
 type openAIResponsesPlainReasoningInput struct {
-	ID      string                        `json:"id,omitempty"`
-	Type    string                        `json:"type"`
-	Summary []openAICodexReasoningSummary `json:"summary"`
-	Content []openAICodexInputText        `json:"content"`
+	ID      string                    `json:"id,omitempty"`
+	Type    string                    `json:"type"`
+	Summary []chatGPTReasoningSummary `json:"summary"`
+	Content []chatGPTInputText        `json:"content"`
 }
 
 func openAIResponsesPlainReasoningReplay(part model.Part, provider string) (openAIResponsesPlainReasoningInput, bool) {
@@ -35,7 +35,7 @@ func openAIResponsesPlainReasoningReplay(part model.Part, provider string) (open
 	return openAIResponsesPlainReasoningInput{
 		ID:      id,
 		Type:    "reasoning",
-		Summary: []openAICodexReasoningSummary{},
-		Content: []openAICodexInputText{{Type: "reasoning_text", Text: *part.Reasoning.VisibleText}},
+		Summary: []chatGPTReasoningSummary{},
+		Content: []chatGPTInputText{{Type: "reasoning_text", Text: *part.Reasoning.VisibleText}},
 	}, true
 }

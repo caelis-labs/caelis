@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,17 +25,21 @@ func TestApplicationDesktopWorldPrefixOnColdAndRestoredSessionHTTP(t *testing.T)
 	defer cancel()
 	store, workspace := t.TempDir(), t.TempDir()
 	var sessionID string
-	var otherStarted sync.Once
-	otherEntered, otherRelease := make(chan struct{}), make(chan struct{})
-	other := desktopWorldPrefixFixture(t, otherEntered, otherRelease, &otherStarted, false)
+	// The profile persists the ordinary server URL. Gate it separately for
+	// each host so shutdown can finish outstanding MCP requests immediately.
+	var ordinary atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ordinary.Load().(http.Handler).ServeHTTP(w, r)
+	}))
 	defer other.Close()
-	defer close(otherRelease)
 	for _, phase := range []string{"create", "restore", "unavailable"} {
 		t.Run(phase, func(t *testing.T) {
+			otherEntered, otherRelease := make(chan struct{}), make(chan struct{})
+			ordinary.Store(desktopWorldPrefixHandler(otherEntered, otherRelease, false))
 			entered, release := make(chan struct{}), make(chan struct{})
-			var started, released sync.Once
+			var released sync.Once
 			unblock := func() { released.Do(func() { close(release) }) }
-			endpoint := desktopWorldPrefixFixture(t, entered, release, &started, phase == "unavailable")
+			endpoint := httptest.NewServer(desktopWorldPrefixHandler(entered, release, phase == "unavailable"))
 			defer endpoint.Close()
 			load := func(plugin.RuntimePaths) (plugin.Contributions, error) {
 				return plugin.Contributions{
@@ -56,6 +61,7 @@ func TestApplicationDesktopWorldPrefixOnColdAndRestoredSessionHTTP(t *testing.T)
 			}
 			host := startApplicationHTTPHostWithPackage(t, store, workspace, provider, "host", load)
 			defer host.close(t)
+			defer close(otherRelease)
 			defer resume()
 			defer unblock()
 			client := host.host
@@ -246,8 +252,8 @@ func TestApplicationDesktopWorldPrefixOnColdAndRestoredSessionHTTP(t *testing.T)
 	}
 }
 
-func desktopWorldPrefixFixture(t *testing.T, entered chan<- struct{}, release <-chan struct{}, started *sync.Once, fail bool) *httptest.Server {
-	t.Helper()
+func desktopWorldPrefixHandler(entered chan<- struct{}, release <-chan struct{}, fail bool) http.Handler {
+	var started sync.Once
 	type appsQuery struct {
 		Query string `json:"query,omitempty"`
 	}
@@ -265,7 +271,7 @@ func desktopWorldPrefixFixture(t *testing.T, entered chan<- struct{}, release <-
 			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "DTW_FIXTURE_LOOK_OK " + args.App + " " + args.Source}}}, nil, nil
 		})
 	handler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return server }, nil)
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		started.Do(func() { close(entered) })
 		select {
 		case <-release:
@@ -277,5 +283,5 @@ func desktopWorldPrefixFixture(t *testing.T, entered chan<- struct{}, release <-
 			return
 		}
 		handler.ServeHTTP(w, req)
-	}))
+	})
 }

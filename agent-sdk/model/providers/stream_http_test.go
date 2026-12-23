@@ -102,7 +102,7 @@ func TestMaintainedResponsesProvidersBoundHeaderAndIdleTimeoutRetries(t *testing
 		name string
 		api  model.APIType
 	}{
-		{name: "codex", api: model.APIOpenAICodex},
+		{name: "codex", api: model.APIChatGPT},
 		{name: "grok", api: model.APIXAIResponses},
 	}
 	for _, tt := range tests {
@@ -232,7 +232,7 @@ func TestHeaderWriteTimeoutKeepsNormalRetryBudget(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
 			Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\"}]}]}}\n\n")), Request: req}, nil
 	}
-	llm := newTimeoutTestLLM(t, model.APIOpenAICodex, transport, Config{})
+	llm := newTimeoutTestLLM(t, model.APIChatGPT, transport, Config{})
 	resets, err := runTimeoutTestLLM(llm)
 	if err != nil || resets != 2 || transport.requests.Load() != 3 {
 		t.Fatalf("retry recovery: requests=%d resets=%d error=%v", transport.requests.Load(), resets, err)

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/internal/version"
@@ -36,6 +38,14 @@ func (s *controlCommandBackend) executeHostModelConfigurationCommand(ctx context
 		}
 		if releaseAuthentication != nil {
 			defer releaseAuthentication()
+		}
+		if req.AuthenticateOnly {
+			err := s.authenticateModelProvider(ctx, modelconfig.AuthenticateRequest{
+				Provider: req.Config.Provider, OpenBrowser: true, CallbackTimeout: 5 * time.Minute,
+			})
+			return configurationCommandResult(expectedConfigurationRevision(req.ExpectedRevision)), classifyHostModelMutationError(
+				configurationMutation{EffectStarted: !errors.Is(err, chatgptauth.ErrAuthorizationDenied)}, err,
+			)
 		}
 		configs, authenticationStarted, assembleErr := s.assembleHostModelConnect(ctx, req.Config, candidate)
 		if assembleErr != nil {
@@ -114,7 +124,7 @@ func (s *controlCommandBackend) beginHostModelAuthentication(provider string) (f
 		return nil, nil
 	}
 	switch template.AuthFlow {
-	case modelconfig.AuthFlowCodexOAuth, modelconfig.AuthFlowGrokOAuth:
+	case modelconfig.AuthFlowChatGPTOAuth, modelconfig.AuthFlowGrokOAuth:
 	default:
 		return nil, nil
 	}
@@ -174,7 +184,8 @@ func (s *controlCommandBackend) assembleHostModelConnect(ctx context.Context, cf
 			source, err := s.composition.authorities.apiKeyCredentials.LookupSource(ctx, reusableCredentialRef)
 			return source.APIKey, err
 		},
-		Authenticate: authenticate,
+		Authenticate:  authenticate,
+		ChatGPTModels: s.composition.chatGPTModels,
 	})
 	if err != nil {
 		return nil, authenticationStarted, err

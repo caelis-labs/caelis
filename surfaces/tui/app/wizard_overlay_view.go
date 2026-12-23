@@ -79,6 +79,9 @@ func (m *Model) renderWizardOverlay() string {
 	}
 	if busy {
 		help = "esc back"
+		if m.slashArgLoadAuthURL != "" {
+			help = "ctrl+y copy link  esc back"
+		}
 	}
 	if s.pending {
 		help = ""
@@ -242,8 +245,8 @@ func (m *Model) wizardBodyLines(width, offset, budget int) ([]string, []int) {
 	form := len(s.fields) > 0 && !m.isWizardAuthChoice()
 	if form {
 		count, index = len(s.fields), min(s.field, len(s.fields)-1)
-	} else if !m.isWizardAuthChoice() && (m.wizardStepKey() == "model" || endpointStep) {
-		count++
+	} else if !m.isWizardAuthChoice() {
+		count = m.wizardRowCount()
 	}
 	if count == 0 {
 		if s.err != "" {

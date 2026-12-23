@@ -15,137 +15,163 @@ import (
 )
 
 const (
-	openAICodexReplayProvider = "openai"
-	openAICodexReplayKind     = "reasoning_encrypted_content"
-	// Codex OAuth's Responses endpoint has not been verified to accept strict
+	chatGPTReplayProvider = "chatgpt"
+	chatGPTReplayKind     = "reasoning_encrypted_content"
+	// ChatGPT OAuth's Responses endpoint has not been verified to accept strict
 	// function-tool declarations. Keep the provider downgrade explicit rather
 	// than silently discarding the canonical ToolSpec bit in the serializer.
-	openAICodexStrictFunctionTools = false
+	chatGPTStrictFunctionTools = false
 )
 
-type openAICodexRequest struct {
-	Model        string                `json:"model"`
-	Input        []any                 `json:"input"`
-	Instructions string                `json:"instructions,omitempty"`
-	Tools        []openAICodexTool     `json:"tools,omitempty"`
-	ToolChoice   string                `json:"tool_choice,omitempty"`
-	PromptCache  string                `json:"prompt_cache_key,omitempty"`
-	MaxOutputTok int                   `json:"max_output_tokens,omitempty"`
-	Store        bool                  `json:"store"`
-	Include      []string              `json:"include,omitempty"`
-	Reasoning    *openAICodexReasoning `json:"reasoning,omitempty"`
-	ServiceTier  model.ServiceTier     `json:"service_tier,omitempty"`
-	Stream       bool                  `json:"stream"`
+type chatGPTRequest struct {
+	Model        string            `json:"model"`
+	Input        []any             `json:"input"`
+	Instructions string            `json:"instructions,omitempty"`
+	Tools        []chatGPTTool     `json:"tools,omitempty"`
+	ToolChoice   string            `json:"tool_choice,omitempty"`
+	PromptCache  string            `json:"prompt_cache_key,omitempty"`
+	MaxOutputTok int               `json:"max_output_tokens,omitempty"`
+	Store        bool              `json:"store"`
+	Include      []string          `json:"include,omitempty"`
+	Reasoning    *chatGPTReasoning `json:"reasoning,omitempty"`
+	ServiceTier  model.ServiceTier `json:"service_tier,omitempty"`
+	Stream       bool              `json:"stream"`
 }
 
-type openAICodexReasoning struct {
+type chatGPTReasoning struct {
 	Effort  string `json:"effort,omitempty"`
 	Summary string `json:"summary,omitempty"`
 }
 
-type openAICodexInputText struct {
+type chatGPTInputText struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
-type openAICodexInputImage struct {
+type chatGPTInputImage struct {
 	Type     string `json:"type"`
 	ImageURL string `json:"image_url"`
 }
 
-type openAICodexMessageInput struct {
+type chatGPTMessageInput struct {
 	Type    string `json:"type,omitempty"`
 	Role    string `json:"role"`
 	Content []any  `json:"content"`
 }
 
-type openAICodexOutputText struct {
+type chatGPTOutputText struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
-type openAICodexAssistantInput struct {
-	Role    string                  `json:"role"`
-	Content []openAICodexOutputText `json:"content"`
+type chatGPTAssistantInput struct {
+	Role    string              `json:"role"`
+	Content []chatGPTOutputText `json:"content"`
 }
 
-type openAICodexReasoningSummary struct {
+type chatGPTReasoningSummary struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
-type openAICodexReasoningInput struct {
-	Type             string                        `json:"type"`
-	Summary          []openAICodexReasoningSummary `json:"summary"`
-	EncryptedContent string                        `json:"encrypted_content"`
+type chatGPTReasoningInput struct {
+	Type             string                    `json:"type"`
+	Summary          []chatGPTReasoningSummary `json:"summary"`
+	EncryptedContent string                    `json:"encrypted_content"`
 }
 
-type openAICodexFunctionCallInput struct {
+type chatGPTFunctionCallInput struct {
+	Namespace string `json:"namespace,omitempty"`
 	Type      string `json:"type"`
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 }
 
-type openAICodexFunctionOutputInput struct {
+type chatGPTFunctionOutputInput struct {
 	Type   string `json:"type"`
 	CallID string `json:"call_id"`
 	Output any    `json:"output"`
 }
 
-type openAICodexTool struct {
+type chatGPTTool struct {
+	Tools       []chatGPTTool  `json:"tools,omitempty"`
 	Type        string         `json:"type"`
-	Name        string         `json:"name"`
+	Name        string         `json:"name,omitempty"`
 	Description string         `json:"description,omitempty"`
 	Parameters  map[string]any `json:"parameters,omitempty"`
-	Strict      bool           `json:"strict"`
+	Strict      bool           `json:"-"`
 }
 
-func (l *openAICodexLLM) buildRequest(ctx context.Context, req *model.Request) (openAICodexRequest, error) {
+// Only function declarations accept strict. Preserve explicit false on the wire.
+func (tool chatGPTTool) MarshalJSON() ([]byte, error) {
+	type fields chatGPTTool
+	if tool.Type != "function" {
+		return json.Marshal(fields(tool))
+	}
+	return json.Marshal(struct {
+		fields
+		Strict bool `json:"strict"`
+	}{fields(tool), tool.Strict})
+}
+
+func (l *chatGPTLLM) buildRequest(ctx context.Context, req *model.Request) (chatGPTRequest, error) {
 	if req == nil {
-		return openAICodexRequest{}, fmt.Errorf("model: request is nil")
+		return chatGPTRequest{}, fmt.Errorf("model: request is nil")
 	}
 	if req.Reasoning.BudgetTokens > 0 {
-		return openAICodexRequest{}, errorcode.New(errorcode.Unsupported, "openai codex: reasoning token budgets are unsupported")
+		return chatGPTRequest{}, errorcode.New(errorcode.Unsupported, "chatgpt: reasoning token budgets are unsupported")
 	}
 	if req.Output != nil && req.Output.Mode != "" && req.Output.Mode != model.OutputModeText {
-		return openAICodexRequest{}, &model.OutputSpecError{
+		return chatGPTRequest{}, &model.OutputSpecError{
 			Mode:   req.Output.Mode,
-			Detail: "OpenAI Codex Responses structured output is not implemented",
+			Detail: "ChatGPT Responses structured output is not implemented",
 		}
 	}
 	placement := responsesTopLevelInstructions
-	if l.baseURL == defaultOpenAICodexBaseURL {
+	if l.baseURL == defaultChatGPTBaseURL {
 		placement = responsesOrderedInstructions
 	}
-	instructions, input, err := openAIResponsesRequestInputs(ctx, req, openAICodexReplayProvider, placement, l.audioInput)
+	instructions, input, err := openAIResponsesRequestInputs(ctx, req, chatGPTReplayProvider, placement, false)
 	if err != nil {
-		return openAICodexRequest{}, err
+		return chatGPTRequest{}, err
 	}
-	tools := openAICodexTools(req.Tools, openAICodexStrictFunctionTools)
+	for i, item := range input {
+		if call, ok := item.(chatGPTFunctionCallInput); ok {
+			call.Namespace = "caelis"
+			input[i] = call
+		}
+	}
+	tools := chatGPTTools(req.Tools, chatGPTStrictFunctionTools)
 	toolChoice := ""
 	if len(tools) > 0 {
+		tools = []chatGPTTool{{Type: "namespace", Name: "caelis", Description: "Caelis local and MCP tools", Tools: tools}}
 		toolChoice = "auto"
 	}
 	if req.DisableTools {
 		toolChoice = "none"
 	}
-	reasoning := &openAICodexReasoning{Effort: openAICodexReasoningEffort(req.Reasoning.Effort), Summary: "auto"}
-	return openAICodexRequest{
+	reasoning := &chatGPTReasoning{Effort: chatGPTReasoningEffort(req.Reasoning.Effort), Summary: "auto"}
+	include := []string{"reasoning.encrypted_content"}
+	if l.reasoningMode == "none" {
+		reasoning = nil
+		include = nil
+	}
+	return chatGPTRequest{
 		Model:        l.name,
 		Input:        input,
 		Instructions: instructions,
 		Tools:        tools,
 		ToolChoice:   toolChoice,
 		Store:        false,
-		Include:      []string{"reasoning.encrypted_content"},
+		Include:      include,
 		Reasoning:    reasoning,
 		ServiceTier:  req.ServiceTier,
 		Stream:       true,
 	}, nil
 }
 
-func openAICodexReasoningEffort(effort string) string {
+func chatGPTReasoningEffort(effort string) string {
 	effort = strings.TrimSpace(effort)
 	if effort == "persistent" {
 		return "disabled"
@@ -153,15 +179,15 @@ func openAICodexReasoningEffort(effort string) string {
 	return effort
 }
 
-func openAICodexTools(specs []model.ToolSpec, strictFunctionTools bool) []openAICodexTool {
+func chatGPTTools(specs []model.ToolSpec, strictFunctionTools bool) []chatGPTTool {
 	tools := fromKernelTools(model.FunctionToolDefinitions(specs), strictFunctionTools)
 	if len(tools) == 0 {
 		return nil
 	}
-	out := make([]openAICodexTool, 0, len(tools))
+	out := make([]chatGPTTool, 0, len(tools))
 	for _, tool := range tools {
 		definition := tool.Function
-		out = append(out, openAICodexTool{
+		out = append(out, chatGPTTool{
 			Type:        "function",
 			Name:        strings.TrimSpace(definition.Name),
 			Description: definition.Description,
@@ -184,7 +210,7 @@ func openAIResponsesRequestInputs(ctx context.Context, req *model.Request, repla
 	var prefix string
 	if count := req.BaseInstructionCount; placement != responsesTopLevelInstructions && count > 0 && count <= len(parts) {
 		var err error
-		prefix, err = openAICodexTextOnly(parts[:count], "base instructions")
+		prefix, err = chatGPTTextOnly(parts[:count], "base instructions")
 		if err != nil {
 			return "", nil, err
 		}
@@ -204,10 +230,10 @@ func openAIResponsesRequestInputs(ctx context.Context, req *model.Request, repla
 	return instructions, input, nil
 }
 
-func responsesDeveloperMessage(text string) openAICodexMessageInput {
-	return openAICodexMessageInput{
+func responsesDeveloperMessage(text string) chatGPTMessageInput {
+	return chatGPTMessageInput{
 		Type: "message", Role: "developer",
-		Content: []any{openAICodexInputText{Type: "input_text", Text: text}},
+		Content: []any{chatGPTInputText{Type: "input_text", Text: text}},
 	}
 }
 
@@ -220,7 +246,7 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 	instructions := make([]string, 0, 1)
 	seenToolCalls := map[string]struct{}{}
 	if len(instructionParts) > 0 {
-		text, err := openAICodexTextOnly(instructionParts, "instructions")
+		text, err := chatGPTTextOnly(instructionParts, "instructions")
 		if err != nil {
 			return "", nil, err
 		}
@@ -235,7 +261,7 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 		}
 		switch message.Role {
 		case model.RoleSystem:
-			text, err := openAICodexTextOnly(message.Parts, "system message")
+			text, err := chatGPTTextOnly(message.Parts, "system message")
 			if err != nil {
 				return "", nil, err
 			}
@@ -248,14 +274,14 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 				instructions = append(instructions, text)
 			}
 		case model.RoleUser:
-			content, err := openAICodexUserContent(message.Parts, audio)
+			content, err := chatGPTUserContent(message.Parts, audio)
 			if err != nil {
 				return "", nil, err
 			}
 			if len(content) == 0 {
-				return "", nil, errorcode.New(errorcode.InvalidArgument, "openai codex: user message has no supported content")
+				return "", nil, errorcode.New(errorcode.InvalidArgument, "chatgpt: user message has no supported content")
 			}
-			out = append(out, openAICodexMessageInput{Role: string(model.RoleUser), Content: content})
+			out = append(out, chatGPTMessageInput{Role: string(model.RoleUser), Content: content})
 		case model.RoleAssistant:
 			var err error
 			out, err = openAIResponsesAssistantContent(out, message.Parts, seenToolCalls, replayProvider)
@@ -271,24 +297,24 @@ func encodeResponsesInputs(instructionParts []model.Part, messages []model.Messa
 				if _, ok := seenToolCalls[callID]; !ok {
 					continue
 				}
-				output, err := openAICodexToolResultOutput(result, audio)
+				output, err := chatGPTToolResultOutput(result, audio)
 				if err != nil {
 					return "", nil, err
 				}
-				out = append(out, openAICodexFunctionOutputInput{Type: "function_call_output", CallID: callID, Output: output})
+				out = append(out, chatGPTFunctionOutputInput{Type: "function_call_output", CallID: callID, Output: output})
 			}
 		default:
-			return "", nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: unsupported message role %q", message.Role))
+			return "", nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("chatgpt: unsupported message role %q", message.Role))
 		}
 	}
 	return strings.Join(instructions, "\n\n"), out, nil
 }
 
-func openAICodexTextOnly(parts []model.Part, contextLabel string) (string, error) {
+func chatGPTTextOnly(parts []model.Part, contextLabel string) (string, error) {
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
 		if part.Kind != model.PartKindText || part.Text == nil {
-			return "", errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: %s contains unsupported part %q", contextLabel, part.Kind))
+			return "", errorcode.New(errorcode.Unsupported, fmt.Sprintf("chatgpt: %s contains unsupported part %q", contextLabel, part.Kind))
 		}
 		if part.Text.Text != "" {
 			texts = append(texts, part.Text.Text)
@@ -297,13 +323,13 @@ func openAICodexTextOnly(parts []model.Part, contextLabel string) (string, error
 	return strings.Join(texts, "\n"), nil
 }
 
-func openAICodexUserContent(parts []model.Part, audio bool) ([]any, error) {
+func chatGPTUserContent(parts []model.Part, audio bool) ([]any, error) {
 	out := make([]any, 0, len(parts))
 	for _, part := range parts {
 		switch part.Kind {
 		case model.PartKindText:
 			if part.Text != nil {
-				out = append(out, openAICodexInputText{Type: "input_text", Text: part.Text.Text})
+				out = append(out, chatGPTInputText{Type: "input_text", Text: part.Text.Text})
 			}
 		case model.PartKindMedia:
 			media, err := responsesMedia(part, audio)
@@ -312,7 +338,7 @@ func openAICodexUserContent(parts []model.Part, audio bool) ([]any, error) {
 			}
 			out = append(out, media)
 		default:
-			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: user message contains unsupported part %q", part.Kind))
+			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("chatgpt: user message contains unsupported part %q", part.Kind))
 		}
 	}
 	return out, nil
@@ -321,7 +347,7 @@ func openAICodexUserContent(parts []model.Part, audio bool) ([]any, error) {
 func responsesMedia(part model.Part, audio bool) (any, error) {
 	m := part.Media
 	if m == nil || m.Modality != model.MediaModalityAudio {
-		return openAICodexImage(part)
+		return chatGPTImage(part)
 	}
 	if !audio || m.Source.Kind != model.MediaSourceInline {
 		return nil, errorcode.New(errorcode.Unsupported, "responses: inline audio requires an audio-capable model")
@@ -342,35 +368,35 @@ func responsesMedia(part model.Part, audio bool) (any, error) {
 	return map[string]string{"type": "input_audio", "audio_url": prefix + data}, nil
 }
 
-func openAICodexImage(part model.Part) (openAICodexInputImage, error) {
+func chatGPTImage(part model.Part) (chatGPTInputImage, error) {
 	if part.Media == nil || part.Media.Modality != model.MediaModalityImage {
-		return openAICodexInputImage{}, errorcode.New(errorcode.Unsupported, "openai codex: only image media is supported")
+		return chatGPTInputImage{}, errorcode.New(errorcode.Unsupported, "chatgpt: only image media is supported")
 	}
 	if part.Media.Source.Kind != model.MediaSourceInline {
-		return openAICodexInputImage{}, errorcode.New(errorcode.Unsupported, "openai codex: only inline image media is supported")
+		return chatGPTInputImage{}, errorcode.New(errorcode.Unsupported, "chatgpt: only inline image media is supported")
 	}
 	mimeType := strings.TrimSpace(part.Media.MimeType)
 	data := strings.TrimSpace(part.Media.Source.Data)
 	if !strings.HasPrefix(strings.ToLower(mimeType), "image/") || data == "" {
-		return openAICodexInputImage{}, errorcode.New(errorcode.InvalidArgument, "openai codex: inline image requires an image MIME type and base64 data")
+		return chatGPTInputImage{}, errorcode.New(errorcode.InvalidArgument, "chatgpt: inline image requires an image MIME type and base64 data")
 	}
-	return openAICodexInputImage{Type: "input_image", ImageURL: "data:" + mimeType + ";base64," + data}, nil
+	return chatGPTInputImage{Type: "input_image", ImageURL: "data:" + mimeType + ";base64," + data}, nil
 }
 
 func openAIResponsesAssistantContent(out []any, parts []model.Part, seenToolCalls map[string]struct{}, replayProvider string) ([]any, error) {
-	text := make([]openAICodexOutputText, 0, 1)
+	text := make([]chatGPTOutputText, 0, 1)
 	flushText := func() {
 		if len(text) == 0 {
 			return
 		}
-		out = append(out, openAICodexAssistantInput{Role: string(model.RoleAssistant), Content: text})
+		out = append(out, chatGPTAssistantInput{Role: string(model.RoleAssistant), Content: text})
 		text = nil
 	}
 	for _, part := range parts {
 		switch part.Kind {
 		case model.PartKindText:
 			if part.Text != nil {
-				text = append(text, openAICodexOutputText{Type: "output_text", Text: part.Text.Text})
+				text = append(text, chatGPTOutputText{Type: "output_text", Text: part.Text.Text})
 			}
 		case model.PartKindReasoning:
 			flushText()
@@ -381,73 +407,64 @@ func openAIResponsesAssistantContent(out []any, parts []model.Part, seenToolCall
 			}
 		case model.PartKindToolUse:
 			flushText()
-			call, err := openAICodexFunctionCall(part)
+			call, err := chatGPTFunctionCall(part)
 			if err != nil {
 				return nil, err
 			}
 			seenToolCalls[call.CallID] = struct{}{}
 			out = append(out, call)
 		default:
-			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: assistant message contains unsupported part %q", part.Kind))
+			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("chatgpt: assistant message contains unsupported part %q", part.Kind))
 		}
 	}
 	flushText()
 	return out, nil
 }
 
-func openAIResponsesReasoningReplay(part model.Part, replayProvider string) (openAICodexReasoningInput, bool) {
+func openAIResponsesReasoningReplay(part model.Part, replayProvider string) (chatGPTReasoningInput, bool) {
 	if part.Reasoning == nil || part.Reasoning.Replay == nil {
-		return openAICodexReasoningInput{}, false
+		return chatGPTReasoningInput{}, false
 	}
 	replay := part.Reasoning.Replay
 	provider := strings.ToLower(strings.TrimSpace(replay.Provider))
-	if provider != "" {
-		switch strings.ToLower(strings.TrimSpace(replayProvider)) {
-		case openAICodexReplayProvider:
-			if provider != openAICodexReplayProvider && provider != "openai-codex" {
-				return openAICodexReasoningInput{}, false
-			}
-		default:
-			if provider != strings.ToLower(strings.TrimSpace(replayProvider)) {
-				return openAICodexReasoningInput{}, false
-			}
-		}
+	if provider != "" && !strings.EqualFold(provider, strings.TrimSpace(replayProvider)) {
+		return chatGPTReasoningInput{}, false
 	}
 	kind := strings.TrimSpace(replay.Kind)
-	if kind != "" && kind != openAICodexReplayKind {
-		return openAICodexReasoningInput{}, false
+	if kind != "" && kind != chatGPTReplayKind {
+		return chatGPTReasoningInput{}, false
 	}
 	token := strings.TrimSpace(replay.Token)
 	if token == "" {
-		return openAICodexReasoningInput{}, false
+		return chatGPTReasoningInput{}, false
 	}
-	summary := []openAICodexReasoningSummary{}
+	summary := []chatGPTReasoningSummary{}
 	if part.Reasoning.VisibleText != nil && *part.Reasoning.VisibleText != "" {
-		summary = append(summary, openAICodexReasoningSummary{Type: "summary_text", Text: *part.Reasoning.VisibleText})
+		summary = append(summary, chatGPTReasoningSummary{Type: "summary_text", Text: *part.Reasoning.VisibleText})
 	}
-	return openAICodexReasoningInput{Type: "reasoning", Summary: summary, EncryptedContent: token}, true
+	return chatGPTReasoningInput{Type: "reasoning", Summary: summary, EncryptedContent: token}, true
 }
 
-func openAICodexFunctionCall(part model.Part) (openAICodexFunctionCallInput, error) {
+func chatGPTFunctionCall(part model.Part) (chatGPTFunctionCallInput, error) {
 	if part.ToolUse == nil {
-		return openAICodexFunctionCallInput{}, errorcode.New(errorcode.InvalidArgument, "openai codex: tool-use part is empty")
+		return chatGPTFunctionCallInput{}, errorcode.New(errorcode.InvalidArgument, "chatgpt: tool-use part is empty")
 	}
 	callID := strings.TrimSpace(part.ToolUse.ID)
 	name := strings.TrimSpace(part.ToolUse.Name)
 	if callID == "" || name == "" {
-		return openAICodexFunctionCallInput{}, errorcode.New(errorcode.InvalidArgument, "openai codex: tool call requires id and name")
+		return chatGPTFunctionCallInput{}, errorcode.New(errorcode.InvalidArgument, "chatgpt: tool call requires id and name")
 	}
 	arguments := "{}"
 	if calls := model.NewMessage(model.RoleAssistant, part).ToolCalls(); len(calls) > 0 && strings.TrimSpace(calls[0].Args) != "" {
 		arguments = strings.TrimSpace(calls[0].Args)
 	}
 	if !json.Valid([]byte(arguments)) {
-		return openAICodexFunctionCallInput{}, errorcode.New(errorcode.InvalidArgument, "openai codex: tool call arguments are not valid JSON")
+		return chatGPTFunctionCallInput{}, errorcode.New(errorcode.InvalidArgument, "chatgpt: tool call arguments are not valid JSON")
 	}
-	return openAICodexFunctionCallInput{Type: "function_call", CallID: callID, Name: name, Arguments: arguments}, nil
+	return chatGPTFunctionCallInput{Type: "function_call", CallID: callID, Name: name, Arguments: arguments}, nil
 }
 
-func openAICodexToolResultOutput(result model.ToolResultPart, audio bool) (any, error) {
+func chatGPTToolResultOutput(result model.ToolResultPart, audio bool) (any, error) {
 	if len(result.Content) == 0 {
 		return "{}", nil
 	}
@@ -461,17 +478,17 @@ func openAICodexToolResultOutput(result model.ToolResultPart, audio bool) (any, 
 				continue
 			}
 			plain = append(plain, part.Text.Text)
-			content = append(content, openAICodexInputText{Type: "input_text", Text: part.Text.Text})
+			content = append(content, chatGPTInputText{Type: "input_text", Text: part.Text.Text})
 		case model.PartKindJSON:
 			raw := strings.TrimSpace(string(part.JSONValue()))
 			if raw == "" {
 				raw = "{}"
 			}
 			if !json.Valid([]byte(raw)) {
-				return nil, errorcode.New(errorcode.InvalidArgument, "openai codex: tool result contains invalid JSON")
+				return nil, errorcode.New(errorcode.InvalidArgument, "chatgpt: tool result contains invalid JSON")
 			}
 			plain = append(plain, raw)
-			content = append(content, openAICodexInputText{Type: "input_text", Text: raw})
+			content = append(content, chatGPTInputText{Type: "input_text", Text: raw})
 		case model.PartKindMedia:
 			media, err := responsesMedia(part, audio)
 			if err != nil {
@@ -480,7 +497,7 @@ func openAICodexToolResultOutput(result model.ToolResultPart, audio bool) (any, 
 			hasMedia = true
 			content = append(content, media)
 		default:
-			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("openai codex: tool result contains unsupported part %q", part.Kind))
+			return nil, errorcode.New(errorcode.Unsupported, fmt.Sprintf("chatgpt: tool result contains unsupported part %q", part.Kind))
 		}
 	}
 	if !hasMedia {
@@ -489,7 +506,7 @@ func openAICodexToolResultOutput(result model.ToolResultPart, audio bool) (any, 
 	return content, nil
 }
 
-type openAICodexUsage struct {
+type chatGPTUsage struct {
 	reported           bool
 	InputTokens        int                      `json:"input_tokens"`
 	OutputTokens       int                      `json:"output_tokens"`
@@ -498,7 +515,7 @@ type openAICodexUsage struct {
 	OutputTokenDetails openAIOutputTokenDetails `json:"output_tokens_details"`
 }
 
-func (u openAICodexUsage) toKernelUsage() model.Usage {
+func (u chatGPTUsage) toKernelUsage() model.Usage {
 	total := u.TotalTokens
 	if total == 0 {
 		total = u.InputTokens + u.OutputTokens
@@ -517,25 +534,25 @@ func (u openAICodexUsage) toKernelUsage() model.Usage {
 	return usageWithPresence(usage, u.reported)
 }
 
-type openAICodexErrorPayload struct {
+type chatGPTErrorPayload struct {
 	Param   json.RawMessage `json:"param,omitempty"`
 	Type    string          `json:"type"`
 	Code    string          `json:"code"`
 	Message string          `json:"message"`
 }
 
-type openAICodexIncompleteDetails struct {
+type chatGPTIncompleteDetails struct {
 	Reason string `json:"reason"`
 }
 
-type openAICodexOutputContent struct {
-	Type        string                     `json:"type"`
-	Text        string                     `json:"text"`
-	Refusal     string                     `json:"refusal,omitempty"`
-	Annotations []openAICodexURLAnnotation `json:"annotations,omitempty"`
+type chatGPTOutputContent struct {
+	Type        string                 `json:"type"`
+	Text        string                 `json:"text"`
+	Refusal     string                 `json:"refusal,omitempty"`
+	Annotations []chatGPTURLAnnotation `json:"annotations,omitempty"`
 }
 
-type openAICodexURLAnnotation struct {
+type chatGPTURLAnnotation struct {
 	Type       string `json:"type"`
 	URL        string `json:"url"`
 	Title      string `json:"title"`
@@ -543,42 +560,43 @@ type openAICodexURLAnnotation struct {
 	EndIndex   int    `json:"end_index"`
 }
 
-type openAICodexOutputItem struct {
-	ID               string                        `json:"id"`
-	Type             string                        `json:"type"`
-	CallID           string                        `json:"call_id"`
-	Name             string                        `json:"name"`
-	Arguments        string                        `json:"arguments"`
-	EncryptedContent string                        `json:"encrypted_content"`
-	Summary          []openAICodexReasoningSummary `json:"summary"`
-	Content          []openAICodexOutputContent    `json:"content"`
+type chatGPTOutputItem struct {
+	Namespace        string                    `json:"namespace,omitempty"`
+	ID               string                    `json:"id"`
+	Type             string                    `json:"type"`
+	CallID           string                    `json:"call_id"`
+	Name             string                    `json:"name"`
+	Arguments        string                    `json:"arguments"`
+	EncryptedContent string                    `json:"encrypted_content"`
+	Summary          []chatGPTReasoningSummary `json:"summary"`
+	Content          []chatGPTOutputContent    `json:"content"`
 }
 
-type openAICodexResponseWire struct {
-	Model             string                        `json:"model"`
-	Status            string                        `json:"status"`
-	Output            []openAICodexOutputItem       `json:"output"`
-	Citations         []string                      `json:"citations,omitempty"`
-	IncompleteDetails *openAICodexIncompleteDetails `json:"incomplete_details"`
-	Usage             *openAICodexUsage             `json:"usage"`
-	Error             *openAICodexErrorPayload      `json:"error"`
+type chatGPTResponseWire struct {
+	Model             string                    `json:"model"`
+	Status            string                    `json:"status"`
+	Output            []chatGPTOutputItem       `json:"output"`
+	Citations         []string                  `json:"citations,omitempty"`
+	IncompleteDetails *chatGPTIncompleteDetails `json:"incomplete_details"`
+	Usage             *chatGPTUsage             `json:"usage"`
+	Error             *chatGPTErrorPayload      `json:"error"`
 }
 
-type openAICodexStreamWire struct {
-	Param        json.RawMessage          `json:"param,omitempty"`
-	Type         string                   `json:"type"`
-	Delta        string                   `json:"delta"`
-	ItemID       string                   `json:"item_id"`
-	OutputIndex  int                      `json:"output_index"`
-	SummaryIndex *int                     `json:"summary_index"`
-	Item         *openAICodexOutputItem   `json:"item"`
-	Response     *openAICodexResponseWire `json:"response"`
-	Error        *openAICodexErrorPayload `json:"error"`
-	Code         string                   `json:"code"`
-	Message      string                   `json:"message"`
+type chatGPTStreamWire struct {
+	Param        json.RawMessage      `json:"param,omitempty"`
+	Type         string               `json:"type"`
+	Delta        string               `json:"delta"`
+	ItemID       string               `json:"item_id"`
+	OutputIndex  int                  `json:"output_index"`
+	SummaryIndex *int                 `json:"summary_index"`
+	Item         *chatGPTOutputItem   `json:"item"`
+	Response     *chatGPTResponseWire `json:"response"`
+	Error        *chatGPTErrorPayload `json:"error"`
+	Code         string               `json:"code"`
+	Message      string               `json:"message"`
 }
 
-type openAICodexOutputSlot struct {
+type chatGPTOutputSlot struct {
 	kind                    string
 	id                      string
 	callID                  string
@@ -593,8 +611,8 @@ type openAICodexOutputSlot struct {
 	plainReasoning          bool
 }
 
-type openAICodexAccumulator struct {
-	slots          map[int]*openAICodexOutputSlot
+type chatGPTAccumulator struct {
+	slots          map[int]*chatGPTOutputSlot
 	itemIndexes    map[string]int
 	hasToolCall    bool
 	hasRefusal     bool
@@ -602,21 +620,21 @@ type openAICodexAccumulator struct {
 	plainReasoning bool
 }
 
-func newOpenAIResponsesAccumulator(replayProvider string) *openAICodexAccumulator {
-	return &openAICodexAccumulator{
-		slots:          map[int]*openAICodexOutputSlot{},
+func newOpenAIResponsesAccumulator(replayProvider string) *chatGPTAccumulator {
+	return &chatGPTAccumulator{
+		slots:          map[int]*chatGPTOutputSlot{},
 		itemIndexes:    map[string]int{},
 		replayProvider: strings.ToLower(strings.TrimSpace(replayProvider)),
 	}
 }
 
-func (a *openAICodexAccumulator) slot(index int, itemID string, kind string) *openAICodexOutputSlot {
+func (a *chatGPTAccumulator) slot(index int, itemID string, kind string) *chatGPTOutputSlot {
 	if mapped, ok := a.itemIndexes[strings.TrimSpace(itemID)]; ok {
 		index = mapped
 	}
 	entry := a.slots[index]
 	if entry == nil {
-		entry = &openAICodexOutputSlot{}
+		entry = &chatGPTOutputSlot{}
 		a.slots[index] = entry
 	}
 	if itemID = strings.TrimSpace(itemID); itemID != "" {
@@ -629,12 +647,12 @@ func (a *openAICodexAccumulator) slot(index int, itemID string, kind string) *op
 	return entry
 }
 
-func (a *openAICodexAccumulator) applyItem(item openAICodexOutputItem, index int) {
+func (a *chatGPTAccumulator) applyItem(item chatGPTOutputItem, index int) {
 	entry := a.slot(index, item.ID, item.Type)
 	switch item.Type {
 	case "reasoning":
 		entry.encryptedContent = strings.TrimSpace(item.EncryptedContent)
-		if summary := openAICodexSummaryText(item.Summary); summary != "" {
+		if summary := chatGPTSummaryText(item.Summary); summary != "" {
 			entry.reasoning.Reset()
 			entry.reasoning.WriteString(summary)
 		}
@@ -657,10 +675,10 @@ func (a *openAICodexAccumulator) applyItem(item openAICodexOutputItem, index int
 				a.hasRefusal = true
 			}
 		}
-		if text := openAICodexOutputTextContent(item.Content); text != "" {
+		if text := chatGPTOutputTextContent(item.Content); text != "" {
 			entry.text.Reset()
 			entry.text.WriteString(text)
-			entry.citations = openAICodexOutputTextCitations(item.Content)
+			entry.citations = chatGPTOutputTextCitations(item.Content)
 		}
 	case "function_call":
 		a.hasToolCall = true
@@ -673,7 +691,7 @@ func (a *openAICodexAccumulator) applyItem(item openAICodexOutputItem, index int
 	}
 }
 
-func openAICodexSummaryText(parts []openAICodexReasoningSummary) string {
+func chatGPTSummaryText(parts []chatGPTReasoningSummary) string {
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
 		if part.Type == "summary_text" && part.Text != "" {
@@ -683,7 +701,7 @@ func openAICodexSummaryText(parts []openAICodexReasoningSummary) string {
 	return strings.Join(texts, "\n")
 }
 
-func openAICodexOutputTextContent(parts []openAICodexOutputContent) string {
+func chatGPTOutputTextContent(parts []chatGPTOutputContent) string {
 	var out strings.Builder
 	for _, part := range parts {
 		switch part.Type {
@@ -696,8 +714,8 @@ func openAICodexOutputTextContent(parts []openAICodexOutputContent) string {
 	return out.String()
 }
 
-func openAICodexOutputTextCitations(parts []openAICodexOutputContent) []model.Citation {
-	text := openAICodexOutputTextContent(parts)
+func chatGPTOutputTextCitations(parts []chatGPTOutputContent) []model.Citation {
+	text := chatGPTOutputTextContent(parts)
 	citations := make([]model.Citation, 0)
 	offset := 0
 	annotationIndex := 0
@@ -729,14 +747,14 @@ func openAICodexOutputTextCitations(parts []openAICodexOutputContent) []model.Ci
 	return model.NormalizeCitations(text, citations)
 }
 
-func (a *openAICodexAccumulator) appendText(event openAICodexStreamWire) {
+func (a *chatGPTAccumulator) appendText(event chatGPTStreamWire) {
 	if event.Type == "response.refusal.delta" {
 		a.hasRefusal = true
 	}
 	a.slot(event.OutputIndex, event.ItemID, "message").text.WriteString(event.Delta)
 }
 
-func (a *openAICodexAccumulator) appendReasoning(event openAICodexStreamWire) string {
+func (a *chatGPTAccumulator) appendReasoning(event chatGPTStreamWire) string {
 	entry := a.slot(event.OutputIndex, event.ItemID, "reasoning")
 	if a.plainReasoning && event.Type == "response.reasoning_text.delta" {
 		entry.plainReasoning = true
@@ -754,12 +772,12 @@ func (a *openAICodexAccumulator) appendReasoning(event openAICodexStreamWire) st
 	return delta
 }
 
-func (a *openAICodexAccumulator) appendArguments(event openAICodexStreamWire) {
+func (a *chatGPTAccumulator) appendArguments(event chatGPTStreamWire) {
 	a.hasToolCall = true
 	a.slot(event.OutputIndex, event.ItemID, "function_call").arguments.WriteString(event.Delta)
 }
 
-func (a *openAICodexAccumulator) message(allowToolRepair bool) (model.Message, error) {
+func (a *chatGPTAccumulator) message(allowToolRepair bool) (model.Message, error) {
 	indexes := make([]int, 0, len(a.slots))
 	for index := range a.slots {
 		indexes = append(indexes, index)
@@ -781,7 +799,7 @@ func (a *openAICodexAccumulator) message(allowToolRepair bool) (model.Message, e
 			}
 			part := model.NewReasoningPart(visible, visibility)
 			if token != "" && part.Reasoning != nil {
-				part.Reasoning.Replay = &model.ReplayMeta{Provider: a.replayProvider, Kind: openAICodexReplayKind, Token: token}
+				part.Reasoning.Replay = &model.ReplayMeta{Provider: a.replayProvider, Kind: chatGPTReplayKind, Token: token}
 			} else if entry.plainReasoning && part.Reasoning != nil {
 				part.Reasoning.Replay = &model.ReplayMeta{Provider: a.replayProvider, Kind: openAIResponsesReplayKindText}
 				if entry.id != "" {
@@ -798,14 +816,14 @@ func (a *openAICodexAccumulator) message(allowToolRepair bool) (model.Message, e
 			callID := strings.TrimSpace(entry.callID)
 			name := strings.TrimSpace(entry.name)
 			if !allowToolRepair && (callID == "" || name == "") {
-				return model.Message{}, errorcode.New(errorcode.InvalidArgument, "openai codex: streamed tool call requires id and name")
+				return model.Message{}, errorcode.New(errorcode.InvalidArgument, "chatgpt: streamed tool call requires id and name")
 			}
 			arguments := strings.TrimSpace(entry.arguments.String())
 			if arguments == "" {
 				arguments = "{}"
 			}
 			if !allowToolRepair && !json.Valid([]byte(arguments)) {
-				return model.Message{}, errorcode.New(errorcode.InvalidArgument, "openai codex: streamed tool arguments are not valid JSON")
+				return model.Message{}, errorcode.New(errorcode.InvalidArgument, "chatgpt: streamed tool arguments are not valid JSON")
 			}
 			// Preserve malformed proposals for Chat's pre-dispatch validation.
 			// NewToolUsePart wraps invalid raw JSON for safe transport in the SDK.
@@ -815,7 +833,7 @@ func (a *openAICodexAccumulator) message(allowToolRepair bool) (model.Message, e
 	return model.NewMessage(model.RoleAssistant, parts...), nil
 }
 
-func openAICodexFinishReason(response *openAICodexResponseWire, hasToolCall, hasRefusal bool) (model.FinishReason, string) {
+func chatGPTFinishReason(response *chatGPTResponseWire, hasToolCall, hasRefusal bool) (model.FinishReason, string) {
 	reason := ""
 	if response != nil && response.IncompleteDetails != nil {
 		reason = strings.TrimSpace(response.IncompleteDetails.Reason)
@@ -844,13 +862,13 @@ func openAICodexFinishReason(response *openAICodexResponseWire, hasToolCall, has
 	}
 }
 
-func (u *openAICodexUsage) UnmarshalJSON(data []byte) error {
-	type wire openAICodexUsage
+func (u *chatGPTUsage) UnmarshalJSON(data []byte) error {
+	type wire chatGPTUsage
 	var decoded wire
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	*u = openAICodexUsage(decoded)
+	*u = chatGPTUsage(decoded)
 	u.reported = reportedTokenFields(data)
 	return nil
 }

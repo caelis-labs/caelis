@@ -1,11 +1,11 @@
 [
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6.3-astra",
     "context_window": 258400,
     "default_max_output": 32768,
     "images": true,
-    "audio": true,
+    "audio": false,
     "tool_calls": true,
     "reasoning": true,
     "reasoning_mode": "effort",
@@ -27,7 +27,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6.2-sol",
     "context_window": 475000,
     "default_max_output": 32768,
@@ -52,7 +52,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6.2-astra",
     "context_window": 258400,
     "default_max_output": 32768,
@@ -77,7 +77,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6.1-sol",
     "context_window": 258400,
     "default_max_output": 32768,
@@ -102,7 +102,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6.1-terra",
     "context_window": 475000,
     "default_max_output": 32768,
@@ -127,7 +127,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6-astra",
     "context_window": 258400,
     "default_max_output": 32768,
@@ -152,7 +152,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6-sol",
     "context_window": 258400,
     "default_max_output": 32768,
@@ -177,7 +177,7 @@
     ]
   },
   {
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-6-luna",
     "context_window": 258400,
     "default_max_output": 32768,

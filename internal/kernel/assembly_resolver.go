@@ -110,8 +110,8 @@ type ToolAugmentation struct {
 	ResolveSessionInstructions agent.SessionInstructionsResolver
 }
 
-type modelAliasValidator interface {
-	HasAlias(string) bool
+type modelFallbackPolicy interface {
+	UseDefaultForMissingAlias(string) bool
 }
 
 func NewAssemblyResolver(cfg AssemblyResolverConfig) (*AssemblyResolver, error) {
@@ -269,7 +269,7 @@ func resolveModelAliasWith(lookup ModelLookup, defaultAlias string, state map[st
 	alias := strings.TrimSpace(hint)
 	if alias == "" {
 		alias = CurrentModelAlias(state)
-		if validator, ok := lookup.(modelAliasValidator); ok && alias != "" && !validator.HasAlias(alias) {
+		if policy, ok := lookup.(modelFallbackPolicy); ok && alias != "" && policy.UseDefaultForMissingAlias(alias) {
 			alias = ""
 		}
 	}

@@ -107,7 +107,7 @@ func (r *Runtime) PrepareIdleCompaction(ctx context.Context, ref session.Session
 	provider, name := compactionModelIdentity(snapshot.model)
 	// NeverExpires is selected by the stable provider/model channel name,
 	// including Codex behind a Magpie endpoint. No provider whitelist is used.
-	if strings.Contains(strings.ToLower(provider+"/"+name), "codex") || model.UsesProviderExecutedTools(snapshot.model, snapshot.dispatch) {
+	if strings.EqualFold(provider, "chatgpt") || strings.Contains(strings.ToLower(provider+"/"+name), "codex") || model.UsesProviderExecutedTools(snapshot.model, snapshot.dispatch) {
 		return nil, nil
 	}
 	if !compactionPrefixSafe(snapshot.request.Messages) {

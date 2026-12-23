@@ -11,7 +11,7 @@ func (m *Model) wizardRowCount() int {
 		return len(m.wizardOverlay.fields) + 1 // final action
 	}
 	n := len(m.slashArgCandidates)
-	if (m.wizardStepKey() == "model" || m.wizardStepKey() == "endpoint") && !m.slashArgLoadPending && !m.slashArgRequestPending {
+	if (m.wizardStepKey() == "model" && m.wizard.state["provider"] != "chatgpt" || m.wizardStepKey() == "endpoint") && !m.slashArgLoadPending && !m.slashArgRequestPending {
 		n++ // custom model or endpoint
 	}
 	return n
@@ -106,6 +106,9 @@ func (m *Model) handleWizardOverlayKey(msg tea.KeyMsg) tea.Cmd {
 			m.clearWizard()
 		}
 		return nil
+	}
+	if m.slashArgLoadPending && m.slashArgLoadAuthURL != "" && k.Mod == tea.ModCtrl && k.Code == 'y' {
+		return m.copySelectionToClipboard(m.slashArgLoadAuthURL)
 	}
 	if m.slashArgLoadPending || m.slashArgRequestPending && len(s.fields) > 0 {
 		return nil

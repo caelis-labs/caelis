@@ -2,6 +2,7 @@ package gatewayapp
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/internal/version"
@@ -13,6 +14,12 @@ import (
 func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
 	req.ClientVersion = version.String()
 	template, ok := modelconfig.LookupProvider(req.Provider)
+	if ok && template.AuthFlow == modelconfig.AuthFlowChatGPTOAuth {
+		if s.composition == nil || s.composition.authorities.chatGPTAuth == nil {
+			return nil, fmt.Errorf("ChatGPT authentication unavailable")
+		}
+		return s.composition.chatGPTModels(ctx)
+	}
 	if !ok || template.Provider != "magpie" || req.APIKey != "" || s.composition == nil {
 		return modelconfig.SelectableModels(ctx, req)
 	}
@@ -33,4 +40,8 @@ func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.Conn
 		req.APIKey = source.APIKey
 	}
 	return modelconfig.SelectableModels(ctx, req)
+}
+
+func (s *runtimeComposition) chatGPTModels(ctx context.Context) ([]modelconfig.SelectableModel, error) {
+	return s.authorities.chatGPTAuth.Models(ctx)
 }

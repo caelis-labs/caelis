@@ -446,18 +446,18 @@ func newGateDecisionRuntimeForTest(t *testing.T, cfg CompactionConfig) (*Runtime
 func providerUsageGateEvent(promptTokens int) *session.Event {
 	event := assistantEvent("provider-measured progress")
 	event.Invocation = &session.EventInvocation{
-		Provider:            "openai-codex",
+		Provider:            "chatgpt",
 		Model:               "gpt-5.6-sol",
 		ContextWindowTokens: 258400,
 	}
 	event.Meta = map[string]any{
 		"caelis": map[string]any{
 			"sdk": map[string]any{
-				"provider":              "openai-codex",
+				"provider":              "chatgpt",
 				"model":                 "gpt-5.6-sol",
 				"context_window_tokens": 258400,
 				"usage": map[string]any{
-					"provider":            "openai-codex",
+					"provider":            "chatgpt",
 					"prompt_tokens":       promptTokens,
 					"cached_input_tokens": 0,
 					"completion_tokens":   100,
@@ -484,7 +484,7 @@ func setProviderEventPromptPrefix(event *session.Event, req *model.Request) {
 func matchingProviderGateModel() identifiedCompactionModel {
 	return identifiedCompactionModel{
 		staticModel:  staticModel{text: "ok"},
-		providerName: "openai-codex",
+		providerName: "chatgpt",
 		modelName:    "gpt-5.6-sol",
 	}
 }

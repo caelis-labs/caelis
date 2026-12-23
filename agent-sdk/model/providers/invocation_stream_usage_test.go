@@ -41,7 +41,7 @@ func TestProviderInvocationsPreserveCumulativeUsageOnReadFailureAndCancel(t *tes
 		"anthropic":                   func(c Config) model.LLM { return newAnthropic(c, "test") },
 		"gemini":                      func(c Config) model.LLM { return newGemini(c, "test") },
 		"ollama":                      func(c Config) model.LLM { return newOllama(c, "test") },
-		"codex":                       func(c Config) model.LLM { return newOpenAICodex(c) },
+		"codex":                       func(c Config) model.LLM { return newChatGPT(c) },
 		"xai":                         func(c Config) model.LLM { return newXAIResponses(c) },
 	}
 	for provider, newLLM := range constructors {

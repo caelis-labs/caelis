@@ -137,6 +137,11 @@ func (r *sessionModelRecovery) repairSessionModelSelection(
 			return active, nil
 		}
 
+		// Keep an invalid direct subscription selection unresolved until the
+		// user explicitly chooses a model. Clearing it would inherit the Host default.
+		if !currentConfigured && retiredDirectSelection(currentModel) {
+			return active, nil
+		}
 		fallback, hasFallback := currentConfig, currentConfigured
 		if !hasFallback {
 			fallbackID := strings.TrimSpace(catalog.DefaultID())
@@ -195,4 +200,12 @@ func (r *sessionModelRecovery) loadModelCatalog(ctx context.Context) (*modelLook
 		r.pins.syncConfiguredModels(catalog.configs)
 	}
 	return catalog, err
+}
+
+// Remove this Session read guard when pre-retirement selectors expire.
+func retiredDirectSelection(selector string) bool {
+	selector = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(selector)), "provider:")
+	provider, _, _ := strings.Cut(selector, "/")
+	provider, _, _ = strings.Cut(provider, "@")
+	return provider == "openai-codex" || provider == "codex"
 }

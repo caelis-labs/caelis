@@ -38,7 +38,7 @@ func RestoreSavedCapabilities(cfg Config) Config {
 	}
 	caps, known := modelcatalog.LookupModelCapabilities(catalogProviderFor(cfg.Provider), cfg.Model)
 	if cfg.Provider == "openai" {
-		caps, known = modelcatalog.LookupModelCapabilities("openai-codex", cfg.Model)
+		caps, known = modelcatalog.LookupModelCapabilities("chatgpt", cfg.Model)
 	}
 	if cfg.ContextWindowTokens <= 0 {
 		cfg.ContextWindowTokens = 128000
@@ -58,7 +58,7 @@ func RestoreSavedCapabilities(cfg Config) Config {
 			cfg.ImageInput = boolPointer(caps.SupportsImages)
 		} else {
 			switch api {
-			case model.APIOpenAI, model.APIOpenAICodex:
+			case model.APIOpenAI:
 				if strings.HasPrefix(strings.ToLower(cfg.Model), "gpt-") {
 					cfg.ImageInput = boolPointer(true)
 				}
@@ -82,9 +82,9 @@ func RestoreSavedCapabilities(cfg Config) Config {
 			cfg.DefaultReasoningEffort = caps.DefaultReasoningEffort
 		}
 	}
-	if cfg.SpeedModes == nil && (api == model.APIOpenAI || api == model.APIOpenAICodex) {
+	if cfg.SpeedModes == nil && (api == model.APIOpenAI || api == model.APIChatGPT) {
 		cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), caps.SpeedModes...)
-		if !known && strings.HasPrefix(cfg.Model, "gpt-5.") && !strings.HasSuffix(cfg.Model, "-pro") {
+		if api == model.APIOpenAI && !known && strings.HasPrefix(cfg.Model, "gpt-5.") && !strings.HasSuffix(cfg.Model, "-pro") {
 			cfg.SpeedModes = []modelcatalog.SpeedMode{{Level: "fast", Description: "Faster responses, increased usage"}}
 		}
 	}

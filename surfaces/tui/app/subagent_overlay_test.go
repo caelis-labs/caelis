@@ -16,7 +16,7 @@ func TestSubagentOverlayRendersResponsiveFrame(t *testing.T) {
 	frame := ansi.Strip(model.View().Content)
 	for _, want := range []string{
 		"/team", "breeze", "orbit", "zenith",
-		"openai-codex/gpt-5.6-sol", "Guardian", "Reviewer", "> breeze",
+		"chatgpt/gpt-5.6-sol", "Guardian", "Reviewer", "> breeze",
 	} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("overlay frame omitted %q\n%s", want, frame)
@@ -112,7 +112,7 @@ func TestSubagentOverlayBindingPickerUsesModelFirstLabels(t *testing.T) {
 	model, _ := newSubagentOverlayTestModel(t)
 	longProfile := testProviderModelProfile()
 	longProfile.ID = "provider:terra"
-	longProfile.DisplayName = "openai-codex/gpt-5.6-terra"
+	longProfile.DisplayName = "chatgpt/gpt-5.6-terra"
 	longProfile.Backend.Provider.ModelConfigID = longProfile.DisplayName
 	longProfile.Effort.Choices = []modelprofile.EffortChoice{
 		{Canonical: "low", WireValue: "low"},
@@ -127,8 +127,8 @@ func TestSubagentOverlayBindingPickerUsesModelFirstLabels(t *testing.T) {
 	_ = model.handleSubagentOverlayKey(subagentSpecialKey(tea.KeyEnter))
 	frame := ansi.Strip(model.renderSubagentOverlay())
 	for _, want := range []string{
-		"openai-codex/gpt-5.6-sol",
-		"openai-codex/gpt-5.6-terra",
+		"chatgpt/gpt-5.6-sol",
+		"chatgpt/gpt-5.6-terra",
 		"Claude — Opus",
 		"high",
 		"ACP",
@@ -180,7 +180,7 @@ func TestSubagentOverlayDisambiguatesDuplicateModelNamesWithoutProfileIDs(t *tes
 	model, _ := newSubagentOverlayTestModel(t)
 	duplicate := testProviderModelProfile()
 	duplicate.ID = "provider:team-sol"
-	duplicate.Backend.Provider.ModelConfigID = "openai-codex@team/openai-codex/gpt-5.6-sol"
+	duplicate.Backend.Provider.ModelConfigID = "chatgpt@team/chatgpt/gpt-5.6-sol"
 	model.subagentOverlay.status.Targets = append(model.subagentOverlay.status.Targets, duplicate)
 	selectSubagentTestRow(t, model, "handle:orbit")
 	_ = model.handleSubagentOverlayKey(subagentSpecialKey(tea.KeyEnter))
@@ -195,8 +195,8 @@ func TestSubagentOverlayDisambiguatesDuplicateModelNamesWithoutProfileIDs(t *tes
 			t.Fatalf("duplicate ModelProfile row exposed internal ID: %#v", row)
 		}
 	}
-	if !strings.Contains(details["provider:sol"], "openai-codex") ||
-		!strings.Contains(details["provider:team-sol"], "openai-codex@team") {
+	if !strings.Contains(details["provider:sol"], "chatgpt") ||
+		!strings.Contains(details["provider:team-sol"], "chatgpt@team") {
 		t.Fatalf("duplicate model details = %#v", details)
 	}
 }

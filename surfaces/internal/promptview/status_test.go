@@ -34,11 +34,11 @@ func TestModelDisplayPrefixesFastMode(t *testing.T) {
 	t.Parallel()
 
 	model := ModelDisplayFromStatus(controlstatus.StatusModel{
-		Display:         "openai-codex/gpt-5.6-sol [xhigh]",
+		Display:         "chatgpt/gpt-5.6-sol [xhigh]",
 		ReasoningEffort: "xhigh",
 		FastMode:        true,
 	})
-	if got := model.Text(""); got != "⚡openai-codex/gpt-5.6-sol [xhigh]" {
+	if got := model.Text(""); got != "⚡chatgpt/gpt-5.6-sol [xhigh]" {
 		t.Fatalf("ModelDisplay.Text() = %q", got)
 	}
 }
