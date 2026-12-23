@@ -40,7 +40,7 @@ func TestNewModelRendersInitialChoicePrompt(t *testing.T) {
 	stackedPrimary := false
 	lines := strings.Split(view, "\n")
 	for index := 0; index+1 < len(lines); index++ {
-		if strings.TrimSpace(lines[index]) == "▎ Trust and enable MCP" &&
+		if strings.TrimSpace(lines[index]) == "> Trust and enable MCP" &&
 			strings.TrimSpace(lines[index+1]) == "Use workspace MCP in new Runtimes." {
 			stackedPrimary = true
 			break
@@ -83,7 +83,7 @@ func TestInitialChoicePromptUsesSemanticThemeTones(t *testing.T) {
 		t.Fatalf("prompt does not use accent tone for primary choice: %q", view)
 	}
 	selectedLine := firstStyledLineContaining(view, "Continue without MCP")
-	if !strings.Contains(selectedLine, sgrBackgroundCode(t, model.theme.SelectionBg)) {
+	if strings.Contains(selectedLine, sgrBackgroundCode(t, model.theme.SelectionBg)) || !strings.Contains(ansi.Strip(selectedLine), "> Continue") {
 		t.Fatalf("prompt does not use selection contrast for focused choice: %q", view)
 	}
 }
@@ -143,13 +143,7 @@ func TestInitialChoicePromptUsesWideTabularLayout(t *testing.T) {
 			t.Fatalf("wide prompt choice %q wrapped its hint: %q", item.label, view)
 		}
 	}
-	footer := lineContaining(lines, "↑/↓ select")
-	for _, want := range []string{"enter confirm", "esc cancel"} {
-		if !strings.Contains(footer, want) {
-			t.Fatalf("wide prompt footer wrapped or compacted %q: %q", want, view)
-		}
-	}
-	if got := model.promptModalOuterWidth(); got != 120 {
+	if got := model.promptModalInnerWidth(); got != 120 {
 		t.Fatalf("wide prompt outer width = %d, want 120", got)
 	}
 }

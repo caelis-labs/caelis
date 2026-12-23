@@ -12,12 +12,8 @@ import (
 // ---------------------------------------------------------------------------
 // Overlay primitives — unified frame, z-order, and ESC-layer-close helpers.
 //
-// Every overlay/modal in the TUI (prompt, palette, completion list, BTW)
-// renders through RenderResponsiveOverlayFrame. The frame provides:
-//
-//   - Consistent rounded-border chrome with token-driven colors
-//   - Width/height constraints
-//   - Positioning helpers (center, above-bottom, bottom-anchored)
+// Composer suggestions are plain rows. Centered panels use a uniform
+// background, while subagent workspaces can retain a border.
 //
 // Z-order is managed by the caller (overlay_state.go); these primitives
 // only handle rendering of a single overlay layer.

@@ -11,12 +11,12 @@ import (
 	"github.com/caelis-labs/caelis/control/modelprofile"
 )
 
-func TestSubagentOverlayRendersOpaqueResponsiveFrame(t *testing.T) {
+func TestSubagentOverlayRendersResponsiveFrame(t *testing.T) {
 	model, _ := newSubagentOverlayTestModel(t)
 	frame := ansi.Strip(model.View().Content)
 	for _, want := range []string{
 		"/team", "breeze", "orbit", "zenith",
-		"chatgpt/gpt-5.6-sol", "Guardian", "Reviewer", "esc close",
+		"chatgpt/gpt-5.6-sol", "Guardian", "Reviewer", "> breeze",
 	} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("overlay frame omitted %q\n%s", want, frame)

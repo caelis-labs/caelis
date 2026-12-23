@@ -3,13 +3,12 @@ package tuiapp
 import (
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/caelis-labs/caelis/control/agentbinding"
 )
 
-const subagentLabelStart = 3
+const subagentLabelStart = 2
 
 func subagentPurpose(handle agentbinding.Handle) string {
 	switch handle {
@@ -75,30 +74,14 @@ func (m *Model) renderSubagentOverviewRow(
 	cols subagentOverviewWidths,
 	classifierName string,
 ) string {
-	style, label := m.theme.TextStyle(), m.theme.TextStyle()
-	purpose, effort, accent := m.theme.MutedTextStyle(), m.theme.Tokens().ListMeta, m.theme.Tokens().Accent
-	if selected {
-		style = m.theme.SelectionStyle()
-		label = style.Bold(true)
-		purpose, effort, accent = m.subagentSelectedDetail(purpose), m.subagentSelectedDetail(effort), m.subagentSelectedDetail(accent)
-	}
+	detail := m.theme.HelpHintTextStyle().Foreground(m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.AppBg))
 	model, effortValue := subagentFitModel(row.detail, subagentOverviewEffort(row), cols.model)
 	modelPad := cols.model - displayColumns(model+effortValue)
-	line := subagentRowPrefix(style, accent, selected) +
-		label.Render(subagentCellText(row.label, cols.name-subagentLabelStart)) +
-		style.Render("  "+model) + effort.Render(effortValue) + style.Render(strings.Repeat(" ", modelPad))
+	line := m.pickerName(subagentCellText(row.label, cols.name-subagentLabelStart), "", selected) + detail.Render("  "+model+effortValue+strings.Repeat(" ", modelPad))
 	if cols.purpose > 0 {
-		line += style.Render("  ") + purpose.Render(subagentCellText(subagentOverviewPurpose(row.handle, classifierName), cols.purpose))
+		line += detail.Render("  " + subagentCellText(subagentOverviewPurpose(row.handle, classifierName), cols.purpose))
 	}
-	return subagentPadRow(line, width, style)
-}
-
-func (m *Model) subagentSelectedDetail(detail lipgloss.Style) lipgloss.Style {
-	style := m.theme.SelectionStyle()
-	if style.GetReverse() || m.theme.NoColor {
-		return style
-	}
-	return style.Foreground(m.theme.ReadableTextColor(detail.GetForeground(), style.GetBackground()))
+	return padLineToDisplayWidth(line, width)
 }
 
 func subagentFitModel(label, effort string, width int) (string, string) {
@@ -112,18 +95,6 @@ func subagentFitModel(label, effort string, width int) (string, string) {
 		}
 	}
 	return ansi.Truncate(label, budget, "…"), effort
-}
-
-func subagentRowPrefix(style, accent lipgloss.Style, focused bool) string {
-	cursor := "  "
-	if focused {
-		cursor = "› "
-	}
-	return style.Render(" ") + accent.Render(cursor)
-}
-
-func subagentPadRow(line string, width int, style lipgloss.Style) string {
-	return line + style.Render(strings.Repeat(" ", max(0, width-displayColumns(line))))
 }
 
 func subagentCellText(text string, width int) string {

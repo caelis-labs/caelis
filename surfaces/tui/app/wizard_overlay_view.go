@@ -1,7 +1,6 @@
 package tuiapp
 
 import (
-	"image/color"
 	"net/url"
 	"strings"
 
@@ -17,18 +16,18 @@ func (m *Model) renderWizardOverlay() string {
 		return ""
 	}
 	s.text.lines, s.text.rows = nil, nil
-	width := min(112, max(16, m.width-4))
-	inner := max(8, width-m.overlayBorderChromeWidth())
-	border, inset := 0, 0
-	if m.overlayUsesBorder() {
-		border, inset = 1, 2
+	preferred := 92
+	if m.wizard.def.Command == "plugin" && m.wizardStepKey() != "target" {
+		preferred = 60
 	}
+	panel := m.overlayPanel(preferred)
+	inner, pad, inset := panel.inner, panel.pad, panel.inset
 	// Leave the fixed composer visible even when the form or catalog scrolls.
 	maxHeight := max(8, m.height-7)
 	muted := m.theme.HelpHintTextStyle()
 	path := m.wizardBreadcrumb()
 	body := []string{m.overlayHeader(inner, path[:len(path)-1], path[len(path)-1], s.closeButton, m.wizardCloseEnabled())}
-	body = append(body, muted.Render(strings.Repeat("─", inner)))
+	body = append(body, "")
 	if m.isWizardAuthChoice() {
 		body = append(body, muted.Render(truncateTailDisplay(wizardPlainText(m.activePrompt.prompt), inner)))
 	}
@@ -47,7 +46,7 @@ func (m *Model) renderWizardOverlay() string {
 		// Keep diagnostics readable without pushing actions outside the overlay.
 		styled := m.theme.ErrorStyle().Render(wizardPlainText(s.err))
 		lines := splitStyledPhysicalLines(ansi.Wrap(styled, inner, " "))
-		limit := max(1, maxHeight-len(body)-len(footer)-2*border-3)
+		limit := max(1, maxHeight-len(body)-len(footer)-2*pad-3)
 		if len(lines) > limit {
 			lines = lines[:limit]
 			lines[limit-1] = ansi.Truncate(lines[limit-1]+" …", inner, "…")
@@ -87,36 +86,37 @@ func (m *Model) renderWizardOverlay() string {
 	if s.blocked {
 		help = "esc close"
 	}
-	footer = append(footer, muted.Render(strings.Repeat("─", inner)))
+	footer = append(footer, "")
 	buttons := m.renderWizardFooter(inner, help)
 	footer = append(footer, buttons.lines...)
-	budget := max(1, maxHeight-len(body)-len(footer)-2*border)
+	budget := max(1, maxHeight-len(body)-len(footer)-2*pad)
 	rows, offsets := m.wizardBodyLines(inner, len(body), budget)
 	body = append(body, rows...)
 	actionOffset := len(body) + len(footer) - 1
 	body = append(body, footer...)
 	m.collectWizardReadonlyText(body, offsets)
 	m.renderWizardTextSelection(body)
-	frame := tuikit.RenderResponsiveOverlayFrame(m.theme, tuikit.ResponsiveOverlayFrameModel{Body: body, Width: width, UseBorder: m.overlayUsesBorder()})
+	frame := m.panelFrame(panel, body)
 	w, h := lipgloss.Width(frame), lipgloss.Height(frame)
 	x, y := max(0, (m.width-w)/2), max(0, (m.height-5-h)/2)
 	for i := range offsets {
 		if offsets[i] >= 0 {
-			offsets[i] += y + border
+			offsets[i] += y + pad
 		}
 	}
 	s.geometry = wizardOverlayGeometry{
-		x: x, y: y, width: w, height: h, closeX: overlayCloseX(x+inset, inner), closeY: y + border,
-		rows: offsets, actionX: x + inset + inner - buttons.actionWidth, actionY: y + border + actionOffset, actionWidth: buttons.actionWidth,
-		backX: x + inset, backY: y + border + actionOffset, backWidth: buttons.backWidth,
-		contentX: x + inset, contentY: y + border, contentWidth: inner,
+		x: x, y: y, width: w, height: h, closeX: overlayCloseX(x+inset, inner), closeY: y + pad,
+		rows: offsets, actionX: x + inset + inner - buttons.actionWidth, actionY: y + pad + actionOffset, actionWidth: buttons.actionWidth,
+		backX: x + inset, backY: y + pad + actionOffset, backWidth: buttons.backWidth,
+		contentX: x + inset, contentY: y + pad, contentWidth: inner,
 	}
 	return frame
 }
 
 func (m *Model) wizardBreadcrumb() []string {
 	command := m.wizard.def.Command
-	path := []string{"/" + command}
+	root := map[string]string{"connect": "Connect", "plugin": "Plugins", "disconnect": "Disconnect"}[command]
+	path := []string{firstNonEmpty(root, command)}
 	if command == "connect" {
 		state := m.wizard.state
 		if state["source"] == "acp" {
@@ -136,7 +136,7 @@ func (m *Model) wizardBreadcrumb() []string {
 			}
 		}
 	}
-	if step := m.wizardTitle(); step != "" {
+	if step := m.wizardTitle(); step != "" && step != path[len(path)-1] {
 		path = append(path, step)
 	}
 	return path
@@ -281,24 +281,17 @@ func (m *Model) wizardBodyLines(width, offset, budget int) ([]string, []int) {
 		lines = append(lines, muted.Render(hint))
 	}
 	connectSource := m.wizard.def.Command == "connect" && m.wizardStepKey() == "source"
-	var sourceDetail, activeSourceDetail color.Color
-	if connectSource {
-		sourceDetail = m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.ModalBg)
-		if active := m.theme.CommandActiveStyle(); !active.GetReverse() {
-			activeSourceDetail = m.theme.ReadableTextColor(m.theme.CommandSubText, active.GetBackground())
-		}
-	}
 	for i := s.window; i < end; i++ {
 		offsets[i] = offset + len(lines)
 		if form {
 			line := m.renderWizardField(s.fields[i], i == s.field, width)
 			if s.hovered == wizardRowTarget(i) && i != s.field {
-				line = m.theme.CommandActiveStyle().Padding(0).Render(padRightDisplay(ansi.Strip(line), width))
+				line = m.theme.Tokens().Accent.Render(ansi.Strip(line))
 			}
 			lines = append(lines, line)
 			continue
 		}
-		label, detail := "+ Custom model", ""
+		label, detail, mark := "+ Custom model", "", ""
 		if endpointStep {
 			label = "+ Custom endpoint"
 		}
@@ -340,27 +333,16 @@ func (m *Model) wizardBodyLines(width, offset, budget int) ([]string, []int) {
 			if m.wizardStepKey() == "acp_agent" || (m.wizardStepKey() == "acp_model" || m.wizardStepKey() == "provider") && !selected {
 				detail = ""
 			}
-			if marker, ok := m.wizardMultiSelectMarker(candidate); ok {
-				label = marker + label
-			}
-		}
-		marker := "· "
-		if selected {
-			marker = "› "
+			mark, _ = m.wizardMultiSelectMarker(candidate)
 		}
 		labelWidth := min(46, max(14, (width-4)*3/5))
 		if endpointStep {
-			labelWidth = min(labelWidth, max(16, displayColumns(marker+label)))
+			labelWidth = min(labelWidth, max(16, displayColumns(label)))
 		}
-		var detailColor color.Color
 		if connectSource {
-			labelWidth = min(20, max(14, (width-4)*2/5), max(1, width-5))
-			detailColor = sourceDetail
-			if selected {
-				detailColor = activeSourceDetail
-			}
+			labelWidth = min(20, max(10, (width-4)*2/5), max(1, width-5))
 		}
-		lines = append(lines, m.renderPickerColumnsLine(marker+wizardPlainText(label), wizardPlainText(detail), labelWidth, max(1, width-2), selected, detailColor))
+		lines = append(lines, m.renderPickerColumnsLine(completionTableRow{identity: wizardPlainText(label), hint: wizardPlainText(detail), mark: mark}, labelWidth, max(1, width-2), selected, m.theme.ModalBg))
 	}
 	if count > budget && budget >= 3 {
 		hint := ""
@@ -412,7 +394,7 @@ func (m *Model) renderWizardField(field wizardField, selected bool, width int) s
 		value += placeholder
 	}
 	value = truncateDisplayCells(value, available)
-	return m.renderPickerColumnsLine(field.label, value, labelWidth, max(1, width-2), selected, nil)
+	return m.renderPickerColumnsLine(completionTableRow{identity: field.label, hint: value}, labelWidth, max(1, width-2), selected, m.theme.ModalBg)
 }
 
 func (m *Model) wizardResultHint() string {

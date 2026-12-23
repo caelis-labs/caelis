@@ -20,35 +20,25 @@ func padLineToDisplayWidth(text string, width int) string {
 	return text
 }
 
-func (m *Model) renderCompletionSelectedLine(innerWidth int, line string) string {
-	return m.theme.CommandActiveStyle().Render(padLineToDisplayWidth(line, innerWidth))
-}
+func (m *Model) completionRowInnerWidth() int { return max(1, m.completionOverlayInnerWidth()-2) }
 
-func (m *Model) renderCompletionUnselectedLine(innerWidth int, parts ...string) string {
-	return " " + padLineToDisplayWidth(strings.Join(parts, ""), innerWidth) + " "
-}
-
-func (m *Model) completionRowInnerWidth() int {
-	chrome := 2
-	if !m.slashMenuOpen() && m.overlayUsesBorder() {
-		chrome = 6
+// Keep the focus indicator and name independent of checked state and metadata.
+func (m *Model) pickerName(name, mark string, focused bool) string {
+	prefix, style := "  ", m.theme.TextStyle()
+	if focused {
+		prefix, style = "> ", m.theme.Tokens().Accent
 	}
-	return maxInt(1, m.completionOverlayInnerWidth()-chrome)
+	return style.Render(prefix) + m.theme.TextStyle().Render(mark) + style.Render(name)
 }
 
 type completionTableRow struct {
 	identity string
+	mark     string
 	hint     string
 }
 
 func (m *Model) renderCompletionTextLine(display string, detail string, selected bool) string {
-	display = strings.TrimSpace(display)
-	detail = strings.Join(strings.Fields(strings.TrimSpace(detail)), " ")
-	identityWidth := displayColumns(display)
-	if detail == "" {
-		identityWidth = m.completionRowInnerWidth()
-	}
-	return m.renderCompletionTableLine(display, detail, identityWidth, m.completionRowInnerWidth(), selected)
+	return m.renderPickerColumnsLine(completionTableRow{identity: strings.TrimSpace(display), hint: detail}, displayColumns(display), m.completionRowInnerWidth(), selected, m.theme.AppBg)
 }
 
 func (m *Model) renderCompletionTableLines(geometry completionOverlayGeometry, rows []completionTableRow) []string {
@@ -57,80 +47,25 @@ func (m *Model) renderCompletionTableLines(geometry completionOverlayGeometry, r
 	lines := make([]string, 0, len(rows))
 	for i, row := range rows {
 		selected := geometry.windowStart+i == geometry.selected
-		lines = append(lines, m.renderCompletionTableLine(row.identity, row.hint, identityWidth, innerWidth, selected))
+		row.identity = strings.TrimSpace(row.identity)
+		row.hint = strings.Join(strings.Fields(row.hint), " ")
+		lines = append(lines, m.renderPickerColumnsLine(row, identityWidth, innerWidth, selected, m.theme.AppBg))
 	}
 	return lines
 }
 
-func (m *Model) renderCompletionTableLine(identity, hint string, identityWidth, innerWidth int, selected bool) string {
-	identity = strings.TrimSpace(identity)
-	hint = strings.Join(strings.Fields(strings.TrimSpace(hint)), " ")
-	return m.renderPickerColumnsLine(identity, hint, identityWidth, innerWidth, selected, nil)
-}
-
-// renderCompletionColumnsLine preserves spacing in preformatted control
-// columns while sharing the normal completion row styles and width budget.
-func (m *Model) renderCompletionColumnsLine(identity string, hint string, identityWidth int, selected bool) string {
-	return m.renderPickerColumnsLine(identity, hint, identityWidth, m.completionRowInnerWidth(), selected, nil)
-}
-
-func (m *Model) renderPickerColumnsLine(identity, hint string, identityWidth, innerWidth int, selected bool, detailColor color.Color) string {
-	if hint == "" || identityWidth <= 0 {
-		if selected {
-			return m.renderCompletionSelectedLine(innerWidth, truncateTailDisplay(identity, innerWidth))
-		}
-		displayText := truncateTailDisplay(identity, innerWidth)
-		return m.renderCompletionUnselectedLine(innerWidth, m.theme.CommandStyle().Padding(0, 0).Render(displayText))
+func (m *Model) renderPickerColumnsLine(row completionTableRow, identityWidth, innerWidth int, selected bool, bg color.Color) string {
+	identity, hint, mark := row.identity, row.hint, row.mark
+	if hint == "" || identityWidth <= 0 || identityWidth+2 >= innerWidth {
+		identityWidth = innerWidth
 	}
-
-	identityWidth = minInt(identityWidth, innerWidth)
-	identityText := truncateTailDisplay(identity, identityWidth)
-	identityPad := padRightDisplay(identityText, identityWidth)
-	separator := "  "
-	hintBudget := maxInt(0, innerWidth-displayColumns(identityPad)-displayColumns(separator))
-	hintText := ""
-	if hintBudget > 0 {
-		hintText = truncateTailDisplay(hint, hintBudget)
+	identityWidth = min(identityWidth, innerWidth)
+	name := truncateTailDisplay(identity, max(0, identityWidth-len(mark)))
+	line := m.pickerName(name, mark, selected)
+	if budget := innerWidth - identityWidth - 2; budget > 0 && hint != "" {
+		line = padLineToDisplayWidth(line, identityWidth+4) + m.theme.HelpHintTextStyle().Foreground(m.theme.ReadableTextColor(m.theme.CommandSubText, bg)).Render(truncateTailDisplay(hint, budget))
 	}
-	if hintText == "" {
-		if selected {
-			return m.renderCompletionSelectedLine(innerWidth, truncateTailDisplay(identity, innerWidth))
-		}
-		return m.renderCompletionUnselectedLine(innerWidth, m.theme.CommandStyle().Padding(0, 0).Render(truncateTailDisplay(identity, innerWidth)))
-	}
-
-	if selected {
-		return m.renderCompletionSelectedTableLine(innerWidth, identityPad, hintText, detailColor)
-	}
-	detailStyle := m.theme.HelpHintTextStyle()
-	if detailColor != nil {
-		detailStyle = detailStyle.Foreground(detailColor)
-	}
-	identityCore := strings.TrimRight(identityPad, " ")
-	identityGap := strings.Repeat(" ", maxInt(0, displayColumns(identityPad)-displayColumns(identityCore)))
-	return m.renderCompletionUnselectedLine(
-		innerWidth,
-		m.theme.CommandStyle().Padding(0, 0).Render(identityCore),
-		identityGap,
-		separator,
-		detailStyle.Render(hintText),
-	)
-}
-
-func (m *Model) renderCompletionSelectedTableLine(innerWidth int, identityPad string, hintText string, detailColor color.Color) string {
-	separator := "  "
-	used := displayColumns(identityPad) + displayColumns(separator) + displayColumns(hintText)
-	trail := ""
-	if pad := innerWidth - used; pad > 0 {
-		trail = strings.Repeat(" ", pad)
-	}
-	base := m.theme.CommandActiveStyle().Padding(0, 0).UnsetBold()
-	detailStyle := base
-	if detailColor != nil {
-		detailStyle = detailStyle.Foreground(detailColor)
-	}
-	return base.Bold(true).Render(" "+identityPad) +
-		detailStyle.Render(separator+hintText+trail+" ")
+	return padLineToDisplayWidth(line, innerWidth+2)
 }
 
 func completionTableIdentityWidth(rows []completionTableRow, innerWidth int) int {
@@ -140,7 +75,7 @@ func completionTableIdentityWidth(rows []completionTableRow, innerWidth int) int
 	maxIdentity := 0
 	hasHint := false
 	for _, row := range rows {
-		maxIdentity = maxInt(maxIdentity, displayColumns(strings.TrimSpace(row.identity)))
+		maxIdentity = maxInt(maxIdentity, displayColumns(row.mark+strings.TrimSpace(row.identity)))
 		if strings.TrimSpace(row.hint) != "" {
 			hasHint = true
 		}

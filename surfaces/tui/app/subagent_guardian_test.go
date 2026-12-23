@@ -158,7 +158,7 @@ func TestTeamGuardianEffortPerModelAndHint(t *testing.T) {
 			t.Fatalf("want %q hint=%v, got %q\n%s", effort, show, row.binding.Effort, frame)
 		}
 		for _, line := range strings.Split(frame, "\n") {
-			if displayColumns(line) > m.width || strings.Contains(line, hint) && (!strings.Contains(line, "› ") || !strings.Contains(line, row.label)) {
+			if displayColumns(line) > m.width || strings.Contains(line, hint) && (!strings.Contains(line, "> ") || !strings.Contains(line, row.label)) {
 				t.Fatalf("width %d: %q", m.width, line)
 			}
 		}

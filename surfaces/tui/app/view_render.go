@@ -584,18 +584,16 @@ func (m *Model) fullPaletteLineCount() int {
 	if m.width <= 0 || m.height <= 0 {
 		return 0
 	}
-	text := ansi.Strip(m.theme.ModalStyle().Render(m.palette.View()))
-	if text == "" {
-		return 0
-	}
-	return strings.Count(text, "\n") + 1
+	return strings.Count(m.paletteFrame(), "\n") + 1
+}
+
+func (m *Model) paletteFrame() string {
+	lines := strings.Split(strings.TrimRight(m.palette.View(), " \n"), "\n")
+	return renderComposerChoices(m.completionOverlayInnerWidth(), lines)
 }
 
 func (m *Model) renderPaletteOverlay() string {
-	full := m.theme.ModalStyle().Render(m.palette.View())
-	if full == "" {
-		return ""
-	}
+	full := m.paletteFrame()
 	lines := strings.Split(full, "\n")
 	visible := m.paletteAnimLines
 	if visible <= 0 {

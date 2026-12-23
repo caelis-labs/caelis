@@ -205,8 +205,8 @@ func TestSlashCompletionGeometryFitsShortTerminal(t *testing.T) {
 	if geometry.candidateCount <= 0 || geometry.candidateCount >= completionOverlayVisibleItems {
 		t.Fatalf("visible candidates = %d, want a reduced positive short-terminal window", geometry.candidateCount)
 	}
-	if !geometry.scroll.Show || !geometry.scroll.CanDown {
-		t.Fatalf("short-terminal scroll affordance = %+v, want visible downward scroll", geometry.scroll)
+	if geometry.windowEnd >= geometry.total {
+		t.Fatalf("short-terminal window should have more candidates: %+v", geometry)
 	}
 }
 

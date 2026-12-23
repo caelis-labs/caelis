@@ -6,18 +6,9 @@ func (m *Model) overlayUsesBorder() bool {
 	return m.width >= tuikit.OverlayBorderMinWidth
 }
 
-func (m *Model) overlayBorderChromeWidth() int {
-	if m.overlayUsesBorder() {
-		return tuikit.OverlayBorderChromeWidth
+func (m *Model) completionOverlayInnerWidth() int {
+	if m.width <= 0 {
+		return 44
 	}
-	return 0
-}
-
-// completionOverlayRenderedRowWidth is the display width of a single completion row
-// after border and padding are applied.
-func (m *Model) completionOverlayRenderedRowWidth() int {
-	if m.slashMenuOpen() {
-		return m.completionOverlayInnerWidth()
-	}
-	return m.completionOverlayInnerWidth() + m.overlayBorderChromeWidth()
+	return max(1, m.mainColumnWidth()-2*inputHorizontalInset)
 }

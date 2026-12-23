@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image/color"
 	"strings"
 	"testing"
 
@@ -180,7 +179,7 @@ func TestModelPickerRenderedGeometryAndMouse(t *testing.T) {
 			if len(lines) != geometry.height {
 				t.Fatalf("paint height=%d, mouse height=%d\n%s", len(lines), geometry.height, strings.Join(lines, "\n"))
 			}
-			if geometry.top+geometry.height != model.height-model.bottomSectionHeight() {
+			if geometry.top+geometry.height != model.height-model.composerSectionHeight() {
 				t.Fatal("picker not anchored above composer")
 			}
 			for _, line := range lines {
@@ -188,11 +187,11 @@ func TestModelPickerRenderedGeometryAndMouse(t *testing.T) {
 					t.Fatalf("overflow %q", line)
 				}
 			}
-			header := tea.Mouse{X: geometry.left + 1, Y: geometry.top, Button: tea.MouseLeft}
-			model.handleMouse(tea.MouseClickMsg(header))
-			model.handleMouse(tea.MouseReleaseMsg(header))
+			gap := tea.Mouse{X: geometry.left + 1, Y: geometry.top + geometry.height - 1, Button: tea.MouseLeft}
+			model.handleMouse(tea.MouseClickMsg(gap))
+			model.handleMouse(tea.MouseReleaseMsg(gap))
 			if len(*submitted) != 0 {
-				t.Fatal("header click submitted a model")
+				t.Fatal("gap click submitted a model")
 			}
 			point := tea.Mouse{X: geometry.left + 1, Y: geometry.candidateTop, Button: tea.MouseLeft}
 			model.handleMouse(tea.MouseClickMsg(point))
@@ -244,14 +243,14 @@ func TestModelPickerShortSpeedStepOnlyClicksPaintedChoice(t *testing.T) {
 		t.Run(next, func(t *testing.T) {
 			model, submitted := newModelPickerTestModel(t)
 			model.slashArgCandidates[1].ModelSelection.Fast = next == "Standard"
-			model.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+			model.Update(tea.WindowSizeMsg{Width: 100, Height: 5})
 			model.Update(keyPress("enter"))
 			frame := ansi.Strip(model.View().Content)
 			if !model.isModelPickerSpeedStep() || strings.Contains(frame, next) {
 				t.Fatalf("the other speed should be offscreen initially:\n%s", frame)
 			}
 			model.Update(keyPress("down"))
-			point := modelPickerPoint(t, model, "› "+next, next)
+			point := modelPickerPoint(t, model, "> "+next, next)
 			model.Update(tea.MouseClickMsg(point))
 			_, cmd := model.Update(tea.MouseReleaseMsg(point))
 			if cmd == nil {
@@ -274,8 +273,8 @@ func TestModelPickerCancelsCrossRegionClick(t *testing.T) {
 		t.Run(fmt.Sprintf("fast-supported=%t", fast), func(t *testing.T) {
 			model, submitted := newModelPickerTestModel(t)
 			model.slashArgCandidates[1].ModelSelection.FastSupported = fast
-			name := modelPickerPoint(t, model, "› Sol", "Sol")
-			effort := modelPickerPoint(t, model, "› Sol", "high")
+			name := modelPickerPoint(t, model, "> Sol", "Sol")
+			effort := modelPickerPoint(t, model, "> Sol", "high")
 			for _, pair := range [][2]tea.Mouse{{effort, name}, {name, effort}} {
 				model.Update(tea.MouseClickMsg(pair[0]))
 				model.Update(tea.MouseMotionMsg(pair[1]))
@@ -363,7 +362,7 @@ func TestModelPickerUsesMainPanePaintAndPointerOrigin(t *testing.T) {
 				t.Fatal("missing picker geometry")
 			}
 			main := model.workspaceLayout().main
-			if geometry.top+geometry.height != main.y+main.height-model.bottomSectionHeight() || geometry.left+geometry.width > main.x+main.width {
+			if geometry.top+geometry.height != main.y+main.height-model.composerSectionHeight() || geometry.left+geometry.width > main.x+main.width {
 				t.Fatalf("picker outside main pane: %+v in %+v", geometry, main)
 			}
 			frame := strings.Split(ansi.Strip(model.View().Content), "\n")
@@ -377,7 +376,7 @@ func TestModelPickerUsesMainPanePaintAndPointerOrigin(t *testing.T) {
 	}
 }
 
-func TestModelPickerAlignsEffortStrictlyAndPaintsContinuousSelection(t *testing.T) {
+func TestModelPickerAlignsEffortStrictlyAndUsesTransparentFocus(t *testing.T) {
 	model, _ := newModelPickerTestModel(t)
 	model.theme = tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor)
 	candidates := []SlashArgCandidate{
@@ -414,7 +413,7 @@ func TestModelPickerAlignsEffortStrictlyAndPaintsContinuousSelection(t *testing.
 		t.Fatalf("effort labels misaligned: %v\n%s", effortCols, plain)
 	}
 
-	selectedLine := styledLineContaining(t, styled, "› very-long-model")
+	selectedLine := styledLineContaining(t, styled, "> very-long-model")
 	width := displayColumns(ansi.Strip(selectedLine))
 	screen := uv.NewScreenBuffer(width, 1)
 	screen.Method = ansi.GraphemeWidth
@@ -424,8 +423,8 @@ func TestModelPickerAlignsEffortStrictlyAndPaintsContinuousSelection(t *testing.
 		if cell == nil || cell.Width == 0 {
 			continue
 		}
-		if !colorInSet(cell.Style.Bg, []color.Color{model.theme.SelectionBg}) {
-			t.Fatalf("selection bar has dark gap at x=%d in %q", x, ansi.Strip(selectedLine))
+		if cell.Style.Bg != nil {
+			t.Fatalf("unexpected selection background at x=%d in %q", x, ansi.Strip(selectedLine))
 		}
 	}
 }

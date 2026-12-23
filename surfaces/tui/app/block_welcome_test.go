@@ -776,8 +776,8 @@ func TestRenderCompletionTextLineWithoutDetailMatchesOverlayWidth(t *testing.T) 
 	model.theme = tuikit.ResolveThemeFromOptions(true, colorprofile.NoTTY)
 
 	line := model.renderCompletionTextLine("short-name", "", false)
-	if got := displayColumns(line); got != model.completionOverlayRenderedRowWidth() {
-		t.Fatalf("row width = %d, want %d: %q", got, model.completionOverlayRenderedRowWidth(), line)
+	if got := displayColumns(line); got != model.completionOverlayInnerWidth() {
+		t.Fatalf("row width = %d, want %d: %q", got, model.completionOverlayInnerWidth(), line)
 	}
 }
 

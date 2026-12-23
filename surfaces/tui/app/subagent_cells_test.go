@@ -144,9 +144,8 @@ func TestTeamCellFocusLightTheme(t *testing.T) {
 	if !strings.Contains(line, "chatgpt/gpt-5.6-sol [xhigh]") {
 		t.Fatalf("effort is separated from the model: %q", line)
 	}
-	right := g.width - 3
-	if !colorInSet(screen.CellAt(right, y).Style.Bg, []color.Color{m.theme.SelectionBg}) {
-		t.Fatal("selection stops short of the divider edge")
+	if screen.CellAt(0, y).Style.Bg != nil || !colorInSet(screen.CellAt(2, y).Style.Fg, []color.Color{m.theme.Tokens().Accent.GetForeground()}) {
+		t.Fatal("focus must use accent text without background")
 	}
 	var colors []color.Color
 	for _, value := range []string{"chatgpt", "[xhigh]", "Tool approvals"} {
@@ -157,12 +156,12 @@ func TestTeamCellFocusLightTheme(t *testing.T) {
 		colors = append(colors, screen.CellAt(displayColumns(line[:column]), y).Style.Fg)
 	}
 	if colors[0] == nil || colors[1] == nil || colors[2] == nil ||
-		colorInSet(colors[0], colors[1:]) || colorInSet(colors[1], colors[2:]) {
-		t.Fatal("model, effort, and purpose must remain visually distinct on the selected row")
+		!colorInSet(colors[0], colors[1:]) || !colorInSet(colors[1], colors[2:]) {
+		t.Fatal("model, effort, and purpose must share muted styling on the selected row")
 	}
 }
 
-func TestTeamGuardianThreeStepFlowAndContinuousHighlight(t *testing.T) {
+func TestTeamGuardianThreeStepFlowAndTransparentFocus(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, width := range []int{35, 120} {
 			t.Run(fmt.Sprintf("dark=%t/width=%d", dark, width), func(t *testing.T) {
@@ -186,8 +185,8 @@ func TestTeamGuardianThreeStepFlowAndContinuousHighlight(t *testing.T) {
 					if cell == nil || cell.Width == 0 {
 						continue
 					}
-					if !colorInSet(cell.Style.Bg, []color.Color{m.theme.SelectionBg}) {
-						t.Fatalf("dark=%t width=%d selection bar gap at (%d,%d)\n%s", dark, width, x, y, plain)
+					if cell.Style.Bg != nil {
+						t.Fatalf("dark=%t width=%d unexpected selection background at (%d,%d)\n%s", dark, width, x, y, plain)
 					}
 				}
 				m.Update(subagentSpecialKey(tea.KeyEnter))
@@ -237,8 +236,8 @@ func TestTeamCellFocusRenderedFrames(t *testing.T) {
 					t.Fatal("obsolete menu text")
 				}
 				footer := plain[strings.LastIndex(plain, "\n")+1:]
-				if !strings.Contains(footer, "enter") || !strings.Contains(footer, "esc") {
-					t.Fatalf("footer lost key hints: %q", footer)
+				if strings.TrimSpace(footer) != "" || strings.ContainsAny(plain, "─│") {
+					t.Fatalf("unexpected drawer chrome: %q", footer)
 				}
 				// Keep reviewable full frames for both menus at wide and narrow sizes.
 				name := fmt.Sprintf("team-%d-picker-%t", width, picker)
@@ -247,7 +246,7 @@ func TestTeamCellFocusRenderedFrames(t *testing.T) {
 				for i := range lines {
 					lines[i] = strings.TrimRight(lines[i], " \t")
 				}
-				golden := strings.Join(lines, "\n") + "\n"
+				golden := strings.Join(lines, "\n")
 				if os.Getenv("CAELIS_TEAM_GOLDEN_UPDATE") != "" {
 					if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 						t.Fatal(err)

@@ -130,8 +130,8 @@ func TestRuntimeTeamHTTPStaleGuardianDraftRequiresReload(t *testing.T) {
 	if classifier := savedBinding(agentbinding.HandleGuardianScreen); classifier.ProfileID != "" {
 		t.Fatalf("stale draft partially committed the classifier: %+v", classifier)
 	}
-	if frame := ansi.Strip(m.View().Content); !strings.Contains(frame, "Team changed on the Host. Press Enter to reload.") {
-		t.Fatalf("missing conflict recovery:\n%s", frame)
+	if frame := ansi.Strip(m.View().Content); !strings.Contains(frame, "Team changed on the Host. Press Enter to reload.") || strings.Count(frame, "Enter to reload") != 1 {
+		t.Fatalf("expected one conflict recovery prompt:\n%s", frame)
 	}
 	cmd = key(tea.KeyEnter)
 	if cmd == nil {
@@ -145,7 +145,8 @@ func TestRuntimeTeamHTTPStaleGuardianDraftRequiresReload(t *testing.T) {
 
 func selectedTeamModel(frame, label string) bool {
 	for _, line := range strings.Split(ansi.Strip(frame), "\n") {
-		if strings.Contains(line, "›") && strings.Contains(line, label) {
+		row, focused := strings.CutPrefix(strings.TrimSpace(line), "> ")
+		if focused && (row == label || strings.HasPrefix(row, label+" ")) {
 			return true
 		}
 	}
