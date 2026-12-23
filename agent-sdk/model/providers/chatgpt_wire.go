@@ -17,10 +17,8 @@ import (
 const (
 	chatGPTReplayProvider = "chatgpt"
 	chatGPTReplayKind     = "reasoning_encrypted_content"
-	// ChatGPT OAuth's Responses endpoint has not been verified to accept strict
-	// function-tool declarations. Keep the provider downgrade explicit rather
-	// than silently discarding the canonical ToolSpec bit in the serializer.
-	chatGPTStrictFunctionTools = false
+	// Only opt-in schemas accepted by the shared strict converter qualify.
+	chatGPTStrictFunctionTools = true
 )
 
 type chatGPTRequest struct {
@@ -561,6 +559,7 @@ type chatGPTURLAnnotation struct {
 }
 
 type chatGPTOutputItem struct {
+	Status           string                    `json:"status"`
 	Namespace        string                    `json:"namespace,omitempty"`
 	ID               string                    `json:"id"`
 	Type             string                    `json:"type"`
@@ -583,17 +582,19 @@ type chatGPTResponseWire struct {
 }
 
 type chatGPTStreamWire struct {
-	Param        json.RawMessage      `json:"param,omitempty"`
-	Type         string               `json:"type"`
-	Delta        string               `json:"delta"`
-	ItemID       string               `json:"item_id"`
-	OutputIndex  int                  `json:"output_index"`
-	SummaryIndex *int                 `json:"summary_index"`
-	Item         *chatGPTOutputItem   `json:"item"`
-	Response     *chatGPTResponseWire `json:"response"`
-	Error        *chatGPTErrorPayload `json:"error"`
-	Code         string               `json:"code"`
-	Message      string               `json:"message"`
+	ContentIndex int                   `json:"content_index"`
+	Annotation   *chatGPTURLAnnotation `json:"annotation"`
+	Param        json.RawMessage       `json:"param,omitempty"`
+	Type         string                `json:"type"`
+	Delta        string                `json:"delta"`
+	ItemID       string                `json:"item_id"`
+	OutputIndex  int                   `json:"output_index"`
+	SummaryIndex *int                  `json:"summary_index"`
+	Item         *chatGPTOutputItem    `json:"item"`
+	Response     *chatGPTResponseWire  `json:"response"`
+	Error        *chatGPTErrorPayload  `json:"error"`
+	Code         string                `json:"code"`
+	Message      string                `json:"message"`
 }
 
 type chatGPTOutputSlot struct {
@@ -603,7 +604,8 @@ type chatGPTOutputSlot struct {
 	name                    string
 	text                    strings.Builder
 	reasoning               strings.Builder
-	citations               []model.Citation
+	content                 []chatGPTOutputContent
+	annotations             map[int][]chatGPTURLAnnotation
 	arguments               strings.Builder
 	encryptedContent        string
 	reasoningSummaryIndex   int
@@ -670,7 +672,10 @@ func (a *chatGPTAccumulator) applyItem(item chatGPTOutputItem, index int) {
 			}
 		}
 	case "message":
-		for _, content := range item.Content {
+		for i, content := range item.Content {
+			for _, annotation := range content.Annotations {
+				entry.addAnnotation(i, annotation)
+			}
 			if content.Type == "refusal" {
 				a.hasRefusal = true
 			}
@@ -678,7 +683,7 @@ func (a *chatGPTAccumulator) applyItem(item chatGPTOutputItem, index int) {
 		if text := chatGPTOutputTextContent(item.Content); text != "" {
 			entry.text.Reset()
 			entry.text.WriteString(text)
-			entry.citations = chatGPTOutputTextCitations(item.Content)
+			entry.content = item.Content
 		}
 	case "function_call":
 		a.hasToolCall = true
@@ -714,19 +719,40 @@ func chatGPTOutputTextContent(parts []chatGPTOutputContent) string {
 	return out.String()
 }
 
-func chatGPTOutputTextCitations(parts []chatGPTOutputContent) []model.Citation {
+// An annotation may arrive separately, in a done item, or again at completion.
+// Keep distinct ranges for the same source and resolve offsets against final text.
+func (entry *chatGPTOutputSlot) addAnnotation(index int, a chatGPTURLAnnotation) {
+	if a.Type != "url_citation" || strings.TrimSpace(a.URL) == "" || index < 0 {
+		return
+	}
+	if entry.annotations == nil {
+		entry.annotations = make(map[int][]chatGPTURLAnnotation)
+	}
+	for _, old := range entry.annotations[index] {
+		if old.URL == a.URL && old.StartIndex == a.StartIndex && old.EndIndex == a.EndIndex {
+			return
+		}
+	}
+	entry.annotations[index] = append(entry.annotations[index], a)
+}
+
+func (entry *chatGPTOutputSlot) citations() []model.Citation {
+	if len(entry.annotations) == 0 {
+		return nil
+	}
+	parts := entry.content
+	if len(parts) == 0 {
+		parts = []chatGPTOutputContent{{Type: "output_text", Text: entry.text.String()}}
+	}
 	text := chatGPTOutputTextContent(parts)
 	citations := make([]model.Citation, 0)
 	offset := 0
 	annotationIndex := 0
-	for _, part := range parts {
+	for i, part := range parts {
 		if part.Type != "output_text" {
 			continue
 		}
-		for _, annotation := range part.Annotations {
-			if annotation.Type != "url_citation" || strings.TrimSpace(annotation.URL) == "" {
-				continue
-			}
+		for _, annotation := range entry.annotations[i] {
 			start, end, ok := providerCharacterRangeToBytes(part.Text, annotation.StartIndex, annotation.EndIndex)
 			if !ok {
 				continue
@@ -810,7 +836,7 @@ func (a *chatGPTAccumulator) message(allowToolRepair bool) (model.Message, error
 			parts = append(parts, part)
 		case "message":
 			if entry.text.Len() > 0 {
-				parts = append(parts, model.NewTextPartWithCitations(entry.text.String(), entry.citations))
+				parts = append(parts, model.NewTextPartWithCitations(entry.text.String(), entry.citations()))
 			}
 		case "function_call":
 			callID := strings.TrimSpace(entry.callID)

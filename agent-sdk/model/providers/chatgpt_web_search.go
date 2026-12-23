@@ -29,7 +29,7 @@ func (l *chatGPTLLM) SearchWeb(ctx context.Context, req model.WebSearchRequest) 
 	searched := false
 	// Item snapshots can appear both in output_item.done and response.completed.
 	observe := func(item chatGPTOutputItem) {
-		if item.Type == "web_search_call" {
+		if item.Type == "web_search_call" && (item.Status == "" || item.Status == "completed") {
 			searched = true
 		}
 		for _, part := range item.Content {

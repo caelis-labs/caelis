@@ -61,6 +61,10 @@ catalog. An existing configuration remains readable while its gateway is offline
 Run `/connect chatgpt` and authorize Caelis in a browser on the Host. The
 callback uses a temporary IPv4 loopback listener. Each Store keeps one account,
 a stable host ID and a registered client ID in private `providers/chatgpt/auth.json`.
+Caelis saves a UUIDv4 URN before opening the browser and reuses it after
+cancellation. Retrying `/connect chatgpt` automatically replaces a legacy
+Base64URL host ID if registration stopped before a client ID, identity or
+credentials were saved. Keep the credential file in place.
 Renewal checks the same identity. Removing the last ChatGPT model through
 `/disconnect` revokes the refresh token and clears local tokens while retaining
 the registration. If revocation cannot be confirmed, disconnect Caelis in

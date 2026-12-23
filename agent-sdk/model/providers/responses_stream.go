@@ -43,8 +43,16 @@ func readResponsesStream(ctx context.Context, body io.ReadCloser, req *model.Req
 		switch event.Type {
 		case "response.output_item.added", "response.output_item.done":
 			if event.Item != nil {
-				if err := cfg.apply(accumulator, *event.Item, event.OutputIndex); err != nil {
+				if err := cfg.apply(accumulator, *event.Item, event.OutputIndex, event.Type == "response.output_item.done"); err != nil {
 					return err
+				}
+			}
+		case "response.output_text.annotation.added":
+			if cfg.name == "chatgpt" && event.Annotation != nil {
+				entry := accumulator.slot(event.OutputIndex, event.ItemID, "message")
+				entry.addAnnotation(event.ContentIndex, *event.Annotation)
+				if cfg.observe != nil {
+					cfg.observe(chatGPTOutputItem{Type: "message", Content: []chatGPTOutputContent{{Annotations: []chatGPTURLAnnotation{*event.Annotation}}}})
 				}
 			}
 		case "response.output_text.delta", "response.refusal.delta":
@@ -121,7 +129,7 @@ func readResponsesStream(ctx context.Context, body io.ReadCloser, req *model.Req
 
 func (cfg responsesStreamConfig) response(ctx context.Context, req *model.Request, wire *chatGPTResponseWire, accumulator *chatGPTAccumulator) (*model.Response, error) {
 	for index, item := range wire.Output {
-		if err := cfg.apply(accumulator, item, index); err != nil {
+		if err := cfg.apply(accumulator, item, index, true); err != nil {
 			return nil, err
 		}
 	}
@@ -150,11 +158,11 @@ func (cfg responsesStreamConfig) response(ctx context.Context, req *model.Reques
 	}, nil
 }
 
-func (cfg responsesStreamConfig) apply(a *chatGPTAccumulator, item chatGPTOutputItem, index int) error {
+func (cfg responsesStreamConfig) apply(a *chatGPTAccumulator, item chatGPTOutputItem, index int, done bool) error {
 	if cfg.name == "chatgpt" && item.Type == "function_call" && item.Namespace != "" && item.Namespace != "caelis" {
 		return fmt.Errorf("chatgpt: unexpected function namespace")
 	}
-	if cfg.observe != nil {
+	if done && cfg.observe != nil {
 		cfg.observe(item)
 	}
 	a.applyItem(item, index)
