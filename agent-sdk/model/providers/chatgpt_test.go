@@ -206,7 +206,7 @@ func TestChatGPTTokenOnlyReasoningAndPrematureEOF(t *testing.T) {
 	}
 }
 
-func TestChatGPTToolStrategyExplicitlyDowngradesStrict(t *testing.T) {
+func TestChatGPTToolStrategyPreservesCompatibleStrict(t *testing.T) {
 	t.Parallel()
 
 	spec := model.NewFunctionToolSpec("closed", "closed schema", map[string]any{
@@ -216,9 +216,11 @@ func TestChatGPTToolStrategyExplicitlyDowngradesStrict(t *testing.T) {
 		"additionalProperties": false,
 	})
 	spec.Function.Strict = true
-	tools := chatGPTTools([]model.ToolSpec{spec}, chatGPTStrictFunctionTools)
-	if len(tools) != 1 || tools[0].Strict {
-		t.Fatalf("ChatGPT tools = %#v, want explicit strict downgrade", tools)
+	open := model.NewFunctionToolSpec("open", "open schema", map[string]any{"type": "object", "additionalProperties": true})
+	open.Function.Strict = true
+	tools := chatGPTTools([]model.ToolSpec{spec, open}, chatGPTStrictFunctionTools)
+	if len(tools) != 2 || !tools[0].Strict || tools[1].Strict {
+		t.Fatalf("ChatGPT tools = %#v, want strict only for the closed schema", tools)
 	}
 }
 
@@ -942,5 +944,78 @@ func TestChatGPTUnknownModelUsesOnlyDeclaredCapabilities(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"role":"developer"`) {
 		t.Fatal(string(raw))
+	}
+}
+
+func TestChatGPTSubscriptionToolRoundTrip(t *testing.T) {
+	var requests []map[string]any
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		if r.Method != http.MethodPost || r.URL.String() != "https://api.openai.com/v1/responses" || r.Header.Get("Authorization") != "Bearer access-token" {
+			return nil, errors.New("unexpected subscription request")
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		requests = append(requests, body)
+		item := map[string]any{"type": "function_call", "namespace": "caelis", "name": "get_marker", "arguments": "{}", "call_id": "call_1", "id": "fc_1", "status": "completed"}
+		if len(requests) > 1 {
+			item = map[string]any{"type": "message", "id": "msg", "content": []any{map[string]any{"type": "output_text", "text": "ok"}}}
+		}
+		var stream strings.Builder
+		writeChatGPTSSE(t, &stream,
+			map[string]any{"type": "response.output_item.done", "output_index": 0, "item": item},
+			map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": []any{}}},
+		)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(stream.String()))}, nil
+	})
+	client := &http.Client{Transport: chatGPTTestAuthTransport{base: transport}}
+	llm, err := New(Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6-luna", HTTPClient: client, Auth: AuthConfig{Type: model.AuthOAuthToken}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := map[string]any{"type": "object", "properties": map[string]any{}, "required": []any{}, "additionalProperties": false}
+	spec := model.NewFunctionToolSpec("get_marker", "Get marker", schema)
+	spec.Function.Strict = true
+	req := &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleSystem, "use tools"), model.NewTextMessage(model.RoleUser, "check")}, Tools: []model.ToolSpec{spec}}
+	first, _, _, err := collectChatGPTTestResponse(llm, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := first.Message.ToolCalls()
+	if len(calls) != 1 || calls[0].ID != "call_1" || calls[0].Name != "get_marker" {
+		t.Fatalf("calls: %v", calls)
+	}
+	result := model.NewToolResultJSONPart(calls[0].ID, calls[0].Name, map[string]any{"marker": "ok"}, false)
+	req.Messages = append(req.Messages, first.Message, model.NewMessage(model.RoleTool, result))
+	second, _, _, err := collectChatGPTTestResponse(llm, req)
+	if err != nil || second.Message.TextContent() != "ok" || len(requests) != 2 {
+		t.Fatalf("tool continuation: %v, %v", second, err)
+	}
+	for _, body := range requests {
+		if body["model"] != "gpt-6-luna" || body["store"] != false || body["stream"] != true {
+			t.Fatalf("request: %v", body)
+		}
+		for _, key := range strings.Fields("background conversation max_output_tokens max_tool_calls metadata moderation multi_agent prompt prompt_cache_retention safety_identifier temperature top_logprobs top_p truncation user previous_response_id") {
+			if _, ok := body[key]; ok {
+				t.Errorf("unsupported field %s", key)
+			}
+		}
+		ns := body["tools"].([]any)[0].(map[string]any)
+		fn := ns["tools"].([]any)[0].(map[string]any)
+		if ns["type"] != "namespace" || ns["name"] != "caelis" || ns["description"] == nil || ns["description"] == "" || fn["type"] != "function" || fn["name"] != "get_marker" || fn["strict"] != true || !reflect.DeepEqual(fn["parameters"], schema) {
+			t.Fatalf("namespace: %v", ns)
+		}
+	}
+	input := requests[0]["input"].([]any)
+	next := requests[1]["input"].([]any)
+	if len(input) != 2 || input[0].(map[string]any)["role"] != "developer" || input[1].(map[string]any)["role"] != "user" || len(next) != 4 || !reflect.DeepEqual(input, next[:2]) {
+		t.Fatalf("history: %v -> %v", input, next)
+	}
+	call := next[2].(map[string]any)
+	output := next[3].(map[string]any)
+	if call["type"] != "function_call" || call["namespace"] != "caelis" || call["call_id"] != "call_1" || call["arguments"] != "{}" || output["type"] != "function_call_output" || output["call_id"] != "call_1" || output["output"] != `{"marker":"ok"}` {
+		t.Fatalf("replay: %v", next)
 	}
 }

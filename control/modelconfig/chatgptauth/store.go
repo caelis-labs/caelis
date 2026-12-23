@@ -1,6 +1,8 @@
 package chatgptauth
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +42,16 @@ func (s storedCredentials) normalized() storedCredentials {
 		s.ExpiresAt = 0
 	}
 	return s
+}
+
+// Only the unbound v1 record written before #468's first callback is
+// replaceable. Remove this migration when support for those files ends.
+func (s storedCredentials) legacyPendingHost() bool {
+	if s != (storedCredentials{Version: credentialSchemaVersion, HostID: s.HostID}) || len(s.HostID) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(s.HostID)
+	return err == nil && len(raw) == 32
 }
 
 func (s storedCredentials) registration() storedCredentials {
@@ -126,7 +138,17 @@ func readStoredCredentials(path string) (storedCredentials, error) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return storedCredentials{}, fmt.Errorf("chatgptauth: decode credentials: %w", errors.Join(ErrReauthenticationRequired, err))
 	}
-	stored = stored.normalized()
+	normalized := stored.normalized()
+	// Never let normalization or unrecognized fields disguise a damaged
+	// record as an empty registration eligible for automatic replacement.
+	if normalized.legacyPendingHost() {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if stored != normalized || decoder.Decode(&stored) != nil {
+			return storedCredentials{}, fmt.Errorf("chatgptauth: ambiguous pending registration: %w", ErrReauthenticationRequired)
+		}
+	}
+	stored = normalized
 	if stored.HostID == "" || stored.Version != credentialSchemaVersion || stored.ClientID == dynamicClient {
 		return storedCredentials{}, fmt.Errorf("chatgptauth: credential file is incomplete or unsupported: %w", ErrReauthenticationRequired)
 	}

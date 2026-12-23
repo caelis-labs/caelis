@@ -18,6 +18,7 @@ import (
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/platform/filelock"
+	"github.com/google/uuid"
 )
 
 const oauthScope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
@@ -55,7 +56,7 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	redirect := "http://" + listener.Addr().String() + "/auth/callback"
 	authorizationURL := m.authorizationURL(registration, state, nonce, challenge, redirect)
 	results := make(chan callbackResult, 1)
-	server := callbackServer(state, results)
+	server := callbackServer(state, m.issuer, results)
 	serveErrors := make(chan error, 1)
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -172,14 +173,17 @@ func (m *Manager) registration(ctx context.Context) (storedCredentials, error) {
 	}
 	defer lock.Close()
 	saved, err := readStoredCredentials(m.credentialPath)
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return saved, err
 	}
-	host, err := randomURLSafe(m.random, 32)
+	if err == nil && !saved.legacyPendingHost() {
+		return saved, nil
+	}
+	host, err := uuid.NewRandomFromReader(m.random)
 	if err != nil {
 		return saved, err
 	}
-	saved = storedCredentials{Version: credentialSchemaVersion, HostID: host}
+	saved = storedCredentials{Version: credentialSchemaVersion, HostID: host.URN()}
 	return saved, writeStoredCredentials(m.credentialPath, saved)
 }
 
@@ -200,11 +204,11 @@ func (m *Manager) authorizationURL(reg storedCredentials, state, nonce, challeng
 	return m.issuer + "/api/accounts/authorize?" + query.Encode()
 }
 
-func callbackServer(expectedState string, results chan<- callbackResult) *http.Server {
+func callbackServer(expectedState, issuer string, results chan<- callbackResult) *http.Server {
 	mux := http.NewServeMux()
 	var once sync.Once
 	mux.HandleFunc("/auth/callback", func(writer http.ResponseWriter, request *http.Request) {
-		result := parseCallback(request, expectedState)
+		result := parseCallback(request, expectedState, issuer)
 		status := http.StatusOK
 		title := "ChatGPT callback received"
 		message := "You can close this window and return to Caelis."
@@ -229,8 +233,11 @@ func callbackServer(expectedState string, results chan<- callbackResult) *http.S
 
 var errUnexpectedCallback = errors.New("chatgptauth: invalid callback or oauth state mismatch")
 
-func parseCallback(request *http.Request, expectedState string) callbackResult {
-	query := request.URL.Query()
+func parseCallback(request *http.Request, expectedState, issuer string) callbackResult {
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil || (query.Has("iss") && (len(query["iss"]) != 1 || query.Get("iss") != issuer)) {
+		return callbackResult{err: errUnexpectedCallback}
+	}
 	actualState := query.Get("state")
 	if request.Method != http.MethodGet || len(query["state"]) != 1 || len(query["client_id"]) > 1 || len(query["code"]) > 1 || len(actualState) != len(expectedState) || subtle.ConstantTimeCompare([]byte(actualState), []byte(expectedState)) != 1 {
 		return callbackResult{err: errUnexpectedCallback}

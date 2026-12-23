@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -24,6 +25,15 @@ import (
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
 )
+
+var hostURN = regexp.MustCompile(`^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func checkRandomParameter(t *testing.T, value string) {
+	t.Helper()
+	if b, err := base64.RawURLEncoding.Strict().DecodeString(value); err != nil || len(b) != 32 || len(value) != 43 {
+		t.Error("expected 32 unpadded base64url bytes")
+	}
+}
 
 func TestRegistrationRenewalAndSignOut(t *testing.T) {
 	t.Run("direct", func(t *testing.T) { checkRegistrationLifecycle(t, false) })
@@ -61,7 +71,7 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 			}
 			revocations.Add(1)
 		case "/api/accounts/oauth/token":
-			if r.FormValue("client_id") != "issued" || r.FormValue("resource") != resource {
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.FormValue("client_id") != "issued" || r.FormValue("resource") != "https://api.openai.com/v1" {
 				t.Error("invalid client or resource")
 			}
 			refresh := r.FormValue("grant_type") == "refresh_token"
@@ -78,6 +88,12 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 				w.WriteHeader(http.StatusBadRequest)
 				fmt.Fprint(w, `{"error":"invalid_grant"}`)
 				return
+			}
+			if !refresh {
+				checkRandomParameter(t, r.FormValue("code_verifier"))
+				if r.FormValue("grant_type") != "authorization_code" || len(r.PostForm) != 6 {
+					t.Error("invalid authorization grant")
+				}
 			}
 			digest := sha256.Sum256([]byte(r.FormValue("code_verifier")))
 			if !refresh && (encode(digest[:]) != auth.Get("code_challenge") || r.FormValue("redirect_uri") != auth.Get("redirect_uri") || r.FormValue("code") != "code") {
@@ -126,10 +142,13 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 		callback += "?code=code&state=" + q.Get("state")
 		if host == "" {
 			host = q.Get("ext_agent_host_id")
-			if host == "" || q.Get("client_id") != dynamicClient || q.Get("agent_name_hint") != "Caelis" {
+			if !hostURN.MatchString(host) {
+				t.Fatalf("expected UUIDv4 URN, got %q", host)
+			}
+			if q.Get("client_id") != "dynamic_agent_client" || q.Get("agent_name_hint") != "Caelis" {
 				t.Fatal("bad first registration")
 			}
-			callback += "&client_id=issued"
+			callback += "&client_id=issued&iss=" + url.QueryEscape(issuer)
 		} else if q.Get("client_id") != "issued" || q.Has("agent_name_hint") || q.Get("ext_agent_host_id") != host {
 			t.Fatal("registration not reused")
 		}
@@ -225,8 +244,8 @@ func TestRejectInvalidGrantAndCallback(t *testing.T) {
 	if s.install(tokenResponse{AccessToken: "test", RefreshToken: "test", ExpiresIn: 3600, Scope: "openid"}, time.Now()) == nil {
 		t.Fatal("missing direct grant")
 	}
-	for _, query := range []string{"state=wrong&code=abc", "state=ok&error=access_denied&code=abc", "state=ok"} {
-		if parseCallback(httptest.NewRequest("GET", "/?"+query, nil), "ok").err == nil {
+	for _, query := range []string{"state=wrong&code=abc", "state=ok&error=access_denied&code=abc", "state=ok", "state=ok&code=c&iss=wrong", "state=ok&code=c&iss=", "state=ok&code=c&iss=https://auth.openai.com&iss=wrong"} {
+		if parseCallback(httptest.NewRequest("GET", "/?"+query, nil), "ok", DefaultIssuer).err == nil {
 			t.Fatal(query)
 		}
 	}
