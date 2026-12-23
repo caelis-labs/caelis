@@ -860,15 +860,13 @@ func (m *Model) renderSlashArgListGeometry(geometry completionOverlayGeometry, c
 	rows := make([]completionTableRow, 0, geometry.candidateCount)
 	for i := geometry.windowStart; i < geometry.windowEnd; i++ {
 		identity := slashArgCandidateIdentity(candidates[i])
-		if marker, ok := m.wizardMultiSelectMarker(candidates[i]); ok {
-			identity = marker + identity
-		}
+		marker, _ := m.wizardMultiSelectMarker(candidates[i])
 		rows = append(rows, completionTableRow{
-			identity: identity,
-			hint:     slashArgPickerHint(m.slashArgCommand, candidates, i),
+			identity: identity, mark: marker,
+			hint: slashArgPickerHint(m.slashArgCommand, candidates, i),
 		})
 	}
-	return m.renderCompletionOverlay(geometry, m.renderCompletionTableLines(geometry, rows))
+	return renderComposerChoices(geometry.width, m.renderCompletionTableLines(geometry, rows))
 }
 
 func (m *Model) isWizardMultiSelectToggleKey(msg tea.KeyMsg) bool {

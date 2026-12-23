@@ -451,9 +451,9 @@ func (m *Model) renderSlashCommandListGeometry(geometry completionOverlayGeometr
 		})
 	}
 	if m.slashMenuOpen() {
-		return m.renderCompletionOverlay(geometry, m.renderSlashMenuRows(geometry, rows))
+		return renderComposerChoices(geometry.width, m.renderSlashMenuRows(geometry, rows))
 	}
-	return m.renderCompletionOverlay(geometry, m.renderCompletionTableLines(geometry, rows))
+	return renderComposerChoices(geometry.width, m.renderCompletionTableLines(geometry, rows))
 }
 
 // Keep the description column stable while scrolling. On small terminals

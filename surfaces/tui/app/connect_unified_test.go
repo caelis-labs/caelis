@@ -55,18 +55,18 @@ func TestUnifiedMagpieWizardConnectsFromModelPicker(t *testing.T) {
 			}
 			connectPress(m, "down")
 			endpointFrame := wizardVisibleText(m.renderWizardOverlay())
-			localRow := strings.Join(strings.Fields(styledLineContaining(t, endpointFrame, "· local")), " ")
-			if !strings.Contains(endpointFrame, "/connect › magpie › Endpoint") || strings.Count(endpointFrame, localURL) != 1 ||
-				!strings.Contains(localRow, "· local "+localURL+" · Running Magpie gateway") {
+			localRow := strings.Join(strings.Fields(styledLineContaining(t, endpointFrame, "local")), " ")
+			if !strings.Contains(endpointFrame, "Connect › magpie › Endpoint") || strings.Count(endpointFrame, localURL) != 1 ||
+				!strings.Contains(localRow, "local "+localURL+" · Running Magpie gateway") {
 				t.Fatalf("local endpoint address should appear only on its row:\n%s", endpointFrame)
 			}
-			savedRow := strings.Join(strings.Fields(styledLineContaining(t, endpointFrame, "› "+savedURL)), " ")
+			savedRow := strings.Join(strings.Fields(styledLineContaining(t, endpointFrame, "> "+savedURL)), " ")
 			if strings.Count(endpointFrame, savedURL) != 1 || !strings.Contains(savedRow, savedURL+" configured auth") {
 				t.Fatalf("saved endpoint should show its address once and retain its auth hint:\n%s", endpointFrame)
 			}
 			m.width = 64
 			narrowFrame := wizardVisibleText(m.renderWizardOverlay())
-			if row := styledLineContaining(t, narrowFrame, "· local"); !strings.Contains(row, localURL) {
+			if row := styledLineContaining(t, narrowFrame, "local"); !strings.Contains(row, localURL) {
 				t.Fatalf("local endpoint address clipped at 64 columns:\n%s", narrowFrame)
 			}
 			m.width = 120
@@ -76,7 +76,7 @@ func TestUnifiedMagpieWizardConnectsFromModelPicker(t *testing.T) {
 				t.Fatalf("unexpected credential step: %s", m.wizardStepKey())
 			}
 			modelFrame := ansi.Strip(m.renderWizardOverlay())
-			if !strings.Contains(modelFrame, "/connect › magpie › local › Models") || strings.Contains(modelFrame, localURL) {
+			if !strings.Contains(modelFrame, "Connect › magpie › local › Models") || strings.Contains(modelFrame, localURL) {
 				t.Fatalf("model picker should identify the connection in the breadcrumb:\n%s", modelFrame)
 			}
 			for i := range test.models {
@@ -113,7 +113,7 @@ func TestModelPickerShowsRoutesWithoutChangingSelection(t *testing.T) {
 	if strings.Contains(frame, "magpie@local/") || !strings.Contains(frame, "magpie") || !strings.Contains(frame, "direct") {
 		t.Fatalf("route display:\n%s", frame)
 	}
-	line := styledLineContaining(t, styled, "› deepseek/deepseek-flash")
+	line := styledLineContaining(t, styled, "> deepseek/deepseek-flash")
 	plain := ansi.Strip(line)
 	noteX := ansi.StringWidth(plain[:strings.Index(plain, "magpie")])
 	screen := uv.NewScreenBuffer(ansi.StringWidth(line), 1)
@@ -123,7 +123,7 @@ func TestModelPickerShowsRoutesWithoutChangingSelection(t *testing.T) {
 	if note == nil || colorInSet(note.Style.Fg, []color.Color{m.theme.TextPrimary, m.theme.SelectionFg}) {
 		t.Fatalf("route annotation is not subdued: %#v", note)
 	}
-	wantFg := m.theme.ReadableTextColor(m.theme.Tokens().ListMeta.GetForeground(), m.theme.SelectionBg)
+	wantFg := m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.AppBg)
 	if !colorInSet(note.Style.Fg, []color.Color{wantFg}) {
 		t.Fatalf("route annotation color = %#v, want %#v", note.Style.Fg, wantFg)
 	}

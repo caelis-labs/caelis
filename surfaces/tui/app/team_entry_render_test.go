@@ -47,13 +47,9 @@ func TestTeamEntryPhysicalFrames(t *testing.T) {
 			}
 			g := model.subagentOverlay.geometry
 			rows := strings.Split(ansi.Strip(frames[2]), "\n")
-			bottom := size[1] - model.bottomSectionHeight()
-			headerY := g.y
-			if model.overlayUsesBorder() {
-				headerY++
-			}
+			bottom := size[1] - model.composerSectionHeight()
 			if g.x != inputHorizontalInset || g.y+g.height != bottom ||
-				!strings.Contains(rows[headerY], "/team") ||
+				strings.TrimSpace(rows[bottom-1]) != "" || strings.Index(rows[g.y], "breeze") != strings.Index(rows[bottom], "/team") ||
 				g.rows[3] < 0 || !strings.Contains(rows[g.rows[3]], "Guardian") ||
 				!strings.Contains(strings.Join(rows[bottom:], "\n"), "> /team ") {
 				t.Fatalf("team picker did not paint above the composer at its hit-test coordinates: %+v\n%s", g, strings.Join(rows, "\n"))
@@ -110,7 +106,7 @@ func TestTeamPickerUsesMainPaneComposer(t *testing.T) {
 	main := model.workspaceLayout().main
 	rows := strings.Split(ansi.Strip(frame.Content), "\n")
 	if geometry.x != main.x+inputHorizontalInset || geometry.y < main.y ||
-		geometry.y+geometry.height != main.y+main.height-model.bottomSectionHeight() ||
+		geometry.y+geometry.height != main.y+main.height-model.composerSectionHeight() ||
 		frame.Cursor == nil || !main.contains(frame.Cursor.X, frame.Cursor.Y) ||
 		!strings.Contains(rows[frame.Cursor.Y], "> /team sol") {
 		t.Fatalf("team picker or search cursor outside main pane: overlay %+v, pane %+v, cursor %+v\n%s", geometry, main, frame.Cursor, strings.Join(rows, "\n"))

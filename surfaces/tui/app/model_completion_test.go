@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -1735,8 +1734,8 @@ func TestSlashCompletionRendersDescriptionsWithoutHeaderOrBorder(t *testing.T) {
 		t.Fatalf("renderInputOverlay() footer = %q, want empty spacer", lines[len(lines)-1])
 	}
 	for _, line := range lines[:len(lines)-1] {
-		if width := displayColumns(line); width != model.completionOverlayRenderedRowWidth() {
-			t.Fatalf("renderInputOverlay() row width = %d, want %d: %q", width, model.completionOverlayRenderedRowWidth(), line)
+		if width := displayColumns(line); width != model.completionOverlayInnerWidth() {
+			t.Fatalf("renderInputOverlay() row width = %d, want %d: %q", width, model.completionOverlayInnerWidth(), line)
 		}
 	}
 
@@ -1838,52 +1837,19 @@ func TestInputCompletionSelectionsAvoidFocusAccent(t *testing.T) {
 	}
 }
 
-func TestPromptAndPaletteSelectionsAvoidFocusAccent(t *testing.T) {
-	model := NewModel(Config{Commands: []string{"help", "model"}})
-	applyCompletionAccentTestTheme(model)
-	model.activePrompt = newPromptState(PromptRequestMsg{
-		Title: "Choose",
-		Choices: []PromptChoice{
-			{Label: "Allow", Value: "allow", Detail: "run once"},
-			{Label: "Deny", Value: "deny", Detail: "skip"},
-		},
-		Response: make(chan PromptResponse, 1),
-	})
-	model.activePrompt.choiceIndex = 0
-	assertNoCompletionAccent(t, "prompt", model.renderPromptModal())
-
-	delegate := list.NewDefaultDelegate()
-	configurePaletteDelegateStyles(&delegate, model.theme)
-	palette := list.New([]list.Item{commandItem{name: "help"}, commandItem{name: "model"}}, delegate, 40, 6)
-	palette.SetShowHelp(false)
-	palette.SetShowStatusBar(false)
-	palette.Styles.Title = model.theme.TitleStyle()
-	assertNoCompletionAccent(t, "palette", model.theme.ModalStyle().Render(palette.View()))
-}
-
 func TestApplyThemeRefreshesPaletteDelegateStyles(t *testing.T) {
-	model := NewModel(Config{Commands: []string{"help", "model"}})
-	model.palette.SetSize(40, 6)
-
-	oldTheme := model.theme
-	oldTheme.SelectionFg = lipgloss.Color("#f5f7fb")
-	oldTheme.SelectionBg = lipgloss.Color("#112233")
-	oldTheme.InvalidateTokens()
-	model.applyTheme(oldTheme)
-	if rendered := model.palette.View(); !strings.Contains(rendered, "48;2;17;34;51") {
-		t.Fatalf("palette view = %q, want old selection background before theme switch", rendered)
-	}
-
-	newTheme := oldTheme
-	newTheme.SelectionBg = lipgloss.Color("#445566")
-	newTheme.InvalidateTokens()
-	model.applyTheme(newTheme)
-	rendered := model.palette.View()
-	if strings.Contains(rendered, "48;2;17;34;51") {
-		t.Fatalf("palette view = %q, still uses stale selection background after theme switch", rendered)
-	}
-	if !strings.Contains(rendered, "48;2;68;85;102") {
-		t.Fatalf("palette view = %q, want refreshed selection background after theme switch", rendered)
+	model := NewModel(Config{Commands: []string{"help", "model"}, NoAnimation: true})
+	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	model.togglePalette()
+	for _, accent := range []string{"#112233", "#445566"} {
+		theme := model.theme
+		theme.Accent = lipgloss.Color(accent)
+		theme.InvalidateTokens()
+		model.applyTheme(theme)
+		frame := model.renderPaletteOverlay()
+		if !strings.Contains(ansi.Strip(frame), "> /help") || !strings.Contains(frame, theme.Tokens().Accent.Render("/help")) || strings.ContainsAny(frame, "│─╭") {
+			t.Fatalf("palette focus: %q", frame)
+		}
 	}
 }
 
@@ -1995,8 +1961,8 @@ func TestFileCompletionFetchesBeyondVisibleWindowAndScrolls(t *testing.T) {
 	if strings.Contains(rendered, "earlier") || strings.Contains(rendered, "more") {
 		t.Fatalf("renderInputOverlay() = %q, should not contain scroll text rows", rendered)
 	}
-	if !strings.Contains(ansi.Strip(model.renderInputOverlay()), "select") {
-		t.Fatalf("renderInputOverlay() should include unified overlay footer")
+	if strings.Contains(rendered, "select") || !strings.Contains(rendered, "> file-09") {
+		t.Fatalf("missing focused file or unexpected footer: %q", rendered)
 	}
 }
 

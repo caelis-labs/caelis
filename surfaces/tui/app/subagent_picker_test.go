@@ -101,7 +101,7 @@ func TestTeamPickerLoadFailureCanRetryAndEmptySearchCannotAct(t *testing.T) {
 	msg.err = errors.New("Host unavailable")
 	_, _ = m.Update(msg)
 	frame := ansi.Strip(m.renderSubagentOverlay())
-	for _, want := range []string{"Could not load", "Host unavailable", "enter retry"} {
+	for _, want := range []string{"Could not load", "Host unavailable", "Enter to retry"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("missing %q in error frame:\n%s", want, frame)
 		}

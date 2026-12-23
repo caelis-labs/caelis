@@ -2,40 +2,37 @@ package tuiapp
 
 import (
 	"image"
-	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
 // Theme layout is shared by the centered frame and its mouse hit targets.
 type themePickerLayout struct {
-	width, innerWidth int
-	border            int
-	start, count      int
-	hints             []string
+	overlayPanel
+	start, count int
+	hints        []string
 }
 
 func (m *Model) themePickerLayout() themePickerLayout {
-	width := minInt(96, maxInt(20, m.width-4))
-	inner := maxInt(1, width-m.overlayBorderChromeWidth())
-	hints := []string{"↑/↓ / click preview", "Enter apply · Esc restore"}
-	if combined := strings.Join(hints, " · "); displayColumns(combined) <= inner {
-		hints = []string{combined}
+	panel := m.overlayPanel(60)
+	help := m.theme.HelpHintTextStyle()
+	hint := "↑↓ / click preview   Esc restore"
+	hints := []string{}
+	if displayColumns(hint)+11 > panel.inner {
+		hints = append(hints, help.Render(truncateTailDisplay("↑↓ / click preview", panel.inner)))
+		hint = "Esc restore"
 	}
-	border := 0
-	if m.overlayUsesBorder() {
-		border = 1
-	}
+	footer, _ := m.overlayAction(panel.inner, help.Render(hint), "Apply", true, false)
+	hints = append(hints, footer)
 	p := m.themePicker.prompt
-	count := minInt(len(p.choices), maxInt(1, m.height-2*border-5-len(hints)))
+	count := minInt(len(p.choices), maxInt(1, m.height-2*panel.pad-3-len(hints)))
 	start := minInt(maxInt(0, p.scrollOffset), maxInt(0, len(p.choices)-count))
 	if p.choiceIndex < start {
 		start = p.choiceIndex
 	} else if p.choiceIndex >= start+count {
 		start = p.choiceIndex - count + 1
 	}
-	return themePickerLayout{width: width, innerWidth: inner, border: border, start: start, count: count, hints: hints}
+	return themePickerLayout{overlayPanel: panel, start: start, count: count, hints: hints}
 }
 
 func (m *Model) renderThemePicker() string {
@@ -43,27 +40,17 @@ func (m *Model) renderThemePicker() string {
 	p := picker.prompt
 	layout := m.themePickerLayout()
 	p.scrollOffset = layout.start
-	body := []string{m.overlayHeader(layout.innerWidth, []string{"/theme"}, p.title, picker.closeButton, true), ""}
+	body := []string{m.overlayHeader(layout.inner, nil, p.title, picker.closeButton, true), ""}
 	for i := layout.start; i < layout.start+layout.count; i++ {
-		gutter := "  "
-		style := m.theme.TextStyle()
-		if i == p.choiceIndex {
-			gutter = "▎ "
+		label := truncateTailDisplay(p.choices[i].label, max(1, layout.inner-2))
+		line := m.pickerName(label, "", i == p.choiceIndex)
+		if i == picker.hoverIndex && i != p.choiceIndex {
+			line = "  " + m.theme.Tokens().Accent.Underline(true).Render(label)
 		}
-		if i == picker.hoverIndex || (picker.hoverIndex < 0 && i == p.choiceIndex) {
-			style = m.theme.SelectionStyle()
-		}
-		label := gutter + truncateTailDisplay(p.choices[i].label, maxInt(1, layout.innerWidth-displayColumns(gutter)))
-		label = padLineToDisplayWidth(label, layout.innerWidth)
-		body = append(body, style.Render(label))
+		body = append(body, line)
 	}
 	body = append(body, "")
-	for _, hint := range layout.hints {
-		body = append(body, m.theme.HelpHintTextStyle().Render(truncateTailDisplay(hint, layout.innerWidth)))
-	}
-	return tuikit.RenderResponsiveOverlayFrame(m.theme, tuikit.ResponsiveOverlayFrameModel{
-		Body: body, Width: layout.width, UseBorder: layout.border != 0,
-	})
+	return m.panelFrame(layout.overlayPanel, append(body, layout.hints...))
 }
 
 // Save hit targets only after the picker is placed in the physical frame.
@@ -73,11 +60,11 @@ func (m *Model) positionThemePicker(frame string) {
 		return
 	}
 	layout := m.themePickerLayout()
-	x := maxInt(0, (m.width-lipgloss.Width(frame))/2) + 2*layout.border
-	y := maxInt(0, (m.height-lipgloss.Height(frame))/2) + layout.border + 2
+	x := maxInt(0, (m.width-lipgloss.Width(frame))/2) + layout.inset
+	y := maxInt(0, (m.height-lipgloss.Height(frame))/2) + layout.pad + 2
 	picker.geometry = themePickerGeometry{
-		closeX: overlayCloseX(x, layout.innerWidth), closeY: y - 2,
-		choices: image.Rect(x, y, minInt(m.width, x+layout.innerWidth), minInt(m.height, y+layout.count)),
+		closeX: overlayCloseX(x, layout.inner), closeY: y - 2,
+		choices: image.Rect(x, y, minInt(m.width, x+layout.inner), minInt(m.height, y+layout.count)),
 		start:   layout.start,
 	}
 }

@@ -119,7 +119,7 @@ func TestThemePickerCenteredWithoutDisplacingTranscript(t *testing.T) {
 			m.submitThemeCommand("/theme")
 			view := m.View().Content
 			layout := m.themePickerLayout()
-			layoutHeight := 2*layout.border + 3 + layout.count + len(layout.hints)
+			layoutHeight := 2*layout.pad + 3 + layout.count + len(layout.hints)
 			x, y := (size[0]-layout.width)/2, (size[1]-layoutHeight)/2
 			modal := strings.Split(ansi.Strip(m.renderThemePicker()), "\n")
 			frame := strings.Split(ansi.Strip(view), "\n")
@@ -137,8 +137,8 @@ func TestThemePickerCenteredWithoutDisplacingTranscript(t *testing.T) {
 					t.Fatalf("picker retained %q", forbidden)
 				}
 			}
-			if size[0] >= 120 && layout.width != 96 {
-				t.Fatalf("wide-screen picker width = %d, want 96", layout.width)
+			if size[0] >= 120 && layout.width != 60 {
+				t.Fatalf("wide-screen picker width = %d, want 60", layout.width)
 			}
 		})
 	}

@@ -137,7 +137,7 @@ func TestThemePickerNamesInWideAndCompactViews(t *testing.T) {
 		m.submitThemeCommand("/theme nord")
 		m.submitThemeCommand("/theme")
 		plain := ansi.Strip(m.renderPromptModal())
-		if strings.Count(plain, "↑/↓") != 1 || !strings.Contains(plain, "Esc restore") {
+		if strings.Count(plain, "↑↓") != 1 || !strings.Contains(plain, "Esc restore") {
 			t.Fatalf("theme picker must explain preview/apply/restore once:\n%s", plain)
 		}
 		for _, prefix := range []string{"Auto ·", "Dark ·", "Light ·", "Fixed dark background", "Dark palette", "Light palette", "terminal:"} {

@@ -6,7 +6,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 )
 
 type modelPickerStep uint8
@@ -202,9 +201,6 @@ func (m *Model) modelPickerEffortDeltaAt(candidateIndex int, geometry completion
 		return 0
 	}
 	contentX := geometry.left
-	if geometry.chrome.useBorder {
-		contentX += 2
-	}
 	localX := mouseX - contentX
 	if localX < hit.x || localX >= hit.x+hit.width {
 		return 0
@@ -253,7 +249,7 @@ func modelPickerShortSource(candidate SlashArgCandidate) string {
 
 func (m *Model) renderModelPicker(geometry completionOverlayGeometry, candidates []SlashArgCandidate) string {
 	contentWidth := m.completionRowInnerWidth() + 2
-	showRule := geometry.chrome.headerRows > 1
+
 	if m.isModelPickerSpeedStep() {
 		candidate := m.modelPicker.speedCandidate
 		draft := m.modelPickerDraft(candidate)
@@ -261,7 +257,7 @@ func (m *Model) renderModelPicker(geometry completionOverlayGeometry, candidates
 		if effort := strings.TrimSpace(draft.effort); effort != "" && effort != "none" {
 			title += " [" + effort + "]"
 		}
-		lines := m.pickerDrawerHeaderLines(contentWidth, []string{"/model"}, title, geometry.scroll, showRule)
+		lines := []string{m.pickerContext(contentWidth, []string{"/model"}, title)}
 		speeds := [...]struct{ label, detail string }{
 			{"Standard", "Normal priority"},
 			{"Fast", "Priority speed"},
@@ -270,10 +266,10 @@ func (m *Model) renderModelPicker(geometry completionOverlayGeometry, candidates
 			speed := speeds[i]
 			lines = append(lines, m.renderPickerSimpleRow(speed.label, speed.detail, i == geometry.selected, contentWidth, 10))
 		}
-		return m.renderCompletionOverlay(geometry, lines)
+		return renderComposerChoices(geometry.width, lines)
 	}
 
-	lines := m.pickerDrawerHeaderLines(contentWidth, nil, "/model", geometry.scroll, showRule)
+	var lines []string
 	specs := make([]pickerModelRowSpec, len(candidates))
 	for i, candidate := range candidates {
 		draft := m.modelPickerDraft(candidate)
@@ -311,40 +307,7 @@ func (m *Model) renderModelPicker(geometry completionOverlayGeometry, candidates
 		case len(candidates) == 0:
 			detail = "No matching models. Edit the search or Esc to cancel."
 		}
-		lines = m.appendModelPickerDetail(lines, geometry.chrome, detail, m.theme.HelpHintTextStyle())
+		lines = append(lines, "  "+m.theme.HelpHintTextStyle().Render(truncateTailDisplay(detail, contentWidth-2)))
 	}
-	return m.renderCompletionOverlay(geometry, lines)
-}
-
-func (m *Model) appendModelPickerDetail(lines []string, chrome completionOverlayChrome, detail string, style lipgloss.Style) []string {
-	width := m.completionRowInnerWidth()
-	if chrome.detailRows > 1 {
-		lines = append(lines, " "+m.theme.DiffPanelBorderStyle().Render(strings.Repeat("─", width))+" ")
-	}
-	if chrome.detailRows > 0 {
-		lines = append(lines, " "+style.Render(truncateTailDisplay(detail, width))+" ")
-	}
-	return lines
-}
-
-func (m *Model) renderModelPickerFooter() string {
-	width := m.completionOverlayInnerWidth() - m.completionOverlayFooterIndent()
-	if m.isModelPickerSpeedStep() {
-		return m.renderPickerKeycapFooter(
-			[]pickerKeycapItem{{"↑↓", "select"}, {"enter", "apply"}, {"esc", "back"}},
-			[]pickerKeycapItem{{"↑↓", "select"}, {"enter", "apply"}, {"esc", "back"}},
-			[]pickerKeycapItem{{"↑↓", ""}, {"enter", ""}, {"esc", ""}},
-			width,
-		)
-	}
-	applyLabel := "apply"
-	if candidate, ok := m.currentSlashArgCandidate(); ok && candidate.ModelSelection != nil && candidate.ModelSelection.FastSupported {
-		applyLabel = "next"
-	}
-	return m.renderPickerKeycapFooter(
-		[]pickerKeycapItem{{"type", "search"}, {"↑↓", "select"}, {"←→", "effort"}, {"enter", applyLabel}, {"esc", "cancel"}},
-		[]pickerKeycapItem{{"↑↓", "select"}, {"←→", "effort"}, {"enter", applyLabel}, {"esc", ""}},
-		[]pickerKeycapItem{{"↑↓", ""}, {"←→", ""}, {"enter", ""}, {"esc", ""}},
-		width,
-	)
+	return renderComposerChoices(geometry.width, lines)
 }

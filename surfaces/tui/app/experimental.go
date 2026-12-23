@@ -12,7 +12,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/experimental"
 	"github.com/charmbracelet/x/ansi"
@@ -177,11 +176,15 @@ func (m *Model) renderExperimental() string {
 	if state == nil {
 		return ""
 	}
-	width := min(100, max(1, m.width-6))
-	lines := []string{"Experimental features", "Host defaults · next Runtime activation · no App restart", "Loaded from saved settings · Space edits; Enter saves."}
-	selected := 0
+	panel := m.overlayPanel(92)
+	width := panel.inner
+	muted := m.theme.HelpHintTextStyle()
+	lines := []string{m.theme.TitleStyle().Render(truncateTailDisplay("Experimental features", width)), ""}
+	var body []string
+	appendText := func(text string) { body = append(body, splitStyledPhysicalLines(ansi.Wrap(text, width, ""))...) }
+	appendText(muted.Render("Saved host defaults · Applies on next Runtime activation · No restart"))
+	selectedStart, selectedEnd := 0, 0
 	if state.loaded {
-		effective := "No active Runtime for this Session."
 		if state.snapshot.Effective != nil {
 			var names []string
 			for _, f := range state.snapshot.Features {
@@ -189,82 +192,73 @@ func (m *Model) renderExperimental() string {
 					names = append(names, f.Name)
 				}
 			}
-			effective = "Current Runtime: all off."
-			if len(names) > 0 {
-				effective = "Current Runtime: " + strings.Join(names, ", ") + "."
-			}
+			appendText(muted.Render("Current Runtime: " + firstNonEmpty(strings.Join(names, ", "), "all off") + "."))
 		}
-		lines = append(lines, effective, "")
+		body = append(body, "")
+		nameWidth, detailWidth := 0, 0
+		for _, f := range state.snapshot.Features {
+			nameWidth = max(nameWidth, displayColumns(f.Name))
+			detailWidth = max(detailWidth, displayColumns(f.Description))
+		}
 		for i, f := range state.snapshot.Features {
-			cursor, mark := " ", " "
-			if i == state.selected {
-				cursor = "›"
-			}
-			if state.draft[f.ID] {
-				mark = "x"
-			}
-			label := fmt.Sprintf("%s [%s] %-25s", cursor, mark, f.Name)
-			line := label + "  " + f.Description
-			if width < 78 {
-				line = fmt.Sprintf("%s [%s] %s\n%s", cursor, mark, f.Name, lipgloss.NewStyle().Width(width-6).PaddingLeft(6).Render(f.Description))
-			}
-			if i == state.selected {
-				selected = len(lines) - 1
-				line = m.theme.HelpHintTextStyle().Bold(true).Render(line)
-			}
-			lines = append(lines, line)
-		}
-	}
-	if state.busy {
-		if state.loaded {
-			lines = append(lines, "Saving… Esc closes; saving continues.")
-		} else {
-			lines = append(lines, "Loading Host settings…")
-		}
-	}
-	if state.err != "" {
-		lines = append(lines, "", "Save/read error: "+state.err)
-	}
-	hint := "↑↓ move · Space toggle · Enter save · Esc discard and close"
-	compactHint := "↑↓ move · Space toggle\nEnter save · Esc close"
-	if state.request != nil && !state.busy {
-		hint = "Selections retained · Enter checks original save · Esc closes"
-		compactHint = "Enter checks original save\nEsc closes"
-	}
-	style := lipgloss.NewStyle().Width(width).Border(lipgloss.RoundedBorder())
-	full := style.Padding(1, 2).Render(strings.Join(lines, "\n") + "\n\n" + hint)
-	if m.height <= 0 || (lipgloss.Height(full) <= m.height && lipgloss.Width(full) <= m.width) {
-		return full
-	}
-	return renderCompactExperimental(style.Padding(0, 1), m.height, lines, selected, compactHint)
-}
-
-// Reserve the title, controls and border before selecting physical body rows.
-// Derive the window from the selection so keyboard navigation and resize agree.
-func renderCompactExperimental(style lipgloss.Style, height int, lines []string, selected int, hint string) string {
-	width := style.GetWidth()
-	if width < 9 || height < 4 {
-		return ansi.Truncate("Esc close", width, "")
-	}
-	inner := width - style.GetHorizontalFrameSize()
-	title := ansi.Truncate(lines[0], inner, "…")
-	footer := strings.Split(ansi.Wrap(hint, inner, ""), "\n")
-	available := height - style.GetVerticalFrameSize() - 1
-	if len(footer) >= available {
-		footer = []string{ansi.Truncate("Esc close", inner, "")}
-	}
-	if count := available - len(footer); count > 0 {
-		var body []string
-		selectedStart, selectedEnd := 0, 0
-		for i, line := range lines[1:] {
 			start := len(body)
-			body = append(body, splitStyledPhysicalLines(ansi.Wrap(line, inner, ""))...)
-			if i == selected {
+			mark := "[ ] "
+			if state.draft[f.ID] {
+				mark = "[x] "
+			}
+			label := m.pickerName(f.Name, mark, i == state.selected)
+			if nameWidth+10+detailWidth <= width {
+				appendText(padLineToDisplayWidth(label, nameWidth+10) + muted.Render(f.Description))
+			} else {
+				appendText(label)
+				for _, line := range strings.Split(ansi.Wrap(f.Description, max(1, width-6), ""), "\n") {
+					appendText("      " + muted.Render(line))
+				}
+			}
+			if i == state.selected {
 				selectedStart, selectedEnd = start, len(body)
 			}
 		}
-		start := min(selectedStart, max(0, selectedEnd-count))
-		footer = append(body[start:min(len(body), start+count)], footer...)
 	}
-	return style.Render(title + "\n" + strings.Join(footer, "\n"))
+	hint, action := "↑↓ move   Space toggle   Esc discard and close", "Save"
+	if width < 58 {
+		hint = "↑↓ move  Space toggle  Esc close"
+	}
+	if !state.loaded {
+		hint, action = "Esc close", "Retry"
+	} else if state.request != nil && !state.busy {
+		hint, action = "Selections retained   Esc close", "Check original save"
+	}
+	if state.busy {
+		action = ""
+		if state.loaded {
+			hint = "Saving… Esc closes; saving continues."
+		} else {
+			hint = "Loading Host settings…"
+		}
+	}
+	tail := []string{""}
+	if displayColumns(hint)+displayColumns(action)+5 > width {
+		if action == "Save" {
+			hint = "Space toggle  Esc close"
+		}
+		for _, part := range strings.Split(ansi.Wrap(hint, width, ""), "\n") {
+			tail = append(tail, muted.Render(part))
+		}
+		hint = ""
+	}
+	if action != "" || hint != "" {
+		footer, _ := m.overlayAction(width, muted.Render(hint), action, !state.busy, false)
+		tail = append(tail, footer)
+	}
+	if state.err != "" {
+		errors := splitStyledPhysicalLines(ansi.Wrap(m.theme.ErrorStyle().Render("Save/read error: "+state.err), width, ""))
+		tail = append(append([]string{""}, errors[:min(len(errors), max(1, m.height-2*panel.pad-7))]...), tail...)
+	}
+	if m.height > 0 {
+		count := max(1, m.height-2*panel.pad-len(lines)-len(tail))
+		start := min(selectedStart, max(0, selectedEnd-count))
+		body = body[start:min(len(body), start+count)]
+	}
+	return m.panelFrame(panel, append(append(lines, body...), tail...))
 }

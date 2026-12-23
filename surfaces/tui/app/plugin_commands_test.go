@@ -231,10 +231,8 @@ func TestPluginManagePromptScrollsPastFirstPage(t *testing.T) {
 		t.Fatalf("rendered prompt = %q, should not contain scroll text rows", out)
 	}
 	plain := ansi.Strip(out)
-	for _, want := range []string{"type filter", "↑/↓ select", "space toggle", "enter confirm", "esc cancel"} {
-		if !strings.Contains(plain, want) {
-			t.Fatalf("rendered prompt = %q, want prompt choice footer item %q", out, want)
-		}
+	if strings.Contains(plain, "enter confirm") || !strings.Contains(plain, "> [") {
+		t.Fatalf("unexpected choices: %s", plain)
 	}
 	if strings.Contains(plain, "tab fill") {
 		t.Fatalf("rendered prompt = %q, should not contain completion footer", out)

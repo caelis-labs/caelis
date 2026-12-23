@@ -156,26 +156,26 @@ func TestExperimentalShortTerminalKeepsFooterAndSelectionVisible(t *testing.T) {
 		assertFrame := func(wantSelected string) string {
 			frame := m.View().Content
 			plain := evalharness.NormalizeFrame(frame)
-			for _, want := range []string{"Space toggle", "Enter save", "Esc ", "╰", "╯", wantSelected} {
+			for _, want := range []string{"Space toggle", "[Save ↵]", "Esc ", wantSelected} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("%d×%d missing %q:\n%s", size.Width, size.Height, want, plain)
 				}
 			}
 			return frame
 		}
-		before := assertFrame("› [x] " + features[0].Name)
+		before := assertFrame("> [x] " + features[0].Name)
 		for range features {
 			m.Update(keyPress("down"))
 		}
 		last := features[len(features)-1]
 		m.Update(keyPress("space"))
-		after := assertFrame("› [x] " + last.Name)
+		after := assertFrame("> [x] " + last.Name)
 		assertPhysicalFullscreenFrame(t, size.Width, size.Height, after, renderFullscreenFramesForTest(t, size.Width, size.Height, before, after))
 		m.Update(keyPress("space"))
 		for range features {
 			m.Update(keyPress("up"))
 		}
-		assertFrame("› [x] " + features[0].Name)
+		assertFrame("> [x] " + features[0].Name)
 	}
 }
 

@@ -1,7 +1,6 @@
 package tuiapp
 
 import (
-	"image/color"
 	"slices"
 	"strings"
 
@@ -12,11 +11,6 @@ import (
 )
 
 const pickerDrawerVisibleItems = 10
-
-type pickerKeycapItem struct {
-	key   string
-	label string
-}
 
 type pickerEffortHit struct {
 	x        int
@@ -34,7 +28,6 @@ type pickerModelRowSpec struct {
 }
 
 type pickerModelTableLayout struct {
-	contentWidth    int
 	innerWidth      int
 	identityWidth   int
 	colGap          int
@@ -45,81 +38,12 @@ type pickerModelTableLayout struct {
 	effortColWidth  int
 }
 
-func (m *Model) pickerDrawerHeaderLines(
-	contentWidth int,
-	ancestors []string,
-	title string,
-	scroll completionScrollAffordance,
-	showRule bool,
-) []string {
-	inner := max(1, contentWidth-2)
-	scrollText := ""
-	switch {
-	case scroll.CanUp && scroll.CanDown:
-		scrollText = "↑↓"
-	case scroll.CanUp:
-		scrollText = "↑"
-	case scroll.CanDown:
-		scrollText = "↓"
-	}
-	scrollWidth := displayColumns(scrollText)
-	crumbWidth := inner
-	if scrollWidth > 0 && inner > scrollWidth+2 {
-		crumbWidth = inner - scrollWidth - 1
-	} else {
-		scrollText = ""
-		scrollWidth = 0
-	}
-	crumb := tuikit.RenderBreadcrumb(m.theme, crumbWidth, ancestors, title)
-	line := " " + padRightDisplay(crumb, crumbWidth)
-	if scrollWidth > 0 {
-		line += " " + m.theme.Tokens().ListMeta.Render(scrollText)
-	}
-	line += " "
-	lines := []string{line}
-	if showRule {
-		lines = append(lines, " "+m.theme.DiffPanelBorderStyle().Render(strings.Repeat("─", inner))+" ")
-	}
-	return lines
-}
-
-func (m *Model) renderPickerKeycapFooter(full, compact, minimal []pickerKeycapItem, maxWidth int) string {
-	if maxWidth <= 0 {
-		return ""
-	}
-	var fallback []pickerKeycapItem
-	for _, items := range [][]pickerKeycapItem{full, compact, minimal} {
-		if len(items) == 0 {
-			continue
-		}
-		fallback = items
-		rendered := m.formatPickerKeycaps(items, "   ")
-		if displayColumns(rendered) <= maxWidth {
-			return rendered
-		}
-	}
-	return ansi.Truncate(m.formatPickerKeycaps(fallback, " "), maxWidth, "…")
-}
-
-func (m *Model) formatPickerKeycaps(items []pickerKeycapItem, separator string) string {
-	keyStyle := m.theme.TextStyle().Bold(true)
-	hintStyle := m.theme.Tokens().ListMeta
-	parts := make([]string, 0, len(items))
-	for _, item := range items {
-		if item.key == "" && item.label == "" {
-			continue
-		}
-		if item.label == "" {
-			parts = append(parts, keyStyle.Render(item.key))
-		} else {
-			parts = append(parts, keyStyle.Render(item.key)+" "+hintStyle.Render(item.label))
-		}
-	}
-	return strings.Join(parts, separator)
+func (m *Model) pickerContext(width int, ancestors []string, title string) string {
+	return "  " + tuikit.RenderBreadcrumb(m.theme, max(1, width-2), ancestors, title)
 }
 
 func newPickerModelTableLayout(contentWidth int, specs []pickerModelRowSpec) pickerModelTableLayout {
-	inner := max(1, contentWidth-2)
+	inner := max(1, contentWidth)
 	maxGauge := 0
 	maxEffort := 0
 	for _, spec := range specs {
@@ -185,7 +109,7 @@ func newPickerModelTableLayout(contentWidth int, specs []pickerModelRowSpec) pic
 	}
 
 	return pickerModelTableLayout{
-		contentWidth:    contentWidth,
+
 		innerWidth:      inner,
 		identityWidth:   identityWidth,
 		colGap:          colGap,
@@ -202,11 +126,6 @@ func (m *Model) renderPickerModelRow(
 	spec pickerModelRowSpec,
 	selected bool,
 ) (string, pickerEffortHit) {
-	prefix := "  "
-	if selected {
-		prefix = "› "
-	}
-
 	nameText, sourceText := fitPickerModelIdentity(spec.name, spec.source, layout.identityWidth)
 	identityUsed := displayColumns(nameText)
 	if sourceText != "" {
@@ -214,55 +133,21 @@ func (m *Model) renderPickerModelRow(
 	}
 	identityTrail := strings.Repeat(" ", max(0, layout.identityWidth-identityUsed))
 
-	var (
-		baseStyle   lipgloss.Style
-		prefixStyle lipgloss.Style
-		nameStyle   lipgloss.Style
-		sourceStyle lipgloss.Style
-		effortStyle lipgloss.Style
-		mutedStyle  lipgloss.Style
-		bgColor     color.Color
-	)
-	if selected {
-		baseStyle = m.theme.SelectionStyle()
-		bgColor = baseStyle.GetBackground()
-		nameStyle = baseStyle.Bold(true)
-		if baseStyle.GetReverse() || m.theme.NoColor {
-			prefixStyle = baseStyle
-			sourceStyle = baseStyle
-			effortStyle = baseStyle
-			mutedStyle = baseStyle
-		} else {
-			prefixStyle = baseStyle.Foreground(m.theme.ReadableTextColor(m.theme.Tokens().Accent.GetForeground(), bgColor))
-			sourceStyle = baseStyle.Foreground(m.theme.ReadableTextColor(m.theme.Tokens().ListMeta.GetForeground(), bgColor))
-			effortStyle = baseStyle
-			mutedStyle = sourceStyle
-		}
-	} else {
-		baseStyle = m.theme.TextStyle()
-		bgColor = m.theme.ModalBg
-		prefixStyle = baseStyle
-		nameStyle = baseStyle
-		sourceStyle = m.theme.Tokens().ListMeta
-		effortStyle = m.theme.SecondaryTextStyle()
-		mutedStyle = m.theme.Tokens().ListMeta
-	}
-
+	baseStyle := m.theme.TextStyle()
+	mutedStyle := m.theme.HelpHintTextStyle().Foreground(m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.AppBg))
 	var b strings.Builder
-	b.WriteString(baseStyle.Render(" "))
-	b.WriteString(prefixStyle.Render(prefix))
-	b.WriteString(nameStyle.Render(nameText))
+	b.WriteString(m.pickerName(nameText, "", selected))
 	if sourceText != "" {
 		b.WriteString(baseStyle.Render("  "))
-		b.WriteString(sourceStyle.Render(sourceText))
+		b.WriteString(mutedStyle.Render(sourceText))
 	}
 	b.WriteString(baseStyle.Render(identityTrail))
 
 	var hit pickerEffortHit
 	if layout.effortColWidth > 0 && layout.colGap > 0 {
 		b.WriteString(baseStyle.Render(strings.Repeat(" ", layout.colGap)))
-		effortX := 1 + 2 + layout.identityWidth + layout.colGap
-		effortBlock, midpointOffset := m.renderPickerEffortColumn(layout, spec, selected, bgColor, baseStyle, effortStyle, mutedStyle)
+		effortX := 2 + layout.identityWidth + layout.colGap
+		effortBlock, midpointOffset := m.renderPickerEffortColumn(layout, spec, selected, baseStyle, mutedStyle)
 		b.WriteString(effortBlock)
 		if len(spec.efforts) > 1 {
 			hit = pickerEffortHit{
@@ -281,7 +166,6 @@ func (m *Model) renderPickerModelRow(
 	if pad := max(0, layout.innerWidth-used); pad > 0 {
 		b.WriteString(baseStyle.Render(strings.Repeat(" ", pad)))
 	}
-	b.WriteString(baseStyle.Render(" "))
 	return b.String(), hit
 }
 
@@ -306,8 +190,8 @@ func (m *Model) renderPickerEffortColumn(
 	layout pickerModelTableLayout,
 	spec pickerModelRowSpec,
 	selected bool,
-	bg color.Color,
-	baseStyle, effortStyle, mutedStyle lipgloss.Style,
+
+	baseStyle, mutedStyle lipgloss.Style,
 ) (string, int) {
 	var b strings.Builder
 	multi := len(spec.efforts) > 1
@@ -320,8 +204,8 @@ func (m *Model) renderPickerEffortColumn(
 			filled := min(layout.gaugeWidth, max(1, index+1))
 			total := min(layout.gaugeWidth, len(spec.efforts))
 			for step := range filled {
-				style := effortStyle
-				if c := m.theme.EffortBlockColor(step, total, bg); c != nil {
+				style := mutedStyle
+				if c := m.theme.EffortBlockColor(step, total, m.theme.AppBg); c != nil {
 					style = baseStyle.Foreground(c)
 				}
 				b.WriteString(style.Render("■"))
@@ -340,54 +224,21 @@ func (m *Model) renderPickerEffortColumn(
 		}
 	}
 
-	leftChevron, rightChevron := "", ""
-	switch layout.chevronWidth {
-	case 2:
-		leftChevron, rightChevron = "  ", "  "
-		if selected && multi {
-			leftChevron, rightChevron = "‹ ", " ›"
+	leftChevron := strings.Repeat(" ", layout.chevronWidth)
+	rightChevron := leftChevron
+	if selected && multi && layout.chevronWidth > 0 {
+		if index > 0 {
+			leftChevron = "‹" + leftChevron[1:]
 		}
-	case 1:
-		leftChevron, rightChevron = " ", " "
-		if selected && multi {
-			leftChevron, rightChevron = "‹", "›"
+		if index >= 0 && index < len(spec.efforts)-1 {
+			rightChevron = rightChevron[1:] + "›"
 		}
 	}
-
 	labelBudget := max(0, layout.effortSlotWidth-displayColumns(leftChevron)-displayColumns(rightChevron))
 	label := ansi.Truncate(spec.effort, labelBudget, "…")
 	labelPad := max(0, labelBudget-displayColumns(label))
 
-	leftStyle := mutedStyle
-	rightStyle := mutedStyle
-	textStyle := effortStyle
-	if !multi {
-		textStyle = mutedStyle
-	}
-	if selected && multi {
-		if index <= 0 {
-			leftStyle = mutedStyle
-		} else {
-			leftStyle = effortStyle
-		}
-		if index < 0 || index >= len(spec.efforts)-1 {
-			rightStyle = mutedStyle
-		} else {
-			rightStyle = effortStyle
-		}
-	}
-
-	if leftChevron != "" {
-		b.WriteString(leftStyle.Render(leftChevron))
-	}
-	b.WriteString(textStyle.Render(label))
-	if labelPad > 0 {
-		b.WriteString(baseStyle.Render(strings.Repeat(" ", labelPad)))
-	}
-	if rightChevron != "" {
-		b.WriteString(rightStyle.Render(rightChevron))
-	}
-
+	b.WriteString(mutedStyle.Render(leftChevron + label + strings.Repeat(" ", labelPad) + rightChevron))
 	used := layout.gaugeWidth + layout.gaugeGap + displayColumns(leftChevron) + displayColumns(label) + labelPad + displayColumns(rightChevron)
 	if trail := max(0, layout.effortColWidth-used); trail > 0 {
 		b.WriteString(baseStyle.Render(strings.Repeat(" ", trail)))
@@ -397,59 +248,10 @@ func (m *Model) renderPickerEffortColumn(
 }
 
 func (m *Model) renderPickerSimpleRow(label, detail string, selected bool, contentWidth, labelWidth int) string {
-	inner := max(1, contentWidth-2)
-	prefix := "  "
-	if selected {
-		prefix = "› "
+	if labelWidth <= 0 {
+		labelWidth = displayColumns(label)
 	}
-	var baseStyle, prefixStyle, labelStyle, detailStyle lipgloss.Style
-	if selected {
-		baseStyle = m.theme.SelectionStyle()
-		labelStyle = baseStyle.Bold(true)
-		if baseStyle.GetReverse() || m.theme.NoColor {
-			prefixStyle = baseStyle
-			detailStyle = baseStyle
-		} else {
-			bg := baseStyle.GetBackground()
-			prefixStyle = baseStyle.Foreground(m.theme.ReadableTextColor(m.theme.Tokens().Accent.GetForeground(), bg))
-			detailStyle = baseStyle.Foreground(m.theme.ReadableTextColor(m.theme.Tokens().ListMeta.GetForeground(), bg))
-		}
-	} else {
-		baseStyle = m.theme.TextStyle()
-		prefixStyle = baseStyle
-		labelStyle = baseStyle
-		detailStyle = m.theme.Tokens().ListMeta
-	}
-
-	avail := max(1, inner-2)
-	detail = strings.TrimSpace(detail)
-	if detail == "" {
-		text := ansi.Truncate(strings.TrimSpace(label), avail, "…")
-		pad := max(0, avail-displayColumns(text))
-		return baseStyle.Render(" ") + prefixStyle.Render(prefix) + labelStyle.Render(text) + baseStyle.Render(strings.Repeat(" ", pad)+" ")
-	}
-	if labelWidth <= 0 || avail <= labelWidth+2 {
-		nameText, sourceText := fitPickerModelIdentity(label, detail, avail)
-		used := displayColumns(nameText)
-		var out strings.Builder
-		out.WriteString(baseStyle.Render(" "))
-		out.WriteString(prefixStyle.Render(prefix))
-		out.WriteString(labelStyle.Render(nameText))
-		if sourceText != "" {
-			used += 2 + displayColumns(sourceText)
-			out.WriteString(baseStyle.Render("  "))
-			out.WriteString(detailStyle.Render(sourceText))
-		}
-		pad := max(0, avail-used)
-		out.WriteString(baseStyle.Render(strings.Repeat(" ", pad) + " "))
-		return out.String()
-	}
-	labelBudget := min(labelWidth, max(1, avail-4))
-	labelText := padRightDisplay(ansi.Truncate(strings.TrimSpace(label), labelBudget, "…"), labelBudget)
-	detailBudget := max(0, avail-labelBudget-2)
-	detailText := ansi.Truncate(detail, detailBudget, "…")
-	trail := max(0, avail-labelBudget-2-displayColumns(detailText))
-	return baseStyle.Render(" ") + prefixStyle.Render(prefix) + labelStyle.Render(labelText) + baseStyle.Render("  ") + detailStyle.Render(detailText) + baseStyle.Render(strings.Repeat(" ", trail)+" ")
+	return m.renderPickerColumnsLine(completionTableRow{identity: label, hint: detail}, labelWidth, max(1, contentWidth-2), selected, m.theme.AppBg)
 }
 
 func pickerProviderFromConfigID(modelConfigID string) string {

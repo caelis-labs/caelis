@@ -22,11 +22,7 @@ func (m *Model) View() tea.View {
 		return m.sessionPickerView(start)
 	}
 
-	// Compute layout; bottomHeight is needed for overlay positioning.
-	// Viewport height is reconciled in Update() via ensureViewportLayout(),
-	// so we intentionally do NOT mutate viewport state here.
-	_, bottomHeight := m.computeLayout()
-
+	bottomHeight := m.composerSectionHeight()
 	// Cache composer layout for the frame, but not while dragging a selection:
 	// cursor-driven window scroll must see a fresh layout so highlight stays aligned.
 	if m.activePrompt == nil && !m.inputSelecting {
@@ -126,12 +122,12 @@ func (m *Model) View() tea.View {
 				m.positionThemePicker(promptView)
 				view = picker.composition.compose(view, promptView, m.width, m.height)
 			} else {
-				view = overlayAboveBottomAreaLeft(view, promptView, m.width, m.mainColumnX()+inputHorizontalInset, maxInt(0, m.height-mainRect.y-mainRect.height+bottomHeight-m.promptModalReservedHeight()), 0)
+				view = overlayAboveBottomAreaLeft(view, promptView, m.width, m.mainColumnX()+inputHorizontalInset, maxInt(0, m.height-mainRect.y-mainRect.height+bottomHeight), 0)
 			}
 		}
 	} else if overlayView := m.renderInputOverlay(); overlayView != "" && m.width > 0 && m.height > 0 {
 		normalizeBaseForOverlay()
-		view = overlayAboveBottomAreaLeft(view, overlayView, m.width, m.mainColumnX()+inputHorizontalInset, m.height-mainRect.y-mainRect.height+m.completionBottomHeight(), 0)
+		view = overlayAboveBottomAreaLeft(view, overlayView, m.width, m.mainColumnX()+inputHorizontalInset, m.height-mainRect.y-mainRect.height+bottomHeight, 0)
 	}
 
 	// Overlay: command palette.
@@ -205,13 +201,11 @@ func (m *Model) desiredMouseMode() tea.MouseMode {
 	if m.themePicker != nil && m.activePrompt == m.themePicker.prompt && m.subagentOverlay == nil {
 		return tea.MouseModeAllMotion
 	}
-	if m.isModelPicker() {
-		return tea.MouseModeAllMotion
-	}
+
 	if m.subagentOutputOverlay != nil && m.activePrompt == nil && m.subagentOverlay == nil {
 		return tea.MouseModeAllMotion
 	}
-	if m.hasWelcomeCard() || m.slashMenuOpen() {
+	if m.hasWelcomeCard() || m.activeCompletionKind() != completionNone {
 		return tea.MouseModeAllMotion
 	}
 	return tea.MouseModeCellMotion

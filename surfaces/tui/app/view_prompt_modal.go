@@ -124,60 +124,31 @@ func (m *Model) renderPromptDetailLines(details []PromptDetail) []string {
 }
 
 func (m *Model) renderPromptChoiceLines(choice promptChoice, selected, stacked bool, labelColumnWidth int) []string {
-	gutter := "  "
-	if selected {
-		gutter = "▎ "
-	}
-	marker := m.promptChoiceMarker(choice)
+	mark := m.promptChoiceMarker(choice)
 	label := sanitizePromptModalText(choice.label)
 	detail := sanitizePromptModalText(choice.detail)
-	contentWidth := maxInt(1, m.promptModalInnerWidth()-displayColumns(gutter))
-	if stacked && detail != "" {
-		labelText := truncateTailDisplay(marker+label, contentWidth)
-		labelStyle := m.promptToneStyle(choice.tone, m.theme.TextStyle())
-		if selected {
-			labelStyle = m.theme.SelectionStyle().Bold(true)
-		} else if choice.tone == PromptToneDefault {
-			labelStyle = labelStyle.Bold(true)
-		}
-		labelLine := m.theme.HelpHintTextStyle().Render(gutter) + labelStyle.Render(labelText)
-		if selected {
-			labelLine = labelStyle.Render(gutter + labelText)
-		}
-		detailIndent := strings.Repeat(" ", displayColumns(gutter)+2)
-		detailWidth := maxInt(1, contentWidth-2)
-		lines := []string{labelLine}
-		for _, line := range wrapPromptModalLine(detail, detailWidth) {
-			lines = append(lines, detailIndent+m.theme.HelpHintTextStyle().Render(line))
-		}
-		return lines
+	width := max(1, m.promptModalInnerWidth()-2)
+	labelWidth := width
+	if !stacked && detail != "" {
+		labelWidth = min(labelColumnWidth, max(1, width-3))
 	}
-	mainText := marker + label
-	if detail != "" {
-		mainText += "  " + detail
+	name := truncateTailDisplay(label, max(1, labelWidth-len(mark)))
+	line := m.pickerName(name, mark, selected)
+	if !selected && choice.tone != PromptToneDefault {
+		line = "  " + mark + m.promptToneStyle(choice.tone, m.theme.TextStyle()).Render(name)
 	}
-	mainText = truncateTailDisplay(mainText, contentWidth)
-	selectedLabelStyle := m.theme.SelectionStyle().Bold(true)
-	selectedDetailStyle := m.theme.SelectionStyle()
 	if detail == "" {
-		if selected {
-			return []string{selectedLabelStyle.Render(gutter) + selectedLabelStyle.Render(padRightDisplay(mainText, contentWidth))}
-		}
-		return []string{m.theme.HelpHintTextStyle().Render(gutter) + m.promptToneStyle(choice.tone, m.theme.TextStyle()).Render(mainText)}
+		return []string{line}
 	}
-	separator := "  "
-	labelWidth := minInt(maxInt(1, labelColumnWidth), maxInt(1, contentWidth-displayColumns(separator)-1))
-	labelText := padLineToDisplayWidth(truncateTailDisplay(marker+label, labelWidth), labelWidth)
-	detailBudget := maxInt(1, contentWidth-labelWidth-displayColumns(separator))
-	detailText := truncateTailDisplay(detail, detailBudget)
-	if selected {
-		return []string{selectedLabelStyle.Render(gutter+labelText+separator) +
-			selectedDetailStyle.Render(padRightDisplay(detailText, detailBudget))}
+	muted := m.theme.HelpHintTextStyle()
+	if !stacked {
+		return []string{padLineToDisplayWidth(line, labelWidth+4) + muted.Render(truncateTailDisplay(detail, max(1, width-labelWidth-2)))}
 	}
-	return []string{m.theme.HelpHintTextStyle().Render(gutter) +
-		m.promptToneStyle(choice.tone, m.theme.TextStyle()).Render(labelText) +
-		separator +
-		m.theme.HelpHintTextStyle().Render(detailText)}
+	lines := []string{line}
+	for _, part := range wrapPromptModalLine(detail, max(1, width-2)) {
+		lines = append(lines, "    "+muted.Render(part))
+	}
+	return lines
 }
 
 func (m *Model) promptChoiceMarker(choice promptChoice) string {
@@ -226,16 +197,7 @@ func (m *Model) promptToneStyle(tone PromptTone, fallback lipgloss.Style) lipglo
 }
 
 func (m *Model) renderPromptModalBox(lines []string) string {
-	return m.renderPromptModalBoxWithWidth(lines, m.promptModalOuterWidth())
-}
-
-func (m *Model) renderPromptModalBoxWithWidth(lines []string, width int) string {
-	if width <= 0 {
-		width = 72
-	}
-	hasBorder := m.overlayUsesBorder()
-	chrome := m.overlayBorderChromeWidth()
-	innerWidth := maxInt(8, width-chrome)
+	innerWidth := m.promptModalInnerWidth()
 	filtered := make([]string, 0, len(lines))
 	for _, line := range lines {
 		filtered = append(filtered, wrapPromptModalLine(line, innerWidth)...)
@@ -244,15 +206,7 @@ func (m *Model) renderPromptModalBoxWithWidth(lines []string, width int) string 
 	if len(filtered) == 0 {
 		filtered = []string{""}
 	}
-	frame := tuikit.RenderResponsiveOverlayFrame(m.theme, tuikit.ResponsiveOverlayFrameModel{
-		Body:      filtered,
-		Width:     width,
-		UseBorder: hasBorder,
-	})
-	if m.activePrompt != nil && len(m.activePrompt.choices) > 0 {
-		return m.attachPromptChoiceFooter(frame)
-	}
-	return frame
+	return renderComposerChoices(innerWidth, filtered)
 }
 
 func (m *Model) promptDetailLineBudget() int {
@@ -267,17 +221,7 @@ func (m *Model) promptDetailLineBudget() int {
 }
 
 func (m *Model) promptModalInnerWidth() int {
-	return maxInt(8, m.promptModalOuterWidth()-m.overlayBorderChromeWidth())
-}
-
-func (m *Model) promptModalOuterWidth() int {
-	available := m.fixedRowWidth()
-	width := minInt(maxInt(20, available-4), 120)
-	width = minInt(width, available)
-	if width <= 0 {
-		width = 72
-	}
-	return width
+	return min(120, m.completionOverlayInnerWidth())
 }
 
 func (m *Model) promptModalLineBudget() int {
@@ -321,86 +265,12 @@ func sanitizePromptModalText(value string) string {
 	return value
 }
 
-func (m *Model) renderCompletionOverlay(geometry completionOverlayGeometry, lines []string) string {
-	if m.slashMenuOpen() {
-		lines = append(lines, "") // Leave one blank row above the composer.
-		for i, line := range lines {
-			lines[i] = padLineToDisplayWidth(ansi.Truncate(line, geometry.width, ""), geometry.width)
-		}
-		return strings.Join(lines, "\n")
+func renderComposerChoices(width int, lines []string) string {
+	lines = append(lines, "")
+	for i, line := range lines {
+		lines[i] = padLineToDisplayWidth(ansi.Truncate(line, width, ""), width)
 	}
-	frame := m.renderCompletionFrame(geometry, lines)
-	if frame == "" {
-		return ""
-	}
-	return m.attachCompletionFooter(frame, m.renderCompletionOverlayFooter(geometry))
-}
-
-func (m *Model) renderCompletionFrame(geometry completionOverlayGeometry, lines []string) string {
-	if len(lines) == 0 {
-		return ""
-	}
-	innerWidth := geometry.innerWidth
-	hasBorder := geometry.chrome.useBorder
-	contentLimit := innerWidth
-	if hasBorder {
-		contentLimit = innerWidth - 4
-		if contentLimit < 1 {
-			contentLimit = 1
-		}
-	}
-
-	filtered := make([]string, 0, len(lines)+geometry.chrome.topInsetRows+geometry.chrome.bottomInsetRows)
-	for range geometry.chrome.topInsetRows {
-		blank := strings.Repeat(" ", contentLimit)
-		filtered = append(filtered, blank)
-	}
-	for _, line := range lines {
-		if cols := displayColumns(line); cols > contentLimit {
-			if contentLimit <= 3 {
-				line = ansi.Truncate(line, contentLimit, "")
-			} else {
-				line = ansi.Truncate(line, contentLimit, "...")
-			}
-		}
-		if pad := contentLimit - displayColumns(line); pad > 0 {
-			line += strings.Repeat(" ", pad)
-		}
-		filtered = append(filtered, line)
-	}
-	for range geometry.chrome.bottomInsetRows {
-		blank := strings.Repeat(" ", contentLimit)
-		filtered = append(filtered, blank)
-	}
-	return tuikit.RenderResponsiveOverlayFrame(m.theme, tuikit.ResponsiveOverlayFrameModel{
-		Body:      filtered,
-		Width:     innerWidth,
-		UseBorder: hasBorder,
-	})
-}
-
-func (m *Model) completionOverlayInnerWidth() int {
-	return maxInt(1, m.completionOverlayWidth())
-}
-
-func (m *Model) completionOverlayWidth() int {
-	chrome := m.overlayBorderChromeWidth()
-	width := maxInt(44, m.fixedRowWidth()-chrome)
-	if m.width > 0 {
-		width = minInt(width, maxInt(44, m.width-chrome))
-	}
-	if m.width > 0 {
-		switch {
-		case m.isModelPicker() || m.subagentOverlay != nil:
-			width = min(width, max(1, m.mainColumnWidth()-2*inputHorizontalInset-chrome))
-		case m.slashMenuOpen():
-			return max(1, m.mainColumnWidth()-2*inputHorizontalInset)
-		}
-	}
-	if width <= 0 {
-		width = 72
-	}
-	return width
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) renderPromptInputBar() string {

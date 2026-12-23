@@ -59,8 +59,8 @@ func TestRenderSlashArgListDistinguishesCandidateTextFromDetail(t *testing.T) {
 	})
 	model.theme = tuikit.ResolveThemeWithState(true, false, colorprofile.TrueColor)
 	model.theme.ModalBg = lipgloss.Color("#20283a")
-	model.theme.CommandText = lipgloss.Color("#dce3f0")
-	model.theme.HelpHintFg = lipgloss.Color("#8190aa")
+	model.theme.TextPrimary = lipgloss.Color("#dce3f0")
+	model.theme.CommandSubText = lipgloss.Color("#8190aa")
 	model.theme.InvalidateTokens()
 	model.themeCacheKey = ""
 	def := connectModelWizard("api-key")
@@ -90,11 +90,11 @@ func TestRenderSlashArgListDistinguishesCandidateTextFromDetail(t *testing.T) {
 	uv.NewStyledString(line).Draw(screen, screen.Bounds())
 	candidate := screen.CellAt(candidateX, 0)
 	detail := screen.CellAt(detailX, 0)
-	if candidate == nil || !colorInSet(candidate.Style.Fg, []color.Color{model.theme.CommandText}) {
-		t.Fatalf("candidate foreground = %v, want %v", candidate, model.theme.CommandText)
+	if candidate == nil || !colorInSet(candidate.Style.Fg, []color.Color{model.theme.TextPrimary}) {
+		t.Fatalf("candidate foreground = %v, want %v", candidate, model.theme.TextPrimary)
 	}
-	if detail == nil || !colorInSet(detail.Style.Fg, []color.Color{model.theme.HelpHintFg}) {
-		t.Fatalf("detail foreground = %v, want %v", detail, model.theme.HelpHintFg)
+	if detail == nil || !colorInSet(detail.Style.Fg, []color.Color{model.theme.CommandSubText}) {
+		t.Fatalf("detail foreground = %v, want %v", detail, model.theme.CommandSubText)
 	}
 }
 
@@ -196,7 +196,7 @@ func TestRenderSlashArgListUsesWideDisplayForBaseURL(t *testing.T) {
 	if !strings.Contains(rendered, "default base URL") {
 		t.Fatalf("renderInputOverlay() = %q, want base URL detail", rendered)
 	}
-	limit := model.completionOverlayRenderedRowWidth()
+	limit := model.completionOverlayInnerWidth()
 	for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
 		if width := displayColumns(line); width > limit {
 			t.Fatalf("renderInputOverlay() row width = %d, want <= %d: %q", width, limit, line)
