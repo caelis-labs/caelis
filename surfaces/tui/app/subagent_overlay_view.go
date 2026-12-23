@@ -160,8 +160,6 @@ func (m *Model) subagentOverlayDetail() string {
 	switch {
 	case state.pending:
 		return "Saving…"
-	case state.reloadRequired:
-		return state.err + " Enter to reload."
 	case state.err != "" && len(state.status.Handles) == 0:
 		return state.err + " Enter to retry."
 	case state.err != "":
