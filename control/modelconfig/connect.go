@@ -112,9 +112,7 @@ type ModelDefaults struct {
 // reports whether the selected source declares image-input support or
 // non-support for this exact model.
 type SelectableModel struct {
-	// RequiresSignIn keeps already configured choices available for reauthorization.
-	RequiresSignIn bool
-	DisplayName    string
+	DisplayName string
 	// Judgment identifies a model whose declared protocol evaluates typed questions.
 	Judgment         bool
 	Name             string
@@ -257,7 +255,10 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		timeout = DefaultProviderRequestTimeoutSeconds * time.Second
 	}
 	var discovered []SelectableModel
-	if template.API == model.APIChatGPT && opts.ChatGPTModels != nil {
+	if template.API == model.APIChatGPT {
+		if opts.ChatGPTModels == nil {
+			return nil, fmt.Errorf("ChatGPT account catalog unavailable")
+		}
 		var err error
 		discovered, err = opts.ChatGPTModels(ctx)
 		if err != nil {
@@ -287,7 +288,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		if err != nil {
 			return nil, err
 		}
-		if template.API == model.APIChatGPT && opts.ChatGPTModels != nil {
+		if template.API == model.APIChatGPT {
 			found := false
 			for _, entry := range discovered {
 				if entry.Name == selection.Name {
@@ -333,7 +334,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		if maxOutput <= 0 {
 			maxOutput = defaults.MaxOutputTokens
 		}
-		if template.API == model.APIChatGPT && opts.ChatGPTModels != nil {
+		if template.API == model.APIChatGPT {
 			for _, effort := range append(slices.Clone(selection.ReasoningLevels), selection.ReasoningEffort) {
 				if effort != "" && effort != "none" && !modelcatalog.SupportsReasoningEffortList(defaults.ReasoningLevels, effort) {
 					return nil, fmt.Errorf("ChatGPT model %q does not support effort %q", modelName, effort)
@@ -419,6 +420,9 @@ func SelectableModels(ctx context.Context, req ConnectRequest) ([]SelectableMode
 	}
 	if judgmentAPI(template.API) {
 		return nil, nil
+	}
+	if template.API == model.APIChatGPT {
+		return nil, fmt.Errorf("ChatGPT model discovery requires Host sign-in")
 	}
 	maintained := modelcatalog.ListRecommendedModels(template.Provider)
 	return selectableModelsFromMaintained(template, baseURL, maintained), nil

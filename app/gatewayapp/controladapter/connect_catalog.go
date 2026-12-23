@@ -17,7 +17,6 @@ import (
 )
 
 type connectModelChoice struct {
-	RequiresSignIn   bool
 	Name             string
 	Display          string
 	Detail           string
@@ -318,7 +317,7 @@ func completeConnectModels(ctx context.Context, driver *assembler, payload conne
 	choices := buildConnectModelChoices(template.Provider, models)
 	out := make([]controlprompt.SlashArgCandidate, 0, len(choices))
 	for _, choice := range choices {
-		if !choice.RequiresSignIn && connected[strings.ToLower(choice.Name)] {
+		if connected[strings.ToLower(choice.Name)] {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(choice.Name+" "+choice.Display+" "+choice.Detail), strings.ToLower(strings.TrimSpace(query))) {
@@ -433,7 +432,6 @@ func buildConnectModelChoices(provider string, fallbackModels []modelconfig.Sele
 			detail = "suggested model"
 		}
 		out = append(out, connectModelChoice{
-			RequiresSignIn:   modelChoice.RequiresSignIn,
 			Name:             name,
 			Display:          firstNonEmpty(modelChoice.DisplayName, connectDisplayModelRef(provider, name)),
 			Detail:           strings.TrimSpace(detail),
@@ -491,6 +489,9 @@ func connectModelDefaults(ctx context.Context, driver *assembler, payload connec
 		if entry.Name == payload.Model {
 			return entry.Defaults, nil
 		}
+	}
+	if payload.Provider == "chatgpt" {
+		return modelconfig.ModelDefaults{}, fmt.Errorf("model is not in the ChatGPT account catalog")
 	}
 	return modelconfig.ResolveModelDefaultsForEndpoint(payload.Provider, payload.BaseURL, payload.Model)
 }

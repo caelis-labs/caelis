@@ -330,7 +330,7 @@ func TestAssembleConnectBuildsManagedChatGPTOAuthProfile(t *testing.T) {
 	configs, err := AssembleConnect(context.Background(), ConnectRequest{
 		Provider: "chatgpt",
 		Models:   []ModelSelection{{Name: "gpt-6-sol"}},
-	}, ConnectOptions{Authenticate: func(_ context.Context, req AuthenticateRequest) error {
+	}, ConnectOptions{ChatGPTModels: accountModels("gpt-6-sol"), Authenticate: func(_ context.Context, req AuthenticateRequest) error {
 		authCalls++
 		if req.Provider != "chatgpt" || req.BaseURL != ChatGPTOAuthBaseURL {
 			t.Fatalf("AuthenticateRequest = %#v", req)
@@ -370,21 +370,19 @@ func TestAssembleConnectRejectsCustomChatGPTOAuthEndpoint(t *testing.T) {
 	}
 }
 
-func TestSelectableModelsUsesCurrentBundledChatGPTCatalog(t *testing.T) {
-	t.Parallel()
-
-	models, err := SelectableModels(context.Background(), ConnectRequest{Provider: "chatgpt", BaseURL: ""})
-	if err != nil {
-		t.Fatalf("SelectableModels(chatgpt) error = %v", err)
+func TestChatGPTDiscoveryRequiresAccount(t *testing.T) {
+	models, err := SelectableModels(t.Context(), ConnectRequest{Provider: "chatgpt"})
+	if err == nil || len(models) != 0 {
+		t.Fatal("unauthenticated catalog", models)
 	}
-	want := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
-	if got := selectableModelNames(models); !slices.Equal(got, want) {
-		t.Fatalf("chatgpt selectable models = %#v, want maintained fallback %#v", got, want)
-	}
-	for _, item := range models {
-		if !item.MetadataComplete || !item.ImageInputKnown {
-			t.Fatalf("chatgpt selectable model lacks maintained metadata = %#v", item)
+}
+func accountModels(names ...string) func(context.Context) ([]SelectableModel, error) {
+	return func(context.Context) ([]SelectableModel, error) {
+		var list []SelectableModel
+		for _, name := range names {
+			list = append(list, SelectableModel{Name: name, Defaults: chatGPTModel{}.defaults(name)})
 		}
+		return list, nil
 	}
 }
 

@@ -2,7 +2,8 @@ package gatewayapp
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"time"
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
@@ -15,21 +16,14 @@ import (
 func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
 	req.ClientVersion = version.String()
 	template, ok := modelconfig.LookupProvider(req.Provider)
-	if ok && template.AuthFlow == modelconfig.AuthFlowChatGPTOAuth && s.composition != nil {
-		manager := s.composition.authorities.chatGPTAuth
-		if manager != nil && manager.HasCredentials(ctx) {
-			models, err := s.composition.chatGPTModels(ctx)
-			if !errors.Is(err, chatgptauth.ErrReauthenticationRequired) && !errors.Is(err, chatgptauth.ErrNoCredentials) {
-				return models, err
-			}
+	if ok && template.AuthFlow == modelconfig.AuthFlowChatGPTOAuth {
+		if s.composition == nil || s.composition.authorities.chatGPTAuth == nil {
+			return nil, fmt.Errorf("ChatGPT authentication unavailable")
 		}
-		// A configured model can outlive its grant. Keep it selectable so a
-		// signed-out user can authorize even when every suggestion is configured.
-		models, err := modelconfig.SelectableModels(ctx, req)
-		for i := range models {
-			models[i].RequiresSignIn = true
+		if err := s.composition.authorities.chatGPTAuth.EnsureAuthenticated(ctx, chatgptauth.LoginOptions{OpenBrowser: true, CallbackTimeout: 5 * time.Minute}); err != nil {
+			return nil, err
 		}
-		return models, err
+		return s.composition.chatGPTModels(ctx)
 	}
 	if !ok || template.Provider != "magpie" || req.APIKey != "" || s.composition == nil {
 		return modelconfig.SelectableModels(ctx, req)
@@ -54,9 +48,5 @@ func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.Conn
 }
 
 func (s *runtimeComposition) chatGPTModels(ctx context.Context) ([]modelconfig.SelectableModel, error) {
-	client, err := s.authorities.chatGPTAuth.AuthenticatedClient(nil)
-	if err != nil {
-		return nil, err
-	}
-	return modelconfig.ChatGPTModels(ctx, client)
+	return s.authorities.chatGPTAuth.Models(ctx)
 }

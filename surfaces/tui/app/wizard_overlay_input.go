@@ -11,7 +11,7 @@ func (m *Model) wizardRowCount() int {
 		return len(m.wizardOverlay.fields) + 1 // final action
 	}
 	n := len(m.slashArgCandidates)
-	if (m.wizardStepKey() == "model" || m.wizardStepKey() == "endpoint") && !m.slashArgLoadPending && !m.slashArgRequestPending {
+	if (m.wizardStepKey() == "model" && m.wizard.state["provider"] != "chatgpt" || m.wizardStepKey() == "endpoint") && !m.slashArgLoadPending && !m.slashArgRequestPending {
 		n++ // custom model or endpoint
 	}
 	return n

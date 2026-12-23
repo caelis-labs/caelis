@@ -29,7 +29,7 @@ func TestChatGPT61ConnectContextDefaultsAndExplicitOverrides(t *testing.T) {
 				Provider:   tc.provider,
 				HTTPClient: &http.Client{},
 				Models:     []ModelSelection{{Name: tc.model, ContextWindowTokens: tc.window}},
-			}, ConnectOptions{Authenticate: func(context.Context, AuthenticateRequest) error { return nil }})
+			}, ConnectOptions{ChatGPTModels: accountModels(tc.model), Authenticate: func(context.Context, AuthenticateRequest) error { return nil }})
 			if err != nil || len(configs) != 1 {
 				t.Fatalf("AssembleConnect() = %#v, %v", configs, err)
 			}

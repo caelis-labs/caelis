@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"slices"
+
 	"strconv"
 	"strings"
 	"testing"
@@ -15,42 +15,13 @@ import (
 	"github.com/caelis-labs/caelis/internal/controlprompt/connectwizard"
 )
 
-func TestChatGPTConnectCompletionUsesMaintainedCatalogWithoutAuthentication(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
+func TestChatGPTConnectCompletionRequiresHost(t *testing.T) {
 	driver := newHostAssembler(&runtimeDeps{}, "", "")
-	state := connectwizard.ConnectWizardState{
-		Provider:       "chatgpt",
-		BaseURL:        modelconfig.ChatGPTOAuthBaseURL,
-		TimeoutSeconds: connectwizard.DefaultConnectTimeoutSeconds,
-	}
-	models, err := driver.CompleteSlashArg(ctx, "connect-model:"+state.EncodeCompletionState(), "", 20)
-	if err != nil {
-		t.Fatalf("CompleteSlashArg(connect-model:chatgpt) error = %v", err)
-	}
-	for _, hidden := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark", "gpt-5.2"} {
-		if slashCandidatesHaveValue(models, hidden) {
-			t.Fatalf("ChatGPT account model candidates retained hidden %q = %#v", hidden, models)
-		}
-	}
-	wantOrder := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
-	if got := slashCandidateValues(models); !slices.Equal(got, wantOrder) {
-		t.Fatalf("ChatGPT account model candidate order = %#v, want %#v", got, wantOrder)
-	}
-
-	for _, modelName := range wantOrder {
-		state.Model = modelName
-		contexts, err := driver.CompleteSlashArg(ctx, "connect-context:"+state.EncodeCompletionState(), "", 10)
-		if err != nil {
-			t.Fatalf("CompleteSlashArg(connect-context:chatgpt %s) error = %v", modelName, err)
-		}
-		wantContext := "258400"
-		if modelName == "gpt-6.1-terra" || modelName == "gpt-6.2-sol" {
-			wantContext = "475000"
-		}
-		if len(contexts) != 1 || contexts[0].Value != wantContext {
-			t.Fatalf("ChatGPT %s context candidates = %#v, want %s", modelName, contexts, wantContext)
+	state := connectwizard.ConnectWizardState{Provider: "chatgpt", Model: "gpt-6-luna"}
+	for _, prefix := range []string{"connect-model:", "connect-models:", "connect-context:", "connect-maxout:"} {
+		rows, err := driver.CompleteSlashArg(t.Context(), prefix+state.EncodeCompletionState(), "", 20)
+		if err == nil || len(rows) > 0 {
+			t.Fatalf("%s: %v %v", prefix, rows, err)
 		}
 	}
 }
@@ -99,13 +70,13 @@ func slashCandidatesHaveValue(candidates []controlprompt.SlashArgCandidate, valu
 	return false
 }
 
-func TestSignedOutChatGPTCanReconnectConfiguredModel(t *testing.T) {
+func TestChatGPTUsesAccountLabelAndSlug(t *testing.T) {
 	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
 		ConnectionModelsFn: func(context.Context, modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
-			return []modelconfig.SelectableModel{{Name: "gpt-6-luna", DisplayName: "Luna", RequiresSignIn: true}}, nil
+			return []modelconfig.SelectableModel{{Name: "gpt-6-luna", DisplayName: "Luna"}}, nil
 		},
 		ListChoicesFn: func(context.Context, session.SessionRef) ([]ModelChoice, error) {
-			return []ModelChoice{{Provider: "chatgpt", Model: "gpt-6-luna"}}, nil
+			return []ModelChoice{{Provider: "chatgpt", Model: "other"}}, nil
 		},
 	}}, "", "")
 	state := connectwizard.ConnectWizardState{Provider: "chatgpt"}

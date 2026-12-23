@@ -66,11 +66,13 @@ Renewal checks the same identity. Removing the last ChatGPT model through
 the registration. If revocation cannot be confirmed, disconnect Caelis in
 ChatGPT settings.
 
-Before login, the picker offers bundled suggestions. Once authorized, Caelis
-reads `GET /v1/models` for this grant without a shared cache. Only entries with
-`visibility: list` appear, in server order. The label uses `display_name` and
-the request uses `slug`. Connecting checks availability again. If a suggestion
-is unavailable, reopen the picker to see the account list. Reported limits,
+The picker first signs in or reuses a valid grant. Caelis reads `GET /v1/models`
+without a shared cache. Only entries with `visibility: list` appear, in server
+order, excluding models already connected on the endpoint. Labels use
+`display_name` and requests use `slug`. Connecting checks availability again.
+After cancellation, an empty list or a failed request, go back and select
+ChatGPT again to retry. Bundled metadata only fills gaps for visible models.
+Reported limits,
 input modalities and reasoning levels override bundled defaults. New variants
 inherit no optional capabilities by name. Dated snapshots can inherit defaults.
 

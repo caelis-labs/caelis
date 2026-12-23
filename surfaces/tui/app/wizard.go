@@ -422,7 +422,7 @@ func (m *Model) handleWizardEnter() (bool, tea.Cmd) {
 	if value == "" {
 		return true, nil // ignore empty enter
 	}
-	if step.RequireCandidate && candidate == nil {
+	if (step.RequireCandidate || step.Key == "model" && m.wizard.state["provider"] == "chatgpt") && candidate == nil {
 		return true, nil
 	}
 	if step.Validate != nil {

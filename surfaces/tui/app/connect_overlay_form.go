@@ -72,7 +72,7 @@ func (m *Model) fillConnectEndpointDefault() {
 
 func (m *Model) openConnectCustomModel() {
 	s := m.wizardOverlay
-	if s == nil || m.wizardStepKey() != "model" || m.slashArgLoadPending {
+	if s == nil || m.wizardStepKey() != "model" || m.wizard.state["provider"] == "chatgpt" || m.slashArgLoadPending {
 		return
 	}
 	fields := []wizardField{{key: "model", label: "Model ID", value: m.slashArgQuery}}

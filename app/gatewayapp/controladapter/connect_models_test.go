@@ -12,6 +12,17 @@ import (
 	"github.com/caelis-labs/caelis/internal/controlprompt/connectwizard"
 )
 
+func accountFixture(ctx context.Context, req modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
+	if req.Provider != "chatgpt" {
+		return modelconfig.SelectableModels(ctx, req)
+	}
+	var rows []modelconfig.SelectableModel
+	for _, name := range modelcatalog.ListRecommendedModels("chatgpt") {
+		rows = append(rows, modelconfig.SelectableModel{Name: name})
+	}
+	return rows, nil
+}
+
 func TestConnectModelCompletionOmitsConnectedModelsOnSelectedEndpoint(t *testing.T) {
 	t.Parallel()
 
@@ -33,7 +44,7 @@ func TestConnectModelCompletionOmitsConnectedModelsOnSelectedEndpoint(t *testing
 		{name: "alias selected", provider: "deepseek", model: "deepseek-v4-pro", baseURL: "https://api.deepseek.com/v1", configured: ModelChoice{Provider: "deepseek", Model: "deepseek-v4-pro", BaseURL: "https://api.deepseek.com/anthropic"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+			driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{ConnectionModelsFn: accountFixture,
 				ListChoicesFn: func(_ context.Context, ref session.SessionRef) ([]ModelChoice, error) {
 					if ref.SessionID != "" {
 						t.Fatalf("Connect catalog requested Session override %q", ref.SessionID)
@@ -63,7 +74,7 @@ func TestConnectModelCompletionRefreshesAfterConnectAndDisconnect(t *testing.T) 
 		t.Fatal("test requires four subscription recommendations")
 	}
 	configured := []ModelChoice{{Provider: provider, Model: recommended[0]}}
-	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{ConnectionModelsFn: accountFixture,
 		ListChoicesFn: func(context.Context, session.SessionRef) ([]ModelChoice, error) {
 			return slices.Clone(configured), nil
 		},
@@ -93,7 +104,7 @@ func TestConnectModelCompletionReportsConfiguredCatalogFailure(t *testing.T) {
 	t.Parallel()
 
 	wantErr := errors.New("configured catalog unavailable")
-	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{
+	driver := newHostAssembler(&runtimeDeps{Model: ModelRuntimeDeps{ConnectionModelsFn: accountFixture,
 		ListChoicesFn: func(context.Context, session.SessionRef) ([]ModelChoice, error) {
 			return nil, wantErr
 		},

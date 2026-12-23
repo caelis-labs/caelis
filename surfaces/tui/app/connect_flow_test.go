@@ -1707,3 +1707,34 @@ func findAndRunTaskResult(msg tea.Msg, m *Model) bool {
 	}
 	return false
 }
+
+func TestUnifiedChatGPTWizardRetriesAccountCatalog(t *testing.T) {
+	attempts := 0
+	m := NewModel(Config{Context: t.Context(), Wizards: DefaultWizards(), SlashArgComplete: func(ctx context.Context, command, query string, limit int) ([]SlashArgCandidate, error) {
+		if command == "connect-options" {
+			return []SlashArgCandidate{{Value: "chatgpt", Display: "ChatGPT", NoAuth: true}}, nil
+		}
+		if !strings.HasPrefix(command, "connect-models:") {
+			t.Fatalf("unexpected completion %s", command)
+		}
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("catalog unavailable")
+		}
+		return []SlashArgCandidate{{Value: "future", Display: "Account Model", ModelMetadataComplete: true, ModelImageInputKnown: true}}, nil
+	}})
+	m.width, m.height = 110, 32
+	runConnectTestCmd(m, m.openSlashArgPicker("connect"))
+	_, cmd := m.handleWizardEnter()
+	if !m.slashArgLoadPending || len(m.slashArgCandidates) != 0 {
+		t.Fatal("model shown before authentication")
+	}
+	runConnectTestCmd(m, cmd)
+	if m.wizardOverlay.err == "" || m.wizardRowCount() != 0 || strings.Contains(ansi.Strip(m.renderWizardOverlay()), "Custom model") {
+		t.Fatal("failed catalog exposed model choices")
+	}
+	runConnectTestCmd(m, m.acceptWizardOverlay())
+	if attempts != 2 || len(m.slashArgCandidates) != 1 || m.slashArgCandidates[0].Value != "future" || !strings.Contains(ansi.Strip(m.renderWizardOverlay()), "Account Model") {
+		t.Fatalf("retry: %d %v %s", attempts, m.slashArgCandidates, ansi.Strip(m.renderWizardOverlay()))
+	}
+}

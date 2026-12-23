@@ -2,11 +2,14 @@ package gatewayapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,7 +73,9 @@ func TestLastChatGPTDisconnectSignsOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	stack.composition.authorities.chatGPTAuth = manager
-	configs, err := modelconfig.AssembleConnect(t.Context(), modelconfig.ConnectRequest{Provider: "chatgpt", Models: []modelconfig.ModelSelection{{Name: "gpt-6-luna"}, {Name: "gpt-6.3-astra"}}}, modelconfig.ConnectOptions{Authenticate: func(context.Context, modelconfig.AuthenticateRequest) error { return nil }})
+	configs, err := modelconfig.AssembleConnect(t.Context(), modelconfig.ConnectRequest{Provider: "chatgpt", Models: []modelconfig.ModelSelection{{Name: "gpt-6-luna"}, {Name: "gpt-6.3-astra"}}}, modelconfig.ConnectOptions{ChatGPTModels: func(context.Context) ([]modelconfig.SelectableModel, error) {
+		return []modelconfig.SelectableModel{{Name: "gpt-6-luna"}, {Name: "gpt-6.3-astra"}}, nil
+	}, Authenticate: func(context.Context, modelconfig.AuthenticateRequest) error { return nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +90,50 @@ func TestLastChatGPTDisconnectSignsOut(t *testing.T) {
 		if manager.HasCredentials(t.Context()) != (i == 0) || int(revocations.Load()) != i {
 			t.Fatalf("incorrect sign-out after deletion %d", i)
 		}
+	}
+}
+
+func TestChatGPTConnectionModelsRequiresLoginAndRetries(t *testing.T) {
+	path := chatgptauth.DefaultCredentialPath(t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var requests int
+	manager, err := chatgptauth.NewManager(chatgptauth.Options{
+		CredentialPath: path, Headless: func() bool { return false },
+		BrowserOpener: func(string) error { cancel(); return nil },
+		HTTPClient: &http.Client{Transport: gatewayAppRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			if req.Header.Get("Authorization") != "Bearer fixture" || req.URL.String() != "https://api.openai.com/v1/models" {
+				t.Fatal("wrong account request")
+			}
+			code, body := 200, `{"models":[{"visibility":"list","slug":"future","display_name":"New"},{"visibility":"hide","slug":"hidden"},{"visibility":"list","slug":"gpt-6-luna"}]}`
+			switch requests {
+			case 1:
+				code = 403
+			case 2:
+				body = `{"models":[]}`
+			}
+			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := (&runtimeComposition{authorities: runtimeHostAuthorities{chatGPTAuth: manager}}).Models()
+	req := modelconfig.ConnectRequest{Provider: "chatgpt"}
+	if rows, err := service.ConnectionModels(ctx, req); !errors.Is(err, context.Canceled) || len(rows) > 0 || requests != 0 {
+		t.Fatalf("canceled login: %+v %v", rows, err)
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"version":1,"host_id":"host","scope":"chatgpt.tokens.use.direct","client_id":"issued","refresh_token":"refresh","account_id":"subject","access_token":"fixture","expires_at":%d}`, time.Now().Add(time.Hour).Unix())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if rows, err := service.ConnectionModels(t.Context(), req); err == nil || len(rows) > 0 {
+			t.Fatalf("unexpected fallback %+v %v", rows, err)
+		}
+	}
+	rows, err := service.ConnectionModels(t.Context(), req)
+	if err != nil || len(rows) != 2 || rows[0].Name != "future" || rows[0].DisplayName != "New" || len(rows[0].Defaults.ReasoningLevels) > 0 || rows[1].Name != "gpt-6-luna" || len(rows[1].Defaults.ReasoningLevels) == 0 {
+		t.Fatalf("retry %+v %v", rows, err)
 	}
 }
