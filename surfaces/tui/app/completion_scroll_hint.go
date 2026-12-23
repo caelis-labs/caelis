@@ -35,6 +35,25 @@ func (m *Model) renderCompletionOverlayFooter(geometry completionOverlayGeometry
 	}
 
 	sep := sepStyle.Render("  ")
+	if m.slashMenuOpen() {
+		arrows := upStyle.Render("↑") + downStyle.Render("↓")
+		enter := keyStyle.Render("enter") + descStyle.Render(" apply")
+		tab := keyStyle.Render("tab") + descStyle.Render(" fill")
+		esc := keyStyle.Render("esc") + descStyle.Render(" cancel")
+		for _, hint := range []string{
+			arrows + descStyle.Render("/hover select") + sep + keyStyle.Render("click/") + enter + sep + tab + sep + esc,
+			arrows + descStyle.Render(" select") + sep + enter + sep + tab + sep + esc,
+			arrows + descStyle.Render(" select") + sep + enter + sep + tab,
+			arrows + sep + enter + sep + tab,
+			arrows + keyStyle.Render(" enter tab esc"),
+			arrows + keyStyle.Render(" enter tab"),
+		} {
+			if displayColumns(hint) <= geometry.width {
+				return hint
+			}
+		}
+		return arrows
+	}
 	slash := sepStyle.Render("/")
 	if geometry.kind == completionSlashArg && m.wizard != nil {
 		if step := m.wizard.currentStep(); step != nil && step.MultiSelect {

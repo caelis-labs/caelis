@@ -534,11 +534,10 @@ func slashCommandQueryAtCursor(input []rune, cursor int) (string, bool) {
 	if cursor > len(input) {
 		cursor = len(input)
 	}
-	text := strings.TrimSpace(string(input[:cursor]))
-	if text == "" || !strings.HasPrefix(text, "/") {
-		return "", false
-	}
-	if strings.Contains(text, " ") {
+	// Preserve the separator inserted by completion so a delayed refresh
+	// cannot reopen the command menu while the user is entering arguments.
+	text := strings.TrimLeftFunc(string(input[:cursor]), unicode.IsSpace)
+	if !strings.HasPrefix(text, "/") || strings.IndexFunc(text, unicode.IsSpace) >= 0 {
 		return "", false
 	}
 	query := strings.TrimPrefix(text, "/")

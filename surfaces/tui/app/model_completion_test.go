@@ -1735,11 +1735,9 @@ func TestSlashCompletionRendersDescriptionsWithoutHeaderOrBorder(t *testing.T) {
 		}
 	}
 
-	// 测试大屏幕宽度 >=80 时有边框
 	model.width = 120
-	renderedWithBorder := ansi.Strip(model.renderInputOverlay())
-	if !strings.ContainsAny(renderedWithBorder, "┌┐└┘│─") && !strings.ContainsAny(renderedWithBorder, "╭╮╰╯│─") {
-		t.Fatalf("renderInputOverlay() with width 120 = %q, expected to show borders", renderedWithBorder)
+	if wide := ansi.Strip(model.renderInputOverlay()); strings.ContainsAny(wide, "╭╮╰╯│─") || strings.Count(wide, "\n") != 2 {
+		t.Fatalf("wide slash menu should keep the same three unframed rows: %q", wide)
 	}
 }
 

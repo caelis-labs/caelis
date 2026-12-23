@@ -50,7 +50,23 @@ func (c completionOverlayChrome) candidateOffset() int {
 	return c.topBorderRows + c.topInsetRows + c.headerRows
 }
 
+func (m *Model) slashMenuOpen() bool {
+	return m.subagentOverlay == nil && !m.slashSkillOnly && m.activeCompletionKind() == completionSlashCommand
+}
+
+// The slash menu occupies the spacer and hidden hint rows above the composer.
+// Keep the same reservation for window sizing, painting and pointer hits.
+func (m *Model) completionBottomHeight() int {
+	if m.slashMenuOpen() {
+		return m.composerSectionHeight()
+	}
+	return m.bottomSectionHeight()
+}
+
 func (m *Model) completionChrome() completionOverlayChrome {
+	if m.slashMenuOpen() {
+		return completionOverlayChromeFor(false)
+	}
 	if m.isModelPicker() {
 		return m.modelPickerChrome()
 	}
@@ -113,7 +129,7 @@ func (m *Model) completionOverlayBodyLimit() int {
 
 func (m *Model) completionOverlayBodyLimitFor(chrome completionOverlayChrome, limit int) int {
 	if m.height > 0 {
-		available := m.workspaceLayout().main.height - m.bottomSectionHeight() - chrome.rowCount()
+		available := m.workspaceLayout().main.height - m.completionBottomHeight() - chrome.rowCount()
 		limit = min(limit, max(1, available))
 	}
 	return limit
@@ -185,7 +201,7 @@ func (m *Model) buildCompletionOverlayGeometry(snapshot completionSnapshot) comp
 func (m *Model) completionOverlayFrameGeometry(chrome completionOverlayChrome, bodyRows int) completionOverlayGeometry {
 	height := bodyRows + chrome.rowCount()
 	main := m.workspaceLayout().main
-	top := max(main.y, main.y+main.height-m.bottomSectionHeight()-height)
+	top := max(main.y, main.y+main.height-m.completionBottomHeight()-height)
 	return completionOverlayGeometry{
 		left:         m.mainColumnX() + inputHorizontalInset,
 		top:          top,

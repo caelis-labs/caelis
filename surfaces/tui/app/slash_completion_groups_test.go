@@ -46,7 +46,7 @@ func TestSlashCompletionDescriptionContrast(t *testing.T) {
 					}
 					left := screen.CellAt(displayColumns(line[:command]), y)
 					right := screen.CellAt(displayColumns(line[:detail]), y)
-					wantBackground := model.theme.ModalBg
+					wantBackground := model.theme.AppBg
 					if selected {
 						wantBackground = model.theme.CommandActiveStyle().GetBackground()
 					}
@@ -93,7 +93,7 @@ func TestSlashCompletionGroupsSearchAndInteraction(t *testing.T) {
 	for _, size := range []struct {
 		width, height, gaps int
 		fullDetail          bool
-	}{{120, 32, 2, true}, {70, 18, 2, false}, {120, 16, 0, true}} {
+	}{{120, 32, 2, true}, {70, 18, 2, false}, {120, 16, 2, true}, {120, 10, 0, true}} {
 		width, height := size.width, size.height
 		t.Run(fmt.Sprintf("%dx%d", width, height), func(t *testing.T) {
 			model := newCompletionMouseTestModel(t, width, height, Config{

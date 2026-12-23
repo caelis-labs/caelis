@@ -475,7 +475,7 @@ func (m *Model) renderSlashCommandListGeometry(geometry completionOverlayGeometr
 	for _, row := range geometry.groupedRows {
 		switch {
 		case row.heading != "":
-			lines = append(lines, " "+m.theme.Tokens().TextSecondary.Bold(true).Render(row.heading))
+			lines = append(lines, m.theme.Tokens().TextSecondary.Bold(true).Render(row.heading))
 		case row.candidate < 0:
 			lines = append(lines, "")
 		default:

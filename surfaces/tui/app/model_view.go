@@ -131,7 +131,7 @@ func (m *Model) View() tea.View {
 		}
 	} else if overlayView := m.renderInputOverlay(); overlayView != "" && m.width > 0 && m.height > 0 {
 		normalizeBaseForOverlay()
-		view = overlayAboveBottomAreaLeft(view, overlayView, m.width, m.mainColumnX()+inputHorizontalInset, m.height-mainRect.y-mainRect.height+bottomHeight, 0)
+		view = overlayAboveBottomAreaLeft(view, overlayView, m.width, m.mainColumnX()+inputHorizontalInset, m.height-mainRect.y-mainRect.height+m.completionBottomHeight(), 0)
 	}
 
 	// Overlay: command palette.

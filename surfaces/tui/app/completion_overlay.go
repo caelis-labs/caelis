@@ -30,7 +30,7 @@ func (m *Model) renderCompletionUnselectedLine(innerWidth int, parts ...string) 
 
 func (m *Model) completionRowInnerWidth() int {
 	chrome := 2
-	if m.overlayUsesBorder() {
+	if !m.slashMenuOpen() && m.overlayUsesBorder() {
 		chrome = 6
 	}
 	return maxInt(1, m.completionOverlayInnerWidth()-chrome)
@@ -55,13 +55,13 @@ func (m *Model) renderCompletionTableLines(geometry completionOverlayGeometry, r
 	innerWidth := m.completionRowInnerWidth()
 	indent := ""
 	if len(geometry.groupedRows) > 0 {
-		indent = "  "
+		indent = " "
 		innerWidth -= len(indent)
 	}
 	activeStyle := m.theme.CommandActiveStyle().Padding(0, 0)
 	var hintColor, activeHintColor color.Color
 	if geometry.kind == completionSlashCommand && !m.slashSkillOnly {
-		hintColor = m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.ModalBg)
+		hintColor = m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.AppBg)
 		if !activeStyle.GetReverse() {
 			activeHintColor = m.theme.ReadableTextColor(m.theme.CommandSubText, activeStyle.GetBackground())
 		}
@@ -74,7 +74,7 @@ func (m *Model) renderCompletionTableLines(geometry completionOverlayGeometry, r
 		detailColor := hintColor
 		if selected {
 			if indent != "" {
-				prefix = activeStyle.Render(indent)
+				prefix = activeStyle.Render("›")
 			}
 			detailColor = activeHintColor
 		}

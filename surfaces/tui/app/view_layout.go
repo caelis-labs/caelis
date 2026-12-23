@@ -25,12 +25,12 @@ func (m *Model) computeLayout() (int, int) {
 
 // bottomSectionHeight calculates how many lines the fixed bottom area needs.
 func (m *Model) bottomSectionHeight() int {
+	return m.preComposerFixedHeight() + m.promptModalReservedHeight() + m.composerSectionHeight()
+}
+
+// composerSectionHeight counts from the top of the composer through the status bar.
+func (m *Model) composerSectionHeight() int {
 	lines := 0
-
-	// Spacer + optional plan + hint row + gap.
-	lines += m.preComposerFixedHeight()
-	lines += m.promptModalReservedHeight()
-
 	// Composer top padding before input.
 	lines += tuikit.ComposerPadTop
 

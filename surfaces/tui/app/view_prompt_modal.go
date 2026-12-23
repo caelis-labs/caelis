@@ -322,6 +322,13 @@ func sanitizePromptModalText(value string) string {
 }
 
 func (m *Model) renderCompletionOverlay(geometry completionOverlayGeometry, lines []string) string {
+	if m.slashMenuOpen() {
+		lines = append(lines, m.renderCompletionOverlayFooter(geometry))
+		for i, line := range lines {
+			lines[i] = padLineToDisplayWidth(ansi.Truncate(line, geometry.width, ""), geometry.width)
+		}
+		return strings.Join(lines, "\n")
+	}
 	frame := m.renderCompletionFrame(geometry, lines)
 	if frame == "" {
 		return ""
@@ -386,8 +393,8 @@ func (m *Model) completionOverlayWidth() int {
 		switch {
 		case m.isModelPicker() || m.subagentOverlay != nil:
 			width = min(width, max(1, m.mainColumnWidth()-2*inputHorizontalInset-chrome))
-		case m.activeCompletionKind() == completionSlashCommand && !m.slashSkillOnly:
-			width = min(width, max(1, m.mainColumnWidth()-inputHorizontalInset-chrome))
+		case m.slashMenuOpen():
+			return max(1, m.mainColumnWidth()-2*inputHorizontalInset)
 		}
 	}
 	if width <= 0 {
