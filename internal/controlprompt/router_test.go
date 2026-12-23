@@ -725,18 +725,18 @@ func TestRouterCompactReportsNoop(t *testing.T) {
 
 func TestRouterModelDirectSyntax(t *testing.T) {
 	const usage = "usage: /model <model> <effort> [fast]"
-	const display = "openai-codex/gpt-5.6-sol [xhigh]"
+	const display = "chatgpt/gpt-5.6-sol [xhigh]"
 
 	for _, text := range []string{
 		"/model",
-		"/model use openai-codex/gpt-5.6-sol xhigh",
-		"/model del openai-codex/gpt-5.6-sol",
-		"/model delete openai-codex/gpt-5.6-sol",
-		"/model rm openai-codex/gpt-5.6-sol",
-		"/model openai-codex/gpt-5.6-sol",
-		"/model openai-codex/gpt-5.6-sol fast",
-		"/model openai-codex/gpt-5.6-sol xhigh quick",
-		"/model openai-codex/gpt-5.6-sol xhigh fast extra",
+		"/model use chatgpt/gpt-5.6-sol xhigh",
+		"/model del chatgpt/gpt-5.6-sol",
+		"/model delete chatgpt/gpt-5.6-sol",
+		"/model rm chatgpt/gpt-5.6-sol",
+		"/model chatgpt/gpt-5.6-sol",
+		"/model chatgpt/gpt-5.6-sol fast",
+		"/model chatgpt/gpt-5.6-sol xhigh quick",
+		"/model chatgpt/gpt-5.6-sol xhigh fast extra",
 	} {
 		svc := &fakeService{}
 		result, err := New(RouterConfig{Service: svc}).Route(context.Background(), Request{Submission: Submission{Text: text}})
@@ -759,13 +759,13 @@ func TestRouterModelDirectSyntax(t *testing.T) {
 		ModelStatus: controlstatus.StatusModel{Display: display},
 	}}
 	switched, err := New(RouterConfig{Service: switchedSvc}).Route(context.Background(), Request{
-		Submission: Submission{Text: "/model openai-codex/gpt-5.6-sol xhigh"},
+		Submission: Submission{Text: "/model chatgpt/gpt-5.6-sol xhigh"},
 	})
 	if err != nil {
 		t.Fatalf("Route(/model <model> <effort>) error = %v", err)
 	}
 	notice := firstNotice(switched)
-	if switchedSvc.usedModel != "openai-codex/gpt-5.6-sol" || switchedSvc.usedReasoning != "xhigh" || switchedSvc.usedFastMode ||
+	if switchedSvc.usedModel != "chatgpt/gpt-5.6-sol" || switchedSvc.usedReasoning != "xhigh" || switchedSvc.usedFastMode ||
 		!switched.RefreshCommands || switched.StatusUpdate == nil || notice != "Switched to "+display || strings.Contains(notice, "(xhigh)") {
 		t.Fatalf(
 			"Route(/model <model> <effort>) used model=%q reasoning=%q fast=%v notice=%q result=%#v",
@@ -781,12 +781,12 @@ func TestRouterModelDirectSyntax(t *testing.T) {
 		ModelStatus: controlstatus.StatusModel{Display: display},
 	}}
 	fast, err := New(RouterConfig{Service: fastSvc}).Route(context.Background(), Request{
-		Submission: Submission{Text: "/model openai-codex/gpt-5.6-sol xhigh fast"},
+		Submission: Submission{Text: "/model chatgpt/gpt-5.6-sol xhigh fast"},
 	})
 	if err != nil {
 		t.Fatalf("Route(/model <model> <effort> fast) error = %v", err)
 	}
-	if fastSvc.usedModel != "openai-codex/gpt-5.6-sol" || fastSvc.usedReasoning != "xhigh" || !fastSvc.usedFastMode ||
+	if fastSvc.usedModel != "chatgpt/gpt-5.6-sol" || fastSvc.usedReasoning != "xhigh" || !fastSvc.usedFastMode ||
 		!fast.RefreshCommands || firstNotice(fast) != "Switched to "+display || strings.Contains(firstNotice(fast), "(xhigh)") {
 		t.Fatalf(
 			"Route(/model <model> <effort> fast) used model=%q reasoning=%q fast=%v notice=%q result=%#v",

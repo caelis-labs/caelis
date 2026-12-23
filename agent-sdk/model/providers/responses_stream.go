@@ -15,6 +15,7 @@ import (
 // responsesStreamConfig separates wire decoding from endpoint authentication
 // and request policy. The same decoder serves API-key and subscription clients.
 type responsesStreamConfig struct {
+	observe             func(chatGPTOutputItem)
 	name                string
 	provider            string
 	model               string
@@ -32,7 +33,7 @@ func readResponsesStream(ctx context.Context, body io.ReadCloser, req *model.Req
 	terminalSeen := false
 	stopped := false
 	err := readSSEWithActivityTimeout(body, cfg.firstEventTimeout, cfg.idleTimeout, responsesSSEHasSemanticActivity, func(data []byte) error {
-		var event openAICodexStreamWire
+		var event chatGPTStreamWire
 		if err := json.Unmarshal(data, &event); err != nil {
 			return fmt.Errorf("%s: decode stream event: %w", cfg.name, err)
 		}
@@ -42,7 +43,9 @@ func readResponsesStream(ctx context.Context, body io.ReadCloser, req *model.Req
 		switch event.Type {
 		case "response.output_item.added", "response.output_item.done":
 			if event.Item != nil {
-				accumulator.applyItem(*event.Item, event.OutputIndex)
+				if err := cfg.apply(accumulator, *event.Item, event.OutputIndex); err != nil {
+					return err
+				}
 			}
 		case "response.output_text.delta", "response.refusal.delta":
 			if event.Delta == "" {
@@ -85,6 +88,9 @@ func readResponsesStream(ctx context.Context, body io.ReadCloser, req *model.Req
 				return errorcode.New(errorcode.Internal, cfg.name+": terminal response is empty")
 			}
 			if event.Type == "response.incomplete" {
+				if cfg.name == "chatgpt" {
+					return fmt.Errorf("chatgpt: incomplete response")
+				}
 				event.Response.Status = "incomplete"
 			}
 			response, err := cfg.response(ctx, req, event.Response, accumulator)
@@ -113,16 +119,18 @@ func readResponsesStream(ctx context.Context, body io.ReadCloser, req *model.Req
 	}
 }
 
-func (cfg responsesStreamConfig) response(ctx context.Context, req *model.Request, wire *openAICodexResponseWire, accumulator *openAICodexAccumulator) (*model.Response, error) {
+func (cfg responsesStreamConfig) response(ctx context.Context, req *model.Request, wire *chatGPTResponseWire, accumulator *chatGPTAccumulator) (*model.Response, error) {
 	for index, item := range wire.Output {
-		accumulator.applyItem(item, index)
+		if err := cfg.apply(accumulator, item, index); err != nil {
+			return nil, err
+		}
 	}
 	allowToolRepair := len(req.Tools) > 0 && !req.DisableTools && sdkctx.AllowsToolRepair(ctx, req)
 	message, err := accumulator.message(allowToolRepair)
 	if err != nil {
 		return nil, err
 	}
-	finishReason, rawFinishReason := openAICodexFinishReason(wire, accumulator.hasToolCall, accumulator.hasRefusal)
+	finishReason, rawFinishReason := chatGPTFinishReason(wire, accumulator.hasToolCall, accumulator.hasRefusal)
 	usage := model.Usage{}
 	if wire.Usage != nil {
 		usage = wire.Usage.toKernelUsage()
@@ -140,4 +148,15 @@ func (cfg responsesStreamConfig) response(ctx context.Context, req *model.Reques
 		Provider:             cfg.provider,
 		ContextWindowTokens:  cfg.contextWindowTokens,
 	}, nil
+}
+
+func (cfg responsesStreamConfig) apply(a *chatGPTAccumulator, item chatGPTOutputItem, index int) error {
+	if cfg.name == "chatgpt" && item.Type == "function_call" && item.Namespace != "" && item.Namespace != "caelis" {
+		return fmt.Errorf("chatgpt: unexpected function namespace")
+	}
+	if cfg.observe != nil {
+		cfg.observe(item)
+	}
+	a.applyItem(item, index)
+	return nil
 }

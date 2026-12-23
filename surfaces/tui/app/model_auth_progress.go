@@ -97,8 +97,8 @@ func modelAuthProviderDisplayName(provider string) string {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "xai", "grok":
 		return "Grok"
-	case "openai-codex", "codex":
-		return "Codex"
+	case "chatgpt":
+		return "ChatGPT"
 	default:
 		if provider = strings.TrimSpace(provider); provider != "" {
 			return provider

@@ -740,16 +740,16 @@ func TestHostModelConnectRejectsConcurrentOAuthWithoutSecondEffect(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := stack.commandBackend.beginHostModelAuthentication("codex")
+	release, err := stack.commandBackend.beginHostModelAuthentication("chatgpt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
 
-	credentialPath := filepath.Join(stack.composition.authorities.storeDir, "providers", "codex", "auth.json")
+	credentialPath := filepath.Join(stack.composition.authorities.storeDir, "providers", "chatgpt", "auth.json")
 	result, commandErr := stack.ConfigurationCommands().ConnectModel(ctx, appserver.Principal{ID: stack.composition.authorities.userID}, appserver.ConnectModelRequest{
 		WriteBase: appserver.WriteBase{OperationID: "host-model-concurrent-oauth", ExpectedRevision: &expected},
-		Config:    appserver.ConnectConfig{Provider: "codex", Model: "gpt-6-sol"},
+		Config:    appserver.ConnectConfig{Provider: "chatgpt", Model: "gpt-6-sol"},
 	})
 	if commandErr == nil || result.Outcome != appserver.OutcomeConflicted || errorcode.CodeOf(commandErr) != errorcode.Conflict {
 		t.Fatalf("ConnectModel(concurrent OAuth) = %#v, %v", result, commandErr)

@@ -168,6 +168,9 @@ func (l *modelLookup) ResolveModel(ctx context.Context, alias string, contextWin
 	if resolveErr != nil {
 		return kernelimpl.ModelResolution{}, resolveErr
 	}
+	if !ok && retiredDirectSelection(alias) {
+		return kernelimpl.ModelResolution{}, fmt.Errorf("gatewayapp: retired model %q; use /connect chatgpt and select a model with /model", alias)
+	}
 	if !ok {
 		return kernelimpl.ModelResolution{}, fmt.Errorf("gatewayapp: unknown model alias %q", alias)
 	}
@@ -218,6 +221,12 @@ func resolveModelFromConfig(
 		ReasoningEffort:        resolved.ReasoningEffort,
 		DefaultReasoningEffort: resolved.DefaultReasoningEffort,
 	}, nil
+}
+
+// UseDefaultForMissingAlias preserves ordinary stale selection recovery while
+// requiring an explicit new choice for a retired subscription.
+func (l *modelLookup) UseDefaultForMissingAlias(alias string) bool {
+	return !retiredDirectSelection(alias) && !l.HasAlias(alias)
 }
 
 func (l *modelLookup) HasAlias(alias string) bool {

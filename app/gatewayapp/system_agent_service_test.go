@@ -16,7 +16,7 @@ import (
 
 func TestAgentBindingServicePersistsSystemBindingForFutureReviewerAssembly(t *testing.T) {
 	configuredModel := modelconfig.NormalizeConfig(modelconfig.Config{
-		Alias: "openai-codex/gpt-5.6-sol", Provider: "openai-codex", Model: "gpt-5.6-sol",
+		Alias: "chatgpt/gpt-5.6-sol", Provider: "chatgpt", Model: "gpt-5.6-sol",
 		ReasoningLevels: []string{"high", "xhigh"},
 	})
 	store := configstore.New(t.TempDir())

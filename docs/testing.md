@@ -149,8 +149,8 @@ these checks exercise real Windows processes without live model requests.
 The same opt-in application tests run on Linux and macOS with their native backend.
 
 `CAELIS_APPLICATION_LIVE_E2E=1` enables `TestApplicationLiveNativeHTTP` with the
-locally configured Codex model `gpt-6-luna`; `CAELIS_APPLICATION_LIVE_MODEL`
-selects another configured Codex model. The test snapshots the selected model,
+locally configured ChatGPT model `gpt-6-luna`; `CAELIS_APPLICATION_LIVE_MODEL`
+selects another configured ChatGPT model. The test snapshots the selected model,
 its provider profile, endpoint and OAuth credentials into a disposable Store.
 It uses the public Session HTTP client to create a workspace-bound Session,
 wait for a completed Turn and verify native file and command effects in a

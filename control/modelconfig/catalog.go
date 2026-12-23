@@ -90,12 +90,6 @@ func selectableModelDetail(provider string, baseURL string, modelName string) st
 
 func modelSupportsAudio(cfg Config) bool {
 	switch cfg.Provider {
-	case "openai-codex":
-		if cfg.API != model.APIOpenAICodex || cfg.BaseURL != "" && NormalizeBaseURL(cfg.BaseURL) != CodexOAuthBaseURL {
-			return false
-		}
-		caps, _ := modelcatalog.LookupModelCapabilities(cfg.Provider, cfg.Model)
-		return caps.SupportsAudio
 	case "magpie":
 		// Local Magpie omits audio from discovery. Remove this exact route
 		// exception when its Responses catalog reports audio modalities.

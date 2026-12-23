@@ -22,7 +22,7 @@ func TestConnectCatalogSeparatesAccountAndAPIKeyProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"codex", "grok"} {
+	for _, want := range []string{"chatgpt", "grok"} {
 		if !slashCandidatesHaveValue(account, want) {
 			t.Fatalf("account providers = %#v, want %q", account, want)
 		}
@@ -38,7 +38,7 @@ func TestConnectCatalogSeparatesAccountAndAPIKeyProviders(t *testing.T) {
 	if !slashCandidatesHaveValue(apiKey, "ollama") {
 		t.Fatalf("API-key providers = %#v, want Ollama", apiKey)
 	}
-	for _, hidden := range []string{"codex", "grok"} {
+	for _, hidden := range []string{"chatgpt", "grok"} {
 		if slashCandidatesHaveValue(apiKey, hidden) {
 			t.Fatalf("API-key providers = %#v, should not include account provider %q", apiKey, hidden)
 		}

@@ -9,7 +9,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
-func TestCodex61ConnectContextDefaultsAndExplicitOverrides(t *testing.T) {
+func TestChatGPT61ConnectContextDefaultsAndExplicitOverrides(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		provider string
@@ -17,19 +17,16 @@ func TestCodex61ConnectContextDefaultsAndExplicitOverrides(t *testing.T) {
 		window   int
 		want     int
 	}{
-		{model: "gpt-6.1-sol", provider: "codex", want: 258400},
-		{model: "gpt-6.1-sol", provider: "openai-codex", want: 258400},
-		{model: "gpt-6.1-sol", provider: "codex", window: 258400, want: 258400},
-		{model: "gpt-6.1-sol", provider: "codex", window: 500000, want: 500000},
-		{model: "gpt-6.1-sol", provider: "codex", window: 1000000, want: 1000000},
-		{model: "gpt-6.1-terra", provider: "codex", want: 475000},
-		{model: "gpt-6.1-terra", provider: "openai-codex", want: 475000},
-		{model: "gpt-6.1-terra", provider: "codex", window: 258400, want: 258400},
+		{model: "gpt-6.1-sol", provider: "chatgpt", want: 258400},
+		{model: "gpt-6.1-sol", provider: "chatgpt", window: 258400, want: 258400},
+		{model: "gpt-6.1-sol", provider: "chatgpt", window: 500000, want: 500000},
+		{model: "gpt-6.1-sol", provider: "chatgpt", window: 1000000, want: 1000000},
+		{model: "gpt-6.1-terra", provider: "chatgpt", want: 475000},
+		{model: "gpt-6.1-terra", provider: "chatgpt", window: 258400, want: 258400},
 	} {
 		t.Run(tc.model+"/"+tc.provider+"/"+strconv.Itoa(tc.window), func(t *testing.T) {
 			configs, err := AssembleConnect(context.Background(), ConnectRequest{
 				Provider:   tc.provider,
-				APIKey:     "test-key",
 				HTTPClient: &http.Client{},
 				Models:     []ModelSelection{{Name: tc.model, ContextWindowTokens: tc.window}},
 			}, ConnectOptions{Authenticate: func(context.Context, AuthenticateRequest) error { return nil }})
@@ -48,8 +45,8 @@ func TestCodex61ConnectContextDefaultsAndExplicitOverrides(t *testing.T) {
 			if !ok || window.ContextWindowTokens() != tc.want {
 				t.Fatalf("built model = %#v, want context window %d", window, tc.want)
 			}
-			if tc.provider == "codex" || tc.provider == "openai-codex" {
-				if cfg.Alias != "openai-codex/"+tc.model || cfg.API != model.APIOpenAICodex {
+			if tc.provider == "chatgpt" {
+				if cfg.Alias != "chatgpt/"+tc.model || cfg.API != model.APIChatGPT {
 					t.Fatalf("subscription route = %#v", cfg)
 				}
 			}
@@ -77,7 +74,7 @@ func TestBuildSol61ContextWindowPrecedence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved, err := BuildModel(Config{
-				Provider:            "openai-codex",
+				Provider:            "chatgpt",
 				Model:               "gpt-6.1-sol",
 				HTTPClient:          &http.Client{},
 				ContextWindowTokens: tc.configured,

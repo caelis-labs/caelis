@@ -261,7 +261,7 @@ func armACPModelLoad(m *Model) (uint64, string) {
 	return m.slashArgLoadSeq, m.slashArgCommand
 }
 
-func TestConnectWizardRunsCodexAuthenticationInBackgroundAndShowsBrowserGuidance(t *testing.T) {
+func TestConnectWizardRunsChatGPTAuthenticationInBackgroundAndShowsBrowserGuidance(t *testing.T) {
 	messages := make(chan tea.Msg, 4)
 	release := make(chan struct{})
 	sender := &ProgramSender{Send: func(msg tea.Msg) { messages <- msg }}
@@ -274,15 +274,15 @@ func TestConnectWizardRunsCodexAuthenticationInBackgroundAndShowsBrowserGuidance
 			case "connect-options":
 				return []SlashArgCandidate{{Value: "account", Display: "Sign in with an account"}}, nil
 			case "connect-provider-account":
-				return []SlashArgCandidate{{Value: "codex", Display: "codex", NoAuth: true}}, nil
+				return []SlashArgCandidate{{Value: "chatgpt", Display: "chatgpt", NoAuth: true}}, nil
 			default:
 				modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{
-					Provider:        "openai-codex",
+					Provider:        "chatgpt",
 					Phase:           modelconfig.AuthProgressWaitingForBrowser,
-					VerificationURL: "https://auth.openai.com/oauth/authorize?test=1",
+					VerificationURL: "https://auth.openai.com/api/accounts/authorize?test=1",
 				})
 				<-release
-				return []SlashArgCandidate{{Value: "gpt-5.1-codex", Display: "GPT-5.1 Codex"}}, nil
+				return []SlashArgCandidate{{Value: "gpt-6-luna", Display: "GPT-6 Luna"}}, nil
 			}
 		},
 	})
@@ -298,10 +298,10 @@ func TestConnectWizardRunsCodexAuthenticationInBackgroundAndShowsBrowserGuidance
 	}
 	handled, cmd := m.handleWizardEnter()
 	if !handled {
-		t.Fatal("Codex provider selection was not handled")
+		t.Fatal("ChatGPT provider selection was not handled")
 	}
 	if cmd == nil || !m.slashArgLoadPending || len(m.slashArgCandidates) != 0 {
-		t.Fatalf("Codex provider selection = cmd:%v pending:%v candidates:%#v", cmd, m.slashArgLoadPending, m.slashArgCandidates)
+		t.Fatalf("ChatGPT provider selection = cmd:%v pending:%v candidates:%#v", cmd, m.slashArgLoadPending, m.slashArgCandidates)
 	}
 	msg := cmd()
 	batch, ok := msg.(tea.BatchMsg)
@@ -315,9 +315,9 @@ func TestConnectWizardRunsCodexAuthenticationInBackgroundAndShowsBrowserGuidance
 		m.Update(progress)
 	case <-time.After(time.Second):
 		close(release)
-		t.Fatal("Codex auth progress was not forwarded to the TUI")
+		t.Fatal("ChatGPT auth progress was not forwarded to the TUI")
 	}
-	if got := ansi.Strip(m.renderWizardOverlay()); !strings.Contains(got, "Finish signing in to Codex in your browser") || !strings.Contains(got, "https://auth.openai.com/oauth/authorize?test=1") || !strings.Contains(got, "esc back") {
+	if got := ansi.Strip(m.renderWizardOverlay()); !strings.Contains(got, "Finish signing in to ChatGPT in your browser") || !strings.Contains(got, "https://auth.openai.com/api/accounts/authorize?test=1") || !strings.Contains(got, "esc back") {
 		close(release)
 		t.Fatalf("renderModelAuthDrawer() = %q", got)
 	}
@@ -330,28 +330,28 @@ func TestConnectWizardRunsCodexAuthenticationInBackgroundAndShowsBrowserGuidance
 	case loaded := <-result:
 		m.Update(loaded)
 	case <-time.After(time.Second):
-		t.Fatal("Codex model load did not finish")
+		t.Fatal("ChatGPT model load did not finish")
 	}
-	if m.slashArgLoadPending || len(m.slashArgCandidates) != 1 || m.slashArgCandidates[0].Value != "gpt-5.1-codex" {
+	if m.slashArgLoadPending || len(m.slashArgCandidates) != 1 || m.slashArgCandidates[0].Value != "gpt-6-luna" {
 		t.Fatalf("completed auth state = pending:%v candidates:%#v", m.slashArgLoadPending, m.slashArgCandidates)
 	}
 }
 
-func TestConnectWizardShowsCodexDeviceCodeGuidance(t *testing.T) {
+func TestConnectWizardShowsGrokDeviceCodeGuidance(t *testing.T) {
 	m := NewModel(Config{})
 	m.width = 120
 	m.slashArgActive = true
 	m.slashArgLoadPending = true
 	m.slashArgLoadSeq = 7
 	m.handleModelAuthProgress(modelAuthProgressMsg{seq: 7, progress: modelconfig.AuthProgress{
-		Provider:        "openai-codex",
+		Provider:        "xai",
 		Phase:           modelconfig.AuthProgressWaitingForDevice,
-		VerificationURL: "https://auth.openai.com/codex/device",
+		VerificationURL: "https://auth.x.ai/device",
 		UserCode:        "ABCD-EFGH",
 	}})
 
 	got := ansi.Strip(m.renderModelAuthDrawer())
-	for _, want := range []string{"Finish signing in with a device code", "https://auth.openai.com/codex/device", "ABCD-EFGH", "expires in 15 minutes", "Esc cancels"} {
+	for _, want := range []string{"Finish signing in with a device code", "https://auth.x.ai/device", "ABCD-EFGH", "expires in 15 minutes", "Esc cancels"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("renderModelAuthDrawer() = %q, want %q", got, want)
 		}

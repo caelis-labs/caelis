@@ -17,6 +17,7 @@ import (
 )
 
 type connectModelChoice struct {
+	RequiresSignIn   bool
 	Name             string
 	Display          string
 	Detail           string
@@ -317,7 +318,7 @@ func completeConnectModels(ctx context.Context, driver *assembler, payload conne
 	choices := buildConnectModelChoices(template.Provider, models)
 	out := make([]controlprompt.SlashArgCandidate, 0, len(choices))
 	for _, choice := range choices {
-		if connected[strings.ToLower(choice.Name)] {
+		if !choice.RequiresSignIn && connected[strings.ToLower(choice.Name)] {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(choice.Name+" "+choice.Display+" "+choice.Detail), strings.ToLower(strings.TrimSpace(query))) {
@@ -432,8 +433,9 @@ func buildConnectModelChoices(provider string, fallbackModels []modelconfig.Sele
 			detail = "suggested model"
 		}
 		out = append(out, connectModelChoice{
+			RequiresSignIn:   modelChoice.RequiresSignIn,
 			Name:             name,
-			Display:          connectDisplayModelRef(provider, name),
+			Display:          firstNonEmpty(modelChoice.DisplayName, connectDisplayModelRef(provider, name)),
 			Detail:           strings.TrimSpace(detail),
 			MetadataComplete: modelChoice.MetadataComplete,
 			ImageInputKnown:  modelChoice.ImageInputKnown,

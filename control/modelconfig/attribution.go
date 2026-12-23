@@ -21,7 +21,7 @@ func providerAttributionHeaders(api model.APIType) map[string]string {
 			"HTTP-Referer": "https://github.com/caelis-labs/caelis",
 			"X-Title":      "Caelis",
 		}
-	case model.APIOpenAICodex:
+	case model.APIChatGPT:
 		return map[string]string{"originator": "caelis"}
 	default:
 		return nil

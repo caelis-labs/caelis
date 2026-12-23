@@ -30,7 +30,7 @@ func TestProviderUsagePresenceDistinguishesMissingAndZero(t *testing.T) {
 			Usage openAICompatUsage `json:"usage"`
 		}
 		var codex struct {
-			Usage openAICodexUsage `json:"usage"`
+			Usage chatGPTUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(tc.raw), &compat); err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestOpenAICompatCacheAliasesAndLegacySessionReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			live, _, _, err := collectOpenAICodexTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "question")}})
+			live, _, _, err := collectChatGPTTestResponse(llm, &model.Request{Messages: []model.Message{model.NewTextMessage(model.RoleUser, "question")}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -103,7 +103,7 @@ func TestStatusPropagatesConfigurationRevisionReadFailure(t *testing.T) {
 
 func TestStatusProjectsEffectiveProcessModelWithoutSession(t *testing.T) {
 	driver := NewStatusAssemblerForHost(StatusAssemblyDeps{Model: ModelRuntimeDeps{
-		EffectiveAliasFn:    func() string { return "openai-codex/gpt-5.6-sol" },
+		EffectiveAliasFn:    func() string { return "chatgpt/gpt-5.6-sol" },
 		EffectiveEffortFn:   func() string { return "xhigh" },
 		EffectiveFastModeFn: func() bool { return true },
 	}}, "test", "")
@@ -111,7 +111,7 @@ func TestStatusProjectsEffectiveProcessModelWithoutSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.Session.ID != "" || status.ModelStatus.Display != "openai-codex/gpt-5.6-sol [xhigh]" ||
+	if status.Session.ID != "" || status.ModelStatus.Display != "chatgpt/gpt-5.6-sol [xhigh]" ||
 		status.ModelStatus.ReasoningEffort != "xhigh" || !status.ModelStatus.FastMode {
 		t.Fatalf("Host effective model status = %#v", status)
 	}

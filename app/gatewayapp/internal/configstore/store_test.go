@@ -62,11 +62,11 @@ func TestStorePersistsManagedCredentialReferenceWithoutCredentialMaterial(t *tes
 	root := t.TempDir()
 	store := New(root)
 	model := modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider:      "openai-codex",
-		API:           modelconfig.DefaultAPIForProvider("openai-codex"),
+		Provider:      "chatgpt",
+		API:           modelconfig.DefaultAPIForProvider("chatgpt"),
 		Model:         "gpt-5.5",
-		BaseURL:       modelconfig.CodexOAuthBaseURL,
-		CredentialRef: modelconfig.CodexOAuthCredentialRef,
+		BaseURL:       modelconfig.ChatGPTOAuthBaseURL,
+		CredentialRef: modelconfig.ChatGPTOAuthCredentialRef,
 	})
 	profile := testProviderProfile(model, "none")
 	if _, err := store.CompareAndSave(t.Context(), AppConfig{
@@ -79,7 +79,7 @@ func TestStorePersistsManagedCredentialReferenceWithoutCredentialMaterial(t *tes
 	if err != nil {
 		t.Fatalf("ReadFile(config.json) error = %v", err)
 	}
-	if !strings.Contains(string(raw), `"credential_ref": "codex:default"`) || !strings.Contains(string(raw), `"provider_endpoints"`) {
+	if !strings.Contains(string(raw), `"credential_ref": "chatgpt:default"`) || !strings.Contains(string(raw), `"provider_endpoints"`) {
 		t.Fatalf("persisted config = %s", raw)
 	}
 	if strings.Contains(string(raw), `"default_model_id"`) || strings.Contains(string(raw), `"default_alias"`) {
@@ -92,7 +92,7 @@ func TestStorePersistsManagedCredentialReferenceWithoutCredentialMaterial(t *tes
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if len(loaded.Models.ProviderEndpoints) != 1 || loaded.Models.ProviderEndpoints[0].CredentialRef != modelconfig.CodexOAuthCredentialRef || loaded.Models.ProviderEndpoints[0].Token != "" {
+	if len(loaded.Models.ProviderEndpoints) != 1 || loaded.Models.ProviderEndpoints[0].CredentialRef != modelconfig.ChatGPTOAuthCredentialRef || loaded.Models.ProviderEndpoints[0].Token != "" {
 		t.Fatalf("loaded managed provider endpoint = %#v", loaded.Models.ProviderEndpoints)
 	}
 }
@@ -263,7 +263,7 @@ func TestStorePersistsAdditiveAgentRolesAndSetsWithoutSchemaMigration(t *testing
 
 	store := New(t.TempDir())
 	model := modelconfig.NormalizeConfig(modelconfig.Config{
-		Provider:        "openai-codex",
+		Provider:        "chatgpt",
 		Model:           "gpt-5.6-luna",
 		ReasoningMode:   "effort",
 		ReasoningLevels: []string{"low", "medium", "high", "xhigh"},

@@ -11,10 +11,10 @@ import (
 func TestStatusDisplayShowsOnlyReturnedSubscriptionWindows(t *testing.T) {
 	reset := time.Date(2026, time.July, 25, 11, 31, 0, 0, time.Local)
 	status := controlstatus.StatusSnapshot{RateLimits: controlstatus.StatusRateLimits{
-		Provider: "openai-codex",
+		Provider: "chatgpt",
 		Plan:     "pro",
 		Limits: []controlstatus.StatusRateLimit{{
-			ID: "codex",
+			ID: "chatgpt",
 			Windows: []controlstatus.StatusRateLimitWindow{{
 				Kind: "primary", UsedPercent: 5, DurationMinutes: int64((7 * 24 * time.Hour) / time.Minute), ResetsAt: reset,
 			}},

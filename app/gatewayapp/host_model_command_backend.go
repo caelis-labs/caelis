@@ -114,7 +114,7 @@ func (s *controlCommandBackend) beginHostModelAuthentication(provider string) (f
 		return nil, nil
 	}
 	switch template.AuthFlow {
-	case modelconfig.AuthFlowCodexOAuth, modelconfig.AuthFlowGrokOAuth:
+	case modelconfig.AuthFlowChatGPTOAuth, modelconfig.AuthFlowGrokOAuth:
 	default:
 		return nil, nil
 	}
@@ -174,7 +174,8 @@ func (s *controlCommandBackend) assembleHostModelConnect(ctx context.Context, cf
 			source, err := s.composition.authorities.apiKeyCredentials.LookupSource(ctx, reusableCredentialRef)
 			return source.APIKey, err
 		},
-		Authenticate: authenticate,
+		Authenticate:  authenticate,
+		ChatGPTModels: s.composition.chatGPTModels,
 	})
 	if err != nil {
 		return nil, authenticationStarted, err

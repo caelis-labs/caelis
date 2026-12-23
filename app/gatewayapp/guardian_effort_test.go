@@ -171,7 +171,7 @@ func TestGuardianCatalogWireEfforts(t *testing.T) {
 		api              model.APIType
 		effort, thinking string
 	}{
-		{"openai-codex", "gpt-6-luna", model.APIOpenAICodex, "low", ""},
+		{"chatgpt", "gpt-6-luna", model.APIChatGPT, "low", ""},
 		{"deepseek", "deepseek-flash", model.APIDeepSeek, "", "disabled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

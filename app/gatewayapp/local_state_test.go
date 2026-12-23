@@ -275,7 +275,7 @@ func TestModelLookupResolvesMiniMaxThroughProviderFactory(t *testing.T) {
 	}
 }
 
-func TestModelLookupRequiresControlResolverForManagedCodexCredential(t *testing.T) {
+func TestModelLookupRequiresControlResolverForManagedChatGPTCredential(t *testing.T) {
 	t.Parallel()
 
 	lookup, err := newModelLookupFromDocument(AppConfig{}, 400000)
@@ -283,27 +283,27 @@ func TestModelLookupRequiresControlResolverForManagedCodexCredential(t *testing.
 		t.Fatalf("newModelLookup() error = %v", err)
 	}
 	if _, err := lookup.upsert(ModelConfig{
-		Provider:      "openai-codex",
-		API:           model.APIOpenAICodex,
+		Provider:      "chatgpt",
+		API:           model.APIChatGPT,
 		Model:         "gpt-5.4",
-		BaseURL:       modelconfig.CodexOAuthBaseURL,
-		CredentialRef: modelconfig.CodexOAuthCredentialRef,
+		BaseURL:       modelconfig.ChatGPTOAuthBaseURL,
+		CredentialRef: modelconfig.ChatGPTOAuthCredentialRef,
 		AuthType:      model.AuthOAuthToken,
 	}); err != nil {
 		t.Fatalf("Upsert() error = %v", err)
 	}
-	if _, err := lookup.ResolveModel(context.Background(), "openai-codex/gpt-5.4", 0); err == nil || !strings.Contains(err.Error(), "managed model credential") {
+	if _, err := lookup.ResolveModel(context.Background(), "chatgpt/gpt-5.4", 0); err == nil || !strings.Contains(err.Error(), "managed model credential") {
 		t.Fatalf("ResolveModel() error = %v, want unavailable managed credential", err)
 	}
 	resolverCalls := 0
 	lookup.resolveHTTPClient = func(_ context.Context, cfg ModelConfig) (*http.Client, error) {
 		resolverCalls++
-		if cfg.CredentialRef != modelconfig.CodexOAuthCredentialRef || cfg.Provider != "openai-codex" {
+		if cfg.CredentialRef != modelconfig.ChatGPTOAuthCredentialRef || cfg.Provider != "chatgpt" {
 			t.Fatalf("managed config = %#v", cfg)
 		}
 		return &http.Client{}, nil
 	}
-	if _, err := lookup.ResolveModel(context.Background(), "openai-codex/gpt-5.4", 0); err != nil {
+	if _, err := lookup.ResolveModel(context.Background(), "chatgpt/gpt-5.4", 0); err != nil {
 		t.Fatalf("ResolveModel() with Control resolver error = %v", err)
 	}
 	if resolverCalls != 1 {
@@ -1478,7 +1478,7 @@ func TestSessionUsageSnapshotUsesActiveMainModelBaseline(t *testing.T) {
 		WorkspaceCWD: t.TempDir(),
 		ApprovalMode: "auto-review",
 		Model: ModelConfig{
-			Provider:            "openai-codex",
+			Provider:            "chatgpt",
 			Model:               "gpt-main",
 			ContextWindowTokens: 258_400,
 		},
@@ -1507,7 +1507,7 @@ func TestSessionUsageSnapshotUsesActiveMainModelBaseline(t *testing.T) {
 			},
 		})
 	}
-	appendUsage("main-usage", "openai-codex", "gpt-main", 80_000)
+	appendUsage("main-usage", "chatgpt", "gpt-main", 80_000)
 	appendUsage("guardian-usage", "deepseek", "guardian", 25_941)
 
 	usageEvents, err := stack.composition.sessions.Events(ctx, session.EventsRequest{SessionRef: activeSession.SessionRef})
@@ -1516,7 +1516,7 @@ func TestSessionUsageSnapshotUsesActiveMainModelBaseline(t *testing.T) {
 	}
 	projection := &sdkruntime.ContextUsageProjection{}
 	projection.Append(usageEvents)
-	usage, err := stack.Models().UsageSnapshot(ctx, activeSession.SessionRef, "openai-codex/gpt-main", projection)
+	usage, err := stack.Models().UsageSnapshot(ctx, activeSession.SessionRef, "chatgpt/gpt-main", projection)
 	if err != nil {
 		t.Fatalf("SessionUsageSnapshot() error = %v", err)
 	}

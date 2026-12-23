@@ -35,10 +35,10 @@ func TestDisconnectProviderCatalogGroupsProvidersAndExcludesACP(t *testing.T) {
 	t.Parallel()
 
 	choices := []ModelChoice{
-		{ID: "codex-luna", Provider: "openai-codex", Alias: "openai-codex/luna", Backend: "provider"},
+		{ID: "chatgpt-luna", Provider: "chatgpt", Alias: "chatgpt/luna", Backend: "provider"},
 		{ID: "acp:codex:sol", Provider: "codex", Alias: "Codex - Sol", Backend: "acp"},
 		{ID: "deepseek-pro", Provider: "deepseek", Alias: "deepseek/pro", Backend: "provider"},
-		{ID: "codex-astra", Provider: "openai-codex", Alias: "openai-codex/astra", Backend: "provider"},
+		{ID: "chatgpt-astra", Provider: "chatgpt", Alias: "chatgpt/astra", Backend: "provider"},
 		{ID: "deepseek-flash", Provider: "deepseek", Alias: "deepseek/flash", Backend: "provider"},
 		{ID: "acp:grok:4.6", Provider: "grok", Alias: "grok - Grok 4.6", Backend: "acp"},
 	}
@@ -56,9 +56,9 @@ func TestDisconnectProviderCatalogGroupsProvidersAndExcludesACP(t *testing.T) {
 		limit int
 		want  []string
 	}{
-		{limit: 20, want: []string{"deepseek-flash", "deepseek-pro", "codex-astra", "codex-luna"}},
-		{limit: 2, want: []string{"deepseek-flash", "deepseek-pro"}},
-		{query: "openai-codex", limit: 20, want: []string{"codex-astra", "codex-luna"}},
+		{limit: 20, want: []string{"chatgpt-astra", "chatgpt-luna", "deepseek-flash", "deepseek-pro"}},
+		{limit: 2, want: []string{"chatgpt-astra", "chatgpt-luna"}},
+		{query: "chatgpt", limit: 20, want: []string{"chatgpt-astra", "chatgpt-luna"}},
 		{query: "Codex -", limit: 20, want: []string{}},
 	} {
 		candidates, err := driver.CompleteSlashArg(context.Background(), "disconnect-provider", tt.query, tt.limit)
@@ -73,7 +73,7 @@ func TestDisconnectProviderCatalogGroupsProvidersAndExcludesACP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := slashCandidateValues(models); !slices.Equal(got, []string{"codex-luna", "acp:codex:sol", "deepseek-pro", "codex-astra", "deepseek-flash", "acp:grok:4.6"}) {
+	if got := slashCandidateValues(models); !slices.Equal(got, []string{"chatgpt-luna", "acp:codex:sol", "deepseek-pro", "chatgpt-astra", "deepseek-flash", "acp:grok:4.6"}) {
 		t.Fatalf("model switch order changed: %#v", got)
 	}
 	for i, choice := range choices {

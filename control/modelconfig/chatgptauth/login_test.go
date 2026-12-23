@@ -1,0 +1,258 @@
+package chatgptauth
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestRegistrationRenewalAndSignOut(t *testing.T) {
+	ctx := t.Context()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	var auth url.Values
+	var issuer string
+	var renewals, revocations atomic.Int32
+	var subject = "subject"
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/.well-known/jwks.json":
+			fmt.Fprintf(w, `{"keys":[{"kid":"fixture","kty":"RSA","n":%q,"e":"AQAB"}]}`, encode(key.N.Bytes()))
+		case "/.well-known/openid-configuration":
+			fmt.Fprintf(w, `{"revocation_endpoint":%q}`, issuer+"/revoke")
+		case "/revoke":
+			if r.FormValue("token") != "rotated" || r.FormValue("client_id") != "issued" || r.FormValue("token_type_hint") != "refresh_token" {
+				t.Error("invalid revocation")
+			}
+			revocations.Add(1)
+		case "/api/accounts/oauth/token":
+			if r.FormValue("client_id") != "issued" || r.FormValue("resource") != resource {
+				t.Error("invalid client or resource")
+			}
+			if r.FormValue("grant_type") == "refresh_token" {
+				if r.FormValue("refresh_token") != "initial" || r.FormValue("scope") != "" {
+					t.Error("bad refresh request")
+				}
+				renewals.Add(1)
+				fmt.Fprint(w, `{"access_token":"new","refresh_token":"rotated","expires_in":3600}`)
+				return
+			}
+			digest := sha256.Sum256([]byte(r.FormValue("code_verifier")))
+			if encode(digest[:]) != auth.Get("code_challenge") || r.FormValue("redirect_uri") != auth.Get("redirect_uri") || r.FormValue("code") != "code" {
+				t.Error("bad exchange")
+			}
+			claims, _ := json.Marshal(map[string]any{"iss": issuer, "aud": "issued", "sub": subject, "exp": time.Now().Add(time.Hour).Unix(), "nonce": auth.Get("nonce")})
+			data := encode([]byte(`{"alg":"RS256","kid":"fixture"}`)) + "." + encode(claims)
+			hash := sha256.Sum256([]byte(data))
+			sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(tokenResponse{AccessToken: "first", RefreshToken: "initial", IDToken: data + "." + encode(sig), Scope: oauthScope, ExpiresIn: 3600})
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	issuer = server.URL
+	path := DefaultCredentialPath(t.TempDir())
+	var host string
+	opts := Options{Issuer: issuer, CredentialPath: path, Headless: func() bool { return false }, BrowserOpener: func(target string) error {
+		u, err := url.Parse(target)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		q := u.Query()
+		if u.Path != "/api/accounts/authorize" || q.Get("resource") != resource || q.Get("nonce") == "" || q.Get("nonce") == auth.Get("nonce") || q.Get("state") == "" || q.Get("code_challenge_method") != "S256" || !hasPermission(q.Get("scope")) {
+			t.Fatal("invalid authorization request")
+		}
+		auth = q
+		mu.Unlock()
+		callback := q.Get("redirect_uri")
+		if !strings.HasPrefix(callback, "http://127.0.0.1:") || !strings.HasSuffix(callback, "/auth/callback") {
+			t.Fatal("invalid callback")
+		}
+		callback += "?code=code&state=" + q.Get("state")
+		if host == "" {
+			host = q.Get("ext_agent_host_id")
+			if host == "" || q.Get("client_id") != dynamicClient || q.Get("agent_name_hint") != "Caelis" {
+				t.Fatal("bad first registration")
+			}
+			callback += "&client_id=issued"
+		} else if q.Get("client_id") != "issued" || q.Has("agent_name_hint") || q.Get("ext_agent_host_id") != host {
+			t.Fatal("registration not reused")
+		}
+		resp, err := http.Get(callback)
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	}}
+	manager, err := NewManager(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := LoginOptions{OpenBrowser: true, CallbackTimeout: 5 * time.Second}
+	if err = manager.EnsureAuthenticated(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
+		t.Fatalf("insecure credentials: %v", info)
+	}
+	saved, err := readStoredCredentials(path)
+	if err != nil || saved.ClientID != "issued" || saved.AccountID != "subject" || !saved.valid() {
+		t.Fatal("credentials not persisted")
+	}
+	if _, err = manager.verifyID(ctx, server.Client(), saved.IDToken, "issued", "wrong"); err == nil {
+		t.Fatal("nonce mismatch accepted")
+	}
+	if _, err = manager.verifyID(ctx, server.Client(), saved.IDToken+"x", "issued", ""); err == nil {
+		t.Fatal("bad signature accepted")
+	}
+	saved.ExpiresAt = 1
+	if err = writeStoredCredentials(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewManager(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, m := range []*Manager{manager, other} {
+		wg.Go(func() {
+			access, err := m.accessToken(ctx, nil)
+			if err != nil || access.token != "new" {
+				t.Errorf("refresh failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if renewals.Load() != 1 {
+		t.Fatal("duplicated refresh")
+	}
+	if err = manager.SignOut(ctx); err != nil || revocations.Load() != 1 || other.HasCredentials(ctx) {
+		t.Fatalf("logout: %v", err)
+	}
+	mu.Lock()
+	subject = "wrong"
+	mu.Unlock()
+	if err = manager.EnsureAuthenticated(ctx, login); err == nil || manager.HasCredentials(ctx) {
+		t.Fatal("identity substitution accepted")
+	}
+	mu.Lock()
+	subject = "subject"
+	mu.Unlock()
+	if err = other.EnsureAuthenticated(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRejectInvalidGrantAndCallback(t *testing.T) {
+	var s storedCredentials
+	if s.install(tokenResponse{AccessToken: "test", RefreshToken: "test", ExpiresIn: 3600, Scope: "openid"}, time.Now()) == nil {
+		t.Fatal("missing direct grant")
+	}
+	for _, query := range []string{"state=wrong&code=abc", "state=ok&error=access_denied&code=abc", "state=ok"} {
+		if parseCallback(httptest.NewRequest("GET", "/?"+query, nil), "ok").err == nil {
+			t.Fatal(query)
+		}
+	}
+	for _, url := range []string{"https://chatgpt.com/backend-api/codex", "https://api.openai.com/v1/files", "http://api.openai.com/v1/models", "https://api.openai.com:8443/v1/models"} {
+		if allowedChatGPTRequest(httptest.NewRequest("GET", url, nil)) {
+			t.Fatal(url)
+		}
+	}
+}
+
+type testAPITransport func(*http.Request) (*http.Response, error)
+
+func (f testAPITransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestAuthenticatedTransportRefreshesOnceAndRetiresRevokedGrant(t *testing.T) {
+	path := DefaultCredentialPath(t.TempDir())
+	saved := storedCredentials{Version: 1, HostID: "host", ClientID: "issued", AccountID: "account", RefreshToken: "refresh", Scope: oauthScope, AccessToken: "old", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	if err := writeStoredCredentials(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	var refreshes atomic.Int32
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/accounts/oauth/token" || r.FormValue("client_id") != "issued" {
+			t.Error("wrong renewal endpoint")
+		}
+		if refreshes.Add(1) == 1 {
+			fmt.Fprint(w, `{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}`)
+			return
+		}
+		if r.FormValue("refresh_token") != "rotated" {
+			t.Error("lost token rotation")
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"code":"refresh_token_invalidated"}}`)
+	}))
+	defer issuer.Close()
+	manager, err := NewManager(Options{CredentialPath: path, Issuer: issuer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	client, err := manager.AuthenticatedClient(&http.Client{Transport: testAPITransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		want := "Bearer old"
+		if calls == 2 {
+			want = "Bearer fresh"
+		}
+		data, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if r.Header.Get("Authorization") != want || err != nil || string(data) != "payload" {
+			t.Error("incorrect replay")
+		}
+		return &http.Response{StatusCode: 401, Body: http.NoBody}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Post(resource+"/responses", "application/json", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 || calls != 2 || refreshes.Load() != 1 {
+		t.Fatal("unexpected retries")
+	}
+	resp, err = client.Get(resource + "/models")
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, ErrReauthenticationRequired) {
+		t.Fatalf("revoked grant: %v", err)
+	}
+	after, err := readStoredCredentials(path)
+	if err != nil || after != saved.registration() || calls != 2 {
+		t.Fatal("revocation must preserve only registration")
+	}
+}

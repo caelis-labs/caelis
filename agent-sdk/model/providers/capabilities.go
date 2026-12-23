@@ -4,7 +4,7 @@ import "github.com/caelis-labs/caelis/agent-sdk/model"
 
 var (
 	_ model.CapabilityProvider = (*openAICompatLLM)(nil)
-	_ model.CapabilityProvider = (*openAICodexLLM)(nil)
+	_ model.CapabilityProvider = (*chatGPTLLM)(nil)
 	_ model.CapabilityProvider = (*openAIResponsesLLM)(nil)
 	_ model.CapabilityProvider = (*xAIResponsesLLM)(nil)
 	_ model.CapabilityProvider = (*anthropicSDKLLM)(nil)
@@ -25,7 +25,7 @@ func (l *xAIResponsesLLM) Capabilities() model.Capabilities {
 	}
 }
 
-func (l *openAICodexLLM) Capabilities() model.Capabilities {
+func (l *chatGPTLLM) Capabilities() model.Capabilities {
 	if l == nil {
 		return model.Capabilities{}
 	}
@@ -34,7 +34,6 @@ func (l *openAICodexLLM) Capabilities() model.Capabilities {
 		Streaming:             true,
 		ParallelToolCalls:     true,
 		ReasoningContinuation: true,
-		AudioInput:            l.audioInput,
 		ImageInput:            l.imageInput,
 	}
 }

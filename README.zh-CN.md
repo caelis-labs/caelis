@@ -35,7 +35,7 @@ caelis
 
 首次启动后：
 
-1. 输入 `/connect`，通过 ChatGPT Codex 登录、配置 API 或本地模型服务，或连接 ACP Agent。
+1. 输入 `/connect`，通过 ChatGPT 登录、配置 API 或本地模型服务，或连接 ACP Agent。
 2. 输入 `/model`，选择主 Agent 使用的模型和推理强度。
 3. 描述一个具体目标，例如：`梳理这个仓库的结构，告诉我如何运行测试。`
 
@@ -82,7 +82,7 @@ caelis
 ## 更多能力
 
 - **仓库工具：** 查看和编辑文件、搜索代码、执行命令，工具请求和审批过程可见。
-- **模型选择：** 在同一个模型选择器中使用 ChatGPT Codex 登录、API 服务、本地模型或 ACP Agent。
+- **模型选择：** 在同一个模型选择器中使用 ChatGPT 登录、API 服务、本地模型或 ACP Agent。
 - **工作空间扩展：** 支持 MCP Server、Skill 和插件；项目级 MCP 配置需要先获得工作空间信任。
   标准 Agent Plugin 与 Claude 插件的安装和兼容边界见[插件指南](docs/plugins.md)。
 - **持久会话：** 从持久化历史恢复对话，保留已经记录的工具结果。
@@ -116,8 +116,8 @@ Caelis 默认使用 `auto-review` 模式，由 Guardian 审查工具请求；无
 如果希望逐项自行审批，使用 `/mode manual`。外部 Agent 保留自身的执行能力，
 Caelis 处理它们通过 ACP 暴露的权限请求。
 
-ChatGPT 订阅登录使用社区兼容的 Codex OAuth 流程，而非 OpenAI 文档承诺的第三方集成。
-浏览器或设备登录后的刷新凭证保存在所选 Store 中，文件权限仅向当前用户开放。
+使用 `/connect chatgpt` 通过 OpenAI 浏览器授权登录。每个 Store 独立保存注册信息和令牌。
+旧 Codex 直连已失效，请重新登录并用 `/model` 选择模型。Codex CLI 的 ACP 连接和 API Key 连接不受影响。
 
 正式版将会话和凭证保存在 `~/.caelis`，开发版默认使用 `~/.caelis-dev/default`。
 凭证文件仅向当前用户开放。`-store-dir` 修改的是数据目录，不是工作空间。

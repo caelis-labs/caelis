@@ -124,7 +124,7 @@ func TestTeamGuardianClassifierShowsProviderOnDuplicateName(t *testing.T) {
 		},
 		modelprofile.ModelProfile{
 			ID: "provider:jev-codex", DisplayName: "Jev", Judgment: true,
-			Backend: modelprofile.Backend{Provider: &modelprofile.ProviderBackend{ModelConfigID: "openai-codex/jev"}},
+			Backend: modelprofile.Backend{Provider: &modelprofile.ProviderBackend{ModelConfigID: "chatgpt/jev"}},
 			Effort:  modelprofile.EffortCapability{DefaultEffort: "none", Choices: []modelprofile.EffortChoice{{Canonical: "none"}}},
 		},
 	)
@@ -132,7 +132,7 @@ func TestTeamGuardianClassifierShowsProviderOnDuplicateName(t *testing.T) {
 	m.handleSubagentOverlayKey(subagentSpecialKey(tea.KeyEnter))
 	m.handleSubagentOverlayKey(subagentSpecialKey(tea.KeyEnter))
 	frame := ansi.Strip(m.renderSubagentOverlay())
-	if !strings.Contains(frame, "magpie") || !strings.Contains(frame, "openai-codex") {
+	if !strings.Contains(frame, "magpie") || !strings.Contains(frame, "chatgpt") {
 		t.Fatalf("Classifier page dropped duplicate-name provider disambiguator:\n%s", frame)
 	}
 }

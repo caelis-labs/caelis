@@ -17,10 +17,10 @@ func TestServerWebSearchTimeoutContract(t *testing.T) {
 	}
 	cases := []providerCase{
 		{
-			name: "openai-codex",
+			name: "chatgpt",
 			build: func(timeout time.Duration, client *http.Client) model.LLM {
-				return newOpenAICodex(Config{
-					Provider:   "openai-codex",
+				return newChatGPT(Config{
+					Provider:   "chatgpt",
 					Model:      "gpt-test",
 					BaseURL:    "https://provider.test",
 					HTTPClient: client,

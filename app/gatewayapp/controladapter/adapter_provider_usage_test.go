@@ -34,7 +34,7 @@ func TestAdapterFullStatusQueriesProviderUsageAndFailsSoft(t *testing.T) {
 			return DoctorStatusProjection{}, nil
 		}},
 		Model: ModelRuntimeDeps{
-			EffectiveAliasFn: func() string { return "openai-codex/gpt-5.6-luna" },
+			EffectiveAliasFn: func() string { return "chatgpt/gpt-5.6-luna" },
 			ConfigFn: func(string) (ModelConfig, bool) {
 				return ModelConfig{ContextWindowTokens: 128_000}, true
 			},
@@ -50,7 +50,7 @@ func TestAdapterFullStatusQueriesProviderUsageAndFailsSoft(t *testing.T) {
 					return providerusage.Snapshot{}, true, errors.New("temporary usage outage")
 				}
 				return providerusage.Snapshot{
-					Provider: "openai-codex", Plan: "pro",
+					Provider: "chatgpt", Plan: "pro",
 					Limits: []providerusage.Limit{{ID: "codex", Windows: []providerusage.Window{{
 						Kind: "primary", UsedPercent: 5, Duration: 7 * 24 * time.Hour,
 					}}}},

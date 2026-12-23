@@ -30,7 +30,7 @@ func TestFactoryPreparesUserAndHistoricalToolImagesForEveryWireFamily(t *testing
 		model.NewTextMessage(model.RoleUser, "continue"),
 	}}
 	original := model.CloneRequest(req)
-	for _, api := range []model.APIType{model.APIOpenAI, model.APIOpenAIResponses, model.APIOpenAICompatible, model.APIOpenRouter, model.APIAnthropic, model.APIAnthropicCompatible, model.APIDeepSeek, model.APIMiniMax, model.APIMimo, model.APIVolcengine, model.APIVolcengineCoding, model.APIGemini, model.APIOllama, model.APIOpenAICodex, model.APIXAIResponses} {
+	for _, api := range []model.APIType{model.APIOpenAI, model.APIOpenAIResponses, model.APIOpenAICompatible, model.APIOpenRouter, model.APIAnthropic, model.APIAnthropicCompatible, model.APIDeepSeek, model.APIMiniMax, model.APIMimo, model.APIVolcengine, model.APIVolcengineCoding, model.APIGemini, model.APIOllama, model.APIChatGPT, model.APIXAIResponses} {
 		t.Run(string(api), func(t *testing.T) {
 			requests := 0
 			server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +64,7 @@ func TestFactoryPreparesUserAndHistoricalToolImagesForEveryWireFamily(t *testing
 				case strings.HasSuffix(r.URL.Path, "/api/chat"):
 					_, _ = fmt.Fprint(w, `{"model":"test-model","message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop"}`)
 				case strings.HasSuffix(r.URL.Path, "/responses"):
-					if api == model.APIOpenAICodex || api == model.APIXAIResponses {
+					if api == model.APIChatGPT || api == model.APIXAIResponses {
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp\",\"model\":\"test-model\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n")
 					} else {
@@ -80,7 +80,7 @@ func TestFactoryPreparesUserAndHistoricalToolImagesForEveryWireFamily(t *testing
 			if api == model.APIDeepSeek {
 				cfg.BaseURL += "/anthropic"
 			}
-			if api == model.APIOpenAICodex || api == model.APIXAIResponses {
+			if api == model.APIChatGPT || api == model.APIXAIResponses {
 				cfg.Auth.Type = model.AuthOAuthToken
 			}
 			llm, err := New(cfg)
@@ -131,7 +131,7 @@ func wireInlineImages(value any) []string {
 }
 
 func TestFactoryDoesNotRetryPermanentImageHTTPFailures(t *testing.T) {
-	for _, api := range []model.APIType{model.APIOpenAIResponses, model.APIOpenAICompatible, model.APIAnthropic, model.APIGemini, model.APIOllama, model.APIOpenAICodex, model.APIXAIResponses} {
+	for _, api := range []model.APIType{model.APIOpenAIResponses, model.APIOpenAICompatible, model.APIAnthropic, model.APIGemini, model.APIOllama, model.APIChatGPT, model.APIXAIResponses} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%v", api, stream), func(t *testing.T) {
 				requests := 0
@@ -143,7 +143,7 @@ func TestFactoryDoesNotRetryPermanentImageHTTPFailures(t *testing.T) {
 				}))
 				defer server.Close()
 				cfg := Config{API: api, Model: "test-model", BaseURL: server.URL, HTTPClient: server.Client(), Auth: AuthConfig{Token: "synthetic"}, Retry: model.RetryConfig{MaxRetries: 2, BaseDelay: time.Nanosecond, MaxDelay: time.Nanosecond}}
-				if api == model.APIOpenAICodex || api == model.APIXAIResponses {
+				if api == model.APIChatGPT || api == model.APIXAIResponses {
 					cfg.Auth.Type = model.AuthOAuthToken
 				}
 				llm, err := New(cfg)
@@ -163,7 +163,7 @@ func TestFactoryDoesNotRetryPermanentImageHTTPFailures(t *testing.T) {
 }
 
 func TestFactoryDoesNotRetryPermanentImageResponsesEvents(t *testing.T) {
-	for _, api := range []model.APIType{model.APIOpenAIResponses, model.APIOpenAICodex, model.APIXAIResponses} {
+	for _, api := range []model.APIType{model.APIOpenAIResponses, model.APIChatGPT, model.APIXAIResponses} {
 		for _, event := range []string{
 			`{"type":"response.failed","response":{"status":"failed","error":{"code":"image_too_large"}}}`,
 			`{"type":"error","code":"unsupported_image"}`,

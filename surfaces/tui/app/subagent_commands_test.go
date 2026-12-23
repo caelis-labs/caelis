@@ -160,7 +160,7 @@ func TestProfileSlashDescriptionIncludesBoundProviderModelAndEffort(t *testing.T
 		},
 		Profile: testProviderModelProfile(),
 	})
-	for _, want := range []string{"General implementation", "openai-codex/gpt-5.6-sol", "[high]"} {
+	for _, want := range []string{"General implementation", "chatgpt/gpt-5.6-sol", "[high]"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("profile detail = %q, want %q", detail, want)
 		}
@@ -192,8 +192,8 @@ func subagentTestStatus() agentbinding.Status {
 
 func testProviderModelProfile() modelprofile.ModelProfile {
 	return modelprofile.ModelProfile{
-		ID: "provider:sol", DisplayName: "openai-codex/gpt-5.6-sol",
-		Backend: modelprofile.Backend{Provider: &modelprofile.ProviderBackend{ModelConfigID: "openai-codex/gpt-5.6-sol"}},
+		ID: "provider:sol", DisplayName: "chatgpt/gpt-5.6-sol",
+		Backend: modelprofile.Backend{Provider: &modelprofile.ProviderBackend{ModelConfigID: "chatgpt/gpt-5.6-sol"}},
 		Effort: modelprofile.EffortCapability{DefaultEffort: "high", Choices: []modelprofile.EffortChoice{
 			{Canonical: "low", WireValue: "low"}, {Canonical: "high", WireValue: "high"}, {Canonical: "xhigh", WireValue: "xhigh"},
 		}},

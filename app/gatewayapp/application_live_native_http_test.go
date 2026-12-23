@@ -17,13 +17,13 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/surfaces/headless"
 )
 
-// This opt-in sends only synthetic application work to one configured Codex
+// This opt-in sends only synthetic application work to one configured ChatGPT
 // provider. Configuration and credentials are copied into a disposable Store;
 // the user's Sessions and credential manager are never opened or mutated.
 func TestApplicationLiveNativeHTTP(t *testing.T) {
@@ -53,7 +53,7 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 		}
 	}
 	if selected.ID == "" {
-		t.Fatalf("configured Codex model %q is missing", alias)
+		t.Fatalf("configured ChatGPT model %q is missing", alias)
 	}
 	root := t.TempDir()
 	store, workspace := filepath.Join(root, "store"), filepath.Join(root, "应用 空 格")
@@ -67,8 +67,8 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 	modelConfig.ProviderEndpoints = nil
 	for _, endpoint := range doc.Models.ProviderEndpoints {
 		if endpoint.ID == selected.ProviderEndpointID {
-			if endpoint.Provider != "openai-codex" || endpoint.CredentialRef != modelconfig.CodexOAuthCredentialRef {
-				t.Fatal("live fixture requires an OAuth Codex endpoint")
+			if endpoint.Provider != "chatgpt" || endpoint.CredentialRef != modelconfig.ChatGPTOAuthCredentialRef {
+				t.Fatal("live fixture requires an OAuth ChatGPT endpoint")
 			}
 			modelConfig.ProviderEndpoints = append(modelConfig.ProviderEndpoints, endpoint)
 		}
@@ -80,7 +80,7 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 	// the requested work never starts a child Session.
 	provider, ok := modelprofile.Lookup(doc.ModelProfiles, modelprofile.BuildProviderID(selected.ID))
 	if !ok {
-		t.Fatalf("configured Codex model %q lacks a provider profile", alias)
+		t.Fatalf("configured ChatGPT model %q lacks a provider profile", alias)
 	}
 	raw, err := json.Marshal(gatewayapp.AppConfig{
 		SchemaVersion: doc.SchemaVersion,
@@ -93,11 +93,11 @@ func TestApplicationLiveNativeHTTP(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "config.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	credential, err := os.ReadFile(codexauth.DefaultCredentialPath(source))
+	credential, err := os.ReadFile(chatgptauth.DefaultCredentialPath(source))
 	if err != nil {
 		t.Fatal(err)
 	}
-	credentialPath := codexauth.DefaultCredentialPath(store)
+	credentialPath := chatgptauth.DefaultCredentialPath(store)
 	if err := os.MkdirAll(filepath.Dir(credentialPath), 0700); err != nil {
 		t.Fatal(err)
 	}

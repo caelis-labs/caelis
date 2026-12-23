@@ -166,7 +166,7 @@ one idle generation at a time and drops overlapping opportunities.
 Eligibility requires at least two completed Turns and 16k estimated delta tokens,
 a known context window at least half full but below the ordinary compaction
 watermark, complete tool-call/result batches, and unchanged source/configuration.
-Requests on Codex-named channels, including Magpie Codex routes, are treated as
+ChatGPT requests and Codex-named channels, including Magpie Codex routes, are treated as
 `NeverExpires` and skipped. Other channels use a five-minute freshness assumption
 with a 30-second margin, measured from dispatch; clock discontinuities also skip
 work. This is not a cache-hit guarantee or a provider allowlist.

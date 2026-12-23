@@ -1,4 +1,4 @@
-package codexauth
+package chatgptauth
 
 import (
 	"encoding/json"
@@ -14,6 +14,10 @@ import (
 const credentialSchemaVersion = 1
 
 type storedCredentials struct {
+	HostID       string `json:"host_id"`
+	ClientID     string `json:"client_id"`
+	Scope        string `json:"scope,omitempty"`
+	IDToken      string `json:"id_token,omitempty"`
 	Version      int    `json:"version"`
 	RefreshToken string `json:"refresh_token"`
 	AccountID    string `json:"account_id"`
@@ -34,27 +38,28 @@ func (s storedCredentials) normalized() storedCredentials {
 	return s
 }
 
+func (s storedCredentials) registration() storedCredentials {
+	return storedCredentials{Version: credentialSchemaVersion, HostID: s.HostID, ClientID: s.ClientID, AccountID: s.AccountID}
+}
+
 func (s storedCredentials) valid() bool {
 	s = s.normalized()
-	return s.Version == credentialSchemaVersion && s.RefreshToken != "" && s.AccountID != ""
+	return s.Version == credentialSchemaVersion && s.HostID != "" && s.ClientID != "" && s.ClientID != dynamicClient && s.RefreshToken != "" && s.AccountID != "" && hasPermission(s.Scope)
 }
 
 func (m *Manager) loadStoredLocked() error {
-	if m.loaded && m.stored.valid() {
-		return nil
-	}
+	m.access = accessCredentials{}
 	stored, err := readStoredCredentials(m.credentialPath)
 	if errors.Is(err, os.ErrNotExist) {
-		m.loaded = true
 		m.stored = storedCredentials{}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	m.loaded = true
+
 	m.stored = stored
-	if access := accessCredentialsFromStored(stored); access.usableAt(m.now(), refreshSkew) {
+	if access := accessCredentialsFromStored(stored); stored.valid() && access.token != m.rejectedAccessToken && access.usableAt(m.now(), refreshSkew) {
 		m.access = access
 	}
 	return nil
@@ -74,32 +79,35 @@ func readStoredCredentials(path string) (storedCredentials, error) {
 	if err != nil {
 		return storedCredentials{}, err
 	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return storedCredentials{}, fmt.Errorf("chatgptauth: credentials must be owner-only")
+	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return storedCredentials{}, fmt.Errorf("codexauth: credential path is not a regular file")
+		return storedCredentials{}, fmt.Errorf("chatgptauth: credential path is not a regular file")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return storedCredentials{}, fmt.Errorf("codexauth: read credentials: %w", err)
+		return storedCredentials{}, fmt.Errorf("chatgptauth: read credentials: %w", err)
 	}
 	var stored storedCredentials
 	if err := json.Unmarshal(data, &stored); err != nil {
-		return storedCredentials{}, fmt.Errorf("codexauth: decode credentials: %w", errors.Join(ErrReauthenticationRequired, err))
+		return storedCredentials{}, fmt.Errorf("chatgptauth: decode credentials: %w", errors.Join(ErrReauthenticationRequired, err))
 	}
 	stored = stored.normalized()
-	if !stored.valid() {
-		return storedCredentials{}, fmt.Errorf("codexauth: credential file is incomplete or unsupported: %w", ErrReauthenticationRequired)
+	if stored.HostID == "" || stored.Version != credentialSchemaVersion || stored.ClientID == dynamicClient {
+		return storedCredentials{}, fmt.Errorf("chatgptauth: credential file is incomplete or unsupported: %w", ErrReauthenticationRequired)
 	}
 	return stored, nil
 }
 
 func writeStoredCredentials(path string, stored storedCredentials) error {
 	stored = stored.normalized()
-	if !stored.valid() {
-		return fmt.Errorf("codexauth: refusing to persist incomplete credentials")
+	if stored.HostID == "" || stored.Version != credentialSchemaVersion || stored.ClientID == dynamicClient {
+		return fmt.Errorf("chatgptauth: refusing to persist incomplete credentials")
 	}
 	data, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
-		return fmt.Errorf("codexauth: encode credentials: %w", err)
+		return fmt.Errorf("chatgptauth: encode credentials: %w", err)
 	}
 	data = append(data, '\n')
 	if err := ensureCredentialDirectory(path); err != nil {
@@ -108,7 +116,7 @@ func writeStoredCredentials(path string, stored storedCredentials) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".auth.json.*.tmp")
 	if err != nil {
-		return fmt.Errorf("codexauth: create credential temporary file: %w", err)
+		return fmt.Errorf("chatgptauth: create credential temporary file: %w", err)
 	}
 	tmpPath := tmp.Name()
 	committed := false
@@ -119,40 +127,40 @@ func writeStoredCredentials(path string, stored storedCredentials) error {
 	}()
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("codexauth: secure credential temporary file: %w", err)
+		return fmt.Errorf("chatgptauth: secure credential temporary file: %w", err)
 	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("codexauth: write credentials: %w", err)
+		return fmt.Errorf("chatgptauth: write credentials: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("codexauth: sync credentials: %w", err)
+		return fmt.Errorf("chatgptauth: sync credentials: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("codexauth: close credentials: %w", err)
+		return fmt.Errorf("chatgptauth: close credentials: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("codexauth: commit credentials: %w", err)
+		return fmt.Errorf("chatgptauth: commit credentials: %w", err)
 	}
 	committed = true
 	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("codexauth: secure credential file: %w", err)
+		return fmt.Errorf("chatgptauth: secure credential file: %w", err)
 	}
 	// Directory fsync makes the rename durable on Unix. Windows does not
 	// support syncing a directory handle through os.File.Sync.
 	if runtime.GOOS != "windows" {
 		directory, err := os.Open(dir)
 		if err != nil {
-			return fmt.Errorf("codexauth: open credential directory for sync: %w", err)
+			return fmt.Errorf("chatgptauth: open credential directory for sync: %w", err)
 		}
 		syncErr := directory.Sync()
 		closeErr := directory.Close()
 		if syncErr != nil {
-			return fmt.Errorf("codexauth: sync credential directory: %w", syncErr)
+			return fmt.Errorf("chatgptauth: sync credential directory: %w", syncErr)
 		}
 		if closeErr != nil {
-			return fmt.Errorf("codexauth: close credential directory: %w", closeErr)
+			return fmt.Errorf("chatgptauth: close credential directory: %w", closeErr)
 		}
 	}
 	return nil
@@ -161,10 +169,13 @@ func writeStoredCredentials(path string, stored storedCredentials) error {
 func ensureCredentialDirectory(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("codexauth: create credential directory: %w", err)
+		return fmt.Errorf("chatgptauth: create credential directory: %w", err)
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return errors.New("chatgptauth: expected a private credential directory")
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("codexauth: secure credential directory: %w", err)
+		return fmt.Errorf("chatgptauth: secure credential directory: %w", err)
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +37,7 @@ func AuthenticateProvider(ctx context.Context, req AuthenticateRequest) error {
 	if template.AuthFlow == "" {
 		return nil
 	}
-	if template.AuthFlow == AuthFlowCodexOAuth || template.AuthFlow == AuthFlowGrokOAuth {
+	if template.AuthFlow == AuthFlowChatGPTOAuth || template.AuthFlow == AuthFlowGrokOAuth {
 		return fmt.Errorf("modelconfig: %s authentication must be provided by the Control host", template.Provider)
 	}
 	return fmt.Errorf("modelconfig: provider %q has unsupported authentication flow %q", template.Provider, template.AuthFlow)
@@ -82,6 +83,8 @@ const DefaultProviderRequestTimeoutSeconds = 600
 
 // ConnectOptions supplies runtime facts needed while assembling a connection.
 type ConnectOptions struct {
+	// ChatGPTModels resolves the newly authenticated account before accepting selections.
+	ChatGPTModels   func(context.Context) ([]SelectableModel, error)
 	HasReusableAuth func(context.Context, string, string) bool
 	Authenticate    AuthenticateFunc
 	// ResolveDiscoveryToken reads an already validated retained credential for an
@@ -109,6 +112,9 @@ type ModelDefaults struct {
 // reports whether the selected source declares image-input support or
 // non-support for this exact model.
 type SelectableModel struct {
+	// RequiresSignIn keeps already configured choices available for reauthorization.
+	RequiresSignIn bool
+	DisplayName    string
 	// Judgment identifies a model whose declared protocol evaluates typed questions.
 	Judgment         bool
 	Name             string
@@ -137,6 +143,9 @@ func ResolveModelDefaultsForEndpoint(provider string, baseURL string, modelName 
 	}
 	if !known {
 		caps = modelcatalog.DefaultModelCapabilities()
+		if template.API == model.APIChatGPT {
+			imageInput = boolPointer(false)
+		}
 		if template.DefaultContextWindowTokens > 0 {
 			caps.ContextWindowTokens = template.DefaultContextWindowTokens
 		}
@@ -248,6 +257,13 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		timeout = DefaultProviderRequestTimeoutSeconds * time.Second
 	}
 	var discovered []SelectableModel
+	if template.API == model.APIChatGPT && opts.ChatGPTModels != nil {
+		var err error
+		discovered, err = opts.ChatGPTModels(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if template.Provider == "magpie" {
 		discoveryToken := req.APIKey
 		if discoveryToken == "" && reusableAuth && opts.ResolveDiscoveryToken != nil {
@@ -270,6 +286,19 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		defaults, err := ResolveModelDefaultsForEndpoint(template.Label, req.BaseURL, selection.Name)
 		if err != nil {
 			return nil, err
+		}
+		if template.API == model.APIChatGPT && opts.ChatGPTModels != nil {
+			found := false
+			for _, entry := range discovered {
+				if entry.Name == selection.Name {
+					defaults = entry.Defaults
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("model %q unavailable for this ChatGPT account; reopen /connect chatgpt", selection.Name)
+			}
 		}
 		if template.Provider == "magpie" {
 			found := false
@@ -303,6 +332,13 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		maxOutput := selection.MaxOutputTokens
 		if maxOutput <= 0 {
 			maxOutput = defaults.MaxOutputTokens
+		}
+		if template.API == model.APIChatGPT && opts.ChatGPTModels != nil {
+			for _, effort := range append(slices.Clone(selection.ReasoningLevels), selection.ReasoningEffort) {
+				if effort != "" && effort != "none" && !modelcatalog.SupportsReasoningEffortList(defaults.ReasoningLevels, effort) {
+					return nil, fmt.Errorf("ChatGPT model %q does not support effort %q", modelName, effort)
+				}
+			}
 		}
 		reasoningLevels := defaults.ReasoningLevels
 		reasoningMode := defaults.ReasoningMode
@@ -439,8 +475,11 @@ func validateConnectRequest(template ProviderTemplate, req ConnectRequest, reusa
 			return fmt.Errorf("base URL is invalid; use a full URL such as %s", template.DefaultBaseURL)
 		}
 	}
-	if template.AuthFlow == AuthFlowCodexOAuth && NormalizeBaseURL(req.BaseURL) != NormalizeBaseURL(template.DefaultBaseURL) {
-		return fmt.Errorf("modelconfig: codex OAuth requires the maintained endpoint %s", template.DefaultBaseURL)
+	if template.AuthFlow == AuthFlowChatGPTOAuth && (req.APIKey != "" || req.AuthType != "" && req.AuthType != string(model.AuthOAuthToken)) {
+		return fmt.Errorf("ChatGPT requires browser OAuth")
+	}
+	if template.AuthFlow == AuthFlowChatGPTOAuth && NormalizeBaseURL(req.BaseURL) != NormalizeBaseURL(template.DefaultBaseURL) {
+		return fmt.Errorf("modelconfig: chatgpt OAuth requires the maintained endpoint %s", template.DefaultBaseURL)
 	}
 	if template.AuthFlow == AuthFlowGrokOAuth && NormalizeBaseURL(req.BaseURL) != NormalizeBaseURL(template.DefaultBaseURL) {
 		return fmt.Errorf("modelconfig: grok OAuth requires the maintained endpoint %s", template.DefaultBaseURL)
@@ -468,8 +507,8 @@ func connectAuthType(template ProviderTemplate, endpoint EndpointTemplate, hasEn
 }
 
 func credentialRefForTemplate(template ProviderTemplate) string {
-	if template.AuthFlow == AuthFlowCodexOAuth {
-		return CodexOAuthCredentialRef
+	if template.AuthFlow == AuthFlowChatGPTOAuth {
+		return ChatGPTOAuthCredentialRef
 	}
 	if template.AuthFlow == AuthFlowGrokOAuth {
 		return GrokOAuthCredentialRef

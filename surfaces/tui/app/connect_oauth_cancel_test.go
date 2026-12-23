@@ -15,7 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/httpclient"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/grokauth"
 	"github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
@@ -35,7 +35,7 @@ func (s *waitingOAuthConnectService) Connect(ctx context.Context, config control
 }
 
 func TestConnectWizardCancelsWaitingOAuth(t *testing.T) {
-	for _, provider := range []string{"codex", "grok"} {
+	for _, provider := range []string{"chatgpt", "grok"} {
 		for _, exit := range []string{"esc", "close", "before dispatch"} {
 			t.Run(provider+"/"+exit, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -46,15 +46,15 @@ func TestConnectWizardCancelsWaitingOAuth(t *testing.T) {
 				headless := func() bool { return false }
 				stateDir := t.TempDir()
 				var authenticate func(context.Context) error
-				if provider == "codex" {
-					manager, err := codexauth.NewManager(codexauth.Options{
-						CredentialPath: codexauth.DefaultCredentialPath(stateDir), Headless: headless, Listen: listen, BrowserOpener: opener,
+				if provider == "chatgpt" {
+					manager, err := chatgptauth.NewManager(chatgptauth.Options{
+						CredentialPath: chatgptauth.DefaultCredentialPath(stateDir), Headless: headless, Listen: listen, BrowserOpener: opener,
 					})
 					if err != nil {
 						t.Fatal(err)
 					}
 					authenticate = func(ctx context.Context) error {
-						return manager.EnsureAuthenticated(ctx, codexauth.LoginOptions{OpenBrowser: true})
+						return manager.EnsureAuthenticated(ctx, chatgptauth.LoginOptions{OpenBrowser: true})
 					}
 				} else {
 					manager, err := grokauth.NewManager(grokauth.Options{

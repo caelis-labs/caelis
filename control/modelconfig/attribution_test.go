@@ -17,7 +17,7 @@ func TestBuildModelSendsProductAttribution(t *testing.T) {
 		referer, title, originator string
 	}{
 		{"openrouter", "/chat/completions", chat, model.APIOpenRouter, model.AuthAPIKey, "https://github.com/caelis-labs/caelis", "Caelis", ""},
-		{"openai-codex", "/responses", responses, model.APIOpenAICodex, model.AuthOAuthToken, "", "", "caelis"},
+		{"chatgpt", "/responses", responses, model.APIChatGPT, model.AuthOAuthToken, "", "", "caelis"},
 		{"xai", "/responses", responses, model.APIXAIResponses, model.AuthOAuthToken, "", "", ""},
 	} {
 		t.Run(tt.provider, func(t *testing.T) {

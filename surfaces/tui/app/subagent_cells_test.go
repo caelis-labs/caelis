@@ -93,11 +93,11 @@ func TestTeamPickerMouseEditsEffortAndAppliesModel(t *testing.T) {
 	alternate := testProviderModelProfile()
 	alternate.ID, alternate.DisplayName = "provider:flash", "deepseek/deepseek-flash"
 	m.subagentOverlay.status.Targets = append(m.subagentOverlay.status.Targets, alternate)
-	clickTeamText(t, m, "orbit", "openai-codex")
+	clickTeamText(t, m, "orbit", "chatgpt")
 	if m.subagentOverlay.page != subagentPageBinding {
 		t.Fatal("single click did not open model picker")
 	}
-	clickTeamText(t, m, "openai-codex", "›")
+	clickTeamText(t, m, "chatgpt", "›")
 	if m.currentSubagentRow().binding.Effort != "xhigh" || m.subagentOverlay.pending {
 		t.Fatal("effort click applied or missed draft")
 	}
@@ -141,7 +141,7 @@ func TestTeamCellFocusLightTheme(t *testing.T) {
 	uv.NewStyledString(frame).Draw(screen, screen.Bounds())
 	y := g.rows[m.subagentOverlay.index] - g.y
 	line := strings.Split(ansi.Strip(frame), "\n")[y]
-	if !strings.Contains(line, "openai-codex/gpt-5.6-sol [xhigh]") {
+	if !strings.Contains(line, "chatgpt/gpt-5.6-sol [xhigh]") {
 		t.Fatalf("effort is separated from the model: %q", line)
 	}
 	right := g.width - 3
@@ -149,7 +149,7 @@ func TestTeamCellFocusLightTheme(t *testing.T) {
 		t.Fatal("selection stops short of the divider edge")
 	}
 	var colors []color.Color
-	for _, value := range []string{"openai-codex", "[xhigh]", "Tool approvals"} {
+	for _, value := range []string{"chatgpt", "[xhigh]", "Tool approvals"} {
 		column := strings.Index(line, value)
 		if column < 0 {
 			t.Fatalf("selected Guardian row omitted %q: %q", value, line)

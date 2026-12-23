@@ -38,7 +38,7 @@ caelis
 
 On first launch:
 
-1. Run `/connect` to sign in with ChatGPT Codex, configure an API or local
+1. Run `/connect` to sign in with ChatGPT, configure an API or local
    model provider, or connect an ACP agent.
 2. Use `/model` to choose the main agent's model and reasoning effort.
 3. Ask for a concrete outcome: `Map this repository and explain how to run its tests.`
@@ -94,7 +94,7 @@ requirements and delivery guarantees.
 
 - **Repository tools:** inspect and edit files, search code, and run commands
   with visible tool requests and approval modes.
-- **Model choice:** ChatGPT Codex sign-in, API-key and local providers, and
+- **Model choice:** ChatGPT sign-in, API-key and local providers, and
   ACP agents in one model picker.
 - **Workspace extensions:** MCP servers, skills, and plugins; project MCP
   configuration requires workspace trust. [Install standard Agent Plugins and
@@ -149,9 +149,10 @@ closed when it cannot make a valid decision. Use `/mode manual` when you want to
 approve each request yourself. External agents retain their own execution
 capabilities; Caelis handles the permission requests they expose through ACP.
 
-ChatGPT subscription access uses a community-compatible Codex OAuth flow rather
-than a documented third-party OpenAI integration. Browser or device login stores
-the refresh credential in the selected Store with private file permissions.
+Use `/connect chatgpt` to sign in through OpenAI's browser flow. Each Store
+keeps its own private registration and tokens. Direct Codex connections have
+expired. Sign in again and select a model with `/model`. Codex CLI over ACP
+and API-key connections are independent.
 
 Release builds store Sessions and credentials under `~/.caelis`; development
 builds default to `~/.caelis-dev/default`. Credential files are private to the

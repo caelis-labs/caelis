@@ -28,7 +28,7 @@ import (
 	acptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/memorybinding"
 	"github.com/caelis-labs/caelis/control/modelconfig"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelconfig/grokauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/providerusage"
@@ -460,8 +460,8 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		}
 		return nil, err
 	}
-	codexAuth, err := codexauth.NewManager(codexauth.Options{
-		CredentialPath: codexauth.DefaultCredentialPath(storeDir),
+	chatGPTAuth, err := chatgptauth.NewManager(chatgptauth.Options{
+		CredentialPath: chatgptauth.DefaultCredentialPath(storeDir),
 	})
 	if err != nil {
 		return nil, err
@@ -473,8 +473,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		return nil, err
 	}
 	providerUsage := providerusage.NewRegistry(map[string]providerusage.Reader{
-		"openai-codex": codexAuth,
-		"xai":          grokAuth,
+		"xai": grokAuth,
 	})
 	lookup, err := newModelLookupFromDocument(doc, cfg.ContextWindow)
 	if err != nil {
@@ -499,11 +498,11 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 			return nil, err
 		}
 		switch {
-		case strings.EqualFold(modelCfg.Provider, "openai-codex") && modelCfg.CredentialRef == modelconfig.CodexOAuthCredentialRef:
-			if modelconfig.NormalizeBaseURL(modelCfg.BaseURL) != modelconfig.NormalizeBaseURL(modelconfig.CodexOAuthBaseURL) {
-				return nil, fmt.Errorf("gatewayapp: codex OAuth requires the maintained endpoint %s", modelconfig.CodexOAuthBaseURL)
+		case strings.EqualFold(modelCfg.Provider, "chatgpt") && modelCfg.CredentialRef == modelconfig.ChatGPTOAuthCredentialRef:
+			if modelconfig.NormalizeBaseURL(modelCfg.BaseURL) != modelconfig.NormalizeBaseURL(modelconfig.ChatGPTOAuthBaseURL) {
+				return nil, fmt.Errorf("gatewayapp: chatgpt OAuth requires the maintained endpoint %s", modelconfig.ChatGPTOAuthBaseURL)
 			}
-			return codexAuth.AuthenticatedClient(modelCfg.HTTPClient)
+			return chatGPTAuth.AuthenticatedClient(modelCfg.HTTPClient)
 		case strings.EqualFold(modelCfg.Provider, "xai") && modelCfg.CredentialRef == modelconfig.GrokOAuthCredentialRef:
 			if modelconfig.NormalizeBaseURL(modelCfg.BaseURL) != modelconfig.NormalizeBaseURL(modelconfig.GrokOAuthBaseURL) {
 				return nil, fmt.Errorf("gatewayapp: grok OAuth requires the maintained endpoint %s", modelconfig.GrokOAuthBaseURL)
@@ -565,7 +564,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 				controlFeeds:            controlFeeds,
 				controlFeedLifecycle:    controlFeeds,
 				approvalRecovery:        approvalRecovery,
-				codexAuth:               codexAuth,
+				chatGPTAuth:             chatGPTAuth,
 				grokAuth:                grokAuth,
 				apiKeyCredentials:       apiKeyCredentials,
 				providerUsage:           providerUsage,

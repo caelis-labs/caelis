@@ -17,7 +17,7 @@ import (
 
 	"github.com/caelis-labs/caelis/app/gatewayapp"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/internal/gatewayapptest"
 )
 
@@ -383,18 +383,18 @@ func isolatedGuardianE2EStore(t *testing.T) string {
 	} else if !os.IsNotExist(err) {
 		t.Fatalf("read credential directory: %v", err)
 	}
-	sourceCredentialPath := codexauth.DefaultCredentialPath(sourceRoot)
+	sourceCredentialPath := chatgptauth.DefaultCredentialPath(sourceRoot)
 	credential, err := os.ReadFile(sourceCredentialPath)
 	if err != nil && !os.IsNotExist(err) {
-		t.Fatalf("read Codex OAuth credential: %v", err)
+		t.Fatalf("read ChatGPT OAuth credential: %v", err)
 	}
 	if err == nil {
-		destinationCredentialPath := codexauth.DefaultCredentialPath(root)
+		destinationCredentialPath := chatgptauth.DefaultCredentialPath(root)
 		if err := os.MkdirAll(filepath.Dir(destinationCredentialPath), 0o700); err != nil {
-			t.Fatalf("create isolated Codex credential directory: %v", err)
+			t.Fatalf("create isolated ChatGPT credential directory: %v", err)
 		}
 		if err := os.WriteFile(destinationCredentialPath, credential, 0o600); err != nil {
-			t.Fatalf("write isolated Codex OAuth credential: %v", err)
+			t.Fatalf("write isolated ChatGPT OAuth credential: %v", err)
 		}
 	}
 	return root

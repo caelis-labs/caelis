@@ -147,6 +147,7 @@ func decodeCurrentAppConfig(data []byte) (AppConfig, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return AppConfig{}, fmt.Errorf("gatewayapp: decode app config: %w", err)
 	}
+	discardRetiredCodex(&doc)
 	if err := validateCurrentRecordIdentities(doc); err != nil {
 		return AppConfig{}, err
 	}
@@ -275,6 +276,7 @@ func (s *Store) saveUnlocked(doc AppConfig, previous []byte, migratingLegacy boo
 	if doc.SchemaVersion != SchemaVersionV2 {
 		return fmt.Errorf("gatewayapp: unsupported AppConfig schema version %d", doc.SchemaVersion)
 	}
+	discardRetiredCodex(&doc)
 	if err := validateCurrentRecordIdentities(doc); err != nil {
 		return err
 	}

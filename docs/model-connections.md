@@ -36,7 +36,7 @@ and the configuration revision on writes.
 
 ## Connection presets and model discovery
 
-The native presets are `codex`, `grok`, `deepseek` and `xiaomi` (MiMo).
+The native presets are `chatgpt`, `grok`, `deepseek` and `xiaomi` (MiMo).
 `magpie` and `ollama` discover models from the selected local gateway.
 `custom` supports Responses, Chat Completions, Anthropic Messages, System One
 and Decisions. External ACP Agent onboarding remains separate.
@@ -56,11 +56,40 @@ uses that complete configuration without fetching another model directory.
 A failed gateway discovery fails the connection instead of publishing a guessed
 catalog. An existing configuration remains readable while its gateway is offline.
 
+### ChatGPT subscription
+
+Run `/connect chatgpt` and authorize Caelis in a browser on the Host. The
+callback uses a temporary IPv4 loopback listener. Each Store keeps one account,
+a stable host ID and a registered client ID in private `providers/chatgpt/auth.json`.
+Renewal checks the same identity. Removing the last ChatGPT model through
+`/disconnect` revokes the refresh token and clears local tokens while retaining
+the registration. If revocation cannot be confirmed, disconnect Caelis in
+ChatGPT settings.
+
+Before login, the picker offers bundled suggestions. Once authorized, Caelis
+reads `GET /v1/models` for this grant without a shared cache. Only entries with
+`visibility: list` appear, in server order. The label uses `display_name` and
+the request uses `slug`. Connecting checks availability again. If a suggestion
+is unavailable, reopen the picker to see the account list. Reported limits,
+input modalities and reasoning levels override bundled defaults. New variants
+inherit no optional capabilities by name. Dated snapshots can inherit defaults.
+
+Inference uses streaming `/v1/responses` with `store: false`. Each turn sends
+history, encrypted reasoning when available, and tool results by call ID.
+Local and MCP functions share the `caelis` namespace. Hosted web search reads
+streamed output items and citations even when the final output array is empty.
+
+Old direct `codex` and `openai-codex` connections are invalid. Caelis drops
+their configuration on load and leaves old credentials untouched. Sign in
+again and use `/model` to select a replacement in an affected Session. The
+Codex CLI ACP adapter and gateway model IDs such as `codex/gpt-6-luna` remain
+independent.
+
 ### Maintaining native models
 
 [The native catalog](../control/modelcatalog/catalog.json) is the single editable
-source for recommendation order, limits, image input, reasoning controls and
-request-speed choices. Entries use the connection namespace (`openai-codex`,
+source for offline recommendation order, limits, image input, reasoning controls and
+request-speed choices. Entries use the connection namespace (`chatgpt`,
 `xai`, `deepseek` or `xiaomi`) and the upstream model ID. The most specific model
 prefix wins within that namespace. Custom and gateway endpoints do not inherit
 metadata from an upstream vendor name.
@@ -80,7 +109,7 @@ model to accept refreshed defaults. Explicit model settings and Runtime context
 window overrides retain their precedence. The context window is not a compaction
 threshold: Runtime subtracts its output reserve and safety margin first.
 
-Codex entries use the subscription catalog rather than public API limits. Its
+ChatGPT entries use the subscription catalog rather than public API limits. Its
 `context_window` is reduced by the upstream effective-context percentage (95%
 when omitted): Terra's 500,000 becomes 475,000, while Sol's 272,000 becomes
 258,400. The 32,768 output budget is a Caelis default; an omitted `max_output`
@@ -92,7 +121,7 @@ Use these first-party sources when maintaining the native directory:
 
 | Provider | Capability sources |
 | --- | --- |
-| Codex | [Bundled models](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json), [effective-context definition](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs), [model availability](https://developers.openai.com/codex/models) |
+| ChatGPT | [Sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference), [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) |
 | xAI | [Grok models](https://docs.x.ai/developers/models), [release notes](https://docs.x.ai/developers/release-notes) |
 | DeepSeek | [Model details](https://api-docs.deepseek.com/quick_start/pricing/), [reasoning controls](https://api-docs.deepseek.com/guides/thinking_mode/), [output ceiling](https://api-docs.deepseek.com/api/create-chat-completion/) |
 | Xiaomi | [Models and availability](https://mimo.mi.com/docs/en-US/quick-start/summary/model), [API parameters](https://mimo.mi.com/docs/en-US/api/chat/openai-api) |
@@ -163,7 +192,7 @@ so the same model ID on two endpoints or protocols remains two distinct profiles
 The endpoint stores its explicit protocol and authentication; model records
 store accepted capabilities. Credentials remain in the existing credential store.
 
-Retired providers remain usable and removable through `/disconnect` and the Host
+Other retired providers remain usable and removable through `/disconnect` and the Host
 delete command, but cannot create new connections. Control reads their saved
 protocol, address, credentials and model settings using a small configuration
 adapter. Omitted fields use protocol defaults or current native metadata; exact

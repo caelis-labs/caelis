@@ -117,7 +117,7 @@ type attachmentUsageModel struct {
 }
 
 func (m *attachmentUsageModel) Name() string             { return "gpt-5.6-sol" }
-func (m *attachmentUsageModel) ProviderName() string     { return "openai-codex" }
+func (m *attachmentUsageModel) ProviderName() string     { return "chatgpt" }
 func (m *attachmentUsageModel) ContextWindowTokens() int { return 258400 }
 func (m *attachmentUsageModel) Capabilities() model.Capabilities {
 	capabilities := runtimeTestModelCapabilities()
@@ -159,7 +159,7 @@ func (m *attachmentUsageModel) Generate(_ context.Context, req *model.Request) i
 				StepComplete: true,
 				Status:       model.ResponseStatusCompleted,
 				FinishReason: model.FinishReasonToolCalls,
-				Provider:     "openai-codex",
+				Provider:     "chatgpt",
 				Model:        "gpt-5.6-sol",
 				Usage: model.Usage{
 					PromptTokens:     92576,
@@ -177,7 +177,7 @@ func (m *attachmentUsageModel) Generate(_ context.Context, req *model.Request) i
 				StepComplete: true,
 				Status:       model.ResponseStatusCompleted,
 				FinishReason: model.FinishReasonStop,
-				Provider:     "openai-codex",
+				Provider:     "chatgpt",
 				Model:        "gpt-5.6-sol",
 				Usage: model.Usage{
 					PromptTokens:     92620,

@@ -63,7 +63,7 @@ func guardianOutputSpec(payload *kernel.ApprovalPayload) (*model.OutputSpec, err
 }
 
 // guardianOutputSpecForModel preserves Guardian's structured response contract
-// without requiring native schema output from providers such as Codex OAuth.
+// without requiring native schema output from providers such as ChatGPT OAuth.
 // The fixed Guardian instructions and parser still enforce the JSON shape when
 // the model can only return plain text.
 func guardianOutputSpecForModel(llm model.LLM, payload *kernel.ApprovalPayload) (*model.OutputSpec, error) {

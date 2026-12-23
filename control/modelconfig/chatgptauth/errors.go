@@ -1,4 +1,4 @@
-package codexauth
+package chatgptauth
 
 import "github.com/caelis-labs/caelis/agent-sdk/errorcode"
 
@@ -8,7 +8,7 @@ type terminalAuthenticationError struct {
 
 func (e *terminalAuthenticationError) Error() string {
 	if e == nil || e.cause == nil {
-		return "codex oauth authentication failed"
+		return "chatgpt oauth authentication failed"
 	}
 	return e.cause.Error()
 }

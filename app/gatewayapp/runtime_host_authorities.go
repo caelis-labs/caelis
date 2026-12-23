@@ -11,7 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/control/adapterhost"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/collaboration"
-	"github.com/caelis-labs/caelis/control/modelconfig/codexauth"
+	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelconfig/grokauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/providerusage"
@@ -62,7 +62,7 @@ type runtimeHostAuthorities struct {
 	controlFeeds            appserver.FeedRegistry
 	controlFeedLifecycle    appserver.FeedRegistryLifecycle
 	approvalRecovery        *appserver.ApprovalRecoveryGate
-	codexAuth               *codexauth.Manager
+	chatGPTAuth             *chatgptauth.Manager
 	grokAuth                *grokauth.Manager
 	apiKeyCredentials       *credentialstore.Store
 	providerUsage           *providerusage.Registry

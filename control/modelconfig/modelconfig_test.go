@@ -323,77 +323,77 @@ func TestAssembleConnectAuthenticatesOnceForMultipleModels(t *testing.T) {
 	}
 }
 
-func TestAssembleConnectBuildsManagedCodexOAuthProfile(t *testing.T) {
+func TestAssembleConnectBuildsManagedChatGPTOAuthProfile(t *testing.T) {
 	t.Parallel()
 
 	authCalls := 0
 	configs, err := AssembleConnect(context.Background(), ConnectRequest{
-		Provider: "codex",
+		Provider: "chatgpt",
 		Models:   []ModelSelection{{Name: "gpt-6-sol"}},
 	}, ConnectOptions{Authenticate: func(_ context.Context, req AuthenticateRequest) error {
 		authCalls++
-		if req.Provider != "openai-codex" || req.BaseURL != CodexOAuthBaseURL {
+		if req.Provider != "chatgpt" || req.BaseURL != ChatGPTOAuthBaseURL {
 			t.Fatalf("AuthenticateRequest = %#v", req)
 		}
 		return nil
 	}})
 	if err != nil {
-		t.Fatalf("AssembleConnect(codex) error = %v", err)
+		t.Fatalf("AssembleConnect(chatgpt) error = %v", err)
 	}
 	if authCalls != 1 || len(configs) != 1 {
-		t.Fatalf("codex auth/config count = %d/%d", authCalls, len(configs))
+		t.Fatalf("chatgpt auth/config count = %d/%d", authCalls, len(configs))
 	}
 	cfg := configs[0]
-	if cfg.Provider != "openai-codex" || cfg.API != model.APIOpenAICodex || cfg.AuthType != model.AuthOAuthToken {
-		t.Fatalf("codex provider config = %#v", cfg)
+	if cfg.Provider != "chatgpt" || cfg.API != model.APIChatGPT || cfg.AuthType != model.AuthOAuthToken {
+		t.Fatalf("chatgpt provider config = %#v", cfg)
 	}
-	if cfg.CredentialRef != CodexOAuthCredentialRef || cfg.Token != "" || cfg.PersistToken {
-		t.Fatalf("codex credentials leaked into model config = %#v", cfg)
+	if cfg.CredentialRef != ChatGPTOAuthCredentialRef || cfg.Token != "" || cfg.PersistToken {
+		t.Fatalf("chatgpt credentials leaked into model config = %#v", cfg)
 	}
-	if cfg.BaseURL != CodexOAuthBaseURL || cfg.ProviderEndpointID != "openai-codex@default" {
-		t.Fatalf("codex endpoint identity = %#v", cfg)
+	if cfg.BaseURL != ChatGPTOAuthBaseURL || cfg.ProviderEndpointID != "chatgpt@default" {
+		t.Fatalf("chatgpt endpoint identity = %#v", cfg)
 	}
 }
 
-func TestAssembleConnectRejectsCustomCodexOAuthEndpoint(t *testing.T) {
+func TestAssembleConnectRejectsCustomChatGPTOAuthEndpoint(t *testing.T) {
 	t.Parallel()
 
 	_, err := AssembleConnect(context.Background(), ConnectRequest{
-		Provider: "codex",
-		BaseURL:  "https://proxy.example.test/backend-api/codex",
+		Provider: "chatgpt",
+		BaseURL:  "https://proxy.example.test/backend-api/chatgpt",
 		Models:   []ModelSelection{{Name: "gpt-6-sol"}},
 	}, ConnectOptions{Authenticate: func(context.Context, AuthenticateRequest) error {
 		return nil
 	}})
 	if err == nil || !strings.Contains(err.Error(), "requires the maintained endpoint") {
-		t.Fatalf("AssembleConnect(custom codex endpoint) error = %v", err)
+		t.Fatalf("AssembleConnect(custom chatgpt endpoint) error = %v", err)
 	}
 }
 
-func TestSelectableModelsUsesCurrentBundledCodexCatalog(t *testing.T) {
+func TestSelectableModelsUsesCurrentBundledChatGPTCatalog(t *testing.T) {
 	t.Parallel()
 
-	models, err := SelectableModels(context.Background(), ConnectRequest{Provider: "codex", BaseURL: ""})
+	models, err := SelectableModels(context.Background(), ConnectRequest{Provider: "chatgpt", BaseURL: ""})
 	if err != nil {
-		t.Fatalf("SelectableModels(codex) error = %v", err)
+		t.Fatalf("SelectableModels(chatgpt) error = %v", err)
 	}
 	want := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"}
 	if got := selectableModelNames(models); !slices.Equal(got, want) {
-		t.Fatalf("codex selectable models = %#v, want maintained fallback %#v", got, want)
+		t.Fatalf("chatgpt selectable models = %#v, want maintained fallback %#v", got, want)
 	}
 	for _, item := range models {
 		if !item.MetadataComplete || !item.ImageInputKnown {
-			t.Fatalf("codex selectable model lacks maintained metadata = %#v", item)
+			t.Fatalf("chatgpt selectable model lacks maintained metadata = %#v", item)
 		}
 	}
 }
 
-func TestResolveCodexOAuthModelDefaultsUseSubscriptionCatalog(t *testing.T) {
+func TestResolveChatGPTOAuthModelDefaultsUseSubscriptionCatalog(t *testing.T) {
 	t.Parallel()
 
 	for _, name := range []string{"gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
 		t.Run(name, func(t *testing.T) {
-			managed, err := ResolveModelDefaultsForEndpoint("codex", "", name)
+			managed, err := ResolveModelDefaultsForEndpoint("chatgpt", "", name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -415,10 +415,10 @@ func TestResolveCodexOAuthModelDefaultsUseSubscriptionCatalog(t *testing.T) {
 			if managed.ContextWindowTokens != contextWindow || managed.MaxOutputTokens != 32768 ||
 				managed.ReasoningMode != modelcatalog.ReasoningModeEffort || managed.DefaultReasoningEffort != defaultEffort ||
 				!slices.Equal(managed.ReasoningLevels, levels) {
-				t.Fatalf("Codex subscription defaults = %#v", managed)
+				t.Fatalf("ChatGPT subscription defaults = %#v", managed)
 			}
 			if managed.ImageInput == nil || !*managed.ImageInput {
-				t.Fatalf("Codex image input = %v, want maintained true", managed.ImageInput)
+				t.Fatalf("ChatGPT image input = %v, want maintained true", managed.ImageInput)
 			}
 			if _, err := ResolveModelDefaultsForEndpoint("custom-responses", "", name); err != nil {
 				t.Fatal(err)
@@ -428,32 +428,32 @@ func TestResolveCodexOAuthModelDefaultsUseSubscriptionCatalog(t *testing.T) {
 	}
 }
 
-func TestSavedCodexModelPreservesExplicitSettings(t *testing.T) {
+func TestSavedChatGPTModelPreservesExplicitSettings(t *testing.T) {
 	t.Parallel()
 	cfg := RestoreSavedCapabilities(Config{
-		Provider: "openai-codex", Model: "gpt-5.6-sol", ContextWindowTokens: 258400,
+		Provider: "chatgpt", Model: "gpt-5.6-sol", ContextWindowTokens: 258400, ImageInput: boolPointer(true),
 		MaxOutputTok: 32768, ReasoningEffort: "low", ReasoningLevels: []string{"low", "high"},
 	})
 	if cfg.ContextWindowTokens != 258400 || cfg.MaxOutputTok != 32768 || cfg.DefaultReasoningEffort != "low" || cfg.ReasoningMode != modelcatalog.ReasoningModeEffort || !slices.Equal(cfg.ReasoningLevels, []string{"low", "high"}) || cfg.ImageInput == nil || !*cfg.ImageInput {
 		t.Fatalf("saved config = %#v", cfg)
 	}
-	if slices.Contains(modelcatalog.ListRecommendedModels("openai-codex"), cfg.Model) {
+	if slices.Contains(modelcatalog.ListRecommendedModels("chatgpt"), cfg.Model) {
 		t.Fatal("saved model appeared in the native directory")
 	}
 }
 
-func TestSanitizePersistedCodexProviderEndpointKeepsReferenceOnly(t *testing.T) {
+func TestSanitizePersistedChatGPTProviderEndpointKeepsReferenceOnly(t *testing.T) {
 	t.Parallel()
 
 	endpoint := SanitizePersistedProviderEndpoint(ProviderEndpointConfig{
-		Provider:      "openai-codex",
-		BaseURL:       CodexOAuthBaseURL,
-		CredentialRef: CodexOAuthCredentialRef,
+		Provider:      "chatgpt",
+		BaseURL:       ChatGPTOAuthBaseURL,
+		CredentialRef: ChatGPTOAuthCredentialRef,
 		Token:         "access-secret",
 		PersistToken:  true,
 	})
-	if endpoint.CredentialRef != CodexOAuthCredentialRef || endpoint.Token != "" || endpoint.PersistToken {
-		t.Fatalf("SanitizePersistedProviderEndpoint(codex) = %#v", endpoint)
+	if endpoint.CredentialRef != ChatGPTOAuthCredentialRef || endpoint.Token != "" || endpoint.PersistToken {
+		t.Fatalf("SanitizePersistedProviderEndpoint(chatgpt) = %#v", endpoint)
 	}
 }
 
@@ -554,10 +554,10 @@ func TestBuildModelPropagatesMaintainedImageInputCapability(t *testing.T) {
 			Token:    "test-token",
 		},
 		{
-			Provider:   "openai-codex",
-			API:        model.APIOpenAICodex,
+			Provider:   "chatgpt",
+			API:        model.APIChatGPT,
 			Model:      "gpt-6-sol",
-			BaseURL:    CodexOAuthBaseURL,
+			BaseURL:    ChatGPTOAuthBaseURL,
 			Token:      "test-token",
 			AuthType:   model.AuthOAuthToken,
 			HTTPClient: &http.Client{},
@@ -629,7 +629,7 @@ func TestAcceptedImageCapabilityOverridesPreset(t *testing.T) {
 
 	disabled := false
 	if ModelSupportsImages(Config{
-		Provider:   "openai-codex",
+		Provider:   "chatgpt",
 		Model:      "gpt-6-sol",
 		BaseURL:    "https://api.openai.com/v1",
 		ImageInput: &disabled,
@@ -716,22 +716,22 @@ func TestSpeedModesForConfig(t *testing.T) {
 		wantHint string
 	}{
 		{name: "openai Sol 6.1 uses responses", cfg: Config{Provider: "openai", API: model.APIOpenAI, Model: "gpt-6.1-sol"}, want: true, wantHint: "2x faster, more usage"},
-		{name: "codex Sol 6.1 uses responses", cfg: Config{Provider: "openai-codex", API: model.APIOpenAICodex, Model: "gpt-6.1-sol"}, want: true, wantHint: "2x faster, more usage"},
-		{name: "codex Terra supports fast", cfg: Config{Provider: "openai-codex", API: model.APIOpenAICodex, Model: "gpt-6.1-terra"}, want: true, wantHint: "1.5x faster, more usage"},
+		{name: "chatgpt Sol 6.1 uses responses", cfg: Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6.1-sol"}, want: true, wantHint: "2x faster, more usage"},
+		{name: "chatgpt Terra supports fast", cfg: Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6.1-terra"}, want: true, wantHint: "1.5x faster, more usage"},
 		{name: "openai gpt uses responses", cfg: Config{Provider: "openai", API: model.APIOpenAI, Model: "gpt-6-sol"}, want: true, wantHint: "1.5x faster, more usage"},
-		{name: "openai-codex gpt uses responses", cfg: Config{Provider: "openai-codex", API: model.APIOpenAICodex, Model: "gpt-6-sol"}, want: true, wantHint: "1.5x faster, more usage"},
+		{name: "chatgpt gpt uses responses", cfg: Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6-sol"}, want: true, wantHint: "1.5x faster, more usage"},
 		{name: "openai luna uses responses", cfg: Config{Provider: "openai", API: model.APIOpenAI, Model: "gpt-6-luna"}, want: true, wantHint: "1.5x faster, more usage"},
-		{name: "codex luna uses responses", cfg: Config{Provider: "openai-codex", API: model.APIOpenAICodex, Model: "gpt-6-luna"}, want: true, wantHint: "1.5x faster, more usage"},
-		{name: "astra has model-specific hint", cfg: Config{Provider: "openai-codex", API: model.APIOpenAICodex, Model: "gpt-6-astra"}, want: true, wantHint: "2x faster, more usage"},
+		{name: "chatgpt luna uses responses", cfg: Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6-luna"}, want: true, wantHint: "1.5x faster, more usage"},
+		{name: "astra has model-specific hint", cfg: Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6-astra"}, want: true, wantHint: "2x faster, more usage"},
 		{name: "normalizes official openai gpt identity", cfg: Config{Provider: " OpenAI ", Model: "GPT-6-SOL", BaseURL: "https://api.openai.com/v1/"}, want: true, wantHint: "1.5x faster, more usage"},
 		{name: "rejects unknown gpt model", cfg: Config{Provider: "openai", API: model.APIOpenAI, Model: "gpt-unknown"}},
 		{name: "rejects custom openai endpoint", cfg: Config{Provider: "openai", API: model.APIOpenAI, Model: "gpt-6-sol", BaseURL: "https://proxy.example/v1"}},
-		{name: "rejects custom openai-codex endpoint", cfg: Config{Provider: "openai-codex", API: model.APIOpenAICodex, Model: "gpt-6-sol", BaseURL: "https://proxy.example/codex"}},
+		{name: "rejects custom chatgpt endpoint", cfg: Config{Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6-sol", BaseURL: "https://proxy.example/chatgpt"}},
 		{name: "rejects non-gpt openai model", cfg: Config{Provider: "openai", API: model.APIOpenAI, Model: "o3"}},
 		{name: "rejects openai-compatible gpt", cfg: Config{Provider: "custom-chat", API: model.APIOpenAICompatible, Model: "gpt-6-sol"}},
 		{name: "rejects openai-responses-compatible gpt", cfg: Config{Provider: "openai-responses-compatible", API: model.APIOpenAIResponses, Model: "gpt-6-sol"}},
 		{name: "rejects openai gpt on compatible api", cfg: Config{Provider: "openai", API: model.APIOpenAICompatible, Model: "gpt-6-sol"}},
-		{name: "rejects openai-codex gpt on chat api", cfg: Config{Provider: "openai-codex", API: model.APIOpenAI, Model: "gpt-6-sol"}},
+		{name: "rejects chatgpt gpt on chat api", cfg: Config{Provider: "chatgpt", API: model.APIOpenAI, Model: "gpt-6-sol"}},
 		{name: "rejects xai grok", cfg: Config{Provider: "xai", Model: "grok-4.7"}},
 	}
 	for _, tt := range tests {

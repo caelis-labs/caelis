@@ -1,4 +1,4 @@
-package codexauth
+package chatgptauth
 
 import (
 	"net/http"

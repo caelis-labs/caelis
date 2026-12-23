@@ -76,10 +76,12 @@ var responsesTransientErrorCodes = map[string]responsesErrorClassification{
 	"websocket_connection_limit_reached": {errorCode: errorcode.Unavailable, retryable: true},
 }
 
-var openAICodexTerminalErrorCodes = map[string]responsesErrorClassification{
-	"bio_policy":         {errorCode: errorcode.InvalidArgument},
-	"cyber_policy":       {errorCode: errorcode.PermissionDenied},
-	"usage_not_included": {errorCode: errorcode.FailedPrecondition},
+var chatGPTTerminalErrorCodes = map[string]responsesErrorClassification{
+	"subscription_sharing_usage_limit_exceeded": {errorCode: errorcode.ResourceExhausted},
+	"subscription_sharing_usage_unavailable":    {errorCode: errorcode.Unavailable, retryable: true},
+	"bio_policy":                                {errorCode: errorcode.InvalidArgument},
+	"cyber_policy":                              {errorCode: errorcode.PermissionDenied},
+	"usage_not_included":                        {errorCode: errorcode.FailedPrecondition},
 }
 
 func (e *responsesProviderError) Error() string {
@@ -133,13 +135,13 @@ func (e *responsesProviderError) ErrorCode() errorcode.Code {
 	return e.class.errorCode
 }
 
-func xAIResponsesStreamError(event openAICodexStreamWire) error {
+func xAIResponsesStreamError(event chatGPTStreamWire) error {
 	return responsesStreamError("xai responses", event, nil)
 }
 
 func responsesStreamError(
 	provider string,
-	event openAICodexStreamWire,
+	event chatGPTStreamWire,
 	providerTerminalCodes map[string]responsesErrorClassification,
 ) error {
 	details := extractResponsesStreamError(event)
@@ -159,7 +161,7 @@ func responsesStreamError(
 	return providerErr
 }
 
-func extractResponsesStreamError(event openAICodexStreamWire) responsesStreamErrorDetails {
+func extractResponsesStreamError(event chatGPTStreamWire) responsesStreamErrorDetails {
 	details := responsesStreamErrorDetails{
 		code:              strings.TrimSpace(event.Code),
 		unsupportedEffort: isEffortRejection(event.Code, event.Param),
@@ -172,7 +174,7 @@ func extractResponsesStreamError(event openAICodexStreamWire) responsesStreamErr
 	return details
 }
 
-func (d *responsesStreamErrorDetails) merge(payload *openAICodexErrorPayload) {
+func (d *responsesStreamErrorDetails) merge(payload *chatGPTErrorPayload) {
 	if d == nil || payload == nil {
 		return
 	}

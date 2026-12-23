@@ -36,7 +36,7 @@ func TestCompactionResponsesWire(t *testing.T) {
 		{"official", "openai", "https://api.openai.com/v1", "gpt-6.2-sol", model.APIOpenAI, true, false},
 		{"compat", "custom", "https://provider.invalid/v1", "fixture", model.APIOpenAIResponses, false, true},
 		{"magpie-codex", "magpie", "https://provider.invalid/v1", "codex/gpt-6.2-sol", model.APIOpenAIResponses, true, true},
-		{"codex-oauth", "openai-codex", "https://chatgpt.com/backend-api/codex", "gpt-6.2-sol", model.APIOpenAICodex, true, true},
+		{"codex-oauth", "chatgpt", "https://api.openai.com/v1", "gpt-6.2-sol", model.APIChatGPT, true, true},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -55,7 +55,7 @@ func TestCompactionResponsesWire(t *testing.T) {
 				{name: "small explicit budget completes", output: &model.OutputSpec{Mode: model.OutputModeText, MaxOutputTokens: 16}},
 				{name: "small explicit budget truncates", output: &model.OutputSpec{Mode: model.OutputModeText, MaxOutputTokens: 16}, truncated: true},
 			} {
-				if route.api == model.APIOpenAICodex && tc.output != nil {
+				if route.api == model.APIChatGPT && tc.output != nil {
 					// The OAuth adapter omits max_output_tokens and rejects structured output.
 					continue
 				}
@@ -70,8 +70,8 @@ func TestCompactionResponsesWire(t *testing.T) {
 								return nil, err
 							}
 							requests = append(requests, body)
-							if route.api == model.APIOpenAICodex && req.Header.Get("session-id") != "fixture-session" {
-								t.Error("Codex OAuth session-id changed")
+							if route.api == model.APIChatGPT && req.Header.Get("session-id") != "fixture-session" {
+								t.Error("ChatGPT OAuth session-id changed")
 							}
 							text := asyncFixtureSummary
 							if tc.output != nil && tc.output.MaxOutputTokens == 16 {
@@ -174,7 +174,7 @@ func TestCompactionResponsesWire(t *testing.T) {
 					if !bytes.Contains(summary["reasoning"], []byte(`"effort":"high"`)) || string(summary["service_tier"]) != `"priority"` {
 						t.Fatalf("reasoning or service tier missing: %s", requests)
 					}
-					if route.api != model.APIOpenAICodex {
+					if route.api != model.APIChatGPT {
 						wantBudget := 777
 						if tc.output != nil {
 							wantBudget = tc.output.MaxOutputTokens

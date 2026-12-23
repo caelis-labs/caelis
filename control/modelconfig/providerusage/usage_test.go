@@ -68,7 +68,7 @@ func TestRegistryUnsupportedProviderIsAbsent(t *testing.T) {
 
 func TestRegistryQueryDoesNotWaitAndCachesRefresh(t *testing.T) {
 	want := Snapshot{
-		Provider: "openai-codex",
+		Provider: "chatgpt",
 		Limits:   []Limit{{ID: "codex", Windows: []Window{{Duration: 5 * time.Hour}}}},
 	}
 	reader := &blockingTestReader{
@@ -76,7 +76,7 @@ func TestRegistryQueryDoesNotWaitAndCachesRefresh(t *testing.T) {
 		release:  make(chan struct{}),
 		snapshot: want,
 	}
-	registry := NewRegistry(map[string]Reader{"openai-codex": reader})
+	registry := NewRegistry(map[string]Reader{"chatgpt": reader})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(reader.release) }) }
 	defer release()
@@ -85,7 +85,7 @@ func TestRegistryQueryDoesNotWaitAndCachesRefresh(t *testing.T) {
 	defer cancel()
 	returned := make(chan queryResult, 1)
 	go func() {
-		snapshot, found, err := registry.Query(parent, " openai-CODEX ")
+		snapshot, found, err := registry.Query(parent, " CHATGPT ")
 		returned <- queryResult{snapshot: snapshot, found: found, err: err}
 	}()
 
@@ -109,7 +109,7 @@ func TestRegistryQueryDoesNotWaitAndCachesRefresh(t *testing.T) {
 		t.Fatalf("caller cancellation reached background refresh: %v", err)
 	}
 
-	if snapshot, found, err := registry.Query(context.Background(), "openai-codex"); err != nil || !found || !reflect.DeepEqual(snapshot, Snapshot{}) {
+	if snapshot, found, err := registry.Query(context.Background(), "chatgpt"); err != nil || !found || !reflect.DeepEqual(snapshot, Snapshot{}) {
 		t.Fatalf("in-flight Query() = %#v, %v, %v; want supported empty cache", snapshot, found, err)
 	}
 	if calls := reader.calls.Load(); calls != 1 {
@@ -117,19 +117,19 @@ func TestRegistryQueryDoesNotWaitAndCachesRefresh(t *testing.T) {
 	}
 
 	release()
-	state := waitForRegistryState(t, registry, "openai-codex", func(state refreshState) bool {
+	state := waitForRegistryState(t, registry, "chatgpt", func(state refreshState) bool {
 		return !state.refreshing && state.hasSnapshot
 	})
 	if remaining := time.Until(state.nextRefresh); remaining <= 0 || remaining > asyncRefreshInterval {
 		t.Fatalf("successful refresh TTL remaining = %v, want within (0, %v]", remaining, asyncRefreshInterval)
 	}
 
-	got, found, err := registry.Query(context.Background(), "openai-codex")
+	got, found, err := registry.Query(context.Background(), "chatgpt")
 	if err != nil || !found || !reflect.DeepEqual(got, want) {
 		t.Fatalf("cached Query() = %#v, %v, %v; want %#v, true, nil", got, found, err, want)
 	}
 	got.Limits[0].Windows[0].Duration = time.Hour
-	again, _, err := registry.Query(context.Background(), "openai-codex")
+	again, _, err := registry.Query(context.Background(), "chatgpt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,17 +180,17 @@ func TestRegistryFailedRefreshRetainsSuccessfulSnapshot(t *testing.T) {
 
 func TestRegistryColdFailureReportsErrorAndRetries(t *testing.T) {
 	refreshErr := errors.New("temporary outage")
-	want := Snapshot{Provider: "openai-codex", Plan: "plus"}
+	want := Snapshot{Provider: "chatgpt", Plan: "plus"}
 	reader := &scriptedTestReader{results: make(chan scriptedRead, 2)}
 	reader.results <- scriptedRead{err: refreshErr}
 	reader.results <- scriptedRead{snapshot: want}
-	registry := NewRegistry(map[string]Reader{"openai-codex": reader})
+	registry := NewRegistry(map[string]Reader{"chatgpt": reader})
 
-	first, found, err := registry.Query(context.Background(), "openai-codex")
+	first, found, err := registry.Query(context.Background(), "chatgpt")
 	if err != nil || !found || !reflect.DeepEqual(first, Snapshot{}) {
 		t.Fatalf("first Query() = %#v, %v, %v; want supported empty cache", first, found, err)
 	}
-	state := waitForRegistryState(t, registry, "openai-codex", func(state refreshState) bool {
+	state := waitForRegistryState(t, registry, "chatgpt", func(state refreshState) bool {
 		return !state.refreshing && state.lastErr != nil
 	})
 	if !errors.Is(state.lastErr, refreshErr) {
@@ -200,7 +200,7 @@ func TestRegistryColdFailureReportsErrorAndRetries(t *testing.T) {
 		t.Fatalf("cold failure retry remaining = %v, want within (0, %v]", remaining, asyncFailureRetryInterval)
 	}
 
-	got, found, err := registry.Query(context.Background(), "openai-codex")
+	got, found, err := registry.Query(context.Background(), "chatgpt")
 	if !errors.Is(err, refreshErr) || !found || !reflect.DeepEqual(got, Snapshot{}) {
 		t.Fatalf("failed cold Query() = %#v, %v, %v; want empty, true, wrapped outage", got, found, err)
 	}
@@ -208,15 +208,15 @@ func TestRegistryColdFailureReportsErrorAndRetries(t *testing.T) {
 		t.Fatalf("provider calls inside cold failure backoff = %d, want 1", calls)
 	}
 
-	expireRegistryRefreshForTest(registry, "openai-codex")
-	_, _, err = registry.Query(context.Background(), "openai-codex")
+	expireRegistryRefreshForTest(registry, "chatgpt")
+	_, _, err = registry.Query(context.Background(), "chatgpt")
 	if !errors.Is(err, refreshErr) {
 		t.Fatalf("retrying Query() error = %v, want previous refresh error", err)
 	}
-	waitForRegistryState(t, registry, "openai-codex", func(state refreshState) bool {
+	waitForRegistryState(t, registry, "chatgpt", func(state refreshState) bool {
 		return !state.refreshing && state.hasSnapshot && state.lastErr == nil
 	})
-	got, found, err = registry.Query(context.Background(), "openai-codex")
+	got, found, err = registry.Query(context.Background(), "chatgpt")
 	if err != nil || !found || !reflect.DeepEqual(got, want) {
 		t.Fatalf("recovered Query() = %#v, %v, %v; want %#v, true, nil", got, found, err, want)
 	}

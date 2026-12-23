@@ -107,7 +107,7 @@ func TestRenderSlashArgListAlignsProviderHints(t *testing.T) {
 	model.slashArgActive = true
 	model.slashArgCommand = "connect-provider-api-key"
 	model.slashArgCandidates = []SlashArgCandidate{
-		{Value: "codex", Display: "codex", Detail: "ChatGPT subscription models through Codex"},
+		{Value: "chatgpt", Display: "chatgpt", Detail: "Continue with ChatGPT"},
 		{Value: "grok", Display: "grok", Detail: "Grok models through an eligible xAI subscription"},
 		{Value: "custom-chat", Display: "custom-chat", Detail: "OpenAI Chat Completions compatible proxy or self-hosted endpoint"},
 	}
@@ -115,17 +115,17 @@ func TestRenderSlashArgListAlignsProviderHints(t *testing.T) {
 
 	rendered := ansi.Strip(model.renderInputOverlay())
 	lines := strings.Split(strings.TrimRight(rendered, "\n"), "\n")
-	codex := lineContaining(lines, "codex")
+	chatgpt := lineContaining(lines, "chatgpt")
 	grok := lineContaining(lines, "Grok models")
 	compat := lineContaining(lines, "custom-chat")
-	if codex == "" || grok == "" || compat == "" {
+	if chatgpt == "" || grok == "" || compat == "" {
 		t.Fatalf("renderInputOverlay() = %q, want provider rows", rendered)
 	}
-	codexHint := strings.Index(codex, "ChatGPT")
+	chatgptHint := strings.Index(chatgpt, "Continue")
 	grokHint := strings.Index(grok, "Grok models")
 	compatHint := strings.Index(compat, "OpenAI Chat Completions")
-	if codexHint < 0 || grokHint < 0 || compatHint < 0 || codexHint != grokHint || grokHint != compatHint {
-		t.Fatalf("provider hint columns = %d, %d, %d, want aligned\n%s", codexHint, grokHint, compatHint, rendered)
+	if chatgptHint < 0 || grokHint < 0 || compatHint < 0 || chatgptHint != grokHint || grokHint != compatHint {
+		t.Fatalf("provider hint columns = %d, %d, %d, want aligned\n%s", chatgptHint, grokHint, compatHint, rendered)
 	}
 }
 

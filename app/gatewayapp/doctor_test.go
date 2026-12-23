@@ -42,9 +42,9 @@ func TestDoctorReportsLossyLegacyMigrationWithoutLeakingRawConfig(t *testing.T) 
 	const secret = "doctor-legacy-secret"
 	raw := `{
   "models": {"configs": [{
-    "provider": "openai-codex",
+    "provider": "chatgpt",
     "model": "gpt-5.6",
-    "credential_ref": "codex-oauth",
+    "credential_ref": "chatgpt:default",
     "token": "` + secret + `",
     "persist_token": true,
     "reasoning_mode": "effort",
@@ -237,12 +237,12 @@ func TestDoctorReportTableDrivenTokenSourceAndLeakSafety(t *testing.T) {
 		{
 			name: "managed credential",
 			cfg: ModelConfig{
-				Provider:      "openai-codex",
-				API:           model.APIOpenAICodex,
+				Provider:      "chatgpt",
+				API:           model.APIChatGPT,
 				Model:         "gpt-5.4",
-				CredentialRef: "codex-oauth",
+				CredentialRef: "chatgpt:default",
 			},
-			wantSource: "credential:codex-oauth",
+			wantSource: "credential:chatgpt:default",
 			wantMiss:   false,
 		},
 		{

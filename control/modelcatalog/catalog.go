@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"strings"
+	"time"
 )
 
 //go:embed catalog.json
@@ -40,7 +41,17 @@ func LookupModelCapabilities(provider, name string) (ModelCapabilities, bool) {
 	var best *catalogEntry
 	for i := range catalog {
 		e := &catalog[i]
-		if e.Provider == provider && strings.HasPrefix(name, e.Model) && (best == nil || len(e.Model) > len(best.Model)) {
+		if e.Provider != provider || !strings.HasPrefix(name, e.Model) {
+			continue
+		}
+		// New ChatGPT variants need their own capability declarations. Only
+		// dated snapshots inherit the base model's limits and reasoning modes.
+		if provider == "chatgpt" && name != e.Model {
+			if _, err := time.Parse("-2006-01-02", name[len(e.Model):]); err != nil {
+				continue
+			}
+		}
+		if best == nil || len(e.Model) > len(best.Model) {
 			best = e
 		}
 	}

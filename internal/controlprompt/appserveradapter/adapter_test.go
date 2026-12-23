@@ -2071,7 +2071,7 @@ func TestSessionClientAdapterHostModelReceiptsAndObservation(t *testing.T) {
 	t.Run("use without selected Session propagates fast mode", func(t *testing.T) {
 		committedStatus := controlstatus.StatusSnapshot{
 			Configuration: controlstatus.StatusConfiguration{Revision: 42},
-			ModelStatus:   controlstatus.StatusModel{Alias: "openai-codex/gpt-5.6-sol", FastMode: true},
+			ModelStatus:   controlstatus.StatusModel{Alias: "chatgpt/gpt-5.6-sol", FastMode: true},
 		}
 		statusClient := &sandboxStatusClientProbe{statuses: []controlstatus.StatusSnapshot{
 			{Configuration: controlstatus.StatusConfiguration{Revision: 41}},
@@ -2082,12 +2082,12 @@ func TestSessionClientAdapterHostModelReceiptsAndObservation(t *testing.T) {
 		}
 		adapter := &SessionClientAdapter{statusClient: statusClient, configClient: configuration, surface: "tui"}
 
-		got, err := adapter.UseModel(context.Background(), "openai-codex/gpt-5.6-sol", "xhigh", true)
+		got, err := adapter.UseModel(context.Background(), "chatgpt/gpt-5.6-sol", "xhigh", true)
 		if err != nil || !reflect.DeepEqual(got, committedStatus) {
 			t.Fatalf("UseModel(Host fast) = %#v, %v", got, err)
 		}
 		req := configuration.hostRequest
-		if configuration.hostCalls != 1 || configuration.sessionCalls != 0 || req.Model != "openai-codex/gpt-5.6-sol" ||
+		if configuration.hostCalls != 1 || configuration.sessionCalls != 0 || req.Model != "chatgpt/gpt-5.6-sol" ||
 			req.ReasoningEffort != "xhigh" || !req.FastMode {
 			t.Fatalf("Host fast use request/calls = %#v / %d / %d", req, configuration.hostCalls, configuration.sessionCalls)
 		}
@@ -2096,7 +2096,7 @@ func TestSessionClientAdapterHostModelReceiptsAndObservation(t *testing.T) {
 	t.Run("use with selected Session propagates fast mode", func(t *testing.T) {
 		committedStatus := controlstatus.StatusSnapshot{
 			Session:     controlstatus.StatusSession{ID: "session-1"},
-			ModelStatus: controlstatus.StatusModel{Alias: "openai-codex/gpt-5.6-sol", FastMode: true},
+			ModelStatus: controlstatus.StatusModel{Alias: "chatgpt/gpt-5.6-sol", FastMode: true},
 		}
 		statusClient := &sandboxStatusClientProbe{statuses: []controlstatus.StatusSnapshot{committedStatus}}
 		configuration := &modelConfigurationClientProbe{}
@@ -2107,12 +2107,12 @@ func TestSessionClientAdapterHostModelReceiptsAndObservation(t *testing.T) {
 			statusClient: statusClient, configClient: configuration, surface: "tui", sessionID: "session-1",
 		}
 
-		got, err := adapter.UseModel(context.Background(), "openai-codex/gpt-5.6-sol", "xhigh", true)
+		got, err := adapter.UseModel(context.Background(), "chatgpt/gpt-5.6-sol", "xhigh", true)
 		if err != nil || !reflect.DeepEqual(got, committedStatus) {
 			t.Fatalf("UseModel(Session fast) = %#v, %v", got, err)
 		}
 		req := configuration.sessionRequest
-		if configuration.hostCalls != 0 || configuration.sessionCalls != 1 || req.Model != "openai-codex/gpt-5.6-sol" ||
+		if configuration.hostCalls != 0 || configuration.sessionCalls != 1 || req.Model != "chatgpt/gpt-5.6-sol" ||
 			req.ReasoningEffort != "xhigh" || !req.FastMode {
 			t.Fatalf("Session fast use request/calls = %#v / %d / %d", req, configuration.hostCalls, configuration.sessionCalls)
 		}
