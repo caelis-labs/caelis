@@ -65,7 +65,7 @@ func (m *Model) completionBottomHeight() int {
 
 func (m *Model) completionChrome() completionOverlayChrome {
 	if m.slashMenuOpen() {
-		return completionOverlayChromeFor(false)
+		return completionOverlayChrome{bottomInsetRows: 1}
 	}
 	if m.isModelPicker() {
 		return m.modelPickerChrome()
@@ -109,14 +109,8 @@ type completionOverlayGeometry struct {
 	innerWidth     int
 	candidateTop   int
 	candidateCount int
-	groupedRows    []completionOverlayRow
 	chrome         completionOverlayChrome
 	scroll         completionScrollAffordance
-}
-
-type completionOverlayRow struct {
-	candidate int
-	heading   string
 }
 
 func (m *Model) completionOverlayBodyLimit() int {
@@ -173,19 +167,6 @@ func (m *Model) buildCompletionOverlayGeometry(snapshot completionSnapshot) comp
 	}
 	end := minInt(total, start+visible)
 	bodyRows := end - start
-	var groupedRows []completionOverlayRow
-	if snapshot.kind == completionSlashCommand && len(m.slashGroups) > 0 && total > 0 && bodyLimit > 1 {
-		groupedRows = make([]completionOverlayRow, 0, bodyLimit)
-		for {
-			groupedRows, end = layoutGroupedCompletionRows(groupedRows[:0], m.slashGroups, start, total, bodyLimit)
-			if selected < end {
-				break
-			}
-			start++
-		}
-		bodyRows = len(groupedRows)
-	}
-
 	geometry := m.completionOverlayFrameGeometry(m.completionChrome(), bodyRows)
 	atBottom := selected >= total-1
 	geometry.kind = snapshot.kind
@@ -193,7 +174,6 @@ func (m *Model) buildCompletionOverlayGeometry(snapshot completionSnapshot) comp
 	geometry.windowStart, geometry.windowEnd = start, end
 	geometry.total = total
 	geometry.candidateCount = end - start
-	geometry.groupedRows = groupedRows
 	geometry.scroll = completionScrollFromWindow(start, end, total, atBottom, snapshot.canLoadMore)
 	return geometry
 }
@@ -213,38 +193,6 @@ func (m *Model) completionOverlayFrameGeometry(chrome completionOverlayChrome, b
 	}
 }
 
-// layoutGroupedCompletionRows keeps each heading with its first candidate and
-// repeats the heading when a group continues at the top of the window. Short
-// windows reserve their row budget for headings and candidates.
-func layoutGroupedCompletionRows(rows []completionOverlayRow, groups []slashCompletionGroup, start, total, limit int) ([]completionOverlayRow, int) {
-	group := 0
-	for group+1 < len(groups) && groups[group+1].start <= start {
-		group++
-	}
-	index := start
-	for ; index < total && len(rows) < limit; index++ {
-		if group+1 < len(groups) && groups[group+1].start == index {
-			group++
-		}
-		if index == start || groups[group].start == index {
-			gap := len(rows) > 0 && limit == completionOverlayVisibleItems
-			needed := 2
-			if gap {
-				needed++
-			}
-			if len(rows)+needed > limit {
-				break
-			}
-			if gap {
-				rows = append(rows, completionOverlayRow{candidate: -1})
-			}
-			rows = append(rows, completionOverlayRow{candidate: -1, heading: groups[group].title})
-		}
-		rows = append(rows, completionOverlayRow{candidate: index})
-	}
-	return rows, index
-}
-
 func (g completionOverlayGeometry) contains(mouse tea.Mouse) bool {
 	return mouse.X >= g.left &&
 		mouse.X < g.left+g.width &&
@@ -257,12 +205,6 @@ func (g completionOverlayGeometry) candidateIndexAt(mouse tea.Mouse) (int, bool)
 		return 0, false
 	}
 	row := mouse.Y - g.candidateTop
-	if len(g.groupedRows) > 0 {
-		if row < 0 || row >= len(g.groupedRows) || g.groupedRows[row].candidate < 0 {
-			return 0, false
-		}
-		return g.groupedRows[row].candidate, true
-	}
 	if row < 0 || row >= g.candidateCount {
 		return 0, false
 	}

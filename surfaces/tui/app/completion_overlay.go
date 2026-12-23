@@ -48,45 +48,24 @@ func (m *Model) renderCompletionTextLine(display string, detail string, selected
 	if detail == "" {
 		identityWidth = m.completionRowInnerWidth()
 	}
-	return m.renderCompletionTableLine(display, detail, identityWidth, m.completionRowInnerWidth(), selected, nil)
+	return m.renderCompletionTableLine(display, detail, identityWidth, m.completionRowInnerWidth(), selected)
 }
 
 func (m *Model) renderCompletionTableLines(geometry completionOverlayGeometry, rows []completionTableRow) []string {
 	innerWidth := m.completionRowInnerWidth()
-	indent := ""
-	if len(geometry.groupedRows) > 0 {
-		indent = " "
-		innerWidth -= len(indent)
-	}
-	activeStyle := m.theme.CommandActiveStyle().Padding(0, 0)
-	var hintColor, activeHintColor color.Color
-	if geometry.kind == completionSlashCommand && !m.slashSkillOnly {
-		hintColor = m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.AppBg)
-		if !activeStyle.GetReverse() {
-			activeHintColor = m.theme.ReadableTextColor(m.theme.CommandSubText, activeStyle.GetBackground())
-		}
-	}
 	identityWidth := completionTableIdentityWidth(rows, innerWidth)
 	lines := make([]string, 0, len(rows))
 	for i, row := range rows {
 		selected := geometry.windowStart+i == geometry.selected
-		prefix := indent
-		detailColor := hintColor
-		if selected {
-			if indent != "" {
-				prefix = activeStyle.Render("›")
-			}
-			detailColor = activeHintColor
-		}
-		lines = append(lines, prefix+m.renderCompletionTableLine(row.identity, row.hint, identityWidth, innerWidth, selected, detailColor))
+		lines = append(lines, m.renderCompletionTableLine(row.identity, row.hint, identityWidth, innerWidth, selected))
 	}
 	return lines
 }
 
-func (m *Model) renderCompletionTableLine(identity, hint string, identityWidth, innerWidth int, selected bool, detailColor color.Color) string {
+func (m *Model) renderCompletionTableLine(identity, hint string, identityWidth, innerWidth int, selected bool) string {
 	identity = strings.TrimSpace(identity)
 	hint = strings.Join(strings.Fields(strings.TrimSpace(hint)), " ")
-	return m.renderPickerColumnsLine(identity, hint, identityWidth, innerWidth, selected, detailColor)
+	return m.renderPickerColumnsLine(identity, hint, identityWidth, innerWidth, selected, nil)
 }
 
 // renderCompletionColumnsLine preserves spacing in preformatted control

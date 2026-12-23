@@ -39,12 +39,13 @@ func TestSlashCompletionMouseHoverUsesSingleSelectionAndPinsWindow(t *testing.T)
 
 func TestSlashCompletionMouseHoverChangesOnlyRenderedSelection(t *testing.T) {
 	model := NewModel(Config{
-		Commands:     []string{"alpha", "bravo", "charlie"},
+		Commands:     []string{"theme"},
 		ColorProfile: colorprofile.TrueColor,
 		NoAnimation:  true,
 	})
 	updated, _ := model.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	model = updated.(*Model)
+	model.slashSkillCatalog = []CompletionCandidate{{Value: "alpha"}, {Value: "bravo"}, {Value: "charlie"}}
 	model.setInputText("/")
 	model.syncTextareaFromInput()
 	model.refreshSlashCommands()
@@ -59,10 +60,10 @@ func TestSlashCompletionMouseHoverChangesOnlyRenderedSelection(t *testing.T) {
 	if before == after {
 		t.Fatal("hover did not change the rendered selection style")
 	}
-	if !strings.Contains(ansi.Strip(before), "› /theme") || !strings.Contains(ansi.Strip(after), "› /bravo") {
+	if !strings.Contains(ansi.Strip(before), "> /theme") || !strings.Contains(ansi.Strip(after), "> /bravo") {
 		t.Fatalf("selection marker did not follow the hovered command: %s", ansi.Strip(after))
 	}
-	if strings.Replace(ansi.Strip(before), "›", " ", 1) != strings.Replace(ansi.Strip(after), "›", " ", 1) {
+	if strings.Replace(ansi.Strip(before), ">", " ", 1) != strings.Replace(ansi.Strip(after), ">", " ", 1) {
 		t.Fatalf("hover changed completion text:\nbefore=%q\nafter=%q", ansi.Strip(before), ansi.Strip(after))
 	}
 }
@@ -229,13 +230,10 @@ func TestCompletionGeometryMatchesRenderedOverlay(t *testing.T) {
 			}
 			for offset, line := range lines {
 				plain := strings.TrimSpace(strings.Trim(ansi.Strip(line), "│"))
-				plain = strings.TrimPrefix(plain, "› ")
-				if !strings.HasPrefix(plain, "/") && plain != "Commands" && plain != "Agents" {
-					continue
-				}
+				plain = strings.TrimPrefix(plain, "> ")
 				point := tea.Mouse{X: geometry.left + geometry.width/2, Y: geometry.top + offset}
 				index, hit := geometry.candidateIndexAt(point)
-				if command := strings.HasPrefix(plain, "/"); hit != command || hit && !strings.HasPrefix(plain, model.slashCandidates[index]+" ") {
+				if command := strings.HasPrefix(plain, "/"); hit != command || hit && strings.Fields(plain)[0] != model.slashCandidates[index] {
 					t.Fatalf("painted row %q maps to candidate index %d, hit=%v", plain, index, hit)
 				}
 			}
@@ -360,7 +358,7 @@ func TestCompletionMouseBlankChromeConsumesClick(t *testing.T) {
 	point := tea.Mouse{
 		Button: tea.MouseLeft,
 		X:      geometry.left + 1,
-		Y:      geometry.top,
+		Y:      geometry.top + geometry.height - 1,
 	}
 
 	_, _ = model.handleMouse(tea.MouseClickMsg(point))
@@ -376,7 +374,10 @@ func TestCompletionMouseBlankChromeConsumesClick(t *testing.T) {
 func newSlashCompletionMouseTestModel(t *testing.T, width int, height int, commands []string) *Model {
 	t.Helper()
 	model := newCompletionMouseTestModel(t, width, height, Config{})
-	model.setCommands(commands)
+	model.setCommands([]string{"theme"})
+	for _, name := range commands {
+		model.slashSkillCatalog = append(model.slashSkillCatalog, CompletionCandidate{Value: name})
+	}
 	model.setInputText("/")
 	model.syncTextareaFromInput()
 	model.refreshSlashCommands()
@@ -438,11 +439,11 @@ func TestSlashMenuAnchorsToComposer(t *testing.T) {
 			m.refreshSlashCommands()
 			rows := strings.Split(ansi.Strip(m.View().Content), "\n")
 			top := len(rows) - len(strings.Split(m.renderInputBar(), "\n")) - 1 // status bar
-			if !strings.Contains(rows[top-1], "tab fill") {
-				t.Fatalf("expected shortcuts immediately above composer at row %d:\n%s", top, strings.Join(rows, "\n"))
+			if strings.TrimSpace(rows[top-1]) != "" || strings.TrimSpace(rows[top-2]) == "" {
+				t.Fatalf("expected exactly one blank row immediately above composer at row %d:\n%s", top, strings.Join(rows, "\n"))
 			}
 			_, g, ok := m.activeCompletionGeometry()
-			if !ok || g.top+g.height != top || strings.TrimSpace(rows[g.top]) != "Commands" {
+			if !ok || g.top+g.height != top || !strings.HasPrefix(strings.TrimSpace(rows[g.top]), "> /") {
 				t.Fatalf("menu bounds %+v do not match frame:\n%s", g, strings.Join(rows, "\n"))
 			}
 			if tc.input != "/" && (m.textarea.Height() < 3 || strings.Contains(strings.Join(rows, "\n"), "/help")) {

@@ -323,7 +323,7 @@ func sanitizePromptModalText(value string) string {
 
 func (m *Model) renderCompletionOverlay(geometry completionOverlayGeometry, lines []string) string {
 	if m.slashMenuOpen() {
-		lines = append(lines, m.renderCompletionOverlayFooter(geometry))
+		lines = append(lines, "") // Leave one blank row above the composer.
 		for i, line := range lines {
 			lines[i] = padLineToDisplayWidth(ansi.Truncate(line, geometry.width, ""), geometry.width)
 		}

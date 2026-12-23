@@ -684,10 +684,13 @@ func TestSlashCompletionMergesSkillsWithoutShadowingCommands(t *testing.T) {
 	for _, candidate := range model.slashCandidates {
 		counts[candidate]++
 	}
-	for _, want := range []string{"/help", "/status", "/reviewer", "/lint", "/custom:status", "/superpowers:brainstorm"} {
+	for _, want := range []string{"/help", "/status", "/lint", "/custom:status", "/superpowers:brainstorm"} {
 		if counts[want] != 1 {
 			t.Fatalf("slashCandidates = %#v, want one %s", model.slashCandidates, want)
 		}
+	}
+	if counts["/reviewer"] != 0 {
+		t.Fatalf("hidden Agent or conflicting skill surfaced: %v", model.slashCandidates)
 	}
 	if counts["/brainstorm"] != 0 {
 		t.Fatalf("slashCandidates = %#v, plugin skill should use canonical namespace", model.slashCandidates)
@@ -786,16 +789,16 @@ func TestDollarDoesNotInvokeSkillCompletion(t *testing.T) {
 }
 
 func TestSlashCommandTypingRefreshesBuiltinsImmediately(t *testing.T) {
-	model := NewModel(Config{Commands: []string{"help", "status", "stop"}})
+	model := NewModel(Config{Commands: []string{"help", "resume", "review"}})
 
 	_, _ = model.handleKey(keyPress("/"))
-	if got := model.slashCandidates; !reflect.DeepEqual(got, []string{"/help", "/status", "/theme", "/stop"}) {
+	if got := model.slashCandidates; !reflect.DeepEqual(got, []string{"/help", "/resume", "/review", "/theme"}) {
 		t.Fatalf("slashCandidates after / = %#v, want immediate built-in commands", got)
 	}
 
-	_, _ = model.handleKey(keyPress("st"))
-	if got := model.slashCandidates; !reflect.DeepEqual(got, []string{"/status", "/stop"}) {
-		t.Fatalf("slashCandidates after /st = %#v, want immediate prefix matches", got)
+	_, _ = model.handleKey(keyPress("re"))
+	if got := model.slashCandidates; !reflect.DeepEqual(got, []string{"/resume", "/review"}) {
+		t.Fatalf("slashCandidates after /re = %#v, want immediate prefix matches", got)
 	}
 }
 
@@ -1455,8 +1458,9 @@ func TestComposerPlaceholderIsEmptyAndPromptRemains(t *testing.T) {
 
 func TestSlashCommandCompletionRefreshesBeforeAcceptingStaleCandidates(t *testing.T) {
 	model := NewModel(Config{
-		Commands: []string{"alpha", "delta"},
+		Commands: []string{"theme"},
 	})
+	model.slashSkillCatalog = []CompletionCandidate{{Value: "alpha"}, {Value: "delta"}}
 
 	_, cmd := model.handleKey(keyPress("/"))
 	runCompletionCmd(t, model, cmd)
@@ -1490,8 +1494,9 @@ func TestSlashCommandCompletionDoesNotExposeRemovedLeadCommand(t *testing.T) {
 
 func TestSlashCommandTabKeepsArrowSelectedCandidateAcrossRefresh(t *testing.T) {
 	model := NewModel(Config{
-		Commands: []string{"alpha", "bravo"},
+		Commands: []string{"theme"},
 	})
+	model.slashSkillCatalog = []CompletionCandidate{{Value: "alpha"}, {Value: "bravo"}}
 	model.setInputText("/")
 	model.syncTextareaFromInput()
 	model.refreshSlashCommands()
@@ -1724,10 +1729,10 @@ func TestSlashCompletionRendersDescriptionsWithoutHeaderOrBorder(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimRight(rendered, "\n"), "\n")
 	if len(lines) != 3 {
-		t.Fatalf("renderInputOverlay() lines = %#v, want two candidate rows plus footer", lines)
+		t.Fatalf("renderInputOverlay() lines = %#v, want two candidate rows plus spacer", lines)
 	}
-	if !strings.Contains(lines[len(lines)-1], "select") {
-		t.Fatalf("renderInputOverlay() footer = %q, want unified overlay footer", lines[len(lines)-1])
+	if strings.TrimSpace(lines[len(lines)-1]) != "" {
+		t.Fatalf("renderInputOverlay() footer = %q, want empty spacer", lines[len(lines)-1])
 	}
 	for _, line := range lines[:len(lines)-1] {
 		if width := displayColumns(line); width != model.completionOverlayRenderedRowWidth() {
@@ -1741,23 +1746,18 @@ func TestSlashCompletionRendersDescriptionsWithoutHeaderOrBorder(t *testing.T) {
 	}
 }
 
-func TestProfileSlashCompletionShowsBoundProviderModelButExecutesStableProfile(t *testing.T) {
-	model := NewModel(Config{
-		Commands:       []string{"breeze"},
-		CommandDetails: map[string]string{"breeze": "openai-codex/gpt-5.6-sol [high]"},
-	})
-	model.width = 120
-	model.setInputText("/")
-	model.syncTextareaFromInput()
-	model.refreshSlashCommands()
-	if got := ansi.Strip(model.renderInputOverlay()); !strings.Contains(got, "/breeze") || !strings.Contains(got, "openai-codex/gpt-5.6-sol") {
-		t.Fatalf("renderInputOverlay() = %q, want profile and bound model display", got)
-	}
-	model.handleSlashCommandKey(keyPress("down"))
-	model.applySlashCommandCompletion()
-	model.syncTextareaFromInput()
-	if got := model.textarea.Value(); got != "/breeze " {
-		t.Fatalf("completed command = %q, want stable executable /breeze", got)
+func TestSlashMenuReservesHiddenAgentHandles(t *testing.T) {
+	model := NewModel(Config{Commands: []string{"breeze", "codex-1", "agent:research", "breeze(side)"}})
+	model.slashSkillCatalog = []CompletionCandidate{{Value: "breeze"}, {Value: "codex-1"}}
+	for _, query := range []string{"/", "/br", "/cod", "/agent:"} {
+		model.setInputText(query)
+		model.syncTextareaFromInput()
+		model.refreshSlashCommands()
+		for _, name := range model.slashCandidates {
+			if name != "/theme" {
+				t.Fatalf("%q exposed %q", query, name)
+			}
+		}
 	}
 }
 

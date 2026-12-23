@@ -10,9 +10,7 @@ import (
 )
 
 func TestCompletionListDoesNotRenderEarlierOrMoreLines(t *testing.T) {
-	model := NewModel(Config{Commands: numberedSlashCommands("command", 12)})
-	model.setInputText("/")
-	model.refreshSlashCommands()
+	model := newSlashCompletionMouseTestModel(t, 100, 30, numberedSlashCommands("command", 12))
 	for i := 0; i < 10; i++ {
 		_, _ = model.handleSlashCommandKey(keyPress("down"))
 	}
@@ -23,41 +21,8 @@ func TestCompletionListDoesNotRenderEarlierOrMoreLines(t *testing.T) {
 	}
 }
 
-func TestCompletionOverlayFooterShowsBelowList(t *testing.T) {
-	model := NewModel(Config{Commands: numberedSlashCommands("command", 12)})
-	model.width = 100
-	model.setInputText("/")
-	model.refreshSlashCommands()
-	for i := 0; i < 10; i++ {
-		_, _ = model.handleSlashCommandKey(keyPress("down"))
-	}
-
-	rendered := ansi.Strip(model.renderInputOverlay())
-	if !strings.Contains(rendered, "hover select") ||
-		!strings.Contains(rendered, "click/enter apply") {
-		t.Fatalf("renderInputOverlay() = %q, want unified overlay footer", rendered)
-	}
-	if hint := strings.TrimSpace(model.hintRowText()); hint != "" {
-		t.Fatalf("hintRowText() = %q, want empty while completion overlay is active", hint)
-	}
-}
-
-func TestCompletionOverlayFooterAlwaysShowsWhenOverlayOpen(t *testing.T) {
-	model := NewModel(Config{Commands: numberedSlashCommands("command", 5)})
-	model.width = 100
-	model.setInputText("/")
-	model.refreshSlashCommands()
-
-	rendered := ansi.Strip(model.renderInputOverlay())
-	if !strings.Contains(rendered, "tab fill") {
-		t.Fatalf("renderInputOverlay() = %q, want unified overlay footer even when list fits", rendered)
-	}
-}
-
 func TestSlashCommandScrollAffordanceAtTopAndBottom(t *testing.T) {
-	model := NewModel(Config{Commands: numberedSlashCommands("command", 12)})
-	model.setInputText("/")
-	model.refreshSlashCommands()
+	model := newSlashCompletionMouseTestModel(t, 100, 30, numberedSlashCommands("command", 12))
 
 	_, geometry, ok := model.activeCompletionGeometry()
 	aff := geometry.scroll

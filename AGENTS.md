@@ -24,5 +24,8 @@
   [Testing](docs/testing.md) by affected contract, not as a blanket checklist.
   Persistence/replay changes need model-context round trips; visible output
   changes need rendered or golden evidence.
+- Use Conventional Commits PR titles that release-please recognizes, such as
+  `fix(tui): simplify slash command and skill suggestions` or
+  `feat(cli): add JSON output`. Keep the squash commit title identical to the PR title.
 - Follow [Release](docs/release.md). A commit does not authorize a push, tag,
   or publication; those need explicit user authorization.
