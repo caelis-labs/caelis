@@ -7,12 +7,13 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
-// slashCommandOrder keeps related actions adjacent within the Commands group.
+// slashCommandOrder keeps related actions adjacent before skills.
 var slashCommandOrder = []string{
 	"/help",
 	"/resume", "/new", "/status", "/compact", "/btw",
@@ -26,12 +27,6 @@ type slashCompletionCandidates struct {
 	commands []string
 	displays map[string]string
 	details  map[string]string
-	groups   []slashCompletionGroup
-}
-
-type slashCompletionGroup struct {
-	start int
-	title string
 }
 
 func (m *Model) refreshSlashCommands() {
@@ -68,7 +63,6 @@ func (m *Model) refreshSlashCommands() {
 	m.slashCandidates = assembled.commands
 	m.slashDisplays = assembled.displays
 	m.slashDetails = assembled.details
-	m.slashGroups = assembled.groups
 	m.slashIndex = 0
 	if selected != "" {
 		for i, candidate := range assembled.commands {
@@ -162,7 +156,7 @@ func (m *Model) resetSlashSkillCatalog() {
 }
 
 func assembleSlashCompletionCandidates(commands []string, reserved []string, skills []CompletionCandidate, query string, skillOnly bool) slashCompletionCandidates {
-	var commandNames, agentNames, skillNames []string
+	var commandNames, skillNames []string
 	seen := make(map[string]struct{}, len(commands)+len(skills)+len(reserved))
 	builtinNames := make(map[string]struct{}, len(commands)+len(reserved))
 	var displays map[string]string
@@ -194,12 +188,11 @@ func assembleSlashCompletionCandidates(commands []string, reserved []string, ski
 		if !commandMatchesQuery(full, aliases, queryKey) {
 			continue
 		}
-		switch {
-		case name == "theme" || name == "btw", known && !agentbinding.IsDirectRun(agentbinding.Handle(name)):
-			commandNames = append(commandNames, full)
-		default:
-			agentNames = append(agentNames, full)
+		// Keep direct profiles and dynamic handles reserved for typed invocations.
+		if name != "theme" && name != "btw" && (!known || agentbinding.IsDirectRun(agentbinding.Handle(name))) {
+			continue
 		}
+		commandNames = append(commandNames, full)
 		if len(aliases) > 0 {
 			if displays == nil {
 				displays = map[string]string{}
@@ -266,7 +259,6 @@ func assembleSlashCompletionCandidates(commands []string, reserved []string, ski
 			details[key] = detail
 		}
 	}
-	slices.Sort(agentNames)
 	slices.Sort(skillNames)
 	result := slashCompletionCandidates{displays: displays, details: details}
 	if skillOnly {
@@ -286,16 +278,7 @@ func assembleSlashCompletionCandidates(commands []string, reserved []string, ski
 			return left - right
 		}
 	})
-	for _, group := range []struct {
-		title string
-		names []string
-	}{{"Commands", commandNames}, {"Agents", agentNames}, {"Skills", skillNames}} {
-		if len(group.names) == 0 {
-			continue
-		}
-		result.groups = append(result.groups, slashCompletionGroup{start: len(result.commands), title: group.title})
-		result.commands = append(result.commands, group.names...)
-	}
+	result.commands = append(commandNames, skillNames...)
 	return result
 }
 
@@ -467,22 +450,40 @@ func (m *Model) renderSlashCommandListGeometry(geometry completionOverlayGeometr
 			hint:     m.commandCompletionDetail(command),
 		})
 	}
-	candidateLines := m.renderCompletionTableLines(geometry, rows)
-	if len(geometry.groupedRows) == 0 {
-		return m.renderCompletionOverlay(geometry, candidateLines)
+	if m.slashMenuOpen() {
+		return m.renderCompletionOverlay(geometry, m.renderSlashMenuRows(geometry, rows))
 	}
-	lines := make([]string, 0, len(geometry.groupedRows))
-	for _, row := range geometry.groupedRows {
-		switch {
-		case row.heading != "":
-			lines = append(lines, m.theme.Tokens().TextSecondary.Bold(true).Render(row.heading))
-		case row.candidate < 0:
-			lines = append(lines, "")
-		default:
-			lines = append(lines, candidateLines[row.candidate-geometry.windowStart])
+	return m.renderCompletionOverlay(geometry, m.renderCompletionTableLines(geometry, rows))
+}
+
+// Keep the description column stable while scrolling. On small terminals
+// share space with the name, dropping the description when it cannot fit.
+func (m *Model) renderSlashMenuRows(g completionOverlayGeometry, rows []completionTableRow) []string {
+	width := max(1, g.width-2) // reserve "> "
+	// Keep /team (subagent) readable even at 35 columns.
+	nameWidth := min(30, max(16, width/2))
+	detailWidth := width - nameWidth - 2
+	if detailWidth < 4 {
+		nameWidth = width
+	}
+	normal := m.theme.CommandStyle().Padding(0)
+	active := m.theme.Tokens().Accent
+	detail := m.theme.HelpHintTextStyle().Foreground(m.theme.ReadableTextColor(m.theme.CommandSubText, m.theme.AppBg))
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		prefix, style := "  ", normal
+		if g.windowStart+i == g.selected {
+			prefix, style = "> ", active
 		}
+		name := ansi.Truncate(row.identity, nameWidth, "...")
+		line := style.Render(prefix + name)
+		if detailWidth >= 4 && row.hint != "" {
+			hint := strings.Join(strings.Fields(row.hint), " ")
+			line = padLineToDisplayWidth(line, nameWidth+4) + detail.Render(ansi.Truncate(hint, detailWidth, "..."))
+		}
+		lines[i] = line
 	}
-	return m.renderCompletionOverlay(geometry, lines)
+	return lines
 }
 
 func (m *Model) slashCommandDisplay(command string) string {
@@ -497,7 +498,6 @@ func (m *Model) clearSlashCompletion() {
 	m.slashCandidates = nil
 	m.slashDisplays = nil
 	m.slashDetails = nil
-	m.slashGroups = nil
 	m.slashIndex = 0
 	m.slashPrefix = ""
 	m.slashSkillOnly = false

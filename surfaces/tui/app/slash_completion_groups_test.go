@@ -3,7 +3,7 @@ package tuiapp
 import (
 	"fmt"
 	"image/color"
-	"reflect"
+
 	"runtime"
 	"slices"
 	"strings"
@@ -47,12 +47,17 @@ func TestSlashCompletionDescriptionContrast(t *testing.T) {
 					left := screen.CellAt(displayColumns(line[:command]), y)
 					right := screen.CellAt(displayColumns(line[:detail]), y)
 					wantBackground := model.theme.AppBg
+					wantName := model.theme.CommandText
 					if selected {
-						wantBackground = model.theme.CommandActiveStyle().GetBackground()
+						wantName = model.theme.Accent
+						marker := screen.CellAt(displayColumns(line[:command])-2, y)
+						if !strings.Contains(line, "> /team") || !colorInSet(marker.Style.Fg, []color.Color{wantName}) || !colorInSet(marker.Style.Bg, []color.Color{wantBackground}) {
+							t.Fatalf("unexpected marker %q %+v", line, marker.Style)
+						}
 					}
 					wantDetail := model.theme.ReadableTextColor(model.theme.CommandSubText, wantBackground)
 					if !colorInSet(left.Style.Bg, []color.Color{wantBackground}) || !colorInSet(right.Style.Bg, []color.Color{wantBackground}) ||
-						!colorInSet(right.Style.Fg, []color.Color{wantDetail}) || colorInSet(left.Style.Fg, []color.Color{wantDetail}) {
+						!colorInSet(right.Style.Fg, []color.Color{wantDetail}) || !colorInSet(left.Style.Fg, []color.Color{wantName}) {
 						t.Fatalf("selected=%v: command and description styles = %+v, %+v", selected, left.Style, right.Style)
 					}
 					break
@@ -82,120 +87,56 @@ func TestSlashCompletionOrdersCommandsByFunction(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		want = append(want, "/doctor")
 	}
-	want = append(want, "/quit", "/breeze", "/codex-1", "/orbit", "/zenith", "/brainstorm", "/lint")
+	want = append(want, "/quit", "/brainstorm", "/lint")
 	if !slices.Equal(model.slashCandidates, want) {
 		t.Fatalf("slash candidates = %q, want %q", model.slashCandidates, want)
 	}
 }
 
-func TestSlashCompletionGroupsSearchAndInteraction(t *testing.T) {
+func TestSlashCompletionPlainRowsAndInteraction(t *testing.T) {
 	const detail = "Show current provider, model, session, sandbox, and store info"
-	for _, size := range []struct {
-		width, height, gaps int
-		fullDetail          bool
-	}{{120, 32, 2, true}, {70, 18, 2, false}, {120, 16, 2, true}, {120, 10, 0, true}} {
-		width, height := size.width, size.height
+	for _, size := range [][2]int{{120, 32}, {70, 18}, {40, 16}, {120, 10}} {
+		width, height := size[0], size[1]
 		t.Run(fmt.Sprintf("%dx%d", width, height), func(t *testing.T) {
 			model := newCompletionMouseTestModel(t, width, height, Config{
-				Commands:       []string{"connect", "help", "status", "breeze", "codex-1"},
+				Commands:       []string{"connect", "codex-1"},
 				CommandDetails: map[string]string{"connect": detail},
-				Wizards:        DefaultWizards(),
 			})
 			model.slashSkillCatalog = []CompletionCandidate{
-				{Value: "alpha", Kind: "Skill", Detail: "Available skill"},
-				{Value: "context7-mcp", Kind: "Skill", Detail: strings.Repeat("查阅文档 ", 15) + "END OF DESCRIPTION"},
+				{Value: "alpha"}, {Value: "context7-mcp", Kind: "Skill", Detail: strings.Repeat("查阅文档 ", 30)},
 			}
-			open := func(query string) {
-				model.setInputText(query)
-				model.syncTextareaFromInput()
-				model.refreshSlashCommands()
+			model.setInputText("/co")
+			model.syncTextareaFromInput()
+			model.refreshSlashCommands()
+			if !slices.Equal(model.slashCandidates, []string{"/connect", "/context7-mcp"}) {
+				t.Fatalf("filtered candidates = %q", model.slashCandidates)
 			}
-			open("/")
-			if got, want := model.slashCandidates, []string{"/help", "/status", "/connect", "/theme", "/breeze", "/codex-1", "/alpha", "/context7-mcp"}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("candidates = %q, want %q", got, want)
-			}
-
-			open("/co")
 			frame := model.View()
-			if frame.MouseMode != tea.MouseModeAllMotion {
-				t.Fatal("slash list does not request hover events")
+			if frame.MouseMode != tea.MouseModeAllMotion || strings.TrimSpace(model.hintRowText()) != "" {
+				t.Fatal("expected hover events and no shortcut hint")
 			}
 			body := ansi.Strip(model.renderInputOverlay())
-			last := -1
-			for _, text := range []string{"Commands", "/connect", "Agents", "/codex-1", "Skills", "/context7-mcp"} {
-				index := strings.Index(body, text)
-				if index <= last {
-					t.Fatalf("%q missing or out of order:\n%s", text, body)
-				}
-				last = index
-			}
-			if strings.Contains(body, "Skill ·") || strings.Contains(body, "END OF DESCRIPTION") {
-				t.Fatalf("skill description exceeds its available column:\n%s", body)
-			}
-			if strings.Contains(body, detail) != size.fullDetail {
-				t.Fatalf("description visibility does not match the column budget:\n%s", body)
-			}
-
-			_, geometry, ok := model.activeCompletionGeometry()
-			if !ok {
-				t.Fatal("missing completion geometry")
-			}
 			rows := strings.Split(body, "\n")
-			bodyTop := geometry.candidateTop - geometry.top
-			title, _, titleFound := strings.Cut(rows[bodyTop], "Commands")
-			candidate, _, candidateFound := strings.Cut(rows[bodyTop+1], "/connect")
-			if !titleFound || !candidateFound {
-				t.Fatalf("Commands heading is not immediately above its first candidate:\n%s", body)
+			if len(rows) != 3 || !strings.HasPrefix(rows[0], "> /connect ") || !strings.HasPrefix(rows[1], "  /context7-mcp ") || strings.TrimSpace(rows[2]) != "" {
+				t.Fatalf("expected adjacent candidates and one spacer:\n%s", body)
 			}
-			candidateLine := strings.TrimSpace(strings.Trim(rows[bodyTop+1], "│"))
-			if !strings.Contains(ansi.Strip(frame.Content), candidateLine) {
-				t.Fatalf("full frame clips the rendered candidate %q", candidateLine)
-			}
-			if !size.fullDetail && !strings.HasSuffix(candidateLine, "...") {
-				t.Fatalf("clipped description has no ellipsis: %q", candidateLine)
-			}
-			indent := displayColumns(candidate) - displayColumns(title)
-			if indent != 2 {
-				t.Fatalf("command indent = %d columns, want 2:\n%s", indent, body)
-			}
-			gaps := 0
-			for offset := range geometry.groupedRows {
-				row := strings.TrimSpace(strings.Trim(rows[bodyTop+offset], "│"))
-				if row != "" && row != "Agents" {
-					continue
-				}
-				if row == "" {
-					gaps++
-				}
-				point := tea.Mouse{X: geometry.left + 3, Y: geometry.candidateTop + offset}
-				_, _ = model.Update(tea.MouseMotionMsg(point))
-				point.Button = tea.MouseLeft
-				_, _ = model.Update(tea.MouseClickMsg(point))
-				_, _ = model.Update(tea.MouseReleaseMsg(point))
-			}
-			if gaps != size.gaps {
-				t.Fatalf("group gaps = %d, want %d:\n%s", gaps, size.gaps, body)
-			}
-			if model.slashIndex != 0 || model.textarea.Value() != "/co" {
-				t.Fatal("group heading or gap changed selection or applied a command")
+			if strings.Index(rows[0], "Show") != strings.Index(rows[1], "查阅") || !strings.Contains(rows[0], "Show") || strings.Contains(body, detail) != (width == 120) || !strings.HasSuffix(strings.TrimSpace(rows[1]), "...") {
+				t.Fatalf("misaligned or incorrectly clipped details:\n%s", body)
 			}
 			_, _ = model.Update(keyPress("down"))
-			if selected := model.slashCandidates[model.slashIndex]; selected != "/codex-1" {
-				t.Fatalf("Down selected %q, want first Agent handle", selected)
+			selected := model.View().Content
+			frameRows := strings.Split(ansi.Strip(selected), "\n")
+			skillRow := frameRows[len(frameRows)-model.composerSectionHeight()-2]
+			if model.slashIndex != 1 || !strings.HasPrefix(skillRow, strings.Repeat(" ", model.composerInputColumnOffset())+"> /context7-mcp") {
+				t.Fatalf("down missed skill:\n%s", ansi.Strip(selected))
 			}
-			selectedFrame := model.View().Content
-			updates := renderFullscreenFramesForTest(t, width, height, frame.Content, selectedFrame)
-			assertPhysicalFullscreenFrame(t, width, height, selectedFrame, updates)
-
-			clickCompletionCandidate(t, model, 2)
+			t.Logf("selected frame:\n%s", strings.Trim(ansi.Strip(selected), "\n"))
+			updates := renderFullscreenFramesForTest(t, width, height, frame.Content, selected)
+			assertPhysicalFullscreenFrame(t, width, height, selected, updates)
+			_, _ = model.Update(keyPress("up"))
+			clickCompletionCandidate(t, model, 1)
 			if got := model.textarea.Value(); got != "/context7-mcp " {
-				t.Fatalf("click in Skills group inserted %q", got)
-			}
-
-			open("/con")
-			body = ansi.Strip(model.renderInputOverlay())
-			if strings.Contains(body, "Agents") || !strings.Contains(body, "Commands") || !strings.Contains(body, "Skills") {
-				t.Fatalf("search did not hide only the empty group:\n%s", body)
+				t.Fatalf("click inserted %q", got)
 			}
 		})
 	}
