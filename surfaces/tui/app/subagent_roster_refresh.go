@@ -297,6 +297,9 @@ func (m *Model) reconcileSubagentDirectoryViews() {
 		}
 		activityID := subagentRosterDescriptorActivityID(descriptor)
 		newActivity := subagentRosterDescriptorIsNewActivity(descriptor, view)
+		if (newActivity || descriptor.Running) && view.streamStop != childStreamRejected {
+			view.streamStop = childStreamOpen
+		}
 		view.directoryActivityID = activityID
 		if descriptor.Running && (view.activity.visible(true).StartedAt.IsZero() || newActivity && view.liveActivityID != activityID) {
 			// Start the waiting clock when running state is observed, even before

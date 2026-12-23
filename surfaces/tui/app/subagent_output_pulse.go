@@ -37,7 +37,7 @@ func (m *Model) subagentOutputPulseActive() bool {
 	if m.subagentOutputOverlay != nil {
 		view := m.subagentOutputViews[m.subagentOutputOverlay.callID]
 		if view != nil && view.block != nil &&
-			subagentOutputStatusFromState(view.block.Status) == subagentOutputRunning {
+			m.subagentOutputCurrentStatus(view) == subagentOutputRunning {
 			return true
 		}
 	}

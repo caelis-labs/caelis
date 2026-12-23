@@ -22,21 +22,27 @@ func (m *Model) renderPaneHint(view *subagentOutputView, state *subagentOutputOv
 	notice := state.inputStatus
 	label := ""
 	if view != nil {
-		switch m.subagentOutputCurrentStatus(view) {
-		case subagentOutputRunning:
+		status := m.subagentOutputCurrentStatus(view)
+		switch {
+		case view.streamRecovering && (status == subagentOutputRunning || subagentOutputViewHasTranscript(view)):
+			label = m.theme.HelpHintTextStyle().Render("Reconnecting output…")
+		case status == subagentOutputRunning && !view.outputUnavailable():
 			remaining := width - 2
 			if notice != "" {
 				remaining -= displayColumns(notice) + 3
 			}
 			label = m.renderActivityHint(view.activity.visible(true), time.Now(), maxInt(1, remaining))
-		case subagentOutputUnknown:
+		case status == subagentOutputUnknown:
 			label = m.theme.WarnStyle().Render("? Outcome unconfirmed")
-		case subagentOutputFailed:
+		case status == subagentOutputFailed:
 			label = m.theme.WarnStyle().Render("! Failed")
 		}
-	}
-	if view != nil && view.streamRecovering {
-		label = m.theme.HelpHintTextStyle().Render("Reconnecting output…")
+		if view.outputUnavailable() && subagentOutputViewHasTranscript(view) {
+			if label != "" {
+				label += " · "
+			}
+			label += m.theme.WarnStyle().Render("Live output unavailable. Reopen to retry.")
+		}
 	}
 	if notice != "" {
 		if label != "" {
