@@ -82,7 +82,16 @@ func guardianProjectEvent(e *session.Event) *session.Event {
 		if evidence := session.OriginalInputMessage(e); evidence != nil {
 			text = evidence.TextContent()
 		}
-		one = guardianEvidenceEvent(fmt.Sprintf("User message [seq=%d]:\n%s", e.Seq, text))
+		header := fmt.Sprintf("User message [seq=%d]:\n", e.Seq)
+		if e.Scope != nil && strings.TrimSpace(e.Scope.Participant.ID) != "" {
+			target := strings.TrimSpace(e.Scope.Participant.ID)
+			if mention, _ := e.Meta["mention"].(string); strings.TrimSpace(mention) != "" && strings.TrimSpace(mention) != target {
+				header = fmt.Sprintf("User message [seq=%d, target_participant=%s (%s)]:\n", e.Seq, target, strings.TrimSpace(mention))
+			} else {
+				header = fmt.Sprintf("User message [seq=%d, target_participant=%s]:\n", e.Seq, target)
+			}
+		}
+		one = guardianEvidenceEvent(header + text)
 		// Chat marks managed inputs as carrying no user authorization. Keep
 		// that label on review tickets, never on the original user dialogue.
 		one.Actor = session.ActorRef{Kind: session.ActorKindUser}

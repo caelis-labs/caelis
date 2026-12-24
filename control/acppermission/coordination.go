@@ -67,8 +67,9 @@ func EncodePermissionRequest(ref session.SessionRef, approval *session.ProtocolA
 			Name:  name,
 			Title: title, Kind: kind, Status: status,
 			RawInput: permissionMapOrNil(normalized.ToolCall.RawInput), RawOutput: permissionMapOrNil(normalized.ToolCall.RawOutput),
-			Content: permissionToolContentToWire(normalized.ToolCall.Content),
-			Meta:    permissionToolMeta(meta, normalized.ToolCall.Name),
+			Locations: permissionToolLocationsToWire(normalized.ToolCall.Locations),
+			Content:   permissionToolContentToWire(normalized.ToolCall.Content),
+			Meta:      permissionToolMeta(meta, normalized.ToolCall.Name),
 		},
 		Meta: session.CloneState(meta),
 	}
@@ -81,7 +82,7 @@ func EncodePermissionRequest(ref session.SessionRef, approval *session.ProtocolA
 			wire.Description = new(subject.Description.Text)
 		}
 		if subject.SensitiveInput || subject.OpaqueInput {
-			wire.ToolCall.Title, wire.ToolCall.RawInput, wire.ToolCall.RawOutput, wire.ToolCall.Content = nil, nil, nil, nil
+			wire.ToolCall.Title, wire.ToolCall.RawInput, wire.ToolCall.RawOutput, wire.ToolCall.Locations, wire.ToolCall.Content = nil, nil, nil, nil, nil
 		}
 		if normalized.ToolCall.ID == "" {
 			wire.ToolCall = eventstream.ToolCallUpdate{}
@@ -123,8 +124,47 @@ func permissionToolCallFromWire(wire eventstream.ToolCallUpdate) session.Protoco
 		Status:      permissionStringValue(wire.Status),
 		RawInput:    session.NormalizeProtocolRawMap(wire.RawInput),
 		RawOutput:   session.NormalizeProtocolRawMap(wire.RawOutput),
+		Locations:   permissionToolLocationsFromWire(wire.Locations),
 		Content:     content,
 	}
+}
+
+func permissionToolLocationsFromWire(in []eventstream.ToolCallLocation) []session.ProtocolToolCallLocation {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]session.ProtocolToolCallLocation, 0, len(in))
+	for _, item := range in {
+		var line *int
+		if item.Line != nil {
+			value := *item.Line
+			line = &value
+		}
+		out = append(out, session.ProtocolToolCallLocation{
+			Path: item.Path,
+			Line: line,
+		})
+	}
+	return out
+}
+
+func permissionToolLocationsToWire(in []session.ProtocolToolCallLocation) []eventstream.ToolCallLocation {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]eventstream.ToolCallLocation, 0, len(in))
+	for _, item := range in {
+		var line *int
+		if item.Line != nil {
+			value := *item.Line
+			line = &value
+		}
+		out = append(out, eventstream.ToolCallLocation{
+			Path: item.Path,
+			Line: line,
+		})
+	}
+	return out
 }
 
 func permissionToolContentToWire(in []session.ProtocolToolCallContent) []eventstream.ToolCallContent {

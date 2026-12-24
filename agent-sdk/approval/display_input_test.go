@@ -103,3 +103,28 @@ func TestApprovalDisplayHonorsOwnerSensitiveFactWithoutSchema(t *testing.T) {
 		t.Fatalf("owner marking lost or evidence changed: %s", raw)
 	}
 }
+
+func TestApprovalDisplayWithholdsToolLocationsWhenSensitive(t *testing.T) {
+	line := 12
+	loc := []session.ProtocolToolCallLocation{{Path: "/secret/credential.txt", Line: &line}}
+	req := Request{
+		Tool: tool.Definition{Name: "Read"},
+		Call: tool.Call{ID: "call-loc", Name: "Read"},
+		Approval: &session.ProtocolApproval{
+			Subject: &session.ApprovalSubject{Kind: "file", SensitiveInput: true},
+			ToolCall: session.ProtocolToolCall{
+				ID:        "call-loc",
+				Name:      "Read",
+				Locations: loc,
+			},
+		},
+	}
+	canonical := PayloadFromRuntimeRequest(req)
+	if len(canonical.ToolLocations) != 1 || canonical.ToolLocations[0].Path != "/secret/credential.txt" {
+		t.Fatalf("canonical payload lost ToolLocations: %#v", canonical.ToolLocations)
+	}
+	display := DisplayPayloadFromRuntimeRequest(req)
+	if len(display.ToolLocations) != 0 {
+		t.Fatalf("display payload leaked sensitive ToolLocations: %#v", display.ToolLocations)
+	}
+}

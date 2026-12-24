@@ -64,28 +64,29 @@ type Option struct {
 type Payload struct {
 	// PolicyAuthorization is a detached view of the originating typed request. Display
 	// fields must not be inserted into that request's effective tool arguments.
-	PolicyAuthorization *session.ApprovalAuthorization    `json:"-"`
-	Context             *session.PermissionContext        `json:"context,omitempty"`
-	Subject             *session.ApprovalSubject          `json:"subject,omitempty"`
-	ToolCallID          string                            `json:"tool_call_id,omitempty"`
-	ToolName            string                            `json:"tool_name,omitempty"`
-	ToolKind            string                            `json:"tool_kind,omitempty"`
-	ToolTitle           string                            `json:"tool_title,omitempty"`
-	ToolStatus          string                            `json:"tool_status,omitempty"`
-	RawInput            map[string]any                    `json:"raw_input,omitempty"`
-	RawOutput           map[string]any                    `json:"raw_output,omitempty"`
-	Content             []session.ProtocolToolCallContent `json:"content,omitempty"`
-	Reason              string                            `json:"reason,omitempty"`
-	Justification       string                            `json:"justification,omitempty"`
-	SandboxPermissions  string                            `json:"sandbox_permissions,omitempty"`
-	Status              Status                            `json:"status,omitempty"`
-	Options             []Option                          `json:"options,omitempty"`
-	ReviewID            string                            `json:"review_id,omitempty"`
-	ReviewStatus        ReviewStatus                      `json:"review_status,omitempty"`
-	ReviewText          string                            `json:"review_text,omitempty"`
-	Risk                string                            `json:"risk,omitempty"`
-	Authorization       string                            `json:"authorization,omitempty"`
-	DecisionSource      string                            `json:"decision_source,omitempty"`
+	PolicyAuthorization *session.ApprovalAuthorization     `json:"-"`
+	Context             *session.PermissionContext         `json:"context,omitempty"`
+	Subject             *session.ApprovalSubject           `json:"subject,omitempty"`
+	ToolCallID          string                             `json:"tool_call_id,omitempty"`
+	ToolName            string                             `json:"tool_name,omitempty"`
+	ToolKind            string                             `json:"tool_kind,omitempty"`
+	ToolTitle           string                             `json:"tool_title,omitempty"`
+	ToolStatus          string                             `json:"tool_status,omitempty"`
+	RawInput            map[string]any                     `json:"raw_input,omitempty"`
+	RawOutput           map[string]any                     `json:"raw_output,omitempty"`
+	ToolLocations       []session.ProtocolToolCallLocation `json:"tool_locations,omitempty"`
+	Content             []session.ProtocolToolCallContent  `json:"content,omitempty"`
+	Reason              string                             `json:"reason,omitempty"`
+	Justification       string                             `json:"justification,omitempty"`
+	SandboxPermissions  string                             `json:"sandbox_permissions,omitempty"`
+	Status              Status                             `json:"status,omitempty"`
+	Options             []Option                           `json:"options,omitempty"`
+	ReviewID            string                             `json:"review_id,omitempty"`
+	ReviewStatus        ReviewStatus                       `json:"review_status,omitempty"`
+	ReviewText          string                             `json:"review_text,omitempty"`
+	Risk                string                             `json:"risk,omitempty"`
+	Authorization       string                             `json:"authorization,omitempty"`
+	DecisionSource      string                             `json:"decision_source,omitempty"`
 }
 
 type ReviewRequest struct {
@@ -178,6 +179,7 @@ func PayloadFromRuntimeRequest(req Request) *Payload {
 		}
 		payload.RawInput = jsonvalue.CloneMap(req.Approval.ToolCall.RawInput)
 		payload.RawOutput = jsonvalue.CloneMap(req.Approval.ToolCall.RawOutput)
+		payload.ToolLocations = session.CloneProtocolToolCallLocations(req.Approval.ToolCall.Locations)
 		payload.Content = session.CloneProtocolToolCallContent(req.Approval.ToolCall.Content)
 		if len(req.Approval.Options) > 0 {
 			payload.Options = NormalizeProtocolOptions(req.Approval.Options)
@@ -226,6 +228,7 @@ func DisplayPayloadFromRuntimeRequest(req Request) *Payload {
 		payload.Justification = ""
 		payload.SandboxPermissions = ""
 		payload.RawOutput = nil
+		payload.ToolLocations = nil
 		payload.Content = nil
 	}
 	if !sensitive && !opaqueInput {
@@ -341,7 +344,8 @@ func ProtocolApprovalFromPayload(payload *Payload) *session.ProtocolApproval {
 			Kind: strings.TrimSpace(payload.ToolKind), Title: strings.TrimSpace(payload.ToolTitle),
 			Status:   approvalToolStatus(payload),
 			RawInput: rawInput, RawOutput: jsonvalue.CloneMap(payload.RawOutput),
-			Content: session.CloneProtocolToolCallContent(payload.Content),
+			Locations: session.CloneProtocolToolCallLocations(payload.ToolLocations),
+			Content:   session.CloneProtocolToolCallContent(payload.Content),
 		},
 		Options: options,
 	}
@@ -499,6 +503,7 @@ func ClonePayload(in *Payload) *Payload {
 	out.Subject = session.CloneApprovalSubject(in.Subject)
 	out.RawInput = jsonvalue.CloneMap(in.RawInput)
 	out.RawOutput = jsonvalue.CloneMap(in.RawOutput)
+	out.ToolLocations = session.CloneProtocolToolCallLocations(in.ToolLocations)
 	out.Content = session.CloneProtocolToolCallContent(in.Content)
 	if len(in.Options) > 0 {
 		out.Options = append([]Option(nil), in.Options...)

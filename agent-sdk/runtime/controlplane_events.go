@@ -123,7 +123,15 @@ func (r controllerApprovalRequester) RequestControllerApproval(ctx context.Conte
 		metadata["participant_session_id"] = strings.TrimSpace(r.participantSessionID)
 		metadata["source"] = "acp_participant"
 	}
-	origin := &approval.Origin{Role: approval.RoleMain, Endpoint: approval.EndpointExternalACP, SessionID: req.EndpointSessionID, ToolCallID: req.ToolCall.ID, Agent: req.Agent, ParticipantID: r.participantID}
+	origin := &approval.Origin{
+		WorkingDirectory: firstNonEmpty(strings.TrimSpace(req.WorkingDirectory), strings.TrimSpace(r.session.CWD)),
+		Role:             approval.RoleMain,
+		Endpoint:         approval.EndpointExternalACP,
+		SessionID:        req.EndpointSessionID,
+		ToolCallID:       req.ToolCall.ID,
+		Agent:            req.Agent,
+		ParticipantID:    r.participantID,
+	}
 
 	if r.participantID != "" {
 		origin.Role = approval.RoleParticipant
@@ -154,6 +162,7 @@ func (r controllerApprovalRequester) RequestControllerApproval(ctx context.Conte
 				Status:      strings.TrimSpace(req.ToolCall.Status),
 				RawInput:    rawInput,
 				RawOutput:   session.CloneState(req.ToolCall.RawOutput),
+				Locations:   session.CloneProtocolToolCallLocations(req.ToolCall.Locations),
 				Content:     session.CloneProtocolToolCallContent(req.ToolCall.Content),
 			},
 			Options: options,

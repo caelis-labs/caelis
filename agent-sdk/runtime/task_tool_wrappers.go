@@ -581,6 +581,9 @@ func (r subagentApprovalRequester) RequestSubagentApproval(
 		}
 	}
 	origin := req.Origin
+	if strings.TrimSpace(origin.WorkingDirectory) == "" {
+		origin.WorkingDirectory = strings.TrimSpace(r.session.CWD)
+	}
 	origin.Role = approval.RoleSubagent
 	origin.ParentSessionID = r.sessionRef.SessionID
 	origin.TaskID = req.TaskID
@@ -609,6 +612,7 @@ func (r subagentApprovalRequester) RequestSubagentApproval(
 				Status:      strings.TrimSpace(req.ToolCall.Status),
 				RawInput:    rawInput,
 				RawOutput:   session.CloneState(req.ToolCall.RawOutput),
+				Locations:   session.CloneProtocolToolCallLocations(req.ToolCall.Locations),
 				Content:     session.CloneProtocolToolCallContent(req.ToolCall.Content),
 			},
 			Options: options,
