@@ -74,3 +74,45 @@ func TestCommandPreviewRestart(t *testing.T) {
 		t.Fatalf("restart %+v", f)
 	}
 }
+
+func TestCodeModeFallbackWakesOnCommit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entry := taskStreamTestEntry("session-1", "task-1", task.KindCodeMode)
+	entry.State = task.StateRunning
+	entry.Running = true
+	tasks := newTaskStreamTestStore(entry)
+	directory := NewDirectoryIndex()
+	svc, err := New(Config{Tasks: tasks, Directory: directory, Authorizer: taskStreamTestAuthorizer{}, Secret: taskStreamTestSecret, Spool: newTaskStreamTestSpool(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := svc.Subscribe(ctx, Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Subscription.Close()
+	if initial := <-sub.Subscription.Deliveries(); initial.Kind != DeliveryStatus {
+		t.Fatal(initial)
+	}
+	entry.State = task.StateCompleted
+	entry.Running = false
+	const receipt = `{"content":[]}`
+	entry.Result = map[string]any{"tool_result_json": receipt}
+	if err := tasks.Upsert(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	directory.Notify(entry)
+	var f *Frame
+	for delivery := range sub.Subscription.Deliveries() {
+		if delivery.Kind == DeliveryReplacePage {
+			f = delivery.Records[0].Frame
+		}
+	}
+	if f == nil || f.Text != receipt || !f.Closed || f.Preview {
+		t.Fatalf("wrong completion %+v", f)
+	}
+	if directory.revision(entry.Session.SessionID) != 0 {
+		t.Fatal("leaked directory watcher")
+	}
+}

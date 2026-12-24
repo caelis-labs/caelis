@@ -920,3 +920,28 @@ func TestCodeModeTaskStreamProjectsIndependentScriptCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectPreviewReplacesTailAndCarriesExit(t *testing.T) {
+	req := taskFrameProjectionRequest{SessionID: "session-1", CallID: "call-1", ToolName: "RunCommand", TaskID: "task-1", DisplayTerminalID: "call-1", Scope: eventstream.ScopeMain}
+	code := 17
+	for _, closed := range []bool{false, true} {
+		frame := controltaskstream.Frame{Preview: true, Text: "tail\n", TerminalID: "term-1", Running: !closed, Closed: closed}
+		if closed {
+			frame.ExitCode = &code
+			frame.State = "failed"
+		}
+		events := projectTaskStreamFrame(req, frame)
+		if len(events) != 1 {
+			t.Fatal(events)
+		}
+		update := requireToolUpdate(t, events[0])
+		output, ok := eventmeta.TerminalOutput(update.Meta)
+		if !ok || !output.Replacement || output.Data != frame.Text {
+			t.Fatal(output)
+		}
+		exit, ok := eventmeta.TerminalExit(update.Meta)
+		if ok != closed || closed && (exit.ExitCode == nil || *exit.ExitCode != code) {
+			t.Fatal(exit)
+		}
+	}
+}

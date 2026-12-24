@@ -311,3 +311,15 @@ func TestTaskHTTPRejectsUnauthorizedSessionBeforeStreaming(t *testing.T) {
 		t.Fatalf("Task service received unauthenticated principal %#v", tasks.principal)
 	}
 }
+
+func TestTaskHTTPSubscribePreview(t *testing.T) {
+	tasks := &fakeTaskService{subscribe: taskstream.SubscribeResult{Subscription: newTaskTestSubscription(nil)}}
+	server := newTaskTestServer(t, tasks)
+	req := httptest.NewRequest(http.MethodGet, apiPrefix+"/sessions/session-1/tasks/task-1/subscribe?preview=true", nil)
+	authorizeTestRequest(req)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, req)
+	if response.Code != http.StatusOK || !tasks.request.Preview || tasks.request.Follow || tasks.request.Cursor != "" {
+		t.Fatalf("preview subscription %d %+v", response.Code, tasks.request)
+	}
+}

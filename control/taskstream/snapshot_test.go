@@ -114,3 +114,38 @@ func TestUnsettledChildCannotLoad(t *testing.T) {
 		r.Close(t.Context())
 	}
 }
+
+func TestDisplaySnapshotCapacityAndCorruption(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache")
+	entry := restoredTaskFixture()
+	r := NewRecorder(newTaskStreamTestSpool(t), nil)
+	defer r.Close(context.Background())
+	if err := r.EnableChildSnapshots(dir, newTaskStreamTestStore(entry), taskStreamTestSecret); err != nil {
+		t.Fatal(err)
+	}
+	c := r.snapshots
+	for i := range 70 {
+		name := snapshotPrefix("other", string(rune('A'+i)))
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("bad"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.write(snapshotWrite{partition: &recordingPartition{taskID: "task-1", sessionID: "session-1"}, activity: "a", payload: []byte(`[{"Turn":1,"Text":"sample"}]`)})
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 64 || len(c.read(entry)) != 1 {
+		t.Fatal(len(files), err)
+	}
+	name := filepath.Join(dir, snapshotPrefix("session-1", "task-1"))
+	if err := os.WriteFile(name, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.read(entry)) != 0 {
+		t.Fatal("corrupt snapshot accepted")
+	}
+	if err := r.ReleaseTask(t.Context(), task.Ref{SessionID: "session-1", TaskID: "task-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("detached snapshot retained")
+	}
+}

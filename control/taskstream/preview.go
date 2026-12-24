@@ -18,6 +18,7 @@ type commandPreview struct {
 	escape    byte
 	frame     Frame
 	changed   chan struct{}
+	terminal  chan struct{}
 	revision  uint64
 }
 
@@ -114,6 +115,10 @@ func (p *commandPreview) observe(id string, e task.OutputEvent) {
 	p.appendText(e.Text)
 	p.frame = Frame{TerminalID: id, Running: e.Running, State: e.State, UpdatedAt: e.OccurredAt, Closed: e.Closed, ExitCode: e.ExitCode}
 	p.revision++
+	if e.Closed && p.terminal != nil {
+		close(p.terminal)
+		p.terminal = nil
+	}
 	if p.changed != nil {
 		close(p.changed)
 		p.changed = nil
@@ -143,16 +148,24 @@ func (s *service) forwardPreview(sub *subscription, entry *task.Entry, p *record
 	for {
 		p.mu.Lock()
 		tail := &p.preview
-		if tail.changed == nil {
-			tail.changed = make(chan struct{})
-		}
-		wake := tail.changed
+		var wake <-chan struct{}
 		revision := tail.revision
 		closed := tail.frame.Closed
 		ready := revision != sent && (closed || !time.Now().Before(next))
 		var frame Frame
 		if ready {
 			frame = tail.snapshot()
+		} else if revision != sent {
+			// During coalescing only the terminal can preempt the timer.
+			if tail.terminal == nil {
+				tail.terminal = make(chan struct{})
+			}
+			wake = tail.terminal
+		} else {
+			if tail.changed == nil {
+				tail.changed = make(chan struct{})
+			}
+			wake = tail.changed
 		}
 		p.mu.Unlock()
 		if ready {
