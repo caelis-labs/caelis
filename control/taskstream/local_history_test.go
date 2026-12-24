@@ -3,6 +3,7 @@ package taskstream
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/placement"
@@ -13,10 +14,14 @@ import (
 
 type committedFixture struct {
 	spoolReplayFixture
-	owner string
+	owner     string
+	workspace string
 }
 
 func (f *committedFixture) EventCheckpoint(_ context.Context, ref session.SessionRef) (session.EventCheckpoint, error) {
+	if f.workspace != "" {
+		ref.WorkspaceKey = f.workspace
+	}
 	return session.EventCheckpoint{ThroughSeq: 1, Session: session.Session{SessionRef: ref, Metadata: map[string]any{sessionvisibility.MetadataSystemManagedAgent: "subagent", sessionvisibility.MetadataSystemManagedParent: "session-1", sessionvisibility.MetadataSystemManagedTask: f.owner}}}, nil
 }
 func (f *committedFixture) EventsPage(_ context.Context, req session.EventPageRequest) (session.EventPage, error) {
@@ -24,11 +29,19 @@ func (f *committedFixture) EventsPage(_ context.Context, req session.EventPageRe
 	return session.EventPage{NextSeq: 1, Events: []*session.Event{{Type: session.EventTypeAssistant, Message: &m, Scope: &session.EventScope{TurnID: "local"}}}}, nil
 }
 func TestChildCommittedHistoryOwnership(t *testing.T) {
-	for _, owner := range []string{"task-1", "other"} {
+	for _, owner := range []string{"task-1", "other", "parent-workspace", "child-workspace"} {
 		t.Run(owner, func(t *testing.T) {
 			e := restoredTaskFixture()
 			e.Spec["target"] = task.Target{Selector: "helper", Placement: placement.Placement{Kind: placement.KindModel, Model: "fixture"}}
 			f := &committedFixture{owner: owner}
+			if owner == "parent-workspace" {
+				f.owner = "task-1"
+				e.Session.WorkspaceKey = "different"
+			}
+			if owner == "child-workspace" {
+				f.owner = "task-1"
+				f.workspace = "different"
+			}
 			spool := newTaskStreamTestSpool(t)
 			r := NewRecorder(spool, nil)
 			defer r.Close(context.Background())
@@ -51,6 +64,18 @@ func TestChildCommittedHistoryOwnership(t *testing.T) {
 			}
 			if len(result.Deliveries) != 1 || len(result.Deliveries[0].Records) != 1 || session.EventText(result.Deliveries[0].Records[0].Frame.Event) != "local answer" {
 				t.Fatalf("unexpected history %+v", result)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			sub, err := svc.Subscribe(ctx, Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", Follow: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sub.Subscription.Close()
+			for range sub.Subscription.Deliveries() {
+			}
+			if ctx.Err() != nil || sub.Subscription.Err() != nil {
+				t.Fatal("terminal Follow did not finish", ctx.Err(), sub.Subscription.Err())
 			}
 		})
 	}

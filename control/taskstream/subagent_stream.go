@@ -256,7 +256,7 @@ func (s *service) childSubscriptionHistory(sub *subscription, entry *task.Entry,
 		if next.Offset == source.bounds.High && request.HistoryBefore == "" {
 			sealChildHistoryTail(entry, records)
 		}
-		if err := send(Delivery{Kind: DeliveryReplacePage, Page: page, Records: records, PartialHistory: page == 0 && source.bounds.Partial}); err != nil {
+		if err := send(Delivery{Kind: DeliveryReplacePage, Page: page, Records: records, PartialHistory: page == 0 && source.bounds.Partial && request.HistoryBefore == ""}); err != nil {
 			return ReadResult{}, source, err
 		}
 		page++

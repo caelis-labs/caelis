@@ -191,19 +191,42 @@ func TestCachedDisplayIsPartialOnEveryHistoryWindow(t *testing.T) {
 	if err != nil || len(res.Deliveries) < 3 || res.Deliveries[0].Source != SourceReplacement || !res.Deliveries[1].PartialHistory {
 		t.Fatalf("partial history presented as exact: %v %+v", err, res.Deliveries)
 	}
-	sub, err := s.Subscribe(t.Context(), Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", HistorySnapshot: true, HistoryTurns: 1})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	sub, err := s.Subscribe(ctx, Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", HistorySnapshot: true, HistoryTurns: 1, Follow: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Subscription.Close()
+	var before string
 	var marked bool
 	for d := range sub.Subscription.Deliveries() {
+		if d.Kind == DeliveryReplaceEnd {
+			before = d.HistoryBefore
+		}
 		if d.Kind == DeliveryReplacePage {
 			marked = d.PartialHistory && len(d.Records) == 1 && session.EventText(d.Records[0].Frame.Event) == "third"
 		}
 	}
-	if !marked || sub.Subscription.Err() != nil || f.loads.Load() != 0 {
+	if ctx.Err() != nil || before == "" || !marked || sub.Subscription.Err() != nil || f.loads.Load() != 0 {
 		t.Fatal("missing partial page", sub.Subscription.Err())
+	}
+	older, err := s.Subscribe(t.Context(), Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", HistorySnapshot: true, HistoryBefore: before, HistoryTurns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Subscription.Close()
+	pages := 0
+	for d := range older.Subscription.Deliveries() {
+		if d.PartialHistory {
+			t.Fatal("repeated partial notice")
+		}
+		if d.Kind == DeliveryReplacePage {
+			pages++
+		}
+	}
+	if older.Subscription.Err() != nil || pages != 1 {
+		t.Fatal(pages, older.Subscription.Err())
 	}
 
 }
@@ -303,5 +326,18 @@ func TestCancelledCloseStopsCheckpoint(t *testing.T) {
 	}
 	if files, err := os.ReadDir(r.snapshots.dir); err != nil || len(files) != 0 {
 		t.Fatal("cancelled checkpoint published", err)
+	}
+}
+
+func TestDisplayOrdinaryPaths(t *testing.T) {
+	for text, want := range map[string]bool{
+		"control/taskstream/subagent_history.go": true, "TestChildCommittedHistoryOwnership": true, "ordinary_function_identifier": true,
+		"Authorization: Bearer example": false, "ghp_fixturevalue": false, "sk-example": false, "api_key=abc": false, "aF35dkjf0981dflkjws94kj": false, "token_value=abc": false, "tokenABC123": false, "/path/to/aF35dkjf0981dflkjws94kj": false,
+	} {
+		m := model.NewTextMessage(model.RoleAssistant, text)
+		got := displayLines([]*session.Event{{Type: session.EventTypeAssistant, Message: &m}})
+		if (len(got) > 0) != want {
+			t.Error(text)
+		}
 	}
 }

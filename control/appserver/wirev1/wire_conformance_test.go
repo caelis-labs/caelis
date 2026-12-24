@@ -321,10 +321,14 @@ func TestEveryProductionEnvelopeVariantConformsToOpenAPI(t *testing.T) {
 	failedTurn := baseEnvelope(eventstream.KindLifecycle)
 	failedTurn.Lifecycle = &eventstream.Lifecycle{State: eventstream.LifecycleStateFailed}
 	failedTurn.ErrorCode = errorcode.Timeout
+	partial := noticeEnvelope()
+	partial.Notice = "Partial history"
+	partial.NoticeKind = eventstream.NoticeKindPartialHistory
 	for name, envelope := range map[string]eventstream.Envelope{
 		"request_permission":  permission,
 		"notice":              noticeEnvelope(),
 		"compact_notice":      compactNoticeEnvelope(),
+		"partial_history":     partial,
 		"participant":         participant,
 		"lifecycle":           lifecycle,
 		"agent_communication": communication,

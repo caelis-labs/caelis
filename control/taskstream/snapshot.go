@@ -169,7 +169,24 @@ func (c *childSnapshots) forget(sessionID, taskID string) {
 	c.collect(root, snapshotPrefix(sessionID, taskID), 64)
 }
 
-var sensitiveDisplay = regexp.MustCompile(`(?i)password|passwd|secret|token|credential|authorization|bearer|private.key|api.?key|access.?key|cookie|session.?id|密钥|密码|令牌|://|\bsk[-_]|gh[pousr]_|[a-z0-9_+/=-]{20,}|[\x00-\x08\x0b-\x1f\x7f]`)
+var sensitiveDisplay = regexp.MustCompile(`(?i)password|passwd|secret|token|credential|authorization|bearer|private.key|api.?key|access.?key|cookie|session.?id|密钥|密码|令牌|://|\bsk[-_]|gh[pousr]_|[\x00-\x08\x0b-\x1f\x7f]`)
+
+// Ordinary paths and descriptive Go identifiers can be long. Keep the
+// credential checks independent of length, and reject opaque mixed tokens.
+var opaqueValue = regexp.MustCompile(`[A-Za-z0-9_+/=-]{20,}`)
+var readableName = regexp.MustCompile(`^/?[A-Za-z_-]+(?:/[A-Za-z_-]+)+$|^[a-z]+(?:_[a-z]+){2,}$|^[A-Za-z]*[a-z]{2,}(?:[A-Z][a-z]{2,}){2,}$`)
+
+func sensitiveTurn(text string) bool {
+	if sensitiveDisplay.MatchString(text) {
+		return true
+	}
+	for _, value := range opaqueValue.FindAllString(text, -1) {
+		if !readableName.MatchString(value) {
+			return true
+		}
+	}
+	return false
+}
 
 func displayLines(events []*session.Event) []displayLine {
 	// Classify the whole Turn before retaining any fragment. A field name and
@@ -210,7 +227,7 @@ func displayLines(events []*session.Event) []displayLine {
 	}
 	unsafe := map[*strings.Builder]bool{}
 	for _, body := range turns {
-		unsafe[body] = sensitiveDisplay.MatchString(body.String())
+		unsafe[body] = sensitiveTurn(body.String())
 	}
 	var lines []displayLine
 	size := 0
@@ -222,6 +239,7 @@ func displayLines(events []*session.Event) []displayLine {
 		size += len(item.line.Text) + 64
 		for size > snapshotBytes/2 && len(lines) > 0 {
 			size -= len(lines[0].Text) + 64
+			lines[0] = displayLine{}
 			lines = lines[1:]
 		}
 	}

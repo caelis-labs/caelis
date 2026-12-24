@@ -47,6 +47,8 @@ type Recorder struct {
 }
 
 type recordingPartition struct {
+	// historyOnly is protected by Recorder.mu. A live binding takes ownership.
+	historyOnly       bool
 	discardSnapshot   atomic.Bool
 	preview           commandPreview
 	subagent          bool
@@ -54,7 +56,6 @@ type recordingPartition struct {
 	lastTurn          string
 	turnCount         int
 	writer            streamspool.Writer // worker-owned after registration
-	unpublished       bool
 	sessionID, taskID string
 	mu                sync.Mutex // never held during store or file I/O
 	queue             []outputWrite
@@ -80,6 +81,7 @@ type boundRecorder struct {
 	partition         *recordingPartition
 	binding           taskapi.OutputBinding
 	partitionTerminal bool
+	ownsHistory       bool
 }
 
 // NewRecorder creates one process-local Task recorder. A nil Store produces
@@ -91,6 +93,10 @@ func NewRecorder(store streamspool.Store, diagnostics *slog.Logger) *Recorder {
 // BindTaskOutput installs or reuses the single writer for a stable Task. A
 // later child activity shares the partition and receives only a new binding.
 func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBinding) taskapi.OutputObserver {
+	return r.bindOutput(ctx, binding, false)
+}
+
+func (r *Recorder) bindOutput(ctx context.Context, binding taskapi.OutputBinding, history bool) taskapi.OutputObserver {
 	binding.SessionID = strings.TrimSpace(binding.SessionID)
 	binding.TaskID = strings.TrimSpace(binding.TaskID)
 	binding.TerminalID = strings.TrimSpace(binding.TerminalID)
@@ -104,7 +110,7 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 	}
 	r.mu.Lock()
 	partition := r.writers[logical]
-	unpublished := false
+	unpublished := history
 	if r.closed {
 		r.mu.Unlock()
 		return taskapi.NopOutputObserver()
@@ -124,12 +130,12 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 			}
 		}
 	}
+	ownsHistory := history && partition == nil
 	if partition == nil {
 		writer, err := r.store.Register(ctx, logical, streamspool.WriterOptions{OriginComplete: binding.StartsAtTaskOrigin, Unpublished: unpublished})
 		if errors.Is(err, streamspool.ErrInUse) && binding.Kind == taskapi.KindSubagent {
 			// A retired connection can leave a sealed incarnation behind. Its
 			// replacement stays private until session/load supplies the origin.
-			unpublished = true
 			writer, err = r.store.Register(ctx, logical, streamspool.WriterOptions{Unpublished: true})
 		}
 		if err != nil {
@@ -137,13 +143,15 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 			r.logFailure("register", binding, err)
 			return taskapi.NopOutputObserver()
 		}
-		partition = &recordingPartition{writer: writer, unpublished: unpublished, subagent: binding.Kind == taskapi.KindSubagent, sessionID: binding.SessionID, taskID: binding.TaskID, wake: make(chan struct{}, 1), done: make(chan struct{})}
+		partition = &recordingPartition{historyOnly: history, writer: writer, subagent: binding.Kind == taskapi.KindSubagent, sessionID: binding.SessionID, taskID: binding.TaskID, wake: make(chan struct{}, 1), done: make(chan struct{})}
 		r.writers[logical] = partition
 		go r.writeLoop(logical, partition)
+	} else if !history {
+		partition.historyOnly = false
 	}
 	r.mu.Unlock()
 	return &boundRecorder{
-		recorder: r, partition: partition, binding: binding,
+		recorder: r, partition: partition, binding: binding, ownsHistory: ownsHistory,
 		partitionTerminal: binding.Kind == taskapi.KindCommand || binding.Kind == taskapi.KindCodeMode,
 	}
 }

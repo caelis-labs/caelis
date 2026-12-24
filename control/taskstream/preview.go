@@ -12,19 +12,28 @@ import (
 // commandPreview is a display projection. It never consumes a Runtime read cursor.
 // A trailing newline belongs to the last complete line until more text arrives.
 type commandPreview struct {
-	lines     [5]string
-	line      []byte
-	pendingCR bool
-	escape    byte
-	frame     Frame
-	changed   chan struct{}
-	terminal  chan struct{}
-	revision  uint64
+	lines       [5]string
+	line        []byte
+	pendingCR   bool
+	escape      byte
+	escapeBytes int
+	frame       Frame
+	changed     chan struct{}
+	terminal    chan struct{}
+	revision    uint64
 }
 
 func (p *commandPreview) appendText(text string) {
 	for i := 0; i < len(text); i++ {
 		c := text[i]
+		// Bound unterminated control strings to one line and a finite
+		// number of bytes so malformed OSC cannot hide all later output.
+		if p.escape != 0 {
+			p.escapeBytes++
+			if c == '\n' || c == '\r' || p.escapeBytes > 4096 {
+				p.escape = 0
+			}
+		}
 		switch p.escape {
 		case 1:
 			switch c {
@@ -58,12 +67,13 @@ func (p *commandPreview) appendText(text string) {
 			continue
 		}
 		if c == 27 {
+			p.escapeBytes = 0
 			p.escape = 1
 			continue
 		}
 		if c == '\n' {
 			copy(p.lines[:], p.lines[1:])
-			p.lines[4] = string(p.line) + "\n"
+			p.lines[4] = strings.ToValidUTF8(string(p.line), "�") + "\n"
 			p.line = p.line[:0]
 			p.pendingCR = false
 			continue

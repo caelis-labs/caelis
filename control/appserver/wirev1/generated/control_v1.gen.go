@@ -1154,8 +1154,9 @@ type NoticeEnvelope struct {
 type NoticeKind string
 
 const (
-	NoticeKindCompact       NoticeKind = "compact"
-	NoticeKindCompactFailed NoticeKind = "compact_failed"
+	NoticeKindCompact        NoticeKind = "compact"
+	NoticeKindCompactFailed  NoticeKind = "compact_failed"
+	NoticeKindPartialHistory NoticeKind = "partial_history"
 )
 
 type Outcome string

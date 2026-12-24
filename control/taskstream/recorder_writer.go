@@ -166,7 +166,6 @@ func (r *Recorder) replacePartition(p *recordingPartition, logical streamspool.L
 	}
 	_ = p.writer.Seal(ctx)
 	_ = r.store.Remove(ctx, p.writer.Key())
-	p.unpublished = false
 	p.writer = staged
 	p.writtenBytes = 0
 	return nil

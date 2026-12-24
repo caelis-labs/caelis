@@ -57,7 +57,10 @@ func (m *Model) handleChildHistoryPage(msg taskStreamBatchMsg) (bool, tea.Cmd) {
 		// An empty display window provides a live boundary, but has no
 		// replacement text for output already shown in this participant pane.
 		// A partial display cannot replace a richer, already committed pane.
-		if !subagentOutputViewHasTranscript(view) || subagentOutputViewHasTranscript(build) && (!build.partialHistory || view.partialHistory) {
+		// Compaction can deliver the first output of a new Turn. Publish it
+		// with its cursor, even when the previous Turn was fully detailed.
+		newTurn := build.turnID != "" && view.turnBlocks[build.turnID] == nil
+		if !subagentOutputViewHasTranscript(view) || subagentOutputViewHasTranscript(build) && (!build.partialHistory || view.partialHistory || newTurn) {
 			view.partialHistory = build.partialHistory
 			// Parent-feed decisions can arrive after replacement began, even after
 			// the matching tool's page. Join current decisions before committing.

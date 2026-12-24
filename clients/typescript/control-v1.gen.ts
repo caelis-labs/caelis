@@ -1117,7 +1117,7 @@ export interface NoticeEnvelope {
   turn_id?: string;
 }
 
-export type NoticeKind = "compact" | "compact_failed";
+export type NoticeKind = "compact" | "compact_failed" | "partial_history";
 
 export type Outcome = "accepted" | "committed" | "conflicted" | "rejected" | "unknown";
 

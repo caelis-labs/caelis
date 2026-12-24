@@ -299,8 +299,11 @@ Host. The cache omits tool and protocol payloads, user input and suspected
 secrets. Screening groups assistant fragments by Turn. The Host derives a
 separate cache key from its persistent cursor secret. Authentication covers
 the timestamp, recorded target and activity. Cached text and trimmed replay
-windows carry a partial-history notice on the first replacement page. The
-TUI labels these views and preserves an existing complete document.
+windows carry a partial-history notice on the first replacement page. Earlier
+pages omit the repeated notice. The TUI keeps richer details for the same
+Turn and commits a compacted new Turn with its cursor at replacement end.
+Finite restores seal their own writer. A live ACP connection keeps its
+producer binding for subsequent output.
 The private directory retains up to 64 entries of 512 KiB each for 24 hours.
 Activity completion and compaction enqueue best-effort checkpoints. Detach
 and Session release discard them. The provider owns full history. Only a

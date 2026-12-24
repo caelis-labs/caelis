@@ -26,8 +26,8 @@ func (s *service) localHistory(ctx context.Context, req task.HistoryRequest) (bo
 		return false, nil
 	}
 	ref := spawn.Session.SessionRef
-	if ref.SessionID != spawn.SessionRef.SessionID || ref.SessionID == req.Anchor.SessionID {
-		return false, nil
+	if ref != spawn.SessionRef || ref.SessionID == req.Anchor.SessionID {
+		return true, errorcode.New(errorcode.PermissionDenied, "Parent Session does not match the authorized Task")
 	}
 	ref.SessionID = req.Anchor.SessionID
 	cut, err := reader.EventCheckpoint(ctx, ref)

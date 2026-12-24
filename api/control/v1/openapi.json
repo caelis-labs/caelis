@@ -299,7 +299,7 @@
       "ParticipantRole": {"type":"string","enum":["sidecar","delegated","observer"]},
       "DeliveryMode": {"type":"string","enum":["canonical","mirror","transient"]},
       "EnvelopeKind": {"type":"string","enum":["session/update","session/request_permission","caelis/notice","caelis/participant","caelis/lifecycle","caelis/agent_communication","caelis/approval_review","caelis/error"]},
-      "NoticeKind": {"type":"string","enum":["compact","compact_failed"]},
+      "NoticeKind": {"type":"string","enum":["compact","compact_failed","partial_history"]},
       "WriteBase": {"type":"object","properties":{"operation_id":{"type":"string"},"session_id":{"type":"string"},"expected_revision":{"$ref":"#/components/schemas/Uint64Decimal"},"expected_controller_epoch":{"type":"string"}}},
       "TurnTarget": {"type":"object","additionalProperties":true,"required":["handle_id","run_id","turn_id"],"properties":{"handle_id":{"type":"string","minLength":1},"run_id":{"type":"string","minLength":1},"turn_id":{"type":"string","minLength":1}},"x-caelis-ignore-unknown-fields":true},
       "CommandTarget": {"x-caelis-ignore-unknown-fields":true,"type":"object","additionalProperties":true,"properties":{"handle_id":{"type":"string"},"run_id":{"type":"string"},"turn_id":{"type":"string"}}},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -191,5 +192,27 @@ func TestCommandPreviewConcurrentBurst(t *testing.T) {
 	}
 	if len(r.writers) != 0 || r.queuedBytes.Load() != 0 {
 		t.Fatalf("writers=%d queue=%d", len(r.writers), r.queuedBytes.Load())
+	}
+}
+
+func TestCommandPreviewBrokenEscape(t *testing.T) {
+	var p commandPreview
+	p.appendText("a\xff\n\x1b]0;broken\nnext\n")
+	if got := p.snapshot().Text; got != "a�\n\nnext\n" {
+		t.Fatalf("%q", got)
+	}
+
+	p.appendText("\x1b]" + strings.Repeat("a", 4100) + "done")
+	if !strings.HasSuffix(p.snapshot().Text, "done") {
+		t.Fatal("unbounded escape")
+	}
+	var split commandPreview
+	split.appendText("ok\xe4\xb8")
+	if split.snapshot().Text != "ok" {
+		t.Fatal("incomplete rune")
+	}
+	split.appendText("\xad\n")
+	if split.snapshot().Text != "ok中\n" {
+		t.Fatal("split UTF-8 lost")
 	}
 }

@@ -155,3 +155,60 @@ func TestConcurrentPressureAndReaderCancellation(t *testing.T) {
 		t.Fatal("store retained memory", err)
 	}
 }
+
+func TestPrivateWindowReleaseBudget(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(ctx, Config{MaxBytes: 512, MaxStreamBytes: 384, MaxRecordBytes: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	key := streamspool.LogicalKey{Namespace: streamspool.NamespaceTask, Digest: streamspool.DigestStrings("task")}
+	for i := range 12 {
+		w, err := s.Register(ctx, key, streamspool.WriterOptions{Unpublished: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Append(ctx, 1, time.Time{}, []byte("stage")); err != nil {
+			t.Fatal(err)
+		}
+		switch i % 3 {
+		case 0:
+			err = w.Close()
+		case 1:
+			err = w.Invalidate(ctx)
+		case 2:
+			_, err = w.Append(ctx, 1, time.Time{}, make([]byte, 65))
+			if !errors.Is(err, streamspool.ErrLimit) {
+				t.Fatal(err)
+			}
+			err = nil
+		}
+		if err != nil || len(s.parts) != 0 || s.used != 0 || s.writers != 0 {
+			t.Fatalf("private window retained: %d bytes %v", s.used, err)
+		}
+	}
+}
+
+func TestWindowSmallSuffixReleasesLargeBacking(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(ctx, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	key := streamspool.LogicalKey{Namespace: streamspool.NamespaceTask, Digest: streamspool.DigestStrings("task")}
+	writer, err := s.Register(ctx, key, streamspool.WriterOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writer.AppendBatch(ctx, make([]streamspool.Record, 4096)); err != nil {
+		t.Fatal(err)
+	}
+	w := s.parts[writer.Key()]
+	last := &w.records[4095]
+	w.trim(128)
+	if len(w.records) != 1 || w.records[0].Offset != 4095 || last == &w.records[0] {
+		t.Fatal("small tail pins previous allocation")
+	}
+}

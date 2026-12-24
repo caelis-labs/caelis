@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,14 +31,14 @@ type Store struct {
 }
 
 type window struct {
-	s                  *Store
-	key                streamspool.Key
-	bounds             streamspool.Bounds
-	records            []streamspool.Record
-	size, readers      int
-	changed            chan struct{}
-	updated            time.Time
-	published, removed bool
+	s                        *Store
+	key                      streamspool.Key
+	bounds                   streamspool.Bounds
+	records                  []streamspool.Record
+	size, readers, discarded int
+	changed                  chan struct{}
+	updated                  time.Time
+	published, removed       bool
 }
 
 // New creates a new epoch independent of every previous Host.
@@ -80,10 +81,18 @@ func (w *window) finish(state streamspool.State) {
 		w.bounds.State = state
 		w.updated = time.Now()
 		w.signal()
+		if !w.published {
+			w.s.retire(w)
+		}
 	}
 }
 func (s *Store) drop(w *window) {
 	w.finish(streamspool.StateSealed)
+	if w.published {
+		s.retire(w)
+	}
+}
+func (s *Store) retire(w *window) {
 	if s.current[w.key.LogicalKey] == w {
 		delete(s.current, w.key.LogicalKey)
 	}
@@ -242,12 +251,19 @@ func (w *window) trim(n int) {
 		cost := charge(w.records[0])
 		w.records[0] = streamspool.Record{}
 		w.records = w.records[1:]
+		w.discarded++
 		w.size -= cost
 		w.s.used -= cost
 		w.bounds.Low++
 	}
 	if len(w.records) == 0 {
 		w.records = nil
+		w.discarded = 0
+	} else if w.discarded >= 256 && w.discarded >= 3*len(w.records) {
+		// Zeroing payloads does not release the backing array. Copy only
+		// after substantial shrinkage to amortize this across evictions.
+		w.records = slices.Clone(w.records)
+		w.discarded = 0
 	}
 }
 func (w *window) AppendBatch(ctx context.Context, rs []streamspool.Record) (streamspool.Offset, error) {
@@ -286,6 +302,9 @@ func (w *window) AppendBatch(ctx context.Context, rs []streamspool.Record) (stre
 		}
 		r.Offset = w.bounds.High
 		r.Payload = bytes.Clone(r.Payload)
+		if len(w.records) == cap(w.records) {
+			w.discarded = 0
+		}
 		w.records = append(w.records, r)
 		w.bounds.High++
 		w.size += n
@@ -337,7 +356,7 @@ func (r *reader) Close() error {
 		w.readers--
 		s.readers--
 		if w.removed {
-			s.drop(w)
+			s.retire(w)
 		}
 	}
 	return nil
