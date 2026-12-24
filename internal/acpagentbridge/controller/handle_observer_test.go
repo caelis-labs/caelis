@@ -65,3 +65,20 @@ type discardSourcePublisher struct{}
 
 func (discardSourcePublisher) PublishEvent(*session.Event)          {}
 func (discardSourcePublisher) PublishSourceEvent(agent.SourceEvent) {}
+
+func TestControllerPromptCancellationNeedsLocalEvidence(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		h := newTurnHandle(t.Context(), nil, nil)
+		want := "interrupted"
+		if local {
+			h.Cancel()
+			want = "cancelled"
+		}
+		h.settlePrompt("cancelled")
+		h.finish()
+		stop, ok := errors.AsType[*acpbridge.PromptStop](h.WaitCompletion(t.Context()))
+		if !ok || stop.State != want || stop.StopReason != "cancelled" {
+			t.Fatalf("local=%t stop=%+v", local, stop)
+		}
+	}
+}

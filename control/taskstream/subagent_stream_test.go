@@ -136,6 +136,20 @@ func TestChildReplayAndLiveShareOneSpoolAcrossIdleAndReopen(t *testing.T) {
 	if history.loads.Load() != 1 {
 		t.Fatal("reopen reloaded provider instead of retained spool")
 	}
+	terminal := task.OutputEvent{Closed: true, State: "failed", StopReason: "max_tokens", Reason: "Token limit reached."}
+	if err := second.ObserveTaskOutput(ctx, terminal); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range append(subscriptions, reopened.Subscription) {
+		delivery := nextTaskDelivery(t, ctx, sub)
+		if len(delivery.Records) != 1 {
+			t.Fatalf("terminal delivery=%+v", delivery)
+		}
+		f := delivery.Records[0].Frame
+		if f == nil || !f.Closed || f.StopReason != terminal.StopReason || f.Reason != terminal.Reason || f.State != terminal.State {
+			t.Fatalf("terminal frame=%+v", f)
+		}
+	}
 }
 
 func TestChildHistoryMissingReplayIdentityStopsBeforeProviderLoad(t *testing.T) {

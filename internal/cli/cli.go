@@ -23,6 +23,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/internal/acpagentenv"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/productpaths"
@@ -51,6 +52,7 @@ type runResult struct {
 	SessionID     string                 `json:"session_id"`
 	Turn          appserver.TurnTarget   `json:"turn"`
 	Status        string                 `json:"status"`
+	Message       string                 `json:"message,omitempty"`
 	StopReason    string                 `json:"stop_reason,omitempty"`
 	Output        string                 `json:"output"`
 	Cursor        string                 `json:"cursor,omitempty"`
@@ -447,7 +449,8 @@ func runWithProductClientOpener(
 		if activeSessionID != "" {
 			headlessSessionForError = activeSessionID
 		}
-		headlessResultWritten = err == nil
+		_, settled := errors.AsType[*headlessResultError](err)
+		headlessResultWritten = err == nil || settled
 		return err
 	}
 	if attachSubcommand {
@@ -680,8 +683,13 @@ func runHeadless(
 		},
 		headlessOptions,
 	)
-	if err != nil {
-		return activeSessionID, headlessSessionRunError(activeSessionID, err)
+	return activeSessionID, writeHeadlessResult(stdout, format, activeSessionID, result, err)
+}
+
+func writeHeadlessResult(stdout io.Writer, format outputFormat, activeSessionID string, result headless.Result, err error) error {
+	stop, settled := errors.AsType[*acpbridge.PromptStop](err)
+	if err != nil && !settled {
+		return headlessSessionRunError(activeSessionID, err)
 	}
 	summary := runResult{
 		SchemaVersion: headlessOutputSchemaVersion,
@@ -698,8 +706,21 @@ func runHeadless(
 		usage := result.Usage
 		summary.Usage = &usage
 	}
-	return activeSessionID, writeResult(stdout, format, summary)
+	if !settled {
+		return writeResult(stdout, format, summary)
+	}
+	summary.Message = stop.Error()
+	if writeErr := writeResult(stdout, format, summary); writeErr != nil {
+		return errors.Join(err, writeErr)
+	}
+	return &headlessResultError{err}
 }
+
+// The terminal result already includes the partial output and diagnostic.
+// Return a failing exit status without writing a second JSON document.
+type headlessResultError struct{ error }
+
+func (e *headlessResultError) Unwrap() error { return e.error }
 
 func headlessSessionRunError(sessionID string, err error) error {
 	if !errors.Is(err, appserver.ErrSessionClosed) {

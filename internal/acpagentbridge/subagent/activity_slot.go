@@ -12,6 +12,7 @@ import (
 	agent "github.com/caelis-labs/caelis/agent-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 )
 
 // childSlot is the stable process-local execution owner for one child
@@ -392,7 +393,7 @@ func (s *childSlot) revokeActiveInput() (*childRun, context.CancelFunc) {
 	}
 }
 
-func (s *childSlot) publishRunResult(run *childRun) <-chan struct{} {
+func (s *childSlot) publishRunResult(run *childRun, stop *acpbridge.PromptStop) <-chan struct{} {
 	done := make(chan struct{})
 	if s == nil || run == nil {
 		close(done)
@@ -421,9 +422,13 @@ func (s *childSlot) publishRunResult(run *childRun) <-chan struct{} {
 		if at.IsZero() {
 			at = time.Now()
 		}
-		_ = observer.ObserveTaskOutput(context.Background(), task.OutputEvent{
-			OccurredAt: at, State: string(result.State), Closed: true,
-		})
+		event := task.OutputEvent{OccurredAt: at, State: string(result.State), Closed: true}
+		if stop != nil {
+			event.StopReason, event.Reason = stop.StopReason, stop.Error()
+		} else if result.State == task.StateCompleted {
+			event.StopReason = "end_turn"
+		}
+		_ = observer.ObserveTaskOutput(context.Background(), event)
 	}
 	s.ingressMu.Unlock()
 	go func() {

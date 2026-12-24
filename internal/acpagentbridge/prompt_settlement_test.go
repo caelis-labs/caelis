@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -101,6 +102,35 @@ func TestPromptLostObservationCannotBecomeCancelledOrSuccessful(t *testing.T) {
 		err := settlePromptTurn(t.Context(), turn, nil, cause)
 		if err == nil || errors.Is(err, context.Canceled) {
 			t.Fatalf("lost execution classified as success/cancelled: %v", err)
+		}
+	}
+}
+
+func TestPromptStopSurvivesControlSettlement(t *testing.T) {
+	interrupted := eventstream.TurnLifecycle("h", "r", "t", "interrupted", "", "", time.Now())
+	if draftLifecycleStopReason(interrupted) != "error" {
+		t.Fatal("unexplained interruption became draft success")
+	}
+	for _, reason := range []string{"cancelled", "max_tokens", "max_turn_requests", "refusal", "", "private-extension"} {
+		stop := acpbridge.ClassifyPromptStop(reason, false)
+		env := eventstream.TurnLifecycle("h", "r", "t", stop.State, stop.Error(), stop.StopReason, time.Now())
+		env.ErrorCode = stop.ErrorCode()
+		turn := newSettlementTurn()
+		result, err := promptFailureResponse(settlePromptTurn(t.Context(), turn, &env, nil))
+		select {
+		case <-turn.cancelled:
+			t.Fatal("settled turn cancelled again")
+		default:
+		}
+		if stop.State == eventstream.LifecycleStateUnknown {
+			if err == nil || result.StopReason != "" || draftLifecycleStopReason(env) != "error" {
+				t.Fatalf("unexpected unknown settlement=%+v %v", result, err)
+			}
+		} else if err != nil || string(result.StopReason) != reason || draftLifecycleStopReason(env) != reason {
+			t.Fatalf("stop %q=%+v %v", reason, result, err)
+		}
+		if _, err := promptFailureResponse(promptTerminalCause(env, errors.New("projection failed"))); err == nil {
+			t.Fatal("lost projection failure")
 		}
 	}
 }

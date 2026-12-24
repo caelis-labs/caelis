@@ -13,10 +13,13 @@ import (
 // Frame is one Control-owned normalized Task delivery record. Spool offsets,
 // not payload fields, define ordering and resume.
 type Frame struct {
-	Preview    bool           `json:"-"`
-	TerminalID string         `json:"terminal_id,omitempty"`
-	Text       string         `json:"text,omitempty"`
-	State      string         `json:"state,omitempty"`
+	Preview    bool   `json:"-"`
+	TerminalID string `json:"terminal_id,omitempty"`
+	Text       string `json:"text,omitempty"`
+	State      string `json:"state,omitempty"`
+	// Terminal records may carry a protocol stop code and a safe display diagnostic.
+	StopReason string         `json:"stop_reason,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
 	ActivityID string         `json:"activity_id,omitempty"`
 	Running    bool           `json:"running,omitempty"`
 	Closed     bool           `json:"closed,omitempty"`

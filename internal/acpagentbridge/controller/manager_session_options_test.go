@@ -9,6 +9,8 @@ import (
 	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/runtime/controller"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
@@ -320,10 +322,30 @@ func TestManagerAuthenticationHelperProcess(t *testing.T) {
 			if !authenticated {
 				return nil, &jsonrpc.RPCError{Code: client.ErrorCodeAuthRequired, Message: "Authentication required"}
 			}
+			if os.Getenv("CAELIS_TEST_PARTICIPANT_REFUSAL") == "1" {
+				return client.PromptResponse{StopReason: "refusal"}, nil
+			}
 			return client.PromptResponse{StopReason: string(acpsdk.StopReasonEndTurn)}, nil
 		default:
 			return nil, &jsonrpc.RPCError{Code: -32601, Message: "method not found"}
 		}
 	}, nil)
 	os.Exit(0)
+}
+
+func TestParticipantPromptRefusalAfterAuthentication(t *testing.T) {
+	t.Setenv("CAELIS_TEST_PARTICIPANT_REFUSAL", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cfg, peer, id, state := startPromptAuthenticationClient(t, ctx)
+	defer peer.Close(context.Background())
+	run := &participantRun{id: "side", agent: cfg.Name, client: peer, remoteSessionID: id, authentication: cfg.Authentication, authenticationMethods: state.authenticationMethods}
+	manager := &Manager{participants: map[participantRunKey]*participantRun{participantKey("parent", "side"): run}}
+	handle, err := manager.PromptParticipant(ctx, controller.ParticipantPromptRequest{SessionRef: session.SessionRef{SessionID: "parent"}, ParticipantID: "side", Input: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.WaitCompletion(ctx); !errorcode.Is(err, errorcode.FailedPrecondition) {
+		t.Fatalf("refusal=%v", err)
+	}
 }

@@ -10,11 +10,13 @@ import (
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/approval"
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/acppermission"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/control/appserver/wirev1"
 )
 
 func TestRunSessionOncePreservesDetachedApprovalSubjectAndContext(t *testing.T) {
@@ -735,4 +737,26 @@ func (*fakeSessionTurn) Err() error { return nil }
 func (t *fakeSessionTurn) Close() error {
 	t.closed = true
 	return nil
+}
+
+func TestRunSessionOnceKeepsPartialACPOutputWithFailure(t *testing.T) {
+	target := appserver.TurnTarget{HandleID: "h", RunID: "r", TurnID: "t"}
+	terminal := eventstream.TurnLifecycle("h", "r", "t", "failed", "private diagnostic", "max_tokens", time.Now())
+	terminal.ErrorCode = errorcode.ResourceExhausted
+	raw, err := wirev1.MarshalEnvelope(terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal, err = wirev1.UnmarshalEnvelope(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := newFakeSessionTurn(target, []eventstream.Envelope{
+		{Kind: eventstream.KindSessionUpdate, Update: eventstream.ContentChunk{SessionUpdate: eventstream.UpdateAgentMessage, Content: eventstream.TextContent{Type: "text", Text: "partial"}}},
+		terminal,
+	})
+	result, err := RunSessionOnce(t.Context(), fakeStarter{turn: turn}, appserver.SessionTurnStartRequest{SessionID: "s", Input: "prompt"}, Options{})
+	if !errorcode.Is(err, errorcode.ResourceExhausted) || strings.Contains(err.Error(), "private") || result.Output != "partial" || result.StopReason != "max_tokens" || result.LifecycleState != "failed" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
 }

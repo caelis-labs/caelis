@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -60,6 +61,9 @@ func promptTerminalCause(env eventstream.Envelope, cause error) error {
 		}
 		return context.Canceled
 	default:
+		if stop := acpbridge.PromptStopFromTerminal(env); stop != nil && cause == nil {
+			return stop
+		}
 		return fmt.Errorf("ACP prompt execution ended with state %s: %v", env.Lifecycle.State, cause) //nolint:errorlint // A cancelled observation must not become an ACP cancelled Turn.
 	}
 }

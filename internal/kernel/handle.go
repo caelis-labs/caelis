@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	acpprojector "github.com/caelis-labs/caelis/control/appserver/projection"
 	"github.com/caelis-labs/caelis/control/display"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 )
 
 type turnHandleConfig struct {
@@ -54,6 +56,7 @@ type turnHandle struct {
 	closed                    bool
 	finishing                 bool
 	finished                  bool
+	promptStop                *acpbridge.PromptStop
 	failureCode               errorcode.Code
 	cancelled                 bool
 	failureReason             string
@@ -282,7 +285,7 @@ func (h *turnHandle) onFinish(fn func()) {
 func (h *turnHandle) didFail() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.failureCode != ""
+	return h.failureCode != "" || h.promptStop != nil
 }
 
 func cloneSubmitRequest(req SubmitRequest) SubmitRequest {
@@ -498,6 +501,16 @@ func (h *turnHandle) publishError(err error) {
 	if err == nil {
 		return
 	}
+	// A settled ACP stop already *is* the terminal. Publishing an earlier
+	// error would make observers cancel the producer and lose its reason.
+	if stop, ok := errors.AsType[*acpbridge.PromptStop](err); ok {
+		h.mu.Lock()
+		if h.promptStop == nil {
+			h.promptStop = stop
+		}
+		h.mu.Unlock()
+		return
+	}
 	env := h.recordFailure(err)
 	env.HandleID = h.handleID
 	env.RunID = h.runID
@@ -628,6 +641,10 @@ func (h *turnHandle) publishFinalTerminal() {
 	case h.failureCode != "":
 		terminal = eventstream.TurnFailed(h.handleID, h.runID, h.turnID, h.failureReason, time.Now())
 		terminal.ErrorCode = h.failureCode
+	case h.promptStop != nil:
+		stop := h.promptStop
+		terminal = eventstream.TurnLifecycle(h.handleID, h.runID, h.turnID, stop.State, stop.Error(), stop.StopReason, time.Now())
+		terminal.ErrorCode = stop.ErrorCode()
 	case h.producerTerminal != nil:
 		terminal = eventstream.CloneEnvelope(*h.producerTerminal)
 	default:

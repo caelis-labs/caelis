@@ -441,7 +441,7 @@ func TestLoadedAgentCommunicationPromptRestoresDisplayIdentity(t *testing.T) {
 func TestRunnerPromptFailureHelperProcess(t *testing.T) {
 	mode := os.Getenv("CAELIS_ACP_SUBAGENT_HELPER")
 	switch mode {
-	case "prompt-failure", "prompt-internal-error", "prompt-authentication", "message-reconnect", "history-load", "history-load-relation", "history-load-mismatch", "history-unsupported", "initialize-exit", "session-options":
+	case "prompt-stop", "prompt-failure", "prompt-internal-error", "prompt-authentication", "message-reconnect", "history-load", "history-load-relation", "history-load-mismatch", "history-unsupported", "initialize-exit", "session-options":
 	default:
 		return
 	}
@@ -608,6 +608,15 @@ func TestRunnerPromptFailureHelperProcess(t *testing.T) {
 			authenticated = true
 			return client.AuthenticateResponse{}, nil
 		case client.MethodSessionPrompt:
+			if mode == "prompt-stop" {
+				if err := conn.Notify(client.MethodSessionUpdate, map[string]any{
+					"sessionId": "child-prompt-failure",
+					"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": "partial"}},
+				}); err != nil {
+					return nil, &jsonrpc.RPCError{Code: -32603, Message: err.Error()}
+				}
+				return map[string]string{"stopReason": os.Getenv("CAELIS_TEST_CHILD_STOP")}, nil
+			}
 			if mode == "session-options" {
 				if configurationStep != 3 {
 					return nil, &jsonrpc.RPCError{Code: -32602, Message: fmt.Sprintf("prompt before configuration completed at step %d", configurationStep)}

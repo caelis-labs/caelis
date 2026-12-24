@@ -25,8 +25,11 @@ type OutputEvent struct {
 	OccurredAt time.Time `json:"occurred_at,omitempty"`
 	Text       string    `json:"text,omitempty"`
 	State      string    `json:"state,omitempty"`
-	Running    bool      `json:"running,omitempty"`
-	Closed     bool      `json:"closed,omitempty"`
+	// Terminal records may carry a protocol stop code and a safe display diagnostic.
+	StopReason string `json:"stop_reason,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	Running    bool   `json:"running,omitempty"`
+	Closed     bool   `json:"closed,omitempty"`
 	// ScriptCompletion records VM settlement on a final Code Mode event. A script
 	// can finish normally after catching a failed tool invocation.
 	ScriptCompletion string `json:"script_completion,omitempty"`

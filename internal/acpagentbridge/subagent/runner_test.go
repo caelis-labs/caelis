@@ -1353,10 +1353,8 @@ func (f subagentApprovalRequesterFunc) RequestSubagentApproval(ctx context.Conte
 }
 
 func (s *recordingStreams) ObserveTaskOutput(_ context.Context, event taskapi.OutputEvent) error {
-	s.frames = append(s.frames, taskapi.OutputEvent{
-		Text: event.Text, State: event.State, Running: event.Running, Closed: event.Closed,
-		ExitCode: event.ExitCode, Event: session.CloneEvent(event.Event), OccurredAt: event.OccurredAt,
-	})
+	event.Event = session.CloneEvent(event.Event)
+	s.frames = append(s.frames, event)
 	return nil
 }
 

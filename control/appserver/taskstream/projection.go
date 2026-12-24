@@ -72,7 +72,7 @@ func projectTaskStreamFrame(req taskFrameProjectionRequest, frame controltaskstr
 		ScopeID:    strings.TrimSpace(req.TaskID),
 		ParentTool: streamParentToolRelation(req),
 		Delivery:   streamFrameDelivery(),
-		Lifecycle:  &eventstream.Lifecycle{State: state},
+		Lifecycle:  &eventstream.Lifecycle{State: state, StopReason: frame.StopReason, Reason: frame.Reason},
 		Final:      true,
 	}}
 }

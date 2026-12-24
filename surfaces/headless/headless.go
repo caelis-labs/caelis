@@ -194,6 +194,9 @@ func runSessionOnce(
 			if terminalSeen && env.Lifecycle != nil {
 				out.LifecycleState = strings.TrimSpace(env.Lifecycle.State)
 				out.StopReason = strings.TrimSpace(env.Lifecycle.StopReason)
+				if stop := acpbridge.PromptStopFromTerminal(env); stop != nil && observedErr == nil {
+					observedErr = stop
+				}
 				if out.StopReason == "" {
 					out.StopReason = strings.TrimSpace(env.Lifecycle.Reason)
 				}
