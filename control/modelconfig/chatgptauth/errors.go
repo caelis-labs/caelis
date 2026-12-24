@@ -6,6 +6,15 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 )
 
+const expiredMessage = "Authentication expired. Please sign in again."
+
+var (
+	// ErrNoCredentials indicates a missing or signed-out registration.
+	ErrNoCredentials = errorcode.New(errorcode.Unauthenticated, expiredMessage)
+	// ErrReauthenticationRequired indicates a grant that cannot be renewed.
+	ErrReauthenticationRequired = errorcode.New(errorcode.Unauthenticated, expiredMessage)
+)
+
 // ErrAuthorizationDenied reports a validated OAuth denial before code exchange.
 var ErrAuthorizationDenied = errorcode.New(errorcode.PermissionDenied, "ChatGPT authorization denied")
 
@@ -36,8 +45,8 @@ func (e *terminalAuthenticationError) ErrorCode() errorcode.Code {
 // ErrPreparation identifies a failed attempt before any token exchange.
 var ErrPreparation = errors.New("ChatGPT sign-in preparation failed")
 
-// ErrDamaged identifies an invalid record eligible for confirmed quarantine.
-var ErrDamaged = errors.New("damaged ChatGPT credentials")
+// Only a positively malformed active record is eligible for removal.
+var errMalformed = errorcode.New(errorcode.Unauthenticated, expiredMessage)
 
 // ErrVersion protects records from unsupported credential schemas.
 var ErrVersion = errors.New("unsupported ChatGPT credential version")

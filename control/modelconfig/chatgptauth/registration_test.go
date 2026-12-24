@@ -18,18 +18,15 @@ import (
 var legacyHost = base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 
 func TestRegistrationAcrossCancelledSignIns(t *testing.T) {
-	for _, state := range []string{"fresh", "legacy", "repaired"} {
+	for _, state := range []string{"fresh", "legacy", "malformed"} {
 		t.Run(state, func(t *testing.T) {
 			root := t.TempDir()
 			path := DefaultCredentialPath(root)
-			if state == "repaired" {
+			if state == "malformed" {
 				if err := ensureCredentialDirectory(path); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := QuarantineDamaged(t.Context(), root); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -159,11 +156,11 @@ func TestRegistrationPreservesExistingRecords(t *testing.T) {
 			t.Fatal("record rewritten")
 		}
 	}
-	for _, raw := range []string{`{`, `{}`, `{"version":2,"host_id":"` + legacyHost + `"}`, `{"host_id":"` + legacyHost + `"}`, `{"version":1,"host_id":"` + legacyHost + `","expires_at":1}`, `{"version":1,"host_id":"` + legacyHost + `","unknown":1}`} {
+	for _, raw := range []string{`{"version":2,"host_id":"` + legacyHost + `"}`, `{"host_id":"` + legacyHost + `"}`, `{"version":1,"host_id":"` + legacyHost + `","expires_at":1}`, `{"version":1,"host_id":"` + legacyHost + `","unknown":1}`} {
 		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.registration(t.Context()); !errors.Is(err, ErrReauthenticationRequired) {
+		if _, err := m.registration(t.Context()); !errors.Is(err, ErrStorage) && !errors.Is(err, ErrVersion) {
 			t.Fatalf("corrupt record: %v", err)
 		}
 		if data, err := os.ReadFile(path); err != nil || string(data) != raw {

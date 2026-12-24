@@ -81,13 +81,12 @@ display the link on a headless Host. In the TUI, press `Ctrl+Y` to copy the full
 link while waiting for the callback. Wait for a committed receipt before
 querying the catalog. Catalog reads never start browser authorization.
 
-If sign-in reports damaged credentials, run `caelis repair-chatgpt --confirm`
-on the Host with the same Store (use `--store-dir` for a custom location).
-This moves the damaged file into a unique private backup directory. Protect
-that backup as a secret. Disconnect the old grant in ChatGPT Settings and
-run `/connect chatgpt` to register again. Repair refuses healthy, inaccessible
-and unsupported-version records. Upgrade the Host for newer versions, or
-correct file ownership and permissions for access failures.
+If authentication expires, run `/connect chatgpt`. Caelis refreshes renewable
+grants silently and reuses the saved registration when possible. It removes
+an unreadable JSON record only after confirming corruption under the Store
+lock. Sign-in then continues automatically. Inference and catalog requests
+never open a browser. Upgrade the Host for newer credential versions or
+check file permissions for access failures.
 
 Caelis reads `GET /v1/models`
 without a shared cache. Only entries with `visibility: list` appear, in server

@@ -1751,7 +1751,7 @@ func TestUnifiedChatGPTWizardRetriesAccountCatalog(t *testing.T) {
 		t.Fatal("failed catalog exposed model choices")
 	}
 	rendered := ansi.Strip(m.renderWizardOverlay())
-	if !strings.Contains(rendered, "repair-chatgpt --confirm") || strings.Contains(rendered, "secret-fixture") {
+	if !strings.Contains(rendered, "Authentication expired. Please sign in again.") || strings.Contains(rendered, "secret-fixture") {
 		t.Fatal(rendered)
 	}
 	runConnectTestCmd(m, m.acceptWizardOverlay())

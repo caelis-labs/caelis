@@ -33,13 +33,6 @@ const (
 	refreshSkew     = time.Minute
 )
 
-var (
-	// ErrNoCredentials indicates a missing or signed-out registration.
-	ErrNoCredentials = errors.New("run /connect chatgpt to sign in")
-	// ErrReauthenticationRequired indicates a grant that cannot be renewed.
-	ErrReauthenticationRequired = errors.New("run /connect chatgpt to renew access")
-)
-
 // Options configures one single-account OAuth manager. Issuer, HTTPClient,
 // BrowserOpener, Headless, Clock, Random, and Listen are primarily injection
 // points for focused tests; production callers normally set only
@@ -186,13 +179,14 @@ func (m *Manager) EnsureAuthenticated(ctx context.Context, opts LoginOptions) (f
 		return err
 	}
 	_, err := m.accessToken(ctx, opts.HTTPClient)
-	if errors.Is(err, ErrVersion) || errors.Is(err, ErrDamaged) {
-		return err
-	}
-	if !opts.OpenBrowser || (!errors.Is(err, ErrNoCredentials) && !errors.Is(err, ErrReauthenticationRequired)) {
+	if !opts.OpenBrowser || !needsLogin(err) {
 		return err
 	}
 	return m.login(ctx, opts, !m.headless())
+}
+
+func needsLogin(err error) bool {
+	return !errors.Is(err, ErrStorage) && (errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrReauthenticationRequired))
 }
 
 // AuthenticatedClient clones base and installs a request-time OAuth transport.
@@ -252,7 +246,10 @@ func (m *Manager) refreshWithFileLockLocked(ctx context.Context, client *http.Cl
 		}
 	}()
 
-	latest, err := readStoredCredentials(m.credentialPath)
+	latest, err := m.activeLocked(ctx)
+	if needsLogin(err) {
+		m.resetCredentialsLocked()
+	}
 	if err != nil {
 		return err
 	}

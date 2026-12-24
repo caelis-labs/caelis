@@ -353,8 +353,6 @@ func classifyAuthentication(err error) (bool, error) {
 	}
 	kind := appserver.ErrorKindChatGPTPreparation
 	switch {
-	case errors.Is(err, chatgptauth.ErrDamaged):
-		kind = appserver.ErrorKindChatGPTCorrupt
 	case errors.Is(err, chatgptauth.ErrVersion):
 		kind = appserver.ErrorKindChatGPTVersion
 	case errors.Is(err, chatgptauth.ErrListener):

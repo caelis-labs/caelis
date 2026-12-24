@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
 const credentialSchemaVersion = 1
@@ -63,6 +65,12 @@ func (s storedCredentials) valid() bool {
 	return !s.AccessOnly && strings.TrimSpace(s.RefreshToken) != "" && s.hasIdentityAndScope()
 }
 
+// A bound registration can survive a partial token record. Leave pending
+// host migrations and disposable bearer snapshots to their own readers.
+func (s storedCredentials) incompleteGrant() bool {
+	return !s.AccessOnly && s.ClientID != "" && s.AccountID != "" && s != s.registration() && !s.valid()
+}
+
 func (s storedCredentials) hasIdentityAndScope() bool {
 	s = s.normalized()
 	return s.Version == credentialSchemaVersion && s.HostID != "" && s.ClientID != "" && s.ClientID != dynamicClient && s.AccountID != "" && hasPermission(s.Scope)
@@ -93,11 +101,24 @@ func (m *Manager) loadStoredLocked(ctx context.Context) error {
 	m.access = accessCredentials{}
 	m.stored = storedCredentials{}
 	if err := m.RecoverRetirement(ctx); err != nil {
-		return err
+		return errors.Join(ErrStorage, err)
 	}
 	stored, err := readStoredCredentials(m.credentialPath)
 	if errors.Is(err, os.ErrNotExist) {
+		m.rejectedAccessToken = ""
 		return nil
+	}
+	if errors.Is(err, errMalformed) || (err == nil && stored.incompleteGrant()) {
+		lock, lockErr := filelock.Acquire(ctx, m.credentialPath+".lock")
+		if lockErr != nil {
+			return errors.Join(ErrStorage, lockErr)
+		}
+		defer lock.Close()
+		stored, err = m.activeLocked(ctx)
+		if needsLogin(err) {
+			m.rejectedAccessToken = ""
+			return err
+		}
 	}
 	if err != nil {
 		return errors.Join(ErrStorage, err)
@@ -109,6 +130,34 @@ func (m *Manager) loadStoredLocked(ctx context.Context) error {
 		m.access = access
 	}
 	return nil
+}
+
+// activeLocked reconciles retirement and re-reads the active record under
+// the cross-process lock. A prior observation never authorizes deletion.
+func (m *Manager) activeLocked(ctx context.Context) (storedCredentials, error) {
+	if err := m.recoverLocked(ctx); err != nil {
+		return storedCredentials{}, errors.Join(ErrStorage, err)
+	}
+	s, err := readStoredCredentials(m.credentialPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, ErrNoCredentials
+	}
+	if err == nil && s.incompleteGrant() {
+		if err := writeStoredCredentials(m.credentialPath, s.registration()); err != nil {
+			return storedCredentials{}, errors.Join(ErrStorage, err)
+		}
+		return s.registration(), ErrReauthenticationRequired
+	}
+	if !errors.Is(err, errMalformed) {
+		return s, err
+	}
+	if err := os.Remove(m.credentialPath); err != nil {
+		return s, errors.Join(ErrStorage, err)
+	}
+	if err := syncParent(m.credentialPath); err != nil {
+		return s, errors.Join(ErrStorage, err)
+	}
+	return s, ErrReauthenticationRequired
 }
 
 func accessCredentialsFromStored(stored storedCredentials) accessCredentials {
@@ -124,6 +173,13 @@ func accessCredentialsFromStored(stored storedCredentials) accessCredentials {
 }
 
 func readStoredCredentials(path string) (storedCredentials, error) {
+	dir, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return storedCredentials{}, err
+	}
+	if !dir.IsDir() {
+		return storedCredentials{}, ErrStorage
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return storedCredentials{}, err
@@ -143,12 +199,12 @@ func readStoredCredentials(path string) (storedCredentials, error) {
 	if json.Unmarshal(data, &header) == nil && len(header.Version) > 0 {
 		var version int
 		if json.Unmarshal(header.Version, &version) != nil || version != 0 && version != credentialSchemaVersion {
-			return storedCredentials{}, errors.Join(ErrVersion, ErrReauthenticationRequired)
+			return storedCredentials{}, ErrVersion
 		}
 	}
 	var stored storedCredentials
 	if err := json.Unmarshal(data, &stored); err != nil {
-		return storedCredentials{}, fmt.Errorf("chatgptauth: decode credentials: %w", errors.Join(ErrDamaged, ErrReauthenticationRequired, err))
+		return storedCredentials{}, errMalformed
 	}
 	normalized := stored.normalized()
 	// Never let normalization or unrecognized fields disguise a damaged
@@ -157,19 +213,19 @@ func readStoredCredentials(path string) (storedCredentials, error) {
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if stored != normalized || decoder.Decode(&stored) != nil {
-			return storedCredentials{}, fmt.Errorf("chatgptauth: ambiguous pending registration: %w", errors.Join(ErrDamaged, ErrReauthenticationRequired))
+			return storedCredentials{}, ErrStorage
 		}
 	}
 	stored = normalized
-	if stored.HostID == "" || stored.Version != credentialSchemaVersion || stored.ClientID == dynamicClient {
-		return storedCredentials{}, fmt.Errorf("chatgptauth: credential file is incomplete or unsupported: %w", errors.Join(ErrDamaged, ErrReauthenticationRequired))
+	if strings.TrimSpace(stored.HostID) == "" || stored.Version != credentialSchemaVersion || strings.TrimSpace(stored.ClientID) == dynamicClient {
+		return storedCredentials{}, errMalformed
 	}
 	return stored, nil
 }
 
 func writeStoredCredentials(path string, stored storedCredentials) error {
 	stored = stored.normalized()
-	if stored.HostID == "" || stored.Version != credentialSchemaVersion || stored.ClientID == dynamicClient {
+	if strings.TrimSpace(stored.HostID) == "" || stored.Version != credentialSchemaVersion || strings.TrimSpace(stored.ClientID) == dynamicClient {
 		return fmt.Errorf("chatgptauth: refusing to persist incomplete credentials")
 	}
 	data, err := json.MarshalIndent(stored, "", "  ")

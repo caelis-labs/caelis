@@ -1,7 +1,6 @@
 package chatgptauth
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -74,7 +73,7 @@ func (t *authenticatedTransport) RoundTrip(request *http.Request) (*http.Respons
 func (t *authenticatedTransport) accessCredentials(request *http.Request) (accessCredentials, error) {
 	credentials, err := t.manager.accessToken(request.Context(), nil)
 	if err != nil {
-		if errors.Is(err, ErrNoCredentials) || errors.Is(err, ErrReauthenticationRequired) {
+		if needsLogin(err) {
 			return accessCredentials{}, &terminalAuthenticationError{cause: err}
 		}
 		return accessCredentials{}, err
