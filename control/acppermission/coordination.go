@@ -141,7 +141,7 @@ func permissionToolLocationsFromWire(in []eventstream.ToolCallLocation) []sessio
 			line = &value
 		}
 		out = append(out, session.ProtocolToolCallLocation{
-			Path: strings.TrimSpace(item.Path),
+			Path: item.Path,
 			Line: line,
 		})
 	}
@@ -160,7 +160,7 @@ func permissionToolLocationsToWire(in []session.ProtocolToolCallLocation) []even
 			line = &value
 		}
 		out = append(out, eventstream.ToolCallLocation{
-			Path: strings.TrimSpace(item.Path),
+			Path: item.Path,
 			Line: line,
 		})
 	}

@@ -637,7 +637,6 @@ func CloneProtocolToolCallLocations(in []ProtocolToolCallLocation) []ProtocolToo
 	}
 	out := slices.Clone(in)
 	for i := range out {
-		out[i].Path = strings.TrimSpace(out[i].Path)
 		if line := out[i].Line; line != nil {
 			out[i].Line = new(*line)
 		}

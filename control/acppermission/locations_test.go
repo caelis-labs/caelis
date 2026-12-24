@@ -23,7 +23,7 @@ func TestPermissionWireRoundTripPreservesLocationsAndWithholdsWhenSensitive(t *t
 			Title:         &title,
 			Kind:          &kind,
 			RawInput:      map[string]any{"command": "rg guardian_prompt app/gatewayapp"},
-			Locations:     []eventstream.ToolCallLocation{{Path: "app/gatewayapp/guardian_prompt.go", Line: &line}},
+			Locations:     []eventstream.ToolCallLocation{{Path: " app/gatewayapp/guardian_prompt.go ", Line: &line}},
 		},
 		Options: []acpsdk.PermissionOption{
 			{OptionId: "allow_once", Name: "Allow once", Kind: acpsdk.PermissionOptionKindAllowOnce},
@@ -40,7 +40,7 @@ func TestPermissionWireRoundTripPreservesLocationsAndWithholdsWhenSensitive(t *t
 		t.Fatalf("EncodePermissionRequest() error = %v", err)
 	}
 	if len(wireOut.ToolCall.Locations) != 1 ||
-		wireOut.ToolCall.Locations[0].Path != "app/gatewayapp/guardian_prompt.go" ||
+		wireOut.ToolCall.Locations[0].Path != " app/gatewayapp/guardian_prompt.go " ||
 		wireOut.ToolCall.Locations[0].Line == nil || *wireOut.ToolCall.Locations[0].Line != 42 {
 		t.Fatalf("round-trip lost ACP tool locations: %#v", wireOut.ToolCall.Locations)
 	}
