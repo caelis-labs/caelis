@@ -61,7 +61,6 @@ type guardianConversationSnapshot struct {
 	Events                  []*session.Event
 	ParentEvents            []*session.Event
 	PriorCommandObservation *guardianCommandObservation
-	ReviewContext           *guardianReviewContext
 
 	ParentCursor guardianParentCanonicalCursor
 	SourceCursor guardianParentCanonicalCursor
