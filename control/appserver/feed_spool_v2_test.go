@@ -13,15 +13,13 @@ import (
 	sessionmemory "github.com/caelis-labs/caelis/agent-sdk/session/memory"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	streamspoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
 func TestFeedBrokerSpoolDeliversWithoutProducerConsumerCoupling(t *testing.T) {
 	t.Parallel()
 
-	store, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1,
-	})
+	store, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,8 +143,8 @@ func TestFeedRegistrySessionCloseBoundsRegistrationsByConcurrencyNotLifetime(t *
 	t.Parallel()
 
 	sessions := sessionmemory.NewStore(sessionmemory.Config{})
-	store, err := streamspoolfile.New(t.Context(), streamspoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: 1, MaxPartitions: 64,
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRegistrations: 1, MaxPartitions: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -249,8 +247,8 @@ func TestFeedRegistryRetainsBrokerUntilPhysicalSealCanRetry(t *testing.T) {
 	t.Parallel()
 
 	sessions := sessionmemory.NewStore(sessionmemory.Config{})
-	physical, err := streamspoolfile.New(t.Context(), streamspoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: 1,
+	physical, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRegistrations: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -643,7 +641,7 @@ func TestFeedDeliveryAssemblerEnforcesSourceResumeShape(t *testing.T) {
 func TestFeedBrokerReadFailureReplacesDeliveredPrefix(t *testing.T) {
 	t.Parallel()
 
-	rawStore, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	rawStore, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +695,7 @@ func TestFeedBrokerValidStaleCursorStartsCanonicalReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	store, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +736,7 @@ func TestFeedBrokerValidStaleCursorStartsCanonicalReplacement(t *testing.T) {
 func TestFeedBrokerCapturesFallbackAndSpoolHighWaterAtomically(t *testing.T) {
 	t.Parallel()
 
-	rawStore, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	rawStore, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -880,7 +878,7 @@ func assertFeedDelivery(t *testing.T, deliveries <-chan FeedDelivery, kind FeedD
 
 func newTestFeedBroker(t *testing.T, reader session.PagedReader, override FeedBrokerConfig) (*FeedBroker, *CursorCodec) {
 	t.Helper()
-	store, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	store, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -903,7 +901,7 @@ func newTestFeedBroker(t *testing.T, reader session.PagedReader, override FeedBr
 
 func newTestFeedRegistry(t *testing.T, config FeedRegistryConfig) FeedRegistry {
 	t.Helper()
-	store, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	store, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

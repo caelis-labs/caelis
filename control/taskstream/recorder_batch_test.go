@@ -2,7 +2,6 @@ package taskstream
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -10,48 +9,6 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/streamspool"
 )
-
-func TestRecorderBatchesDiskWritesWithoutRewritingHistory(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	spool := newTaskStreamTestSpool(t)
-	recorder := NewRecorder(spool, nil)
-	defer recorder.Close(context.Background())
-	observer := recorder.BindTaskOutput(ctx, task.OutputBinding{SessionID: "s", TaskID: "t", Kind: task.KindSubagent, StartsAtTaskOrigin: true})
-	const count = 2048
-	start := time.Now()
-	for index := range count {
-		if err := observer.ObserveTaskOutput(ctx, task.OutputEvent{Text: fmt.Sprintf("delta-%04d", index), Running: true}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := recorder.Flush(ctx, task.Ref{SessionID: "s", TaskID: "t"}); err != nil {
-		t.Fatal(err)
-	}
-	calls, bytes := spool.WriteStats()
-	if calls >= count/8 {
-		t.Fatalf("too many writes: %d for %d records", calls, count)
-	}
-	t.Logf("%d deltas: %d file Write calls, %d bytes, elapsed %s", count, calls, bytes, time.Since(start))
-	// A second turn appends its new record only; it never serializes the old history.
-	if err := observer.ObserveTaskOutput(ctx, task.OutputEvent{Text: "next turn", Running: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := recorder.Flush(ctx, task.Ref{SessionID: "s", TaskID: "t"}); err != nil {
-		t.Fatal(err)
-	}
-	nextCalls, nextBytes := spool.WriteStats()
-	if nextCalls != calls+1 || nextBytes-bytes > 1024 {
-		t.Fatalf("history rewritten: calls +%d bytes +%d", nextCalls-calls, nextBytes-bytes)
-	}
-	if err := recorder.ReleaseTask(ctx, task.Ref{SessionID: "s", TaskID: "t"}); err != nil {
-		t.Fatal(err)
-	}
-	closedCalls, closedBytes := spool.WriteStats()
-	if closedCalls != nextCalls || closedBytes != nextBytes {
-		t.Fatal("sealing rewrote cache")
-	}
-}
 
 func TestRecorderIdleTailBecomesVisibleWithinFlushWindow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -81,33 +38,6 @@ func TestRecorderIdleTailBecomesVisibleWithinFlushWindow(t *testing.T) {
 		t.Fatalf("tail stalled: %s", elapsed)
 	}
 	t.Logf("single idle-tail event visible after %s (flush window %s)", elapsed, taskOutputFlushInterval)
-}
-
-func TestRecorderPacedDeltasKeepWriteFrequencyBounded(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	spool := newTaskStreamTestSpool(t)
-	recorder := NewRecorder(spool, nil)
-	defer recorder.Close(context.Background())
-	observer := recorder.BindTaskOutput(ctx, task.OutputBinding{SessionID: "s", TaskID: "paced", Kind: task.KindSubagent, StartsAtTaskOrigin: true})
-	start := time.Now()
-	for range 200 {
-		if err := observer.ObserveTaskOutput(ctx, task.OutputEvent{Text: "delta", Running: true}); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	if err := recorder.Flush(ctx, task.Ref{SessionID: "s", TaskID: "paced"}); err != nil {
-		t.Fatal(err)
-	}
-	calls, bytes := spool.WriteStats()
-	elapsed := time.Since(start)
-	// Allow scheduling jitter and a header/final partial batch, while catching
-	// a drain loop that writes each arriving delta separately.
-	if calls > uint64(elapsed/taskOutputFlushInterval)*2+4 || calls < 2 {
-		t.Fatalf("paced writes=%d over %s", calls, elapsed)
-	}
-	t.Logf("200 paced deltas: %d file writes, %d bytes over %s", calls, bytes, elapsed)
 }
 
 func TestRecorderUnencodableOutputInvalidatesCache(t *testing.T) {

@@ -10,12 +10,12 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	streamspoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
-func retentionStore(t *testing.T) *streamspoolfile.Store {
+func retentionStore(t *testing.T) *spoolmemory.Store {
 	t.Helper()
-	s, err := streamspoolfile.New(t.Context(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1, MaxBytes: 64 << 10, MaxStreamBytes: 12 << 10, SegmentBytes: 2 << 10, PartitionAllocationCharge: 128, SegmentAllocationCharge: 64})
+	s, err := spoolmemory.New(t.Context(), spoolmemory.Config{MaxBytes: 64 << 10, MaxStreamBytes: 12 << 10})
 	if err != nil {
 		t.Fatal(err)
 	}

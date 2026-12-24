@@ -175,6 +175,15 @@ func (s *service) Subscribe(ctx context.Context, principal Principal, req Subscr
 		}()
 		return SubscribeResult{Subscription: sub}, nil
 	}
+	if req.Preview && entry.Kind == task.KindCommand && !cursorPresent && req.HistoryBefore == "" {
+		sub := newSubscription(ctx)
+		if p := s.recorder.commandPartition(entry); p != nil {
+			go s.forwardPreview(sub, entry, p)
+		} else {
+			go s.forwardFallback(sub, entry, nil)
+		}
+		return SubscribeResult{Subscription: sub}, nil
+	}
 	if req.HistoryBefore != "" {
 		return SubscribeResult{}, errorcode.New(errorcode.InvalidArgument, "Earlier history requires a child Task")
 	}

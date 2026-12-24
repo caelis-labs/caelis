@@ -10,13 +10,13 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	streamspoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
 func TestFeedBrokerRecoveryReplacesTransientPrefixBeforeTerminal(t *testing.T) {
 	for _, failure := range []string{"read", "sealed_tail", "append"} {
 		t.Run(failure, func(t *testing.T) {
-			physical, err := streamspoolfile.New(t.Context(), streamspoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+			physical, err := spoolmemory.New(t.Context(), spoolmemory.Config{})
 			if err != nil {
 				t.Fatal(err)
 			}

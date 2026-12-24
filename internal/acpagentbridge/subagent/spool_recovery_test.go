@@ -12,7 +12,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	"github.com/caelis-labs/caelis/control/taskstream"
 )
 
@@ -44,7 +44,7 @@ func TestRestoredChildFollowsRealACPConnectionThroughOneSpool(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "finish")
 	runner := newChildInputTestRunner(t, "spool-recovery", map[string]string{"CAELIS_ACP_CHILD_INPUT_AUTH_RELEASE": release}, controlagents.Authentication{})
 	defer func() { _ = runner.Quiesce(context.Background()) }()
-	spool, err := spoolfile.New(ctx, spoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	spool, err := spoolmemory.New(ctx, spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

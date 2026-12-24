@@ -20,7 +20,7 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/projection"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 )
 
@@ -30,7 +30,7 @@ type draftNativeFixture struct {
 	appserver.SessionClient
 	t            *testing.T
 	store        *sessionfile.Store
-	spool        *spoolfile.Store
+	spool        *spoolmemory.Store
 	mu           sync.Mutex
 	states       map[string]appserver.SessionState
 	refs         map[string]session.SessionRef
@@ -54,7 +54,7 @@ type draftNativeInput struct {
 }
 
 func newDraftNativeFixture(t *testing.T) *draftNativeFixture {
-	spool, err := spoolfile.New(t.Context(), spoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	spool, err := spoolmemory.New(t.Context(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

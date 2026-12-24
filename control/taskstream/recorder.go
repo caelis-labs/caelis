@@ -46,6 +46,7 @@ type Recorder struct {
 }
 
 type recordingPartition struct {
+	preview           commandPreview
 	subagent          bool
 	writtenBytes      int
 	lastTurn          string
@@ -145,7 +146,7 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 }
 
 // ObserveTaskOutput copies and admits an event into bounded memory. Consumer
-// speed, file writes and fsync are never on this callback's lock path.
+// speed and window compaction are never on this callback's lock path.
 func (o *boundRecorder) ObserveTaskOutput(ctx context.Context, event taskapi.OutputEvent) error {
 	if o == nil || o.partition == nil {
 		return nil
@@ -157,6 +158,9 @@ func (o *boundRecorder) ObserveTaskOutput(ctx context.Context, event taskapi.Out
 		event.OccurredAt = time.Now()
 	}
 	o.partition.mu.Lock()
+	if o.binding.Kind == taskapi.KindCommand && !o.partition.released && o.partition.failure == nil {
+		o.partition.preview.observe(o.binding.TerminalID, event)
+	}
 	payload, err := json.Marshal(recordedTaskOutput{TerminalID: o.binding.TerminalID, ActivityID: o.binding.ActivityID, Event: cloneOutputEvent(event)})
 	if err != nil {
 		o.partition.mu.Unlock()

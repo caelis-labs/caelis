@@ -27,7 +27,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/codemode/gojaexec"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	apptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	"github.com/caelis-labs/caelis/control/taskstream"
 	runtimeacp "github.com/caelis-labs/caelis/internal/acpagentbridge"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpmeta"
@@ -119,7 +119,7 @@ func newCodeModeCommandAgent(t *testing.T, cwd string, llm model.LLM, stream boo
 		t.Fatal(err)
 	}
 	var recorder *taskstream.Recorder
-	var spool *spoolfile.Store
+	var spool *spoolmemory.Store
 	t.Cleanup(func() {
 		_ = backend.Close()
 		if recorder != nil {
@@ -143,7 +143,7 @@ func newCodeModeCommandAgent(t *testing.T, cwd string, llm model.LLM, stream boo
 	}
 	acpConfig := runtimeacp.Config{Sessions: sessions, AppName: "caelis", UserID: "user-1"}
 	if stream {
-		spool, err = spoolfile.New(t.Context(), spoolfile.Config{RootDir: filepath.Join(cwd, "spool")})
+		spool, err = spoolmemory.New(t.Context(), spoolmemory.Config{})
 		if err != nil {
 			t.Fatal(err)
 		}

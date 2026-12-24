@@ -212,10 +212,8 @@ observers and later transient events retain the healthy writer. Under continued
 pressure, another expired cursor repeats replacement rather than disabling the
 Session's spool.
 
-Spool epochs are disposable process caches. After obtaining the exclusive Store
-lock, startup reclaims previous epochs in both Session and Task namespaces,
-including exhausted caches from earlier versions. This does not alter durable
-Session history and requires no manual data cleanup.
+Spool epochs are process-local. A restart requires authoritative recovery.
+The Host never opens legacy file traces for delivery.
 
 Completed reviewed approval decisions have a `mirror` projection from the
 Runtime's persisted resolved approval record, including records written by earlier
@@ -482,18 +480,21 @@ not reconstructed from the display cache. Command output can use its terminal
 Task callbacks admit immutable records into bounded queues; one writer per Task
 batches at 64 KiB or a 40 ms flush window. Queue limits include in-flight records:
 8,192 records / 32 MiB per Task and 64 MiB across the recorder. Oversized display
-records become an omission notice. Queue overload or physical write failure
+records become an omission notice. Queue overload or admission failure
 reports a cache gap without changing execution. Streaming history observers join
 their source before returning, including cancellation.
 
-Spool defaults retain at most 16 MiB per stream and 1 GiB globally, including
-allocation charges. One-MiB segments roll as a stream grows. Global pressure
-reclaims the oldest published windows without waiting for terminal TTL; slow
-readers cannot pin disk bytes indefinitely. Reclaimed idle writers can append
-again. Unpublished replacement windows are protected from other writers until
-publication. Segments are disposable, close without fsync, and are not a durable
-message queue. Filesystem errors or a single record exceeding admission limits
-remain explicit failures.
+The Host budgets 128 MiB of charged records globally and 64 MiB per stream,
+including a charge per record. A record payload can be at most 32 MiB.
+Pressure reclaims published prefixes even when a reader lags. Readers resume
+at an offset in constant time. Private replacements cannot lose their prefix
+before publication.
+
+A fresh command subscription can request `preview=true`. The TUI uses this
+view for a five-line rolling terminal preview. It coalesces intermediate
+updates over 32 ms and delivers exit immediately. Preview snapshots replace
+terminal content and have no exact cursor. Normal subscriptions and Task reads
+keep their independent output positions.
 
 Only implemented notification methods enter the ACP client's ordered queue;
 standard `session/update`, including negotiated notices, remains enabled.

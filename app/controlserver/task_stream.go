@@ -139,6 +139,7 @@ func (s *Server) subscribeTask(w http.ResponseWriter, r *http.Request) {
 		TaskID:          r.PathValue("task_id"),
 		Cursor:          cursor,
 		Follow:          parseFollowQuery(r),
+		Preview:         r.URL.Query().Get("preview") == "true",
 		HistorySnapshot: r.URL.Query().Get("history_snapshot") == "true",
 	})
 	if err != nil {

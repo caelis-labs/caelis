@@ -8,12 +8,12 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	streamspoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
 func newGatewayTestStreamSpool(t *testing.T) streamspool.Store {
 	t.Helper()
-	store, err := streamspoolfile.New(context.Background(), streamspoolfile.Config{RootDir: t.TempDir()})
+	store, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

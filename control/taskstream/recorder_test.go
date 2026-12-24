@@ -9,12 +9,12 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	taskapi "github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
 func TestRecorderReleasesTerminalPartitionsAndCanRebindAfterRemoval(t *testing.T) {
-	store, err := spoolfile.New(t.Context(), spoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: 1,
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRegistrations: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +74,8 @@ func TestRecorderReleasesTerminalPartitionsAndCanRebindAfterRemoval(t *testing.T
 }
 
 func TestRecorderRetainsKnownGapUntilTaskRelease(t *testing.T) {
-	store, err := spoolfile.New(t.Context(), spoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRecordBytes: 1,
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRecordBytes: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,8 +101,8 @@ func TestRecorderRetainsKnownGapUntilTaskRelease(t *testing.T) {
 
 func TestRecorderTaskReleaseBoundsRegistrationsByConcurrencyNotLifetime(t *testing.T) {
 	const registrations = 2
-	store, err := spoolfile.New(t.Context(), spoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: registrations, MaxPartitions: 64,
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRegistrations: registrations, MaxPartitions: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +146,8 @@ func TestRecorderTaskReleaseBoundsRegistrationsByConcurrencyNotLifetime(t *testi
 }
 
 func TestRecorderSessionReleaseClosesEveryOwnedTaskPartition(t *testing.T) {
-	store, err := spoolfile.New(t.Context(), spoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: 2, MaxPartitions: 64,
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRegistrations: 2, MaxPartitions: 64,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +181,8 @@ func TestRecorderSessionReleaseClosesEveryOwnedTaskPartition(t *testing.T) {
 }
 
 func TestRecorderProducerCloseReleasesSubagentPartition(t *testing.T) {
-	store, err := spoolfile.New(t.Context(), spoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: 1,
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{
+		MaxRegistrations: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

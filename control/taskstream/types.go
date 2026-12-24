@@ -104,6 +104,8 @@ type ReadRequest struct {
 }
 
 type SubscribeRequest struct {
+	// Preview requests replaceable command tails instead of exact deltas.
+	Preview bool `json:"preview,omitempty"`
 	// HistoryTurns limits initial history to complete recent Turns; zero loads all.
 	HistoryTurns int `json:"history_turns,omitempty"`
 	// HistoryBefore selects a finite older page, independently of the live cursor.

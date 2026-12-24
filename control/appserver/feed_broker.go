@@ -286,7 +286,7 @@ func (b *FeedBroker) acceptWithoutSpoolLocked(envelope eventstream.Envelope) {
 }
 
 // noteTerminalLocked retains one small semantic result, never payload history.
-// It is used only when the file trace cannot deliver the terminal record.
+// It is used only when the live trace cannot deliver the terminal record.
 func (b *FeedBroker) noteTerminalLocked(envelope eventstream.Envelope) {
 	if isMainTerminalEnvelope(envelope) {
 		// A committed terminal already follows the canonical reader. Offering

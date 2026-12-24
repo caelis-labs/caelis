@@ -8,8 +8,8 @@ import (
 	"github.com/caelis-labs/caelis/control/streamspool"
 )
 
-// writeLoop is the only file writer for a Task. The queue mutex protects memory
-// admission only, so a slow disk cannot hold an ACP callback or command lock.
+// writeLoop is the only window writer for a Task. The queue mutex protects memory
+// admission only, so compaction cannot hold an ACP callback or command lock.
 func (r *Recorder) writeLoop(logical streamspool.LogicalKey, p *recordingPartition) {
 	defer close(p.done)
 	for {
@@ -105,7 +105,7 @@ func (r *Recorder) writeLoop(logical streamspool.LogicalKey, p *recordingPartiti
 			}
 			// A small tail arriving during a write gets its own batching window.
 			// Otherwise a steady producer could turn the drain loop into one
-			// disk write per delta despite the timer at the outer boundary.
+			// append per delta despite the timer at the outer boundary.
 			p.mu.Lock()
 			urgent := p.failure != nil || p.released || p.bytes >= taskOutputBatchBytes
 			for _, item := range p.queue {

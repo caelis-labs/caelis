@@ -141,8 +141,8 @@ func streamToolUpdateEnvelope(req taskFrameProjectionRequest, frame controltasks
 		ToolCallID:    strings.TrimSpace(req.CallID),
 		Meta:          streamFrameToolMeta(meta, req.TaskHandle),
 	}
-	if terminalText != "" {
-		update.Meta = eventmeta.WithTerminalOutput(update.Meta, streamDisplayTerminalID(req, frame), terminalText)
+	if terminalText != "" || frame.Preview {
+		update.Meta = eventmeta.WithTerminalOutput(update.Meta, streamDisplayTerminalID(req, frame), terminalText, frame.Preview)
 	}
 	if includeStatus {
 		statusText := taskStreamToolStatus(status)

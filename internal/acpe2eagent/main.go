@@ -29,7 +29,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/tool/builtin/spawn"
 	tasktool "github.com/caelis-labs/caelis/agent-sdk/tool/builtin/task"
 	acptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	controltaskstream "github.com/caelis-labs/caelis/control/taskstream"
 	runtimeacp "github.com/caelis-labs/caelis/internal/acpagentbridge"
 	bridgeassembly "github.com/caelis-labs/caelis/internal/acpagentbridge/assembly"
@@ -65,9 +65,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	spoolStore, err := spoolfile.New(context.Background(), spoolfile.Config{
-		RootDir: filepath.Join(storeRoot, "control", "spool", "v1"),
-	})
+	spoolStore, err := spoolmemory.New(context.Background(), spoolmemory.Config{})
 	if err != nil {
 		log.Fatal(err)
 	}
