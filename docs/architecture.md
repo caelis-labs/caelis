@@ -284,10 +284,24 @@ process-lifetime spool lease.
 Both Session and Task clients receive explicit append or transactional
 replacement deliveries. Replacement pages remain non-visible until their
 matching end marker. A valid cursor prefers exact spool bytes, but missing,
-expired, or corrupt cache state selects one complete authoritative replacement:
-canonical Session replay, command final result, or a bounded projection of ACP
-child Session replay. Child display history can omit earlier detail and prefixes;
-the provider remains the raw history owner.
+expired, or corrupt cache state selects a complete display transaction from
+canonical Session replay, the command final result, or bounded child history.
+
+For command previews the TUI requests cursorless five-line replacements.
+Control coalesces changes for 32 ms and wakes readers immediately at termination.
+Exact clients, Runtime reads, Code Mode typed completion and directory status
+retain their separate contracts.
+
+For settled model children Control checks the local Session identity, parent,
+Task, workspace and applicable profile relation before paging committed events.
+External agent Tasks can use a partial assistant-text cache on their owning
+Host. The cache omits tool and protocol payloads, user input and suspected
+secrets. Each encrypted entry is bound to the recorded target and activity.
+The private directory retains up to 64 entries of 512 KiB each for 24 hours.
+Activity completion and compaction enqueue best-effort checkpoints. Detach
+and Session release discard them. The provider owns full history. Only a
+settled Task with a frozen target can fall back to provider history loading.
+An unavailable history never authorizes execution or an execution retry.
 Child display replay is written and atomically published by the same recorder that
 accepts live updates from the loaded connection. Child history errors remain
 errors; a final answer never replaces a missing transcript. Replace-capable Surfaces swap only after

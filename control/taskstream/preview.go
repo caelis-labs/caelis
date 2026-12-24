@@ -94,7 +94,17 @@ func (p *commandPreview) snapshot() Frame {
 	if len(p.line) > 0 {
 		lines = lines[1:]
 	}
-	f.Text = strings.Join(lines, "") + string(p.line)
+	line := p.line
+	if !f.Closed && len(line) > 0 {
+		start := len(line) - 1
+		for start > 0 && !utf8.RuneStart(line[start]) {
+			start--
+		}
+		if !utf8.FullRune(line[start:]) {
+			line = line[:start]
+		}
+	}
+	f.Text = strings.Join(lines, "") + strings.ToValidUTF8(string(line), "�")
 	f.Preview = true
 	return f
 }
@@ -124,6 +134,12 @@ func (r *Recorder) commandPartition(entry *task.Entry) *recordingPartition {
 func (s *service) forwardPreview(sub *subscription, entry *task.Entry, p *recordingPartition) {
 	var sent uint64
 	var next time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		p.mu.Lock()
 		tail := &p.preview
@@ -161,7 +177,12 @@ func (s *service) forwardPreview(sub *subscription, entry *task.Entry, p *record
 		}
 		var tick <-chan time.Time
 		if sent != revision {
-			tick = time.After(time.Until(next))
+			if timer == nil {
+				timer = time.NewTimer(time.Until(next))
+			} else {
+				timer.Reset(time.Until(next))
+			}
+			tick = timer.C
 		}
 		select {
 		case <-sub.ctx.Done():
@@ -174,7 +195,7 @@ func (s *service) forwardPreview(sub *subscription, entry *task.Entry, p *record
 			terminal := p.preview.frame.Closed
 			p.mu.Unlock()
 			if !terminal {
-				s.forwardFallback(sub, entry, nil)
+				s.forwardFallback(sub, entry, streamspool.ErrExpired)
 				return
 			}
 		}

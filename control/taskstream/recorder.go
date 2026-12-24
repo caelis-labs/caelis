@@ -35,6 +35,7 @@ type recordedTaskOutput struct {
 // Recorder binds trusted Task identity to raw SDK output and appends it to the
 // Control-owned transient spool. It owns no Task lifecycle authority.
 type Recorder struct {
+	snapshots   *childSnapshots
 	compactMu   sync.Mutex // bounds concurrent projection memory across Tasks
 	store       streamspool.Store
 	diagnostics *slog.Logger
@@ -46,6 +47,7 @@ type Recorder struct {
 }
 
 type recordingPartition struct {
+	discardSnapshot   atomic.Bool
 	preview           commandPreview
 	subagent          bool
 	writtenBytes      int
@@ -329,11 +331,16 @@ func (r *Recorder) ReleaseTask(ctx context.Context, ref taskapi.Ref) error {
 	r.mu.Lock()
 	partition := r.writers[logical]
 	r.mu.Unlock()
-	return r.releasePartition(ctx, logical, partition)
+	if partition != nil {
+		partition.discardSnapshot.Store(true)
+	}
+	err := r.releasePartition(ctx, logical, partition)
+	r.snapshots.forget(ref.SessionID, ref.TaskID)
+	return err
 }
 
 // ReleaseSession permanently closes every Task partition owned by a closed
-// Session. Retained sealed bytes remain a TTL-bounded, lossy replay trace.
+// Session and forgets its display snapshots.
 func (r *Recorder) ReleaseSession(ctx context.Context, ref session.SessionRef) error {
 	if r == nil {
 		return nil
@@ -342,6 +349,7 @@ func (r *Recorder) ReleaseSession(ctx context.Context, ref session.SessionRef) e
 	if sessionID == "" {
 		return nil
 	}
+	defer r.snapshots.forget(sessionID, "")
 	type candidate struct {
 		logical   streamspool.LogicalKey
 		partition *recordingPartition
@@ -350,6 +358,7 @@ func (r *Recorder) ReleaseSession(ctx context.Context, ref session.SessionRef) e
 	partitions := make([]candidate, 0)
 	for logical, partition := range r.writers {
 		if partition != nil && partition.sessionID == sessionID {
+			partition.discardSnapshot.Store(true)
 			partitions = append(partitions, candidate{logical: logical, partition: partition})
 		}
 	}
@@ -381,6 +390,7 @@ func (r *Recorder) Close(ctx context.Context) error {
 	for _, item := range partitions {
 		joined = errors.Join(joined, r.releasePartition(ctx, item.logical, item.partition))
 	}
+	r.snapshots.close()
 	return joined
 }
 

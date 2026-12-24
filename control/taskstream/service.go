@@ -177,6 +177,7 @@ func (s *service) Subscribe(ctx context.Context, principal Principal, req Subscr
 	}
 	if req.Preview && entry.Kind == task.KindCommand && !cursorPresent && req.HistoryBefore == "" {
 		sub := newSubscription(ctx)
+		sub.preview = true
 		if p := s.recorder.commandPartition(entry); p != nil {
 			go s.forwardPreview(sub, entry, p)
 		} else {
@@ -277,6 +278,12 @@ func (s *service) forwardFallback(sub *subscription, entry *task.Entry, exactErr
 		ticker := time.NewTicker(fallbackPollInterval)
 		defer ticker.Stop()
 		for current.Running {
+			if sub.preview && exactErr == nil {
+				if p := s.recorder.commandPartition(current); p != nil {
+					s.forwardPreview(sub, current, p)
+					return
+				}
+			}
 			select {
 			case <-sub.ctx.Done():
 				sub.finish(sub.ctx.Err())
@@ -295,7 +302,16 @@ func (s *service) forwardFallback(sub *subscription, entry *task.Entry, exactErr
 			current = task.CloneEntry(loaded)
 		}
 	}
-	deliveries, err := s.fallbackDeliveries(sub.ctx, current)
+	var deliveries []Delivery
+	var err error
+	if sub.preview {
+		tail := commandPreview{frame: terminalCommandFallbackFrame(current)}
+		tail.appendText(tail.frame.Text)
+		frame := tail.snapshot()
+		deliveries, err = replacementDeliveries(current, []Record{{Sequence: 1, Task: descriptorForFrame(current, frame), Frame: &frame}})
+	} else {
+		deliveries, err = s.fallbackDeliveries(sub.ctx, current)
+	}
 	if err != nil {
 		sub.finish(errors.Join(s.exactReadError(exactErr), err))
 		return

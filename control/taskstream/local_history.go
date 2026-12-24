@@ -1,0 +1,84 @@
+package taskstream
+
+import (
+	"context"
+	"errors"
+
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
+	"github.com/caelis-labs/caelis/agent-sdk/placement"
+	"github.com/caelis-labs/caelis/agent-sdk/session"
+	"github.com/caelis-labs/caelis/agent-sdk/task"
+	"github.com/caelis-labs/caelis/control/sessionvisibility"
+)
+
+type committedSessions interface {
+	session.PagedReader
+	session.EventCheckpointReader
+}
+
+// localHistory reads only a model-backed child of the authorized parent at
+// one committed cut. An agent placement may name an unrelated remote Session
+// with the same ID. It must never be routed here by Session ID alone.
+func (s *service) localHistory(ctx context.Context, req task.HistoryRequest) (bool, error) {
+	reader, ok := s.sessions.(committedSessions)
+	spawn := req.Reconnect.Spawn
+	if !ok || req.Reconnect.Target.Placement.Kind != placement.KindModel {
+		return false, nil
+	}
+	ref := spawn.Session.SessionRef
+	if ref.SessionID != spawn.SessionRef.SessionID || ref.SessionID == req.Anchor.SessionID {
+		return false, nil
+	}
+	ref.SessionID = req.Anchor.SessionID
+	cut, err := reader.EventCheckpoint(ctx, ref)
+	if err != nil {
+		if errorcode.Is(err, errorcode.NotFound) || errors.Is(err, session.ErrSessionNotFound) {
+			return false, nil
+		}
+		return true, err
+	}
+	child := cut.Session
+	if child.SessionRef != ref || child.CWD != spawn.CWD || !sessionvisibility.IsSpawnedSubagentSession(child) ||
+		mapString(child.Metadata, sessionvisibility.MetadataSystemManagedParent) != spawn.SessionRef.SessionID ||
+		mapString(child.Metadata, sessionvisibility.MetadataSystemManagedTask) != req.Anchor.TaskID {
+		return true, errorcode.New(errorcode.PermissionDenied, "Child Session does not match the authorized Task")
+	}
+	if auth, ok := s.authorizer.(interface {
+		AuthorizeChildHistory(context.Context, session.Session, session.Session, string) error
+	}); ok {
+		if err := auth.AuthorizeChildHistory(ctx, spawn.Session, child, req.Anchor.TaskID); err != nil {
+			return true, err
+		}
+	}
+	out, ok := spawn.Output.(task.StreamingHistoryObserver)
+	if !ok {
+		return true, errorcode.New(errorcode.Unavailable, "Child display cache is unavailable")
+	}
+	return true, out.ReplaceTaskHistoryStream(ctx, func(ctx context.Context, yield func(*session.Event) error) error {
+		for after := uint64(0); after < cut.ThroughSeq; {
+			page, err := reader.EventsPage(ctx, session.EventPageRequest{SessionRef: ref, Visibility: session.EventPageClientReplay, Limit: 128, AfterSeq: after, ThroughSeq: cut.ThroughSeq})
+			if err != nil {
+				return err
+			}
+			if page.NextSeq <= after || page.NextSeq > cut.ThroughSeq {
+				return errorcode.New(errorcode.Unavailable, "Incomplete child Session history")
+			}
+			for _, raw := range page.Events {
+				if raw == nil || session.IsMirror(raw) || session.ProtocolPermissionOf(raw) != nil {
+					continue
+				}
+				e := session.CloneEvent(raw)
+				if e.Scope == nil {
+					e.Scope = &session.EventScope{}
+				}
+				e.Scope.Participant = session.ParticipantRef{Kind: session.ParticipantKindSubagent, Role: spawn.Role, ID: req.Anchor.AgentID, DelegationID: req.Anchor.TaskID}
+				e.Scope.ACP = session.ACPRef{SessionID: ref.SessionID}
+				if err := yield(e); err != nil {
+					return err
+				}
+			}
+			after = page.NextSeq
+		}
+		return nil
+	})
+}

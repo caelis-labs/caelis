@@ -9,9 +9,10 @@ import (
 // subscription is an unbuffered reader view. A slow or absent consumer parks
 // only this reader goroutine; producers continue appending to the memory window.
 type subscription struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	out    chan Delivery
+	ctx     context.Context
+	cancel  context.CancelFunc
+	out     chan Delivery
+	preview bool
 
 	mu         sync.Mutex
 	err        error

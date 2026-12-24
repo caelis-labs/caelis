@@ -38,6 +38,9 @@ func (s *service) loadProviderSubagentHistory(
 	if err := task.ValidateTarget(target); err != nil {
 		return session.LoadedSession{}, errorcode.Wrap(identityError, "Child history has no valid recorded target", err)
 	}
+	if entry.Running || !task.IsTerminalState(entry.State) || entry.State == task.StateUnknownOutcome {
+		return session.LoadedSession{}, errorcode.New(errorcode.Unavailable, "Child history cannot be reloaded during unresolved execution")
+	}
 	parent, err := s.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: entry.Session, Limit: 1})
 	if err != nil {
 		return session.LoadedSession{}, err
@@ -69,6 +72,12 @@ func (s *service) loadProviderSubagentHistory(
 	descriptor := descriptorFromEntry(entry)
 	req.Reconnect.Spawn.ActivityID = descriptor.ActivityID
 	req.Reconnect.Spawn.Output = s.recorder.BindTaskOutput(ctx, task.OutputBinding{SessionID: entry.Session.SessionID, TaskID: entry.TaskID, ActivityID: descriptor.ActivityID, Kind: task.KindSubagent})
+	if handled, err := s.localHistory(ctx, req); handled {
+		return session.LoadedSession{}, err
+	}
+	if lines := s.recorder.snapshots.read(entry); len(lines) > 0 {
+		return session.LoadedSession{}, restoreDisplay(ctx, req, lines)
+	}
 	return s.subagentHistory.LoadHistory(ctx, req)
 }
 

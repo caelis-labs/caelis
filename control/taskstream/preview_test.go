@@ -2,9 +2,10 @@ package taskstream
 
 import (
 	"context"
-	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"testing"
 	"time"
+
+	"github.com/caelis-labs/caelis/agent-sdk/task"
 )
 
 func TestCommandPreviewSlowReader(t *testing.T) {
@@ -50,5 +51,26 @@ func TestCommandPreviewSlowReader(t *testing.T) {
 	}
 	if sub.Subscription.Err() != nil || pages > 2 || last == nil || !last.Preview || !last.Closed || last.Text != "a\nb\nc\nd\nend" || last.ExitCode == nil || *last.ExitCode != exit {
 		t.Fatalf("pages %d frame %+v err %v", pages, last, sub.Subscription.Err())
+	}
+}
+
+func TestCommandPreviewRestart(t *testing.T) {
+	entry := taskStreamTestEntry("session-1", "task-1", task.KindCommand)
+	entry.Result = map[string]any{"result": "old\n1\n2\n3\n4\n5", "exit_code": 17}
+	sp := newTaskStreamTestSpool(t)
+	svc := newTaskStreamTestService(t, newTaskStreamTestStore(entry), sp, NewRecorder(sp, nil))
+	sub, err := svc.Subscribe(t.Context(), Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", Preview: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Subscription.Close()
+	var f *Frame
+	for d := range sub.Subscription.Deliveries() {
+		if d.Kind == DeliveryReplacePage {
+			f = d.Records[0].Frame
+		}
+	}
+	if f == nil || !f.Preview || f.Text != "1\n2\n3\n4\n5" || f.ExitCode == nil || *f.ExitCode != 17 {
+		t.Fatalf("restart %+v", f)
 	}
 }
