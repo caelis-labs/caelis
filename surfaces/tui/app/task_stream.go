@@ -481,6 +481,7 @@ func (m *Model) startTaskStreamForwarder(
 			TaskID:          taskID,
 			Cursor:          cursor,
 			Follow:          follow,
+			Preview:         !follow && cursor == "",
 			HistorySnapshot: follow && cursor == "",
 			HistoryTurns:    16,
 		})

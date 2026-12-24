@@ -186,9 +186,6 @@ func TestSessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool(t *
 	if err := stack.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(controlStreamSpoolRoot(root)); err != nil {
-		t.Fatal(err)
-	}
 	// A historical binding conflicts with the current directory's derived key.
 	store := sessionfile.NewStore(sessionfile.Config{RootDir: filepath.Join(root, "sessions")})
 	if _, err := store.StartSession(ctx, session.StartSessionRequest{

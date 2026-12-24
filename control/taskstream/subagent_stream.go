@@ -26,7 +26,7 @@ func (s *service) childSource(ctx context.Context, entry *task.Entry) (exactSour
 		return exactSource{}, ctx.Err()
 	}
 	if flushErr == nil {
-		if source, exact, err := s.selectExact(ctx, entry, cursorPoint{}, false); err != nil || exact {
+		if source, exact, err := s.selectExact(ctx, entry, cursorPoint{}, false); err != nil || exact && (source.bounds.State != streamspool.StateSealed || !s.recorder.hasFollower(ref)) {
 			return source, err
 		}
 	}
@@ -41,7 +41,7 @@ func (s *service) childSource(ctx context.Context, entry *task.Entry) (exactSour
 			return nil, loadCtx.Err()
 		}
 		if flushErr == nil {
-			if source, exact, err := s.selectExact(loadCtx, entry, cursorPoint{}, false); err != nil || exact {
+			if source, exact, err := s.selectExact(loadCtx, entry, cursorPoint{}, false); err != nil || exact && (source.bounds.State != streamspool.StateSealed || !s.recorder.hasFollower(ref)) {
 				return source, err
 			}
 		}
@@ -78,7 +78,7 @@ func (s *service) childRead(ctx context.Context, entry *task.Entry, point cursor
 	if err != nil {
 		return ReadResult{}, exactSource{}, err
 	}
-	if !present || point.Key == current.key && point.Offset >= current.bounds.Low && point.Offset <= current.bounds.High {
+	if !present && !current.bounds.Partial || present && point.Key == current.key && point.Offset >= current.bounds.Low && point.Offset <= current.bounds.High {
 		if present {
 			current.offset, current.seq = point.Offset, point.Sequence
 		}
@@ -117,6 +117,9 @@ func (s *service) childRead(ctx context.Context, entry *task.Entry, point cursor
 	cursor, err := s.cursors.encode(entry.Session.SessionID, entry.TaskID, next)
 	if err != nil {
 		return ReadResult{}, exactSource{}, err
+	}
+	if current.bounds.Partial && len(deliveries) > 2 {
+		deliveries[1].PartialHistory = true
 	}
 	deliveries[len(deliveries)-1].NextCursor = cursor
 	current.offset, current.seq = next.Offset, next.Sequence
@@ -158,6 +161,11 @@ func (s *service) forwardChild(sub *subscription, entry *task.Entry, point curso
 	var request SubscribeRequest
 	if len(requests) > 0 {
 		request = requests[0]
+	}
+	if follow && request.HistoryBefore == "" {
+		if release := s.followAttachedLocal(sub.ctx, entry); release != nil {
+			defer release()
+		}
 	}
 	for {
 		result, source, err := s.childSubscriptionHistory(sub, entry, point, present, snapshot, request)
@@ -214,7 +222,7 @@ func (s *service) childSubscriptionHistory(sub *subscription, entry *task.Entry,
 		return ReadResult{}, source, err
 	}
 	valid := present && point.Key == source.key && point.Offset >= source.bounds.Low && point.Offset <= source.bounds.High
-	if valid || !present && !snapshot && request.HistoryBefore == "" {
+	if valid || !present && !snapshot && !source.bounds.Partial && request.HistoryBefore == "" {
 		if valid {
 			source.offset, source.seq = point.Offset, point.Sequence
 		}
@@ -253,7 +261,7 @@ func (s *service) childSubscriptionHistory(sub *subscription, entry *task.Entry,
 		if next.Offset == source.bounds.High && request.HistoryBefore == "" {
 			sealChildHistoryTail(entry, records)
 		}
-		if err := send(Delivery{Kind: DeliveryReplacePage, Page: page, Records: records}); err != nil {
+		if err := send(Delivery{Kind: DeliveryReplacePage, Page: page, Records: records, PartialHistory: page == 0 && source.bounds.Partial && request.HistoryBefore == ""}); err != nil {
 			return ReadResult{}, source, err
 		}
 		page++

@@ -14,12 +14,14 @@ import (
 // Session record or model context is rewritten.
 func (r *Recorder) retainChildWindow(p *recordingPartition, logical streamspool.LogicalKey, records []streamspool.Record) error {
 	compact := false
+	checkpoint := false
 	for _, raw := range records {
 		p.writtenBytes += len(raw.Payload)
 		var record recordedTaskOutput
 		if err := json.Unmarshal(raw.Payload, &record); err != nil {
 			return err
 		}
+		checkpoint = checkpoint || record.Event.Closed
 		id := taskOutputTurn(record)
 		if record.Event.Event != nil && id != "" && id != p.lastTurn {
 			p.lastTurn = id
@@ -27,9 +29,19 @@ func (r *Recorder) retainChildWindow(p *recordingPartition, logical streamspool.
 			compact = p.turnCount > 2
 		}
 	}
-	if !compact && p.writtenBytes < 2*history.TranscriptBytes {
+	compact = compact || p.writtenBytes >= 2*history.TranscriptBytes
+	if !compact && (!checkpoint || r.snapshots == nil) {
 		return nil
 	}
+	if !compact {
+		// A checkpoint is best effort. Cache I/O must never poison a producer.
+		_ = r.projectChildWindow(p, logical, false)
+		return nil
+	}
+	return r.projectChildWindow(p, logical, true)
+}
+
+func (r *Recorder) projectChildWindow(p *recordingPartition, logical streamspool.LogicalKey, compact bool) error {
 	r.compactMu.Lock()
 	defer r.compactMu.Unlock()
 	ctx := context.Background()
@@ -70,11 +82,15 @@ func (r *Recorder) retainChildWindow(p *recordingPartition, logical streamspool.
 		window.append(record)
 	}
 	_ = reader.Close()
+	r.checkpoint(p, &window)
+	if !compact {
+		return nil
+	}
 	projected, err := window.records()
 	if err != nil {
 		return err
 	}
-	return r.replacePartition(p, logical, projected, nil)
+	return r.replacePartition(p, logical, projected, bounds.Partial || bounds.Low > 0 || window.transcript.Trimmed())
 }
 
 func taskOutputTurn(record recordedTaskOutput) string {

@@ -175,6 +175,16 @@ func (s *service) Subscribe(ctx context.Context, principal Principal, req Subscr
 		}()
 		return SubscribeResult{Subscription: sub}, nil
 	}
+	if req.Preview && entry.Kind == task.KindCommand && !cursorPresent && req.HistoryBefore == "" {
+		sub := newSubscription(ctx)
+		sub.preview = true
+		if p := s.recorder.commandPartition(entry); p != nil {
+			go s.forwardPreview(sub, entry, p)
+		} else {
+			go s.forwardFallback(sub, entry, nil)
+		}
+		return SubscribeResult{Subscription: sub}, nil
+	}
 	if req.HistoryBefore != "" {
 		return SubscribeResult{}, errorcode.New(errorcode.InvalidArgument, "Earlier history requires a child Task")
 	}
@@ -265,14 +275,34 @@ func (s *service) forwardFallback(sub *subscription, entry *task.Entry, exactErr
 			sub.finish(sub.ctx.Err())
 			return
 		}
-		ticker := time.NewTicker(fallbackPollInterval)
+		interval := fallbackPollInterval
+		var changed <-chan struct{}
+		if current.Kind == task.KindCodeMode && s.directory != nil {
+			// There are no script deltas. Wake on committed status changes and
+			// retain a slow reconciliation tick for a missed notification.
+			var release func()
+			_, changed, _, release = s.directory.subscribe(current.Session.SessionID)
+			defer release()
+			interval = 2 * time.Second
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		for current.Running {
-			select {
-			case <-sub.ctx.Done():
-				sub.finish(sub.ctx.Err())
-				return
-			case <-ticker.C:
+		for first := true; current.Running; first = false {
+			if sub.preview && exactErr == nil {
+				if p := s.recorder.commandPartition(current); p != nil {
+					s.forwardPreview(sub, current, p)
+					return
+				}
+			}
+			// Register before rereading to close the initial lookup race.
+			if !first || changed == nil {
+				select {
+				case <-sub.ctx.Done():
+					sub.finish(sub.ctx.Err())
+					return
+				case <-ticker.C:
+				case <-changed:
+				}
 			}
 			loaded, loadErr := s.tasks.Get(sub.ctx, current.TaskID)
 			if loadErr != nil {
@@ -286,7 +316,16 @@ func (s *service) forwardFallback(sub *subscription, entry *task.Entry, exactErr
 			current = task.CloneEntry(loaded)
 		}
 	}
-	deliveries, err := s.fallbackDeliveries(sub.ctx, current)
+	var deliveries []Delivery
+	var err error
+	if sub.preview {
+		tail := commandPreview{frame: terminalCommandFallbackFrame(current)}
+		tail.appendText(tail.frame.Text)
+		frame := tail.snapshot()
+		deliveries, err = replacementDeliveries(current, []Record{{Sequence: 1, Task: descriptorForFrame(current, frame), Frame: &frame}})
+	} else {
+		deliveries, err = s.fallbackDeliveries(sub.ctx, current)
+	}
 	if err != nil {
 		sub.finish(errors.Join(s.exactReadError(exactErr), err))
 		return

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/taskstream"
 )
 
@@ -36,6 +37,10 @@ func (m *Model) handleChildHistoryPage(msg taskStreamBatchMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 		for _, envelope := range msg.events {
+			if envelope.Kind == eventstream.KindNotice && envelope.NoticeKind == eventstream.NoticeKindPartialHistory {
+				view.history.partialHistory = true
+				continue
+			}
 			for _, event := range m.expandCollaborationMessages(m.projectACPEventToTranscriptEvents(envelope)) {
 				if m.subagentOutputEventKey(event) == callID {
 					view.history.observeChildEvent(event)
@@ -51,7 +56,12 @@ func (m *Model) handleChildHistoryPage(msg taskStreamBatchMsg) (bool, tea.Cmd) {
 		view.historyBefore = msg.before
 		// An empty display window provides a live boundary, but has no
 		// replacement text for output already shown in this participant pane.
-		if subagentOutputViewHasTranscript(build) || !subagentOutputViewHasTranscript(view) {
+		// A partial display cannot replace a richer, already committed pane.
+		// Compaction can deliver the first output of a new Turn. Publish it
+		// with its cursor, even when the previous Turn was fully detailed.
+		newTurn := build.turnID != "" && view.turnBlocks[build.turnID] == nil
+		if !subagentOutputViewHasTranscript(view) || subagentOutputViewHasTranscript(build) && (!build.partialHistory || view.partialHistory || newTurn) {
+			view.partialHistory = build.partialHistory
 			// Parent-feed decisions can arrive after replacement began, even after
 			// the matching tool's page. Join current decisions before committing.
 			build.approvalReviews = view.approvalReviews.clone()

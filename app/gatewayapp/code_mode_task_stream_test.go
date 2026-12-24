@@ -8,8 +8,7 @@ import (
 	"image"
 	"image/png"
 	"iter"
-	"os"
-	"path/filepath"
+
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,7 +28,7 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	appstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	"github.com/caelis-labs/caelis/control/taskstream"
 )
 
@@ -98,8 +97,8 @@ func TestScriptRuntimeTaskTerminalWithoutTaskRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks := sessionfile.NewTaskStore(store)
-	spoolRoot := t.TempDir()
-	spool, err := spoolfile.New(ctx, spoolfile.Config{RootDir: spoolRoot})
+	var spoolBytes int
+	spool, err := spoolmemory.New(ctx, spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,24 +203,14 @@ func TestScriptRuntimeTaskTerminalWithoutTaskRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		spoolBytes += len(record.Payload)
 		storedReference = storedReference || bytes.Contains(record.Payload, []byte("instance"))
 		if bytes.Contains(record.Payload, []byte(base64Picture)) {
 			t.Fatal("Task spool record contains inline media")
 		}
 	}
-	var spoolBytes int
-	if err := filepath.WalkDir(spoolRoot, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || entry.Name() == "owner.lock" {
-			return err
-		}
-		raw, err := os.ReadFile(path)
-		spoolBytes += len(raw)
-		if bytes.Contains(raw, []byte(base64Picture)) || bytes.Contains(raw, picture) {
-			t.Error("Task spool persisted the image body")
-		}
-		return err
-	}); err != nil || !storedReference || spoolBytes == 0 || spoolBytes >= len(picture) {
-		t.Fatalf("spool bytes=%d image bytes=%d err=%v", spoolBytes, len(picture), err)
+	if !storedReference || spoolBytes == 0 || spoolBytes >= len(picture) {
+		t.Fatal("invalid attachment reference size")
 	}
 	t.Logf("Task spool=%d bytes, attachment=%d bytes", spoolBytes, len(picture))
 	if _, err := store.PruneAttachments(ctx, active.SessionID, time.Now().Add(time.Hour), true); err != nil {

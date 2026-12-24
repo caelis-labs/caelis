@@ -64,12 +64,21 @@ func TestRecorderStreamsLongHistoryBeforeQueuedLiveOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(result.Deliveries) < 3 || result.Deliveries[0].Kind != DeliveryReplaceBegin || !result.Deliveries[1].PartialHistory || result.Deliveries[len(result.Deliveries)-1].Kind != DeliveryReplaceEnd {
+			t.Fatal("trimmed history requires explicit partial replacement")
+		}
 		for _, delivery := range result.Deliveries {
 			for _, record := range delivery.Records {
 				if seen < history.TranscriptEvents && session.EventText(record.Frame.Event) != fmt.Sprint(count-history.TranscriptEvents+seen) || seen == history.TranscriptEvents && record.Frame.Text != "live tail" {
 					t.Fatalf("record %d lost or reordered", seen)
 				}
 				seen++
+			}
+			if delivery.Kind != DeliveryReplaceEnd {
+				if delivery.NextCursor != "" {
+					t.Fatal("early replacement cursor")
+				}
+				continue
 			}
 			if delivery.NextCursor == cursor {
 				t.Fatal("history read made no progress")

@@ -11,7 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
 func TestChildFullyReclaimedWindowReloadsProvider(t *testing.T) {
@@ -19,7 +19,7 @@ func TestChildFullyReclaimedWindowReloadsProvider(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			spool, err := spoolfile.New(ctx, spoolfile.Config{RootDir: t.TempDir(), MaxBytes: 8192, MaxStreamBytes: 8192, SegmentBytes: 1024, PartitionAllocationCharge: 128, SegmentAllocationCharge: 64, GCInterval: -1})
+			spool, err := spoolmemory.New(ctx, spoolmemory.Config{MaxBytes: 8192, MaxStreamBytes: 8192})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +141,7 @@ func TestRecorderCompactionPreservesActivityAndAcceptsOversizedOutput(t *testing
 func TestChildSubscriptionReplacesExpiredCursorWithRetainedWindow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	spool, err := spoolfile.New(ctx, spoolfile.Config{RootDir: t.TempDir(), MaxBytes: 8192, MaxStreamBytes: 4096, SegmentBytes: 1024, PartitionAllocationCharge: 128, SegmentAllocationCharge: 64, GCInterval: -1})
+	spool, err := spoolmemory.New(ctx, spoolmemory.Config{MaxBytes: 8192, MaxStreamBytes: 4096})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 )
 
 var taskStreamTestSecret = []byte("0123456789abcdef0123456789abcdef")
@@ -353,9 +353,9 @@ func newTaskStreamTestService(t *testing.T, store task.Store, spool streamspool.
 	return service
 }
 
-func newTaskStreamTestSpool(t *testing.T) *spoolfile.Store {
+func newTaskStreamTestSpool(t *testing.T) *spoolmemory.Store {
 	t.Helper()
-	store, err := spoolfile.New(t.Context(), spoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+	store, err := spoolmemory.New(t.Context(), spoolmemory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

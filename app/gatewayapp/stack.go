@@ -36,7 +36,7 @@ import (
 	"github.com/caelis-labs/caelis/control/plugin"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	streamspoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/hostownership"
 	kernelimpl "github.com/caelis-labs/caelis/internal/kernel"
@@ -439,17 +439,16 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		return nil, err
 	}
 	var controlSpool streamspool.Store
-	fileSpool, spoolErr := streamspoolfile.New(context.Background(), streamspoolfile.Config{
-		RootDir: controlStreamSpoolRoot(storeDir),
+	liveSpool, spoolErr := spoolmemory.New(context.Background(), spoolmemory.Config{
 		// Admit every envelope that fits a replacement page, including media.
 		// Retention needs additional room for record and allocation overhead.
 		MaxRecordBytes: appserver.MaxFeedReplacementPageBytes,
-		MaxStreamBytes: 2 * int64(appserver.MaxFeedReplacementPageBytes),
+		MaxStreamBytes: 2 * appserver.MaxFeedReplacementPageBytes,
 	})
 	if spoolErr != nil {
 		runtimeDiagnostics.Warn("Control stream spool unavailable; using authoritative result replay", "error", spoolErr)
 	} else {
-		controlSpool = fileSpool
+		controlSpool = liveSpool
 	}
 	controlFeeds, err := appserver.NewFeedRegistry(appserver.FeedRegistryConfig{
 		Reader: sessions, Spool: controlSpool, CursorCodec: cursorCodec,

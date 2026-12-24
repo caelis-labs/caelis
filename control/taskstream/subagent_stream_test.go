@@ -328,3 +328,45 @@ func TestFailedChildCacheRebuildsFromProviderOnNewSubscription(t *testing.T) {
 		t.Fatalf("old producer redirected into recovered cache: %v", err)
 	}
 }
+
+func TestRecoveredHistoryWriterOwnership(t *testing.T) {
+	for _, mode := range []string{"failure", "borrowed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			e := restoredTaskFixture()
+			f := &spoolReplayFixture{}
+			f.err = errors.New("offline")
+			spool := newTaskStreamTestSpool(t)
+			r := NewRecorder(spool, nil)
+			defer r.Close(ctx)
+			if mode == "borrowed" {
+				r.BindTaskOutput(ctx, task.OutputBinding{SessionID: "session-1", TaskID: "task-1", Kind: task.KindSubagent})
+			}
+			s := service{sessions: f, subagentHistory: f, recorder: r}
+			_, err := s.loadProviderSubagentHistory(ctx, e, "child")
+			if !errors.Is(err, f.err) {
+				t.Fatal(err)
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if (len(r.writers) > 0) != (mode == "borrowed") {
+				t.Fatal("wrong writer lifetime", len(r.writers))
+			}
+		})
+	}
+}
+
+func TestHistoryCleanupRespectsLiveTakeover(t *testing.T) {
+	ctx := t.Context()
+	r := NewRecorder(newTaskStreamTestSpool(t), nil)
+	defer r.Close(ctx)
+	binding := task.OutputBinding{SessionID: "session-1", TaskID: "task-1", Kind: task.KindSubagent}
+	history := r.bindOutput(ctx, binding, true)
+	live := r.BindTaskOutput(ctx, binding)
+	if err := r.finishHistory(ctx, history, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.ObserveTaskOutput(ctx, task.OutputEvent{Running: true, Text: "live"}); err != nil {
+		t.Fatal(err)
+	}
+}

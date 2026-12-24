@@ -35,23 +35,29 @@ type recordedTaskOutput struct {
 // Recorder binds trusted Task identity to raw SDK output and appends it to the
 // Control-owned transient spool. It owns no Task lifecycle authority.
 type Recorder struct {
+	snapshots   *childSnapshots
 	compactMu   sync.Mutex // bounds concurrent projection memory across Tasks
 	store       streamspool.Store
 	diagnostics *slog.Logger
 
 	mu          sync.Mutex
 	writers     map[streamspool.LogicalKey]*recordingPartition
+	followers   map[taskapi.Ref]int
 	queuedBytes atomic.Int64
 	closed      bool
 }
 
 type recordingPartition struct {
+	// historyOnly is protected by Recorder.mu. A live binding takes ownership.
+	historyOnly       bool
+	followLease       bool
+	discardSnapshot   atomic.Bool
+	preview           commandPreview
 	subagent          bool
 	writtenBytes      int
 	lastTurn          string
 	turnCount         int
 	writer            streamspool.Writer // worker-owned after registration
-	unpublished       bool
 	sessionID, taskID string
 	mu                sync.Mutex // never held during store or file I/O
 	queue             []outputWrite
@@ -63,7 +69,8 @@ type recordingPartition struct {
 }
 
 type outputWrite struct {
-	stream  func(streamspool.Writer) error
+	partial bool
+	stream  func(streamspool.LogicalKey) error
 	records []streamspool.Record
 	bytes   int
 	replace bool
@@ -76,6 +83,7 @@ type boundRecorder struct {
 	partition         *recordingPartition
 	binding           taskapi.OutputBinding
 	partitionTerminal bool
+	ownsHistory       bool
 }
 
 // NewRecorder creates one process-local Task recorder. A nil Store produces
@@ -87,6 +95,10 @@ func NewRecorder(store streamspool.Store, diagnostics *slog.Logger) *Recorder {
 // BindTaskOutput installs or reuses the single writer for a stable Task. A
 // later child activity shares the partition and receives only a new binding.
 func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBinding) taskapi.OutputObserver {
+	return r.bindOutput(ctx, binding, false)
+}
+
+func (r *Recorder) bindOutput(ctx context.Context, binding taskapi.OutputBinding, history bool) taskapi.OutputObserver {
 	binding.SessionID = strings.TrimSpace(binding.SessionID)
 	binding.TaskID = strings.TrimSpace(binding.TaskID)
 	binding.TerminalID = strings.TrimSpace(binding.TerminalID)
@@ -100,7 +112,7 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 	}
 	r.mu.Lock()
 	partition := r.writers[logical]
-	unpublished := false
+	unpublished := history
 	if r.closed {
 		r.mu.Unlock()
 		return taskapi.NopOutputObserver()
@@ -120,12 +132,12 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 			}
 		}
 	}
+	ownsHistory := history && partition == nil
 	if partition == nil {
 		writer, err := r.store.Register(ctx, logical, streamspool.WriterOptions{OriginComplete: binding.StartsAtTaskOrigin, Unpublished: unpublished})
 		if errors.Is(err, streamspool.ErrInUse) && binding.Kind == taskapi.KindSubagent {
 			// A retired connection can leave a sealed incarnation behind. Its
 			// replacement stays private until session/load supplies the origin.
-			unpublished = true
 			writer, err = r.store.Register(ctx, logical, streamspool.WriterOptions{Unpublished: true})
 		}
 		if err != nil {
@@ -133,19 +145,21 @@ func (r *Recorder) BindTaskOutput(ctx context.Context, binding taskapi.OutputBin
 			r.logFailure("register", binding, err)
 			return taskapi.NopOutputObserver()
 		}
-		partition = &recordingPartition{writer: writer, unpublished: unpublished, subagent: binding.Kind == taskapi.KindSubagent, sessionID: binding.SessionID, taskID: binding.TaskID, wake: make(chan struct{}, 1), done: make(chan struct{})}
+		partition = &recordingPartition{historyOnly: history, writer: writer, subagent: binding.Kind == taskapi.KindSubagent, sessionID: binding.SessionID, taskID: binding.TaskID, wake: make(chan struct{}, 1), done: make(chan struct{})}
 		r.writers[logical] = partition
 		go r.writeLoop(logical, partition)
+	} else if !history {
+		partition.historyOnly = false
 	}
 	r.mu.Unlock()
 	return &boundRecorder{
-		recorder: r, partition: partition, binding: binding,
+		recorder: r, partition: partition, binding: binding, ownsHistory: ownsHistory,
 		partitionTerminal: binding.Kind == taskapi.KindCommand || binding.Kind == taskapi.KindCodeMode,
 	}
 }
 
 // ObserveTaskOutput copies and admits an event into bounded memory. Consumer
-// speed, file writes and fsync are never on this callback's lock path.
+// speed and window compaction are never on this callback's lock path.
 func (o *boundRecorder) ObserveTaskOutput(ctx context.Context, event taskapi.OutputEvent) error {
 	if o == nil || o.partition == nil {
 		return nil
@@ -157,6 +171,9 @@ func (o *boundRecorder) ObserveTaskOutput(ctx context.Context, event taskapi.Out
 		event.OccurredAt = time.Now()
 	}
 	o.partition.mu.Lock()
+	if o.binding.Kind == taskapi.KindCommand && !o.partition.released && o.partition.failure == nil {
+		o.partition.preview.observe(o.binding.TerminalID, event)
+	}
 	payload, err := json.Marshal(recordedTaskOutput{TerminalID: o.binding.TerminalID, ActivityID: o.binding.ActivityID, Event: cloneOutputEvent(event)})
 	if err != nil {
 		o.partition.mu.Unlock()
@@ -193,7 +210,7 @@ func (o *boundRecorder) ReplaceTaskHistory(ctx context.Context, events []*sessio
 		}
 		window.Append(event)
 	}
-	item := outputWrite{replace: true}
+	item := outputWrite{replace: true, partial: window.Trimmed()}
 	for _, event := range window.Events() {
 		record, err := historyOutputRecord(o.binding.ActivityID, event)
 		if err != nil {
@@ -325,11 +342,16 @@ func (r *Recorder) ReleaseTask(ctx context.Context, ref taskapi.Ref) error {
 	r.mu.Lock()
 	partition := r.writers[logical]
 	r.mu.Unlock()
-	return r.releasePartition(ctx, logical, partition)
+	if partition != nil {
+		partition.discardSnapshot.Store(true)
+	}
+	err := r.releasePartition(ctx, logical, partition)
+	r.snapshots.forget(ref.SessionID, ref.TaskID)
+	return err
 }
 
 // ReleaseSession permanently closes every Task partition owned by a closed
-// Session. Retained sealed bytes remain a TTL-bounded, lossy replay trace.
+// Session and forgets its display snapshots.
 func (r *Recorder) ReleaseSession(ctx context.Context, ref session.SessionRef) error {
 	if r == nil {
 		return nil
@@ -338,6 +360,7 @@ func (r *Recorder) ReleaseSession(ctx context.Context, ref session.SessionRef) e
 	if sessionID == "" {
 		return nil
 	}
+	defer r.snapshots.forget(sessionID, "")
 	type candidate struct {
 		logical   streamspool.LogicalKey
 		partition *recordingPartition
@@ -346,6 +369,7 @@ func (r *Recorder) ReleaseSession(ctx context.Context, ref session.SessionRef) e
 	partitions := make([]candidate, 0)
 	for logical, partition := range r.writers {
 		if partition != nil && partition.sessionID == sessionID {
+			partition.discardSnapshot.Store(true)
 			partitions = append(partitions, candidate{logical: logical, partition: partition})
 		}
 	}
@@ -377,7 +401,7 @@ func (r *Recorder) Close(ctx context.Context) error {
 	for _, item := range partitions {
 		joined = errors.Join(joined, r.releasePartition(ctx, item.logical, item.partition))
 	}
-	return joined
+	return errors.Join(joined, r.snapshots.close(ctx))
 }
 
 func (r *Recorder) releasePartition(ctx context.Context, logical streamspool.LogicalKey, p *recordingPartition) error {

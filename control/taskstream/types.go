@@ -104,6 +104,8 @@ type ReadRequest struct {
 }
 
 type SubscribeRequest struct {
+	// Preview requests replaceable command tails instead of exact deltas.
+	Preview bool `json:"preview,omitempty"`
 	// HistoryTurns limits initial history to complete recent Turns; zero loads all.
 	HistoryTurns int `json:"history_turns,omitempty"`
 	// HistoryBefore selects a finite older page, independently of the live cursor.
@@ -120,14 +122,15 @@ type SubscribeRequest struct {
 }
 
 type Delivery struct {
-	Kind          DeliveryKind `json:"kind"`
-	Source        SourceClass  `json:"source"`
-	SnapshotID    string       `json:"snapshot_id,omitempty"`
-	Page          uint32       `json:"page,omitempty"`
-	Records       []Record     `json:"records,omitempty"`
-	NextCursor    string       `json:"next_cursor,omitempty"`
-	HistoryBefore string       `json:"history_before,omitempty"`
-	ActivityID    string       `json:"activity_id,omitempty"`
+	PartialHistory bool         `json:"partial_history,omitempty"`
+	Kind           DeliveryKind `json:"kind"`
+	Source         SourceClass  `json:"source"`
+	SnapshotID     string       `json:"snapshot_id,omitempty"`
+	Page           uint32       `json:"page,omitempty"`
+	Records        []Record     `json:"records,omitempty"`
+	NextCursor     string       `json:"next_cursor,omitempty"`
+	HistoryBefore  string       `json:"history_before,omitempty"`
+	ActivityID     string       `json:"activity_id,omitempty"`
 }
 
 // Record is one cursor-stamped Task frame or descriptor. ACP-shaped Surface projection

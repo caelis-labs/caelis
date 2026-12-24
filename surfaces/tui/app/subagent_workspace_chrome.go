@@ -37,6 +37,9 @@ func (m *Model) renderPaneTitle(view *subagentOutputView, width int) string {
 		if handle == "" {
 			handle = "Participant"
 		}
+		if view != nil && view.partialHistory {
+			handle = "Partial history · " + handle
+		}
 		if leftWidth >= 3 {
 			left = m.renderSubagentIdentity(subagentRosterRow{handle: handle, binding: binding}, leftWidth-2, style) + style.Bold(false).Render(" ≡")
 		} else {

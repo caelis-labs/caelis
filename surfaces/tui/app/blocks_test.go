@@ -797,3 +797,19 @@ func TestCompletedSpawnFinalWithSameCallIDReplacesExistingEvent(t *testing.T) {
 		t.Fatalf("spawn event = %#v, want follow-up final replacement", ev)
 	}
 }
+
+func TestShellPreviewFiveVisibleRows(t *testing.T) {
+	m := NewModel(Config{NoColor: true, NoAnimation: true})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = updated.(*Model)
+	b := NewMainACPTurnBlock("session-1")
+	m.doc.Append(b)
+	for i, text := range []string{"old-row\n", "row-1\nrow-2\nrow-3\nrow-4\nrow-5\n", "row-2\nrow-3\nrow-4\nrow-5\nrow-6\n"} {
+		b.UpdateToolWithMeta("shell", "RunCommand", "fixture", text, i == 2, false, ToolUpdateMeta{ToolKind: "execute", Terminal: true, OutputTerminal: true, OutputReplacement: true})
+		m.syncViewportContent()
+		frame := strings.Join(m.viewportPlainLines, "\n")
+		if i > 0 && (strings.Count(frame, "row-") != 5 || strings.Contains(frame, "old-row") || i == 2 && !strings.Contains(frame, "row-6")) {
+			t.Fatalf("update %d:\n%s", i, frame)
+		}
+	}
+}

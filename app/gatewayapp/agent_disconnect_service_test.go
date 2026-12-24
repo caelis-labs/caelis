@@ -22,7 +22,7 @@ import (
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	"github.com/caelis-labs/caelis/control/streamspool"
-	streamspoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	controltaskstream "github.com/caelis-labs/caelis/control/taskstream"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
 	"github.com/caelis-labs/caelis/internal/kernel"
@@ -350,8 +350,8 @@ func TestDisconnectACPDormantParticipantCommittedRemovalReleasesTaskOutput(t *te
 		t.Fatal(err)
 	}
 
-	spool, err := streamspoolfile.New(ctx, streamspoolfile.Config{
-		RootDir: t.TempDir(), GCInterval: -1, MaxRegistrations: 1,
+	spool, err := spoolmemory.New(ctx, spoolmemory.Config{
+		MaxRegistrations: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

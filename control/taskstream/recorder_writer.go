@@ -8,8 +8,8 @@ import (
 	"github.com/caelis-labs/caelis/control/streamspool"
 )
 
-// writeLoop is the only file writer for a Task. The queue mutex protects memory
-// admission only, so a slow disk cannot hold an ACP callback or command lock.
+// writeLoop is the only window writer for a Task. The queue mutex protects memory
+// admission only, so compaction cannot hold an ACP callback or command lock.
 func (r *Recorder) writeLoop(logical streamspool.LogicalKey, p *recordingPartition) {
 	defer close(p.done)
 	for {
@@ -70,8 +70,10 @@ func (r *Recorder) writeLoop(logical streamspool.LogicalKey, p *recordingPartiti
 				sealed = sealed || item.seal
 			}
 			var err error
-			if items[0].replace {
-				err = r.replacePartition(p, logical, records, items[0].stream)
+			if items[0].stream != nil {
+				err = items[0].stream(logical)
+			} else if items[0].replace {
+				err = r.replacePartition(p, logical, records, items[0].partial)
 			} else {
 				err = appendOutputRecords(p.writer, records)
 				if err == nil && p.subagent {
@@ -105,7 +107,7 @@ func (r *Recorder) writeLoop(logical streamspool.LogicalKey, p *recordingPartiti
 			}
 			// A small tail arriving during a write gets its own batching window.
 			// Otherwise a steady producer could turn the drain loop into one
-			// disk write per delta despite the timer at the outer boundary.
+			// append per delta despite the timer at the outer boundary.
 			p.mu.Lock()
 			urgent := p.failure != nil || p.released || p.bytes >= taskOutputBatchBytes
 			for _, item := range p.queue {
@@ -140,20 +142,14 @@ func appendOutputRecords(writer streamspool.Writer, records []streamspool.Record
 	return nil
 }
 
-func (r *Recorder) replacePartition(p *recordingPartition, logical streamspool.LogicalKey, records []streamspool.Record, stream func(streamspool.Writer) error) error {
+func (r *Recorder) replacePartition(p *recordingPartition, logical streamspool.LogicalKey, records []streamspool.Record, partial bool) error {
 	ctx := context.Background()
-	staged, err := r.store.Register(ctx, logical, streamspool.WriterOptions{OriginComplete: true, Unpublished: true})
+	staged, err := r.store.Register(ctx, logical, streamspool.WriterOptions{OriginComplete: true, Unpublished: true, Partial: partial})
 	if err != nil {
 		return err
 	}
 	discard := func() { _ = staged.Invalidate(ctx); _ = r.store.Remove(ctx, staged.Key()) }
-	write := func() error {
-		if stream != nil {
-			return stream(staged)
-		}
-		return appendOutputRecords(staged, records)
-	}
-	if err := write(); err != nil {
+	if err := appendOutputRecords(staged, records); err != nil {
 		discard()
 		return err
 	}
@@ -170,7 +166,6 @@ func (r *Recorder) replacePartition(p *recordingPartition, logical streamspool.L
 	}
 	_ = p.writer.Seal(ctx)
 	_ = r.store.Remove(ctx, p.writer.Key())
-	p.unpublished = false
 	p.writer = staged
 	p.writtenBytes = 0
 	return nil

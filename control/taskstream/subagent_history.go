@@ -3,11 +3,13 @@ package taskstream
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
+	"github.com/caelis-labs/caelis/control/streamspool"
 )
 
 func taskHistoryChildSessionID(entry *task.Entry) string {
@@ -21,7 +23,7 @@ func (s *service) loadProviderSubagentHistory(
 	ctx context.Context,
 	entry *task.Entry,
 	childSessionID string,
-) (session.LoadedSession, error) {
+) (loaded session.LoadedSession, err error) {
 	if s == nil || s.sessions == nil || s.subagentHistory == nil || entry == nil {
 		return session.LoadedSession{}, errorcode.New(errorcode.Unavailable, "taskstream: provider-owned subagent history is unavailable")
 	}
@@ -37,6 +39,9 @@ func (s *service) loadProviderSubagentHistory(
 	target := taskHistoryTarget(entry)
 	if err := task.ValidateTarget(target); err != nil {
 		return session.LoadedSession{}, errorcode.Wrap(identityError, "Child history has no valid recorded target", err)
+	}
+	if entry.Running || !task.IsTerminalState(entry.State) || entry.State == task.StateUnknownOutcome {
+		return session.LoadedSession{}, errorcode.New(errorcode.Unavailable, "Child history cannot be reloaded during unresolved execution")
 	}
 	parent, err := s.sessions.LoadSession(ctx, session.LoadSessionRequest{SessionRef: entry.Session, Limit: 1})
 	if err != nil {
@@ -68,8 +73,52 @@ func (s *service) loadProviderSubagentHistory(
 	}
 	descriptor := descriptorFromEntry(entry)
 	req.Reconnect.Spawn.ActivityID = descriptor.ActivityID
-	req.Reconnect.Spawn.Output = s.recorder.BindTaskOutput(ctx, task.OutputBinding{SessionID: entry.Session.SessionID, TaskID: entry.TaskID, ActivityID: descriptor.ActivityID, Kind: task.KindSubagent})
-	return s.subagentHistory.LoadHistory(ctx, req)
+	req.Reconnect.Spawn.Output = s.recorder.bindOutput(ctx, task.OutputBinding{SessionID: entry.Session.SessionID, TaskID: entry.TaskID, ActivityID: descriptor.ActivityID, Kind: task.KindSubagent}, true)
+	// Only provider success hands the observer to a live connection. Finite
+	// sources and failed imports must wake followers without retiring a producer.
+	local := false
+	live := false
+	defer func() {
+		if !live {
+			err = errors.Join(err, s.recorder.finishHistory(ctx, req.Reconnect.Spawn.Output, local))
+		}
+	}()
+	if handled, err := s.localHistory(ctx, req); handled {
+		local = err == nil
+		return session.LoadedSession{}, err
+	}
+	if lines := s.recorder.snapshots.read(entry); len(lines) > 0 {
+		return session.LoadedSession{}, restoreDisplay(ctx, req, lines)
+	}
+	loaded, err = s.subagentHistory.LoadHistory(ctx, req)
+	live = err == nil
+	return loaded, err
+}
+
+func (r *Recorder) finishHistory(ctx context.Context, observer task.OutputObserver, local bool) error {
+	o, ok := observer.(*boundRecorder)
+	if !ok || !o.ownsHistory {
+		return nil
+	}
+	p := o.partition
+	r.mu.Lock()
+	if !p.historyOnly {
+		r.mu.Unlock()
+		return nil
+	}
+	logical := streamspool.LogicalKey{Namespace: streamspool.NamespaceTask, Digest: streamspool.DigestStrings(p.sessionID, p.taskID)}
+	if r.writers[logical] != p {
+		r.mu.Unlock()
+		return nil
+	}
+	if local && r.followers[task.Ref{SessionID: p.sessionID, TaskID: p.taskID}] > 0 {
+		p.followLease = true
+		r.mu.Unlock()
+		return nil
+	}
+	delete(r.writers, logical)
+	r.mu.Unlock()
+	return r.releasePartition(ctx, logical, p)
 }
 
 func taskHistoryTarget(entry *task.Entry) task.Target {

@@ -97,6 +97,7 @@ const (
 // retention reclaims a prefix; OriginComplete identifies a producer-established
 // display origin, not a promise to retain the provider's entire raw history.
 type Bounds struct {
+	Partial        bool // Projection omits history even at offset zero.
 	Low            Offset
 	High           Offset
 	OriginComplete bool
@@ -105,6 +106,7 @@ type Bounds struct {
 
 // WriterOptions fixes immutable partition metadata at registration time.
 type WriterOptions struct {
+	Partial        bool // This incarnation begins with a lossy display snapshot.
 	OriginComplete bool
 	// Unpublished stages a new incarnation without changing Resolve. Publish
 	// makes it visible only after its complete replacement has been appended.

@@ -90,3 +90,29 @@ func TestRemoteTaskEventsCarriesActivityFenceAndEnvelopeIdentity(t *testing.T) {
 		t.Fatalf("remote activity-fenced batch = %#v", batch)
 	}
 }
+
+func TestRemoteTaskPreviewOptIn(t *testing.T) {
+	for _, preview := range []bool{false, true} {
+		client, closeServer := newFixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			if r.URL.Path != wirev1.APIPrefix+"/sessions/session-1/tasks/task-1/subscribe" || query.Has("preview") != preview || preview && query.Get("preview") != "true" || query.Has("after") {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: "+wirev1.TaskStreamDoneEventName+"\ndata: {}\n\n")
+		})
+		defer closeServer()
+		tasks, err := NewTaskClient(client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := tasks.Subscribe(t.Context(), taskstream.SubscribeRequest{SessionID: "session-1", TaskID: "task-1", Preview: preview})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := result.Subscription.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

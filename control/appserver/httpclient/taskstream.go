@@ -102,6 +102,9 @@ func (c *TaskClient) Subscribe(ctx context.Context, request taskstream.Subscribe
 	if cursor := strings.TrimSpace(request.Cursor); cursor != "" {
 		query.Set("after", cursor)
 	}
+	if request.Preview {
+		query.Set("preview", "true")
+	}
 	if request.HistorySnapshot {
 		query.Set("history_snapshot", "true")
 	}

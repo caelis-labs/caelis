@@ -10,7 +10,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session/file"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
-	spoolfile "github.com/caelis-labs/caelis/control/streamspool/file"
+	spoolmemory "github.com/caelis-labs/caelis/control/streamspool/memory"
 	controltaskstream "github.com/caelis-labs/caelis/control/taskstream"
 )
 
@@ -19,7 +19,7 @@ func TestCompactedSpoolReplacementProjectsEveryActivityFinal(t *testing.T) {
 		t.Run(fmt.Sprint(combined), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			spool, err := spoolfile.New(ctx, spoolfile.Config{RootDir: t.TempDir(), GCInterval: -1})
+			spool, err := spoolmemory.New(ctx, spoolmemory.Config{})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -28,6 +28,9 @@ func assembleHostControlServices(stack *Stack, cfg Config, storeDir string, curs
 		stack.composition.authorities.streamSpool,
 		stack.composition.authorities.diagnostics,
 	)
+	if err := taskOutput.EnableChildSnapshots(filepath.Join(controlStoreRoot(storeDir), "child-display-v1"), stack.composition.authorities.taskStore, cursorSecret); err != nil && stack.composition.authorities.diagnostics != nil {
+		stack.composition.authorities.diagnostics.Warn("Child display snapshots unavailable", "error", err)
+	}
 	stack.composition.authorities.taskOutput = taskOutput
 	stack.composition.authorities.taskOutputLifecycle = taskOutput
 	runtimeStateReader, err := newControlRuntimeStateReader(&stack.composition)

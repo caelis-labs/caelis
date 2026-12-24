@@ -80,7 +80,7 @@ and acceptance history belong in Git and CI, not in this map.
 | `control/appserver` | Principal-bound aggregate product-client contract, Session feed/replay, lifecycle write gate, commands, approval recovery, and operation ledger |
 | `control/appserver/eventstream`, `projection`, `wirev1` | Typed Envelope vocabulary, canonical projection, and versioned HTTP/SSE schema |
 | `control/taskstream`, `control/appserver/taskstream` | Session-authorized Task directory, observation, and Task-to-Envelope projection |
-| `control/streamspool`, `control/streamspool/file` | Product-neutral Control cache records and the bounded local append-only spool implementation |
+| `control/streamspool`, `control/streamspool/memory` | Product-neutral Control cache records and the bounded in-memory window implementation |
 | `control/modelcatalog`, `modelconfig`, `modelprofile`, `placement`, `agentbinding` | Provider and model discovery, credentials/configuration, selectable profiles, placement, and fixed Agent bindings |
 | `control/agents` | External ACP Agent identity, preparation, connection, and configuration |
 | `control/sessionprofile` | Explicit Session execution profiles, revisioned desired configuration, MCP/Skill selection, background activation grants, historical callback receipts and read-only resource content; common command admission/receipts remain with `control/appserver` |
@@ -242,11 +242,11 @@ eventual final reply advances the Session result.
 Approval, model accounting and compaction receipts retain their own owners. UI, overlay, notice, and raw observation output are transient unless a
 typed contract explicitly says otherwise.
 
-Control records normalized Session and Task output in one file-backed,
+Control records normalized Session and Task output in one in-memory,
 append-only spool model. Each partition has one writer and independent
 cursor-based readers; a missing or slow Surface parks only its reader. The
-spool uses rolling retention and capacity-pressure reclamation as well as TTL,
-may be discarded after restart, and never
+spool uses rolling retention and capacity-pressure reclamation,
+is discarded at restart, and never
 participates in execution recovery or model-context reconstruction. Session
 events, Task results, and ACP child Sessions remain authoritative.
 
@@ -284,10 +284,33 @@ process-lifetime spool lease.
 Both Session and Task clients receive explicit append or transactional
 replacement deliveries. Replacement pages remain non-visible until their
 matching end marker. A valid cursor prefers exact spool bytes, but missing,
-expired, or corrupt cache state selects one complete authoritative replacement:
-canonical Session replay, command final result, or a bounded projection of ACP
-child Session replay. Child display history can omit earlier detail and prefixes;
-the provider remains the raw history owner.
+expired, or corrupt cache state selects a complete display transaction from
+canonical Session replay, the command final result, or bounded child history.
+
+For command previews the TUI requests cursorless five-line replacements.
+Control coalesces changes for 32 ms and wakes readers immediately at termination.
+Exact clients, Runtime reads, Code Mode typed completion and directory status
+retain their separate contracts.
+
+For settled model children Control checks the local Session identity, parent,
+Task, workspace and applicable profile relation before paging committed events.
+External agent Tasks can use a partial assistant-text cache on their owning
+Host. The cache omits tool and protocol payloads, user input and suspected
+secrets. Screening groups assistant fragments by Turn. The Host derives a
+separate cache key from its persistent cursor secret. Authentication covers
+the timestamp, recorded target and activity. Cached text and trimmed replay
+windows carry a partial-history notice on the first replacement page. Earlier
+pages omit the repeated notice. The TUI keeps richer details for the same
+Turn and commits a compacted new Turn with its cursor at replacement end.
+Finite restores seal their own writer. An explicit Host follower of a still
+attached local participant keeps the timeline open across idle Turns until
+the last follower leaves or a live producer takes over. A live ACP connection keeps its
+producer binding for subsequent output.
+The private directory retains up to 64 entries of 512 KiB each for 24 hours.
+Activity completion and compaction enqueue best-effort checkpoints. Detach
+and Session release discard them. The provider owns full history. Only a
+settled Task with a frozen target can fall back to provider history loading.
+An unavailable history never authorizes execution or an execution retry.
 Child display replay is written and atomically published by the same recorder that
 accepts live updates from the loaded connection. Child history errors remain
 errors; a final answer never replaces a missing transcript. Replace-capable Surfaces swap only after
@@ -309,7 +332,7 @@ If a Session spool fails after an append has crossed the consumer boundary,
 Control replaces that prefix with canonical Session truth before following new
 durable projections. One latest
 cursorless Turn terminal result per Session and one coalesced slot per
-subscription provide bounded completion fallback when the lossy file trace is
+subscription provide bounded completion fallback when the transient trace is
 unavailable. This delivery is explicitly classified as `result`, not `exact`;
 it contains no chunk history or cursor and is not replay authority. When
 canonical recovery is available, replacement commits before this terminal is
@@ -348,7 +371,6 @@ content assets:
 config.json                 canonical product configuration
 control/control.sqlite      Control operations, ACP preparation, pending Agent mail
 control/cursor.key          private cursor-signing secret
-control/spool/v1/           disposable append-only Session and Task delivery traces
 sessions/                   Session documents, event JSONL, Session index and durable Tasks
 providers/                  private provider credential material
 bots/<Bot ID>/files/         retained legacy Bot data; not imported or executed
@@ -403,7 +425,7 @@ The Store copies events before returning them to a caller.
 | `*.txn.json`, `.sessions.transactions.pending`, `.sessions.*.lock` | The file adapter recovers compound writes by Session. Point operations share the namespace lock and serialize only matching addresses. Listing and administrative changes require exclusive access. | Use database transactions and locking. Turn ownership has its own Session fence contract. |
 | `*.events.jsonl.metadata` | File reads can persist a sparse provenance index. The adapter can rebuild it from the log. | Use storage-native indexing when needed. |
 | Temporary tool-result files | The local chat factory can save a large result and return a temporary reference alongside the bounded model view. Session already retains the complete returned result. | Install a result artifact store only if callers need to dereference the full result separately. |
-| `control/spool/v1/` and `control/control.sqlite` | Control owns delivery traces and its operation, mail and preparation records. | Assemble equivalent services when hosting those product capabilities. |
+| `control/control.sqlite` | Control owns operation, mail and preparation records. | Assemble equivalent services when hosting those product capabilities. |
 | `config.json` | The Gateway reads and updates user-wide policy rules through its configuration owner. Session events retain the approval decision for that call. | Supply `runtime.Config.PersistPolicyConsent` when users can save consent across Sessions. |
 
 Executable updates replace the installed program. Durable format migrations
