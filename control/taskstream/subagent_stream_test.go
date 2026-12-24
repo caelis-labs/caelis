@@ -363,7 +363,7 @@ func TestHistoryCleanupRespectsLiveTakeover(t *testing.T) {
 	binding := task.OutputBinding{SessionID: "session-1", TaskID: "task-1", Kind: task.KindSubagent}
 	history := r.bindOutput(ctx, binding, true)
 	live := r.BindTaskOutput(ctx, binding)
-	if err := r.finishHistory(ctx, history); err != nil {
+	if err := r.finishHistory(ctx, history, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := live.ObserveTaskOutput(ctx, task.OutputEvent{Running: true, Text: "live"}); err != nil {

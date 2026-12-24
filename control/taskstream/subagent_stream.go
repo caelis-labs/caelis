@@ -26,7 +26,7 @@ func (s *service) childSource(ctx context.Context, entry *task.Entry) (exactSour
 		return exactSource{}, ctx.Err()
 	}
 	if flushErr == nil {
-		if source, exact, err := s.selectExact(ctx, entry, cursorPoint{}, false); err != nil || exact {
+		if source, exact, err := s.selectExact(ctx, entry, cursorPoint{}, false); err != nil || exact && (source.bounds.State != streamspool.StateSealed || !s.recorder.hasFollower(ref)) {
 			return source, err
 		}
 	}
@@ -41,7 +41,7 @@ func (s *service) childSource(ctx context.Context, entry *task.Entry) (exactSour
 			return nil, loadCtx.Err()
 		}
 		if flushErr == nil {
-			if source, exact, err := s.selectExact(loadCtx, entry, cursorPoint{}, false); err != nil || exact {
+			if source, exact, err := s.selectExact(loadCtx, entry, cursorPoint{}, false); err != nil || exact && (source.bounds.State != streamspool.StateSealed || !s.recorder.hasFollower(ref)) {
 				return source, err
 			}
 		}
@@ -161,6 +161,11 @@ func (s *service) forwardChild(sub *subscription, entry *task.Entry, point curso
 	var request SubscribeRequest
 	if len(requests) > 0 {
 		request = requests[0]
+	}
+	if follow && request.HistoryBefore == "" {
+		if release := s.followAttachedLocal(sub.ctx, entry); release != nil {
+			defer release()
+		}
 	}
 	for {
 		result, source, err := s.childSubscriptionHistory(sub, entry, point, present, snapshot, request)

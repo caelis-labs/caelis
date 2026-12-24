@@ -80,3 +80,57 @@ func TestChildCommittedHistoryOwnership(t *testing.T) {
 		})
 	}
 }
+
+type attachedFixture struct{ committedFixture }
+
+func (*attachedFixture) LoadSession(context.Context, session.LoadSessionRequest) (session.LoadedSession, error) {
+	return session.LoadedSession{Session: session.Session{SessionRef: session.SessionRef{SessionID: "session-1"}, Participants: []session.ParticipantBinding{{Kind: session.ParticipantKindSubagent, SessionID: "child", DelegationID: "task-1"}}}}, nil
+}
+func TestAttachedLocalTimelineLeases(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	e := restoredTaskFixture()
+	e.Spec["target"] = task.Target{Selector: "helper", Placement: placement.Placement{Kind: placement.KindModel, Model: "fixture"}}
+	f := &attachedFixture{}
+	f.owner = "task-1"
+	spool := newTaskStreamTestSpool(t)
+	r := NewRecorder(spool, nil)
+	defer r.Close(ctx)
+	released := make(chan struct{}, 4)
+	svc, err := New(Config{Tasks: newTaskStreamTestStore(e), Spool: spool, Recorder: r, Sessions: f, SubagentHistory: f, Authorizer: taskStreamTestAuthorizer{}, Secret: taskStreamTestSecret, RetainObservation: func(session.SessionRef) (func(), error) { return func() { released <- struct{}{} }, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() Subscription {
+		result, err := svc.Subscribe(ctx, Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: "task-1", Follow: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := nextTaskDelivery(t, ctx, result.Subscription); d.Kind != DeliveryAppendPage || len(d.Records) != 1 {
+			t.Fatal(d)
+		}
+		return result.Subscription
+	}
+	stop := func(sub Subscription, want int) {
+		if err := sub.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-released:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if len(r.writers) != want || len(r.followers) != want {
+			t.Fatal("lease mismatch", len(r.writers), len(r.followers))
+		}
+	}
+	first, second := open(), open()
+	stop(first, 1)
+	stop(second, 0)
+	stop(open(), 0)
+	if f.loads.Load() != 0 {
+		t.Fatal("unexpected provider load")
+	}
+}

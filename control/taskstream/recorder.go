@@ -42,6 +42,7 @@ type Recorder struct {
 
 	mu          sync.Mutex
 	writers     map[streamspool.LogicalKey]*recordingPartition
+	followers   map[taskapi.Ref]int
 	queuedBytes atomic.Int64
 	closed      bool
 }
@@ -49,6 +50,7 @@ type Recorder struct {
 type recordingPartition struct {
 	// historyOnly is protected by Recorder.mu. A live binding takes ownership.
 	historyOnly       bool
+	followLease       bool
 	discardSnapshot   atomic.Bool
 	preview           commandPreview
 	subagent          bool

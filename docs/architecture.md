@@ -302,7 +302,9 @@ the timestamp, recorded target and activity. Cached text and trimmed replay
 windows carry a partial-history notice on the first replacement page. Earlier
 pages omit the repeated notice. The TUI keeps richer details for the same
 Turn and commits a compacted new Turn with its cursor at replacement end.
-Finite restores seal their own writer. A live ACP connection keeps its
+Finite restores seal their own writer. An explicit Host follower of a still
+attached local participant keeps the timeline open across idle Turns until
+the last follower leaves or a live producer takes over. A live ACP connection keeps its
 producer binding for subsequent output.
 The private directory retains up to 64 entries of 512 KiB each for 24 hours.
 Activity completion and compaction enqueue best-effort checkpoints. Detach

@@ -76,13 +76,15 @@ func (s *service) loadProviderSubagentHistory(
 	req.Reconnect.Spawn.Output = s.recorder.bindOutput(ctx, task.OutputBinding{SessionID: entry.Session.SessionID, TaskID: entry.TaskID, ActivityID: descriptor.ActivityID, Kind: task.KindSubagent}, true)
 	// Only provider success hands the observer to a live connection. Finite
 	// sources and failed imports must wake followers without retiring a producer.
+	local := false
 	live := false
 	defer func() {
 		if !live {
-			err = errors.Join(err, s.recorder.finishHistory(ctx, req.Reconnect.Spawn.Output))
+			err = errors.Join(err, s.recorder.finishHistory(ctx, req.Reconnect.Spawn.Output, local))
 		}
 	}()
 	if handled, err := s.localHistory(ctx, req); handled {
+		local = err == nil
 		return session.LoadedSession{}, err
 	}
 	if lines := s.recorder.snapshots.read(entry); len(lines) > 0 {
@@ -93,7 +95,7 @@ func (s *service) loadProviderSubagentHistory(
 	return loaded, err
 }
 
-func (r *Recorder) finishHistory(ctx context.Context, observer task.OutputObserver) error {
+func (r *Recorder) finishHistory(ctx context.Context, observer task.OutputObserver, local bool) error {
 	o, ok := observer.(*boundRecorder)
 	if !ok || !o.ownsHistory {
 		return nil
@@ -106,6 +108,11 @@ func (r *Recorder) finishHistory(ctx context.Context, observer task.OutputObserv
 	}
 	logical := streamspool.LogicalKey{Namespace: streamspool.NamespaceTask, Digest: streamspool.DigestStrings(p.sessionID, p.taskID)}
 	if r.writers[logical] != p {
+		r.mu.Unlock()
+		return nil
+	}
+	if local && r.followers[task.Ref{SessionID: p.sessionID, TaskID: p.taskID}] > 0 {
+		p.followLease = true
 		r.mu.Unlock()
 		return nil
 	}
