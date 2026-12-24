@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.98.1](https://github.com/caelis-labs/caelis/compare/v0.98.0...v0.98.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **acp:** preserve external agent stop reasons through turn and task settlement ([#475](https://github.com/caelis-labs/caelis/issues/475)) ([644c171](https://github.com/caelis-labs/caelis/commit/644c171217971fb2627e0d1880a3827c90f8a89b))
+* **guardian:** enrich external ACP and subagent approval context ([#476](https://github.com/caelis-labs/caelis/issues/476)) ([6678156](https://github.com/caelis-labs/caelis/commit/66781567b5a3488de7ffa894c39e749a93e733be))
+* **models:** recover ChatGPT sign-in and confirm OAuth success after persistence ([66203fd](https://github.com/caelis-labs/caelis/commit/66203fd575e9226b6d5a978dd6f83ccca27daca1))
+
+
+### Performance Improvements
+
+* **control:** serve live output from bounded memory and coalesce shell previews ([7f84993](https://github.com/caelis-labs/caelis/commit/7f8499346dd022430f02479191f098e81fa98049))
+
 ## [0.98.0](https://github.com/caelis-labs/caelis/compare/v0.97.3...v0.98.0) (2026-12-23)
 
 
