@@ -113,12 +113,10 @@ func (m *Manager) retireLocal(ctx context.Context, commit func() error) (storedC
 		return empty, err, nil
 	}
 	defer lock.Close()
-	if err = m.recoverLocked(local); err != nil {
-		return empty, err, nil
-	}
 	path := m.credentialPath
-	s, err := readStoredCredentials(path)
-	if errors.Is(err, os.ErrNotExist) {
+	s, err := m.activeLocked(local)
+	if needsLogin(err) {
+		m.resetCredentialsLocked()
 		if commit != nil {
 			err = commit()
 		} else {

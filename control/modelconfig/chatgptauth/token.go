@@ -26,7 +26,7 @@ func hasPermission(scope string) bool {
 }
 
 func (s *storedCredentials) install(t tokenResponse, now time.Time) error {
-	if t.AccessToken == "" || t.ExpiresIn <= 0 || !hasPermission(t.Scope) || t.RefreshToken == "" || (t.TokenType != "" && !strings.EqualFold(t.TokenType, "Bearer")) {
+	if strings.TrimSpace(t.AccessToken) == "" || t.ExpiresIn <= 0 || !hasPermission(t.Scope) || strings.TrimSpace(t.RefreshToken) == "" || (t.TokenType != "" && !strings.EqualFold(t.TokenType, "Bearer")) {
 		return ErrReauthenticationRequired
 	}
 	s.AccessToken = t.AccessToken
@@ -68,6 +68,9 @@ func (m *Manager) grant(ctx context.Context, client *http.Client, form url.Value
 	defer resp.Body.Close()
 	var t tokenResponse
 	if resp.StatusCode != 200 {
+		if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnauthorized {
+			return t, errors.New("ChatGPT token request failed")
+		}
 		var problem struct{ Error json.RawMessage }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&problem)
 		var code string
@@ -80,7 +83,7 @@ func (m *Manager) grant(ctx context.Context, client *http.Client, form url.Value
 		case "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused":
 			return t, ErrReauthenticationRequired
 		}
-		return t, errors.New("ChatGPT token request failed: " + resp.Status)
+		return t, errors.New("ChatGPT token request failed")
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&t)
 	return t, err
@@ -144,10 +147,14 @@ func (m *Manager) SignOut(ctx context.Context) error {
 }
 
 func (m *Manager) clearTokensLocked(s storedCredentials) error {
+	m.resetCredentialsLocked()
+	return writeStoredCredentials(m.credentialPath, s.registration())
+}
+
+func (m *Manager) resetCredentialsLocked() {
 	m.access = accessCredentials{}
 	m.stored = storedCredentials{}
 	m.rejectedAccessToken = ""
-	return writeStoredCredentials(m.credentialPath, s.registration())
 }
 
 func (m *Manager) revoke(ctx context.Context, s storedCredentials) bool {

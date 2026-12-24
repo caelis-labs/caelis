@@ -291,7 +291,8 @@ func (m *Model) wizardErrorText(err error) string {
 	if errors.As(err, &receipt) && receipt.Receipt.Outcome == appserver.OutcomeRejected {
 		switch receipt.Receipt.ErrorKind {
 		case appserver.ErrorKindChatGPTCorrupt:
-			return "ChatGPT credentials damaged. On the Host, run caelis repair-chatgpt --confirm to back up and reset, then /connect chatgpt."
+			// Keep old Host receipts readable until Control v1 retires.
+			return "Authentication expired. Please sign in again."
 		case appserver.ErrorKindChatGPTVersion:
 			return "Unsupported ChatGPT credentials. Upgrade the Host before signing in."
 		case appserver.ErrorKindChatGPTListener:

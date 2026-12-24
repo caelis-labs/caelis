@@ -134,7 +134,7 @@ func TestChatGPTSignInHTTP(t *testing.T) {
 		kind      appserver.ErrorKind
 		outcome   appserver.Outcome
 	}{
-		{"corrupt", "{", appserver.ErrorKindChatGPTCorrupt, appserver.OutcomeRejected},
+		{"automatic restart", "{", appserver.ErrorKindChatGPTListener, appserver.OutcomeRejected},
 		{"storage", "directory", appserver.ErrorKindChatGPTStorage, appserver.OutcomeRejected},
 		{"version", `{"version":2,"host_id":[]}`, appserver.ErrorKindChatGPTVersion, appserver.OutcomeRejected},
 		{"listener", `{"version":1,"host_id":"host"}`, appserver.ErrorKindChatGPTListener, appserver.OutcomeRejected},

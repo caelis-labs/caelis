@@ -50,7 +50,8 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 	var auth url.Values
 	var issuer string
 	var renewals, revocations, exchanges atomic.Int32
-	var failJWKS atomic.Bool
+	path := DefaultCredentialPath(t.TempDir())
+	var failJWKS, replaceRegistration atomic.Bool
 	var subject = "subject"
 	var mu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +59,11 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 		defer mu.Unlock()
 		switch r.URL.Path {
 		case "/.well-known/jwks.json":
+			if replaceRegistration.Swap(false) {
+				if err := writeStoredCredentials(path, storedCredentials{HostID: "replacement", ClientID: "other"}); err != nil {
+					t.Error(err)
+				}
+			}
 			if failJWKS.Swap(false) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -118,8 +124,8 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 	}))
 	defer server.Close()
 	issuer = server.URL
-	path := DefaultCredentialPath(t.TempDir())
 	var host string
+	wantSuccess := !recoverFailures
 	opts := Options{Issuer: issuer, CredentialPath: path, Headless: func() bool { return false }, BrowserOpener: func(target string) error {
 		u, err := url.Parse(target)
 		if err != nil {
@@ -156,7 +162,12 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 		if err != nil {
 			return err
 		}
-		return resp.Body.Close()
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || (resp.StatusCode == 200) != wantSuccess || strings.Contains(string(body), "Signed in to ChatGPT") != wantSuccess {
+			t.Errorf("callback status=%d, want success=%v, read=%v", resp.StatusCode, wantSuccess, err)
+		}
+		return nil
 	}}
 	manager, err := NewManager(opts)
 	if err != nil {
@@ -164,6 +175,12 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 	}
 	login := LoginOptions{OpenBrowser: true, CallbackTimeout: 5 * time.Second}
 	if recoverFailures {
+		if err := ensureCredentialDirectory(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		if err = manager.EnsureAuthenticated(ctx, login); !errors.Is(err, ErrReauthenticationRequired) {
 			t.Fatalf("expired first code: %v", err)
 		}
@@ -172,6 +189,7 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 			t.Fatalf("expected only the issued registration after invalid_grant: %v", err)
 		}
 	}
+	wantSuccess = true
 	if err = manager.EnsureAuthenticated(ctx, login); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +244,7 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 		t.Fatalf("logout: %v", err)
 	}
 	mu.Lock()
+	wantSuccess = false
 	subject = "wrong"
 	mu.Unlock()
 	if err = manager.EnsureAuthenticated(ctx, login); err == nil || manager.HasCredentials(ctx) {
@@ -234,8 +253,21 @@ func checkRegistrationLifecycle(t *testing.T, recoverFailures bool) {
 	mu.Lock()
 	subject = "subject"
 	mu.Unlock()
+	wantSuccess = true
 	if err = other.EnsureAuthenticated(ctx, login); err != nil {
 		t.Fatal(err)
+	}
+	// A verified token still cannot win a concurrent registration change.
+	if err := writeStoredCredentials(path, saved.registration()); err != nil {
+		t.Fatal(err)
+	}
+	replaceRegistration.Store(true)
+	wantSuccess = false
+	if err = manager.EnsureAuthenticated(ctx, login); err == nil || errors.Is(err, ErrPreparation) {
+		t.Fatalf("expected post-exchange failure: %v", err)
+	}
+	if got, err := readStoredCredentials(path); err != nil || got.HostID != "replacement" {
+		t.Fatal("lost newer registration")
 	}
 }
 

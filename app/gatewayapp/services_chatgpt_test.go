@@ -125,6 +125,15 @@ func TestChatGPTConnectionModelsNeverStartsLogin(t *testing.T) {
 	if rows, err := service.ConnectionModels(t.Context(), req); !errors.Is(err, chatgptauth.ErrNoCredentials) || len(rows) > 0 || requests != 0 {
 		t.Fatalf("unauthenticated catalog: %+v %v", rows, err)
 	}
+	if err := os.WriteFile(path, []byte("{secret-fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ConnectionModels(t.Context(), req); !errors.Is(err, chatgptauth.ErrReauthenticationRequired) || !strings.Contains(err.Error(), "Authentication expired. Please sign in again.") || requests != 0 {
+		t.Fatalf("catalog recovery: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("malformed credentials retained")
+	}
 	if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"version":1,"host_id":"host","scope":"chatgpt.tokens.use.direct","client_id":"issued","refresh_token":"refresh","account_id":"subject","access_token":"fixture","expires_at":%d}`, time.Now().Add(time.Hour).Unix())), 0600); err != nil {
 		t.Fatal(err)
 	}

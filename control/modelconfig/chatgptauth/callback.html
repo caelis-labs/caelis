@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@title · Caelis</title>
+<link rel="icon" href="data:image/svg+xml;base64,@mark">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6fb; --ink: #242536; --muted: #636579; --line: #24253618;
+  --panel: #ffffffed; --glow: #dedeff; --accent: #087b59;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101018; --ink: #f1f0f6; --muted: #b9b9cb; --line: #ffffff20;
+    --panel: #1b1b28f5; --glow: #31305c; --accent: #61dcb2;
+  }
+}
+body {
+  margin: 0; display: grid; place-items: center; min-height: 100vh; min-height: 100svh;
+  font: 1rem/1.55 system-ui, sans-serif; color: var(--ink);
+  background: radial-gradient(ellipse at 50% 0, var(--glow), transparent 65%), var(--bg);
+}
+main {
+  box-sizing: border-box; width: min(29rem, 92%); text-align: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 24px;
+  padding: 2.25rem clamp(1rem,5vw,3rem) 2.8rem; box-shadow: 0 20px 65px #1111360e;
+}
+header { display: flex; justify-content: center; align-items: center; gap: .38rem; font-weight: 650; font-size: 1.3rem; letter-spacing: -.04em }
+svg {
+  margin: 2rem auto 1.15rem; display: block; border-radius: 50%; color: var(--accent);
+  background: color-mix(in srgb, currentColor 11%, transparent); padding: 1rem;
+}
+.cancel { --accent: var(--muted) }
+.failure { --accent: light-dark(#bc3a39,#ff9899) }
+path { display: none }
+.success .check, .cancel .cross, .failure .alert { display: block }
+h1 { font-size: clamp(1.45rem, 5vw, 1.8rem); line-height: 1.2; letter-spacing: -.04em; margin: 0; text-wrap: balance }
+p { margin: .85rem auto 0; max-width: 21rem; color: var(--muted); text-wrap: balance }
+</style>
+</head>
+<body>
+<main class="@kind">
+  <header><img width="34" height="34" alt="" src="data:image/svg+xml;base64,@mark">Caelis</header>
+  <svg aria-hidden="true" viewBox="0 0 32 32" width="36" height="36" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+    <path class="check" d="M5 16l7 7L27 8"/>
+    <path class="cross" d="M8 8l16 16M24 8L8 24"/>
+    <path class="alert" d="M16 6v12m0 7v.1"/>
+  </svg>
+  <h1>@title</h1>
+  <p>@message</p>
+</main>
+</body>
+</html>

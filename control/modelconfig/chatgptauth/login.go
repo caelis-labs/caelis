@@ -7,13 +7,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
@@ -49,14 +47,40 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 		return errors.Join(ErrStorage, err)
 	}
 
+	// Another manager may have finished sign-in after the initial lookup.
+	if registration.valid() {
+		_, err := m.accessToken(ctx, opts.HTTPClient)
+		return err
+	}
+
 	listener, err := m.listen("tcp", callbackAddress)
 	if err != nil {
 		return fmt.Errorf("chatgptauth: listen for oauth callback on %s: %w", callbackAddress, errors.Join(ErrListener, err))
 	}
 	redirect := "http://" + listener.Addr().String() + "/auth/callback"
 	authorizationURL := m.authorizationURL(registration, state, nonce, challenge, redirect)
-	results := make(chan callbackResult, 1)
-	server := callbackServer(state, m.issuer, results)
+	timeout := opts.CallbackTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancelLogin := context.WithTimeout(ctx, timeout)
+	defer cancelLogin()
+
+	// A browser opener or headless progress hook can synchronously fetch the
+	// callback. Complete the exchange in the handler, never behind that hook.
+	var claimed atomic.Bool
+	results := make(chan error, 1)
+	server := callbackServer(state, m.issuer, func(result callbackResult) error {
+		if !claimed.CompareAndSwap(false, true) {
+			return errUnexpectedCallback
+		}
+		err := m.completeLogin(ctx, opts.HTTPClient, registration, result, nonce, verifier, redirect)
+		if err == nil {
+			err = ctx.Err()
+		}
+		results <- err
+		return err
+	})
 	serveErrors := make(chan error, 1)
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
@@ -66,15 +90,26 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
+		if server.Shutdown(shutdownCtx) != nil {
+			_ = server.Close()
+		}
 	}()
+
+	// Join an in-flight exchange before releasing loginMu or classifying
+	// its outcome. The login context bounds token, JWKS and lock waits.
+	stop := func(err error) error {
+		if claimed.CompareAndSwap(false, true) {
+			return err
+		}
+		return <-results
+	}
 
 	if launchBrowser {
 		modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{
 			Provider: "chatgpt", Phase: modelconfig.AuthProgressOpeningBrowser, VerificationURL: authorizationURL,
 		})
 		if err := ctx.Err(); err != nil {
-			return err
+			return stop(err)
 		}
 		// A manual browser link remains available when the desktop opener fails.
 		_ = m.browserOpener(authorizationURL)
@@ -82,24 +117,27 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 	modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{
 		Provider: "chatgpt", Phase: modelconfig.AuthProgressWaitingForBrowser, VerificationURL: authorizationURL,
 	})
-	waitCtx := ctx
-	if opts.CallbackTimeout > 0 {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, opts.CallbackTimeout)
-		defer cancel()
-	}
-	var result callbackResult
 	select {
-	case <-waitCtx.Done():
-		return fmt.Errorf("chatgptauth: wait for oauth callback: %w", waitCtx.Err())
+	case <-ctx.Done():
+		return stop(ctx.Err())
 	case err := <-serveErrors:
-		return fmt.Errorf("chatgptauth: serve oauth callback: %w", err)
-	case result = <-results:
+		return stop(fmt.Errorf("chatgptauth: serve oauth callback: %w", err))
+	case err := <-results:
+		if err != nil {
+			return err
+		}
+		modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{Provider: "chatgpt", Phase: modelconfig.AuthProgressAuthenticated})
+		return nil
+	}
+}
+
+func (m *Manager) completeLogin(ctx context.Context, client *http.Client, registration storedCredentials, result callbackResult, nonce, verifier, redirect string) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if result.err != nil {
 		return result.err
 	}
-	client := opts.HTTPClient
 	if client == nil {
 		client = m.httpClient
 	}
@@ -129,22 +167,15 @@ func (m *Manager) login(ctx context.Context, opts LoginOptions, launchBrowser bo
 		return err
 	}
 	if registration.AccountID != "" && subject != registration.AccountID {
-		return errors.New("ChatGPT identity changed")
+		return ErrReauthenticationRequired
 	}
 	next := registration.registration()
 	next.AccountID = subject
 	grantErr := next.install(t, m.now())
-	if grantErr != nil && registration.valid() {
-		return grantErr
-	}
 	if err := m.saveRegistration(ctx, registration, next); err != nil {
 		return err
 	}
-	if grantErr != nil {
-		return grantErr
-	}
-	modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{Provider: "chatgpt", Phase: modelconfig.AuthProgressAuthenticated})
-	return nil
+	return grantErr
 }
 
 func (m *Manager) saveRegistration(ctx context.Context, registration, next storedCredentials) error {
@@ -153,7 +184,7 @@ func (m *Manager) saveRegistration(ctx context.Context, registration, next store
 		return err
 	}
 	defer lock.Close()
-	current, err := readStoredCredentials(m.credentialPath)
+	current, err := m.activeLocked(ctx)
 	if err != nil {
 		return err
 	}
@@ -172,14 +203,11 @@ func (m *Manager) registration(ctx context.Context) (storedCredentials, error) {
 		return storedCredentials{}, err
 	}
 	defer lock.Close()
-	if err := m.recoverLocked(ctx); err != nil {
-		return storedCredentials{}, err
-	}
-	saved, err := readStoredCredentials(m.credentialPath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	saved, err := m.activeLocked(ctx)
+	if err != nil && !needsLogin(err) {
 		return saved, err
 	}
-	if err == nil && !saved.legacyPendingHost() {
+	if saved.HostID != "" && !saved.legacyPendingHost() {
 		return saved, nil
 	}
 	host, err := uuid.NewRandomFromReader(m.random)
@@ -207,33 +235,6 @@ func (m *Manager) authorizationURL(reg storedCredentials, state, nonce, challeng
 	return m.issuer + "/api/accounts/authorize?" + query.Encode()
 }
 
-func callbackServer(expectedState, issuer string, results chan<- callbackResult) *http.Server {
-	mux := http.NewServeMux()
-	var once sync.Once
-	mux.HandleFunc("/auth/callback", func(writer http.ResponseWriter, request *http.Request) {
-		result := parseCallback(request, expectedState, issuer)
-		status := http.StatusOK
-		title := "ChatGPT callback received"
-		message := "You can close this window and return to Caelis."
-		if result.err != nil {
-			status = http.StatusBadRequest
-			title = "ChatGPT sign-in failed"
-			message = result.err.Error()
-		}
-		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-		writer.Header().Set("Cache-Control", "no-store")
-		writer.WriteHeader(status)
-		_, _ = fmt.Fprintf(writer, "<!doctype html><html><body><h1>%s</h1><p>%s</p></body></html>", html.EscapeString(title), html.EscapeString(message))
-		if !errors.Is(result.err, errUnexpectedCallback) {
-			once.Do(func() { results <- result })
-		}
-	})
-	return &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-}
-
 var errUnexpectedCallback = errors.New("chatgptauth: invalid callback or oauth state mismatch")
 
 func parseCallback(request *http.Request, expectedState, issuer string) callbackResult {
@@ -245,6 +246,9 @@ func parseCallback(request *http.Request, expectedState, issuer string) callback
 	if request.Method != http.MethodGet || len(query["state"]) != 1 || len(query["client_id"]) > 1 || len(query["code"]) > 1 || len(actualState) != len(expectedState) || subtle.ConstantTimeCompare([]byte(actualState), []byte(expectedState)) != 1 {
 		return callbackResult{err: errUnexpectedCallback}
 	}
+	if (query.Has("client_id") && strings.TrimSpace(query.Get("client_id")) == "") || len(query["error"]) > 1 || (query.Has("error") && query.Has("code")) {
+		return callbackResult{err: errUnexpectedCallback}
+	}
 	if query.Get("error") == "access_denied" {
 		return callbackResult{err: ErrAuthorizationDenied}
 	}
@@ -253,7 +257,7 @@ func parseCallback(request *http.Request, expectedState, issuer string) callback
 	}
 	code := strings.TrimSpace(query.Get("code"))
 	if code == "" {
-		return callbackResult{err: fmt.Errorf("chatgptauth: oauth callback omitted authorization code")}
+		return callbackResult{err: errUnexpectedCallback}
 	}
 	return callbackResult{code: code, clientID: strings.TrimSpace(query.Get("client_id"))}
 }
