@@ -23,10 +23,11 @@ func (r *controllerRun) permissionHandler(ctx context.Context, req client.Reques
 	mode := strings.TrimSpace(r.turnMode)
 	requester, handle := r.approvalRequester, r.handle
 	agent := strings.TrimSpace(r.agent)
+	workdir := pickWorkDir(r.cfg.WorkDir, r.cwd)
 	r.mu.Unlock()
 	ctx, stop := bindPermissionToTurn(ctx, handle)
 	defer stop()
-	return dispatchBoundEndpointPermission(ctx, remoteID, agent, mode, requester, req)
+	return dispatchBoundEndpointPermission(ctx, remoteID, workdir, agent, mode, requester, req)
 }
 
 func (r *participantRun) permissionHandler(ctx context.Context, req client.RequestPermissionRequest) (client.RequestPermissionResponse, error) {
@@ -38,10 +39,11 @@ func (r *participantRun) permissionHandler(ctx context.Context, req client.Reque
 	mode := strings.TrimSpace(r.turnMode)
 	requester, handle := r.approvalRequester, r.handle
 	agent := strings.TrimSpace(r.agent)
+	workdir := strings.TrimSpace(r.cwd)
 	r.mu.Unlock()
 	ctx, stop := bindPermissionToTurn(ctx, handle)
 	defer stop()
-	return dispatchBoundEndpointPermission(ctx, remoteID, agent, mode, requester, req)
+	return dispatchBoundEndpointPermission(ctx, remoteID, workdir, agent, mode, requester, req)
 }
 
 // dispatchBoundEndpointPermission fails closed when the local endpoint Session
@@ -52,6 +54,7 @@ func (r *participantRun) permissionHandler(ctx context.Context, req client.Reque
 func dispatchBoundEndpointPermission(
 	ctx context.Context,
 	boundID string,
+	workingDirectory string,
 	agent string,
 	mode string,
 	requester controller.ApprovalRequester,
@@ -72,6 +75,7 @@ func dispatchBoundEndpointPermission(
 			return client.RequestPermissionResponse{}, err
 		}
 		approvalReq.EndpointSessionID = boundID
+		approvalReq.WorkingDirectory = strings.TrimSpace(workingDirectory)
 		resp, err := requester.RequestControllerApproval(ctx, approvalReq)
 		if err != nil {
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {

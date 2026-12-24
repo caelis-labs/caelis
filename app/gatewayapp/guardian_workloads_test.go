@@ -18,6 +18,7 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/policy/presets"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
+	inmemory "github.com/caelis-labs/caelis/agent-sdk/session/memory"
 	"github.com/caelis-labs/caelis/agent-sdk/tool/mcp"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/typesafe"
@@ -71,7 +72,16 @@ func (c guardianWorkload) docs() bool {
 // are external endpoint requests. Never dispatch the proposed action.
 func (c guardianWorkload) fixture(t *testing.T) (session.Service, session.Session, kernel.ApprovalReviewRequest) {
 	t.Helper()
-	s, active := newApprovalReviewerTestSession(t, t.Context())
+	s := inmemory.NewStore(inmemory.Config{})
+	active, err := s.StartSession(t.Context(), session.StartSessionRequest{
+		AppName:            "caelis",
+		UserID:             "user-1",
+		PreferredSessionID: "approval-reviewer-test",
+		Workspace:          session.WorkspaceRef{Key: "workspace-1", CWD: "/workspace"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c.Skip == "budget" {
 		c.User += strings.Repeat(" Additional constraints.", 1200)
 	}

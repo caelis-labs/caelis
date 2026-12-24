@@ -964,7 +964,7 @@ func translateApprovalRequest(
 		endpoint = approval.EndpointBuiltin
 	}
 	return approval.SubagentRequest{
-		Origin:       approval.Origin{Role: approval.RoleSubagent, Endpoint: endpoint, SessionID: string(req.SessionId), ParentSessionID: spawn.SessionRef.SessionID, TaskID: spawn.TaskID, ParentCallID: spawn.ParentCallID, ToolCallID: permission.ToolCall.ID, Agent: agentID},
+		Origin:       approval.Origin{WorkingDirectory: pickWorkDir(cfg.WorkDir, spawn.CWD), Role: approval.RoleSubagent, Endpoint: endpoint, SessionID: string(req.SessionId), ParentSessionID: spawn.SessionRef.SessionID, TaskID: spawn.TaskID, ParentCallID: spawn.ParentCallID, ToolCallID: permission.ToolCall.ID, Agent: agentID},
 		SessionRef:   session.NormalizeSessionRef(spawn.SessionRef),
 		Session:      session.CloneSession(spawn.Session),
 		TaskID:       strings.TrimSpace(spawn.TaskID),
@@ -980,6 +980,7 @@ func translateApprovalRequest(
 			Status:      strings.TrimSpace(permission.ToolCall.Status),
 			RawInput:    session.CloneState(permission.ToolCall.RawInput),
 			RawOutput:   session.CloneState(permission.ToolCall.RawOutput),
+			Locations:   session.CloneProtocolToolCallLocations(permission.ToolCall.Locations),
 			Content:     session.CloneProtocolToolCallContent(permission.ToolCall.Content),
 		},
 		Options: options,

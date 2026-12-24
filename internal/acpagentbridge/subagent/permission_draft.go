@@ -57,7 +57,7 @@ func (r *Runner) boundDraftPermissionHandler(run *childRun, spawn task.SpawnCont
 			endpoint = approval.EndpointBuiltin
 		}
 		response, err := spawn.ApprovalRequester.RequestSubagentApproval(ctx, approval.SubagentRequest{
-			Origin:     approval.Origin{Role: approval.RoleSubagent, Endpoint: endpoint, SessionID: bound, ParentSessionID: spawn.SessionRef.SessionID, TaskID: spawn.TaskID, ParentCallID: spawn.ParentCallID, ToolCallID: permission.ToolCall.ID, Agent: agentID},
+			Origin:     approval.Origin{WorkingDirectory: pickWorkDir(cfg.WorkDir, spawn.CWD), Role: approval.RoleSubagent, Endpoint: endpoint, SessionID: bound, ParentSessionID: spawn.SessionRef.SessionID, TaskID: spawn.TaskID, ParentCallID: spawn.ParentCallID, ToolCallID: permission.ToolCall.ID, Agent: agentID},
 			SessionRef: session.NormalizeSessionRef(spawn.SessionRef), Session: session.CloneSession(spawn.Session), TaskID: spawn.TaskID, ParentCallID: spawn.ParentCallID, Agent: cfg.Name, Mode: spawn.Mode, Approval: permission,
 		})
 		if err != nil {

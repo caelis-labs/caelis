@@ -104,6 +104,7 @@ func (r *guardianApprovalReviewer) runGuardianReview(
 	windowReq.ReviewID = turnKey
 	compactionCfg := guardianCompactionConfig(req.Model, outputSpec, r.queryTools)
 	conversation.PriorCommandObservation = priorObservation
+	conversation.ReviewContext = guardianBuildReviewContext(ctx, r.sessions, activeSession, req)
 	historyEvents, promptItems, err := guardianWindow(conversation, windowReq, outputSpec, r.queryTools)
 	metrics.ContextTrimmed = promptItems.ContextTrimmed
 	if err != nil {

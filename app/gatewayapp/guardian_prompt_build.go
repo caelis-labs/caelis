@@ -147,6 +147,9 @@ func guardianPlannedAction(req kernel.ApprovalReviewRequest) map[string]any {
 		if req.Approval.ToolKind != "" {
 			action["kind"] = req.Approval.ToolKind
 		}
+		if len(req.Approval.ToolLocations) > 0 {
+			action["locations"] = req.Approval.ToolLocations
+		}
 		if len(req.Approval.Content) > 0 {
 			action["content"] = req.Approval.Content
 		}
@@ -214,6 +217,17 @@ func guardianActionWithinStructuralLimits(value any) bool {
 				if !visit(item, depth+1) {
 					return false
 				}
+			}
+		case []session.ProtocolToolCallLocation:
+			if len(typed) > guardianMaxActionCollectionItems {
+				return false
+			}
+			for _, item := range typed {
+				nodes++
+				if nodes > guardianMaxActionNodes {
+					return false
+				}
+				bytes += len(item.Path)
 			}
 		}
 		return bytes <= guardianMaxActionBytes

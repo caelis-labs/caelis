@@ -43,13 +43,14 @@ type ProtocolToolCall struct {
 	// NamePresent records external name presence: true includes an empty name,
 	// false keeps a compatibility-derived Name out of the standard wire field.
 	// Nil uses a non-empty Name for native approvals and older stored records.
-	NamePresent *bool                     `json:"name_present,omitempty"`
-	Kind        string                    `json:"kind,omitempty"`
-	Title       string                    `json:"title,omitempty"`
-	Status      string                    `json:"status,omitempty"`
-	RawInput    map[string]any            `json:"raw_input,omitempty"`
-	RawOutput   map[string]any            `json:"raw_output,omitempty"`
-	Content     []ProtocolToolCallContent `json:"content,omitempty"`
+	NamePresent *bool                      `json:"name_present,omitempty"`
+	Kind        string                     `json:"kind,omitempty"`
+	Title       string                     `json:"title,omitempty"`
+	Status      string                     `json:"status,omitempty"`
+	RawInput    map[string]any             `json:"raw_input,omitempty"`
+	RawOutput   map[string]any             `json:"raw_output,omitempty"`
+	Locations   []ProtocolToolCallLocation `json:"locations,omitempty"`
+	Content     []ProtocolToolCallContent  `json:"content,omitempty"`
 }
 
 // ProtocolToolCallLocation is the ACP tool-call location shape.
@@ -624,15 +625,23 @@ func cloneProtocolUpdate(in ProtocolUpdate) ProtocolUpdate {
 		name := *in.Name
 		out.Name = &name
 	}
-	if len(in.Locations) > 0 {
-		out.Locations = slices.Clone(in.Locations)
-		for i := range out.Locations {
-			if line := out.Locations[i].Line; line != nil {
-				out.Locations[i].Line = new(*line)
-			}
+	out.Locations = CloneProtocolToolCallLocations(in.Locations)
+	out.Entries = cloneProtocolPlanEntries(in.Entries)
+	return out
+}
+
+// CloneProtocolToolCallLocations returns a deep copy of ACP tool-call locations.
+func CloneProtocolToolCallLocations(in []ProtocolToolCallLocation) []ProtocolToolCallLocation {
+	if len(in) == 0 {
+		return nil
+	}
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Path = strings.TrimSpace(out[i].Path)
+		if line := out[i].Line; line != nil {
+			out[i].Line = new(*line)
 		}
 	}
-	out.Entries = cloneProtocolPlanEntries(in.Entries)
 	return out
 }
 
@@ -739,6 +748,7 @@ func cloneProtocolToolCall(in ProtocolToolCall) ProtocolToolCall {
 	call.Status = strings.TrimSpace(call.Status)
 	call.RawInput = jsonvalue.CloneMap(call.RawInput)
 	call.RawOutput = jsonvalue.CloneMap(call.RawOutput)
+	call.Locations = CloneProtocolToolCallLocations(call.Locations)
 	call.Content = CloneProtocolToolCallContent(call.Content)
 	return call
 }

@@ -136,6 +136,7 @@ type participantRun struct {
 	id                    string
 	parentSessionID       string
 	agent                 string
+	cwd                   string
 	client                *client.Client
 	remoteSessionID       string
 	binding               session.ParticipantBinding
@@ -1049,6 +1050,7 @@ func (m *Manager) startParticipant(
 		id:                    id,
 		parentSessionID:       strings.TrimSpace(parentSession.SessionID),
 		agent:                 agentName,
+		cwd:                   pickWorkDir(cfg.WorkDir, parentSession.CWD),
 		client:                client,
 		remoteSessionID:       remoteSessionID,
 		authentication:        controlagents.NormalizeAuthentication(cfg.Authentication),
@@ -1322,6 +1324,7 @@ func translateApprovalRequest(
 			Status:      strings.TrimSpace(approval.ToolCall.Status),
 			RawInput:    session.CloneState(approval.ToolCall.RawInput),
 			RawOutput:   session.CloneState(approval.ToolCall.RawOutput),
+			Locations:   session.CloneProtocolToolCallLocations(approval.ToolCall.Locations),
 			Content:     session.CloneProtocolToolCallContent(approval.ToolCall.Content),
 		},
 		Options: options,

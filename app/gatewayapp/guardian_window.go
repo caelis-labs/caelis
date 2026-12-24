@@ -44,7 +44,16 @@ func guardianWindow(snapshot guardianConversationSnapshot, req kernel.ApprovalRe
 	if !hasOptions {
 		return nil, items, fmt.Errorf("guardian requires normalized options")
 	}
-	items.RetainedText = "Approval request:\n" + action + "\nOptions:\n" + options
+	reviewCtx := snapshot.ReviewContext
+	if reviewCtx == nil {
+		reviewCtx = guardianReviewContextForRequest(req.RuntimeRequest.Session, req, nil)
+	}
+	reviewCtxJSON, err := guardianReviewContextJSON(reviewCtx, false)
+	if err != nil {
+		return nil, items, err
+	}
+	baseTicket := "Approval request:\n" + action + "\nOptions:\n" + options
+	items.RetainedText = baseTicket + "\nReview context:\n" + reviewCtxJSON
 	items.Text = items.RetainedText
 	if oversized || optionsOversized {
 		items.MandatoryInputTooLarge = true
@@ -65,6 +74,23 @@ func guardianWindow(snapshot guardianConversationSnapshot, req kernel.ApprovalRe
 	}
 	beforeRetention := history
 	history, fits := guardianFitHistory(history, req.Model, items.Text, output, queryTools)
+	if reviewCtx != nil && reviewCtx.Delegation != nil && reviewCtx.Delegation.TaskBrief != nil {
+		origUsers, _, _ := guardianSplitHistory(beforeRetention)
+		keptUsers, _, _ := guardianSplitHistory(history)
+		if !fits || !slices.Equal(origUsers, keptUsers) {
+			if compactCtxJSON, compactErr := guardianReviewContextJSON(reviewCtx, true); compactErr == nil {
+				compactTicket := baseTicket + "\nReview context:\n" + compactCtxJSON
+				compactHistory, compactFits := guardianFitHistory(beforeRetention, req.Model, compactTicket, output, queryTools)
+				compactUsers, _, _ := guardianSplitHistory(compactHistory)
+				if (!fits && compactFits) || (compactFits && slices.Equal(origUsers, compactUsers) && !slices.Equal(origUsers, keptUsers)) {
+					history, fits = compactHistory, true
+					items.RetainedText = compactTicket
+					items.Text = compactTicket
+					items.ContextTrimmed = true
+				}
+			}
+		}
+	}
 	// An omitted or folded update could hide a withdrawal.
 	if latest != nil && (len(history) == 0 || history[len(history)-1] != latest) {
 		fits = false

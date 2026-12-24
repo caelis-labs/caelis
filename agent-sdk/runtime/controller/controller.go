@@ -38,6 +38,7 @@ type ApprovalRequest struct {
 	// tool invocation. Legacy ToolCall/Options are used when it is absent.
 	Approval          *session.ProtocolApproval `json:"approval,omitempty"`
 	EndpointSessionID string                    `json:"endpoint_session_id,omitempty"`
+	WorkingDirectory  string                    `json:"working_directory,omitempty"`
 	Agent             string                    `json:"agent,omitempty"`
 	Mode              string                    `json:"mode,omitempty"`
 	ToolCall          ApprovalToolCall          `json:"tool_call,omitempty"`
