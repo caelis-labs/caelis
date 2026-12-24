@@ -11,6 +11,13 @@ import (
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/client"
 )
 
+type controllerPromptAttempt struct {
+	context  session.ContextTransfer
+	syncSeq  uint64
+	fresh    bool
+	response client.PromptResponse
+}
+
 func (m *Manager) promptControllerRun(
 	ctx context.Context,
 	run *controllerRun,
@@ -19,18 +26,16 @@ func (m *Manager) promptControllerRun(
 	contextSyncSeq uint64,
 	contextFresh bool,
 	req controller.TurnRequest,
-) (session.ContextTransfer, uint64, bool, error) {
-	attemptedContext := session.CloneContextTransfer(contextTransfer)
-	attemptedContextSyncSeq := contextSyncSeq
-	attemptedContextFresh := contextFresh
+) (controllerPromptAttempt, error) {
+	attempt := controllerPromptAttempt{context: session.CloneContextTransfer(contextTransfer), syncSeq: contextSyncSeq, fresh: contextFresh}
 	reconnect := func() error {
 		fresh, err := m.reconnectControllerRun(ctx, run)
 		if fresh {
 			// Retain the bootstrap even if configuration or binding publication
 			// fails after creating the remote. The next Turn still needs it.
-			attemptedContext = session.CloneContextTransfer(req.FreshContext)
-			attemptedContextSyncSeq = req.ContextSyncSeq
-			attemptedContextFresh = true
+			attempt.context = session.CloneContextTransfer(req.FreshContext)
+			attempt.syncSeq = req.ContextSyncSeq
+			attempt.fresh = true
 		}
 		return err
 	}
@@ -42,23 +47,23 @@ func (m *Manager) promptControllerRun(
 		var err error
 		ready, err = current(ctx)
 		if err != nil {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
+			return attempt, err
 		}
 	}
 	if !ready {
 		if req.ControllerTargetSessionID != "" {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, fmt.Errorf("the announcing ACP Session is unavailable")
+			return attempt, fmt.Errorf("the announcing ACP Session is unavailable")
 		}
 		if err := reconnect(); err != nil {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
+			return attempt, err
 		}
 	}
 	if req.CommitBinding != nil {
 		if err := req.CommitBinding(ctx); err != nil {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
+			return attempt, err
 		}
 	}
-	submit := func() (bool, error) {
+	submit := func() (client.PromptResponse, error) {
 		var guard func(context.Context) (func(), error)
 		var accept func() error
 		if admission := req.PromptAdmission; admission != nil {
@@ -70,35 +75,34 @@ func (m *Manager) promptControllerRun(
 			}
 		}
 		if req.ControllerTargetSessionID != "" {
-			result, err := run.promptParts(ctx, prompt, guard, accept, req.ControllerTargetSessionID)
-			return result.Accepted, err
+			return run.promptParts(ctx, prompt, guard, accept, req.ControllerTargetSessionID)
 		}
-		result, err := run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attemptedContext), guard, accept)
-		return result.Accepted, err
+		return run.promptWithCollaboration(ctx, composeACPContextPrompt(prompt, attempt.context), guard, accept)
 	}
-	if accepted, err := submit(); err != nil {
+	result, err := submit()
+	if err != nil {
 		if client.DispatchMayHaveCommitted(err) {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
+			return attempt, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
 		}
-		if req.ControllerTargetSessionID != "" || accepted || !isACPClientConnectionError(err) {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
+		if req.ControllerTargetSessionID != "" || result.Accepted || !isACPClientConnectionError(err) {
+			return attempt, err
 		}
 		if !client.SubmissionProvenNotStarted(err) {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
+			return attempt, errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: controller prompt outcome cannot be proven", err)
 		}
 		if reconnectErr := reconnect(); reconnectErr != nil {
-			return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, fmt.Errorf("%w; reconnect failed: %w", err, reconnectErr)
+			return attempt, fmt.Errorf("%w; reconnect failed: %w", err, reconnectErr)
 		}
 		if req.CommitBinding != nil {
 			if err := req.CommitBinding(ctx); err != nil {
-				return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
+				return attempt, err
 			}
 		}
-		accepted, err = submit()
-		if err != nil && (client.DispatchMayHaveCommitted(err) || (!accepted && !client.SubmissionProvenNotStarted(err))) {
+		result, err = submit()
+		if err != nil && (client.DispatchMayHaveCommitted(err) || (!result.Accepted && !client.SubmissionProvenNotStarted(err))) {
 			err = errorcode.Wrap(errorcode.UnknownOutcome, "internal/acpagentbridge/controller: retried controller prompt outcome cannot be proven", err)
 		}
-		return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err
 	}
-	return attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, nil
+	attempt.response = result
+	return attempt, err
 }

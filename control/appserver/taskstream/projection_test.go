@@ -945,3 +945,11 @@ func TestProjectPreviewReplacesTailAndCarriesExit(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectChildStopPreservesSafeReason(t *testing.T) {
+	frame := controltaskstream.Frame{State: "interrupted", StopReason: "cancelled", Reason: "The external agent stopped.", Closed: true}
+	events := projectTaskStreamFrame(spawnProjectionRequestForTest(), frame)
+	if len(events) != 1 || events[0].Lifecycle == nil || events[0].Lifecycle.Reason != frame.Reason || events[0].Lifecycle.StopReason != frame.StopReason || events[0].Lifecycle.State != frame.State || eventstream.IsTurnTerminalLifecycle(events[0]) {
+		t.Fatalf("child terminal=%+v", events)
+	}
+}

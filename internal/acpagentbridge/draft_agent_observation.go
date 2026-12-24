@@ -465,16 +465,19 @@ func draftLifecycleStopReason(env eventstream.Envelope) string {
 	if !eventstream.IsTurnTerminalLifecycle(env) {
 		return ""
 	}
+	if env.Lifecycle.State == eventstream.LifecycleStateUnknown {
+		return "error"
+	}
 	if env.Lifecycle.StopReason != "" {
 		return env.Lifecycle.StopReason
 	}
 	switch env.Lifecycle.State {
 	case eventstream.LifecycleStateCancelled, "canceled":
 		return "cancelled"
-	case eventstream.LifecycleStateFailed, eventstream.LifecycleStateUnknown:
-		return "error"
-	default:
+	case eventstream.LifecycleStateCompleted:
 		return "end_turn"
+	default:
+		return "error"
 	}
 }
 

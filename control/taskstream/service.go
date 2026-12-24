@@ -476,7 +476,8 @@ func (s *service) projectSpoolRecord(entry *task.Entry, raw streamspool.Record, 
 	}
 	frame := Frame{
 		TerminalID: recorded.TerminalID,
-		Text:       event.Text, State: event.State, ActivityID: recorded.ActivityID,
+		StopReason: event.StopReason, Reason: event.Reason,
+		Text: event.Text, State: event.State, ActivityID: recorded.ActivityID,
 		Running: event.Running, Closed: event.Closed, ExitCode: event.ExitCode,
 		Event: session.CloneEvent(event.Event), UpdatedAt: event.OccurredAt,
 	}

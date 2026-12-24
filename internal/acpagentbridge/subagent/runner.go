@@ -722,6 +722,10 @@ func (r *Runner) finishDriveLocked(ctx context.Context, run *childRun, stopReaso
 	run.finishing = true
 	run.updatedAt = r.clock()
 	closeClient := false
+	var stop *acpbridge.PromptStop
+	if err == nil {
+		stop = acpbridge.ClassifyPromptStop(stopReason, run.cancelRequested)
+	}
 	// Dispatch and response handling own admission and outcome classification.
 	// Cancellation requests and connection cleanup cannot weaken that evidence.
 	if err != nil {
@@ -746,10 +750,15 @@ func (r *Runner) finishDriveLocked(ctx context.Context, run *childRun, stopReaso
 			run.result = ""
 			closeClient = true
 		}
-	} else if strings.EqualFold(strings.TrimSpace(stopReason), "cancelled") {
-		run.state = taskapi.StateCancelled
-		run.outputPreview = "cancelled"
-		run.failureDetail = ""
+	} else if stop != nil {
+		run.state = taskapi.State(stop.State)
+		run.outputPreview = stop.Error()
+		run.failureDetail = stop.Error()
+		if run.state == taskapi.StateCancelled {
+			run.outputPreview = "cancelled"
+			run.failureDetail = ""
+		}
+		// Partial messages are already in the output stream, never a final result.
 		run.result = ""
 		closeClient = true
 	} else {
@@ -774,7 +783,7 @@ func (r *Runner) finishDriveLocked(ctx context.Context, run *childRun, stopReaso
 	}
 	if slot != nil {
 		slot.beginTerminalSettlement(done)
-		ack := slot.publishRunResult(run)
+		ack := slot.publishRunResult(run, stop)
 		go func() {
 			<-ack
 			run.mu.Lock()

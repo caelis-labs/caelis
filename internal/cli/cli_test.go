@@ -25,12 +25,14 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 	"github.com/caelis-labs/caelis/internal/acpagentenv"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 	"github.com/caelis-labs/caelis/internal/gatewayapptest"
 	"github.com/caelis-labs/caelis/internal/productpaths"
 	"github.com/caelis-labs/caelis/internal/shellproc"
 	"github.com/caelis-labs/caelis/internal/testenv"
 	"github.com/caelis-labs/caelis/internal/updater"
 	"github.com/caelis-labs/caelis/internal/version"
+	"github.com/caelis-labs/caelis/surfaces/headless"
 )
 
 func TestRunRejectsRemovedBotModeBeforeStartingHost(t *testing.T) {
@@ -1494,3 +1496,25 @@ func TestRetiredSandboxCommandsDirectUsersToDoctor(t *testing.T) {
 }
 
 func init() { newLocalStack = gatewayapptest.NewStack }
+
+func TestHeadlessACPStopWritesOneResultAndFails(t *testing.T) {
+	stop := acpbridge.ClassifyPromptStop("refusal", false)
+	result := headless.Result{LifecycleState: stop.State, StopReason: stop.StopReason, Output: "partial"}
+	for _, format := range []outputFormat{outputJSON, outputJSONL, outputText} {
+		var out bytes.Buffer
+		err := writeHeadlessResult(&out, format, "session", result, errors.Join(stop))
+		if _, ok := errors.AsType[*headlessResultError](err); !ok || !errors.Is(err, stop) {
+			t.Fatalf("%s error=%v", format, err)
+		}
+		if format == outputText {
+			if out.String() != "partial\n" {
+				t.Fatalf("partial text=%q", out.String())
+			}
+			continue
+		}
+		var got runResult
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Status != "failed" || got.StopReason != "refusal" || got.Output != "partial" || got.Message != stop.Error() {
+			t.Fatalf("result=%s err=%v", out.String(), err)
+		}
+	}
+}

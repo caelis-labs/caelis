@@ -172,6 +172,9 @@ func (c *draftPromptCall) settleObservedMessages(idle v2.IdleStateUpdate) {
 		result.StopReason = "max_turn_requests"
 	case idle.Refusal != nil:
 		result.StopReason = "refusal"
+	case idle.Other != nil:
+		// The extension payload is untrusted. Distinguish it from idle(None).
+		result.StopReason = "unknown"
 	}
 	for id, settled := range c.observed {
 		if settled == nil {

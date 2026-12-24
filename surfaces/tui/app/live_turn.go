@@ -9,6 +9,7 @@ import (
 
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/display"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 )
 
 func (m *Model) turnRunning() bool {
@@ -190,6 +191,10 @@ func errorFromTerminalLifecycle(env eventstream.Envelope) error {
 	}
 	if env.Lifecycle == nil {
 		return nil
+	}
+	// Only a local cancellation should discard a partial external reply.
+	if stop := acpbridge.PromptStopFromTerminal(env); stop != nil && stop.State != eventstream.LifecycleStateCancelled {
+		return stop
 	}
 	state := strings.ToLower(strings.TrimSpace(env.Lifecycle.State))
 	switch state {

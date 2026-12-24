@@ -91,6 +91,18 @@ func (h *turnHandle) publishSourceEvent(event *session.Event, acp *eventstream.E
 	}})
 }
 
+// Settlement is not a transport error. Keep the already forwarded chunks,
+// but prevent the Runtime from committing a partial answer as a final one.
+func (h *turnHandle) settlePrompt(reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.finishErr == nil {
+		if stop := acpbridge.ClassifyPromptStop(reason, h.cancelled || h.ctx.Err() != nil); stop != nil {
+			h.finishErr = stop
+		}
+	}
+}
+
 func (h *turnHandle) publishError(err error) {
 	if h == nil || err == nil {
 		return

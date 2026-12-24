@@ -430,7 +430,7 @@ func (m *Manager) RunTurn(ctx context.Context, req controller.TurnRequest) (cont
 	}
 	go func() {
 		defer handle.finish()
-		attemptedContext, attemptedContextSyncSeq, attemptedContextFresh, err := m.promptControllerRun(
+		attempt, err := m.promptControllerRun(
 			turnCtx,
 			run,
 			preparedPrompt,
@@ -440,13 +440,14 @@ func (m *Manager) RunTurn(ctx context.Context, req controller.TurnRequest) (cont
 			req,
 		)
 		if err != nil {
-			run.restoreContext(attemptedContext, attemptedContextSyncSeq, attemptedContextFresh)
+			run.restoreContext(attempt.context, attempt.syncSeq, attempt.fresh)
 			run.finishTurn(handle)
 			handle.publishError(err)
 			return
 		}
-		run.markContextSynced(attemptedContextSyncSeq)
+		run.markContextSynced(attempt.syncSeq)
 		run.finishTurn(handle)
+		handle.settlePrompt(attempt.response.StopReason)
 	}()
 	return handle, nil
 }
@@ -919,12 +920,14 @@ func (m *Manager) PromptParticipant(ctx context.Context, req controller.Particip
 	}
 	go func() {
 		defer handle.finish()
-		if _, err := run.promptParts(turnCtx, prompt); err != nil {
+		result, err := run.promptParts(turnCtx, prompt)
+		if err != nil {
 			run.finishPrompt(handle)
 			handle.publishError(err)
 			return
 		}
 		run.finishPrompt(handle)
+		handle.settlePrompt(result.StopReason)
 	}()
 	return handle, nil
 }

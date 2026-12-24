@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/projection"
@@ -493,4 +494,25 @@ func TestScriptActionShowsActualNestedTools(t *testing.T) {
 		t.Fatal("group modified original projection")
 	}
 	t.Logf("NATIVE TOOL PRESENTATION\n%s", trace)
+}
+
+func TestRegressionACPUpstreamStopKeepsPartialReply(t *testing.T) {
+	model := NewModel(Config{NoColor: true, NoAnimation: true})
+	updated, _ := model.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	model = updated.(*Model)
+	model.beginLiveTurn(SubmissionModeDefault, false, time.Unix(120, 0))
+	terminal := eventstream.TurnLifecycle("handle", "run", "turn", "interrupted", "private message", "cancelled", time.Unix(121, 0))
+	terminal.ErrorCode = errorcode.Interrupted
+	for _, env := range []eventstream.Envelope{
+		{Kind: eventstream.KindSessionUpdate, SessionID: "session", Scope: eventstream.ScopeMain, TurnID: "turn", Update: eventstream.ContentChunk{SessionUpdate: eventstream.UpdateAgentMessage, Content: eventstream.TextContent{Type: "text", Text: "Partial reply."}}},
+		terminal,
+	} {
+		updated, _ = model.Update(env)
+		model = updated.(*Model)
+	}
+	frame := evalharness.NormalizeFrame(model.View().Content)
+	assertFrameContainsInOrder(t, "upstream interruption", frame, []string{"Partial reply.", "The external agent cancelled"})
+	if strings.Contains(frame, interruptedTurnCause) || strings.Contains(frame, "private message") {
+		t.Fatalf("misattributed stop: %s", frame)
+	}
 }

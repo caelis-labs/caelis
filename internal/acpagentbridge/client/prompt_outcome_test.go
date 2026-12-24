@@ -12,6 +12,7 @@ import (
 	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
+	v2 "github.com/caelis-labs/acp-go-sdk/experimental/v2"
 )
 
 func TestPromptOutcomeUsesStandardRPCSemantics(t *testing.T) {
@@ -117,6 +118,24 @@ func TestUnsupportedMCPTransportRejectedBeforeStableSessionSetup(t *testing.T) {
 		}
 		if _, err := client.ResumeSession(t.Context(), "remote", "/workspace", nil); err == nil || !strings.Contains(err.Error(), "peer does not support") {
 			t.Fatalf("resume transport check: %v", err)
+		}
+	}
+}
+
+func TestDraftPromptStopDoesNotExposeExtensions(t *testing.T) {
+	for _, reason := range []string{"end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled", "private-extension", ""} {
+		call := draftPromptCall{done: make(chan struct{}), messageID: "input", observed: map[string]*PromptResponse{"input": nil}}
+		idle := v2.IdleStateUpdate{None: &v2.IdleStateUpdateNone{}}
+		want := reason
+		if reason != "" {
+			idle = v2.IdleUpdate(reason).StateUpdate.StateUpdate.Idle.IdleStateUpdate
+		}
+		if reason == "private-extension" {
+			want = "unknown"
+		}
+		call.settleObservedMessages(idle)
+		if !call.finished || call.err != nil || call.result.StopReason != want {
+			t.Fatalf("idle(%q)=%+v err=%v", reason, call.result, call.err)
 		}
 	}
 }

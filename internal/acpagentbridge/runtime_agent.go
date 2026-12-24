@@ -15,10 +15,12 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/control/appserver/eventstream"
 	"github.com/caelis-labs/caelis/control/appserver/projection"
 	"github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/internal/acpcleanup"
+	"github.com/caelis-labs/caelis/internal/acpbridge"
 
 	"github.com/caelis-labs/caelis/internal/acpagentbridge/steeringwire"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
@@ -655,6 +657,16 @@ func (a *RuntimeAgent) promptApprovalMode(ctx context.Context, activeSession ses
 	return approval.NormalizeMode(string(modes.CurrentModeId)), nil
 }
 
+func promptFailureResponse(err error) (acpsdk.PromptResponse, error) {
+	if errors.Is(err, context.Canceled) {
+		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
+	}
+	if stop, ok := errors.AsType[*acpbridge.PromptStop](err); ok && stop.State != eventstream.LifecycleStateUnknown {
+		return acpsdk.PromptResponse{StopReason: acpsdk.StopReason(stop.StopReason)}, nil
+	}
+	return acpsdk.PromptResponse{}, err
+}
+
 func (a *RuntimeAgent) Prompt(ctx context.Context, req PromptInput, cb PromptCallbacks) (acpsdk.PromptResponse, error) {
 	activeSession, err := a.targetSession(ctx, req.SessionID)
 	if err != nil {
@@ -673,10 +685,7 @@ func (a *RuntimeAgent) Prompt(ctx context.Context, req PromptInput, cb PromptCal
 
 	handled, err := a.runPromptRouter(runCtx, ctx, activeSession, input, contentParts, cb)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
-		}
-		return acpsdk.PromptResponse{}, err
+		return promptFailureResponse(err)
 	}
 	if handled {
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
@@ -722,10 +731,7 @@ func (a *RuntimeAgent) Prompt(ctx context.Context, req PromptInput, cb PromptCal
 		AgentSpec: spec,
 	})
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
-		}
-		return acpsdk.PromptResponse{}, err
+		return promptFailureResponse(err)
 	}
 	go func() {
 		defer close(runEvents)
@@ -740,10 +746,7 @@ func (a *RuntimeAgent) Prompt(ctx context.Context, req PromptInput, cb PromptCal
 		}
 	}()
 	if err := a.emitRunEvents(runCtx, ctx, cb, ref, result.Handle, runEvents, true); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
-		}
-		return acpsdk.PromptResponse{}, err
+		return promptFailureResponse(err)
 	}
 	return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
 }
