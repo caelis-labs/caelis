@@ -32,6 +32,7 @@ const (
 type NoticeKind string
 
 const (
+	NoticeKindPartialHistory   NoticeKind = "partial_history"
 	NoticeKindCompact          NoticeKind = "compact"
 	NoticeKindCompactFailed    NoticeKind = "compact_failed"
 	NoticeKindMCPStartupFailed NoticeKind = "mcp_startup_failed"

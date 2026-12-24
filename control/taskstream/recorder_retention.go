@@ -90,7 +90,7 @@ func (r *Recorder) projectChildWindow(p *recordingPartition, logical streamspool
 	if err != nil {
 		return err
 	}
-	return r.replacePartition(p, logical, projected, nil)
+	return r.replacePartition(p, logical, projected, bounds.Partial || bounds.Low > 0 || window.transcript.Trimmed())
 }
 
 func taskOutputTurn(record recordedTaskOutput) string {

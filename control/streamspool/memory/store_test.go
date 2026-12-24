@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,5 +106,52 @@ func TestReplaceAndClose(t *testing.T) {
 	defer fresh.Close()
 	if _, err = fresh.Bounds(ctx, staged.Key()); !errors.Is(err, streamspool.ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestConcurrentPressureAndReaderCancellation(t *testing.T) {
+	ctx := t.Context()
+	const budget = 512 << 10
+	s, err := New(ctx, Config{MaxBytes: budget, MaxStreamBytes: 128 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var wg sync.WaitGroup
+	for i := range 16 {
+		key := streamspool.LogicalKey{Namespace: streamspool.NamespaceTask, Digest: streamspool.DigestStrings(string(rune('A' + i)))}
+		if i%2 == 0 {
+			key.Namespace = streamspool.NamespaceSession
+		}
+		w, err := s.Register(ctx, key, streamspool.WriterOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd, err := s.Reader(ctx, w.Key(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			defer rd.Close()
+			defer w.Close()
+			data := make([]byte, 1024)
+			for range 1024 {
+				if _, err := w.Append(ctx, 1, time.Time{}, data); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+			if _, err := rd.Next(ctx); !errors.Is(err, streamspool.ErrExpired) {
+				t.Error("old cursor", err)
+			}
+		})
+	}
+	wg.Wait()
+	if s.used > budget || s.readers != 0 || s.writers != 0 {
+		t.Fatalf("used=%d readers=%d writers=%d", s.used, s.readers, s.writers)
+	}
+	t.Logf("charged=%d of %d", s.used, budget)
+	if err := s.Close(); err != nil || s.used != 0 || len(s.parts) != 0 {
+		t.Fatal("store retained memory", err)
 	}
 }

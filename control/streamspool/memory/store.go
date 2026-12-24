@@ -131,7 +131,7 @@ func (s *Store) Register(ctx context.Context, k streamspool.LogicalKey, o stream
 		}
 		s.drop(oldest)
 	}
-	w := &window{s: s, key: key, published: !o.Unpublished, bounds: streamspool.Bounds{State: streamspool.StatePending, OriginComplete: o.OriginComplete}}
+	w := &window{s: s, key: key, published: !o.Unpublished, bounds: streamspool.Bounds{State: streamspool.StatePending, OriginComplete: o.OriginComplete, Partial: o.Partial}}
 	s.parts[key] = w
 	s.writers++
 	if w.published {

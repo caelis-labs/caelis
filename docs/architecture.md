@@ -296,7 +296,11 @@ For settled model children Control checks the local Session identity, parent,
 Task, workspace and applicable profile relation before paging committed events.
 External agent Tasks can use a partial assistant-text cache on their owning
 Host. The cache omits tool and protocol payloads, user input and suspected
-secrets. Each encrypted entry is bound to the recorded target and activity.
+secrets. Screening groups assistant fragments by Turn. The Host derives a
+separate cache key from its persistent cursor secret. Authentication covers
+the timestamp, recorded target and activity. Cached text and trimmed replay
+windows carry a partial-history notice on the first replacement page. The
+TUI labels these views and preserves an existing complete document.
 The private directory retains up to 64 entries of 512 KiB each for 24 hours.
 Activity completion and compaction enqueue best-effort checkpoints. Detach
 and Session release discard them. The provider owns full history. Only a

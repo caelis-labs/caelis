@@ -198,6 +198,11 @@ func projectDeliveries(ctx context.Context, reader model.AttachmentReader, deliv
 			Page: delivery.Page, NextCursor: delivery.NextCursor, HistoryBefore: delivery.HistoryBefore, ActivityID: delivery.ActivityID,
 		}
 		var scopes []string
+		if delivery.PartialHistory && len(delivery.Records) > 0 {
+			task := delivery.Records[0].Task
+			projected.Events = append(projected.Events, eventstream.Envelope{Kind: eventstream.KindNotice, NoticeKind: eventstream.NoticeKindPartialHistory, Notice: "Partial cached history · earlier output and details may be missing", SessionID: task.SessionID, Scope: eventstream.ScopeSubagent, ScopeID: task.TaskID})
+			scopes = append(scopes, task.SessionID)
+		}
 		for _, record := range delivery.Records {
 			for _, env := range projectRecord(record) {
 				if delivery.Source == controltaskstream.SourceReplacement {

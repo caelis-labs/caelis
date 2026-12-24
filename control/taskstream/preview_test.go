@@ -2,6 +2,9 @@ package taskstream
 
 import (
 	"context"
+	"fmt"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,5 +117,79 @@ func TestCodeModeFallbackWakesOnCommit(t *testing.T) {
 	}
 	if directory.revision(entry.Session.SessionID) != 0 {
 		t.Fatal("leaked directory watcher")
+	}
+}
+
+func TestCommandPreviewConcurrentBurst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	spool := newTaskStreamTestSpool(t)
+	r := NewRecorder(spool, nil)
+	defer r.Close(context.Background())
+	store := newTaskStreamTestStore()
+	s := newTaskStreamTestService(t, store, spool, r)
+	const streams = 8
+	const chunks = 4096
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range streams {
+		id := fmt.Sprintf("task-%d", i)
+		entry := taskStreamTestEntry("session-1", id, task.KindCommand)
+		entry.State = task.StateRunning
+		entry.Running = true
+		if err := store.Upsert(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+		o := r.BindTaskOutput(ctx, task.OutputBinding{SessionID: "session-1", TaskID: id, Kind: task.KindCommand, TerminalID: id, StartsAtTaskOrigin: true})
+		subscribe := func() Subscription {
+			result, err := s.Subscribe(ctx, Principal{ID: "owner"}, SubscribeRequest{SessionID: "session-1", TaskID: id, Preview: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Subscription
+		}
+		slow, abandoned := subscribe(), subscribe()
+		wg.Go(func() {
+			defer slow.Close()
+			<-start
+			for j := range chunks {
+				if err := o.ObserveTaskOutput(ctx, task.OutputEvent{Text: "stale\r\x1b[32m" + strconv.Itoa(j) + "\x1b[0m\n", Running: true}); err != nil {
+					t.Error(err)
+					return
+				}
+				if j == 100 {
+					if err := abandoned.Close(); err != nil {
+						t.Error(err)
+						return
+					}
+					for range abandoned.Deliveries() {
+					}
+				}
+			}
+			exit := 17
+			if err := o.ObserveTaskOutput(ctx, task.OutputEvent{Closed: true, State: "failed", ExitCode: &exit}); err != nil {
+				t.Error(err)
+				return
+			}
+			var last *Frame
+			pages := 0
+			for d := range slow.Deliveries() {
+				if d.Kind == DeliveryReplacePage {
+					last = d.Records[0].Frame
+					pages++
+				}
+			}
+			if pages > 2 || last == nil || !last.Closed || last.ExitCode == nil || *last.ExitCode != exit || last.Text != "4091\n4092\n4093\n4094\n4095\n" {
+				t.Errorf("pages=%d last=%+v err=%v", pages, last, slow.Err())
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.writers) != 0 || r.queuedBytes.Load() != 0 {
+		t.Fatalf("writers=%d queue=%d", len(r.writers), r.queuedBytes.Load())
 	}
 }

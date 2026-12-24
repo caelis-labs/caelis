@@ -58,6 +58,7 @@ type subagentOutputView struct {
 	renderReady     bool
 	renderScheduled bool
 	historyResolved bool
+	partialHistory  bool
 	// directoryActivityID is the latest Control-owned child activity identity.
 	// Transcript Turn IDs do not own Task lifecycle.
 	directoryActivityID string
@@ -250,6 +251,7 @@ func (v *subagentOutputView) resetForReplacement() {
 	v.activity.resetSession()
 	v.block = block
 	v.historyResolved = false
+	v.partialHistory = false
 	v.seenProjections = nil
 	v.approvalReviews = v.approvalReviews.clone()
 	v.liveNarratives = nil

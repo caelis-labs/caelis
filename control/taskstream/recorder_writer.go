@@ -70,8 +70,10 @@ func (r *Recorder) writeLoop(logical streamspool.LogicalKey, p *recordingPartiti
 				sealed = sealed || item.seal
 			}
 			var err error
-			if items[0].replace {
-				err = r.replacePartition(p, logical, records, items[0].stream)
+			if items[0].stream != nil {
+				err = items[0].stream(logical)
+			} else if items[0].replace {
+				err = r.replacePartition(p, logical, records, items[0].partial)
 			} else {
 				err = appendOutputRecords(p.writer, records)
 				if err == nil && p.subagent {
@@ -140,20 +142,14 @@ func appendOutputRecords(writer streamspool.Writer, records []streamspool.Record
 	return nil
 }
 
-func (r *Recorder) replacePartition(p *recordingPartition, logical streamspool.LogicalKey, records []streamspool.Record, stream func(streamspool.Writer) error) error {
+func (r *Recorder) replacePartition(p *recordingPartition, logical streamspool.LogicalKey, records []streamspool.Record, partial bool) error {
 	ctx := context.Background()
-	staged, err := r.store.Register(ctx, logical, streamspool.WriterOptions{OriginComplete: true, Unpublished: true})
+	staged, err := r.store.Register(ctx, logical, streamspool.WriterOptions{OriginComplete: true, Unpublished: true, Partial: partial})
 	if err != nil {
 		return err
 	}
 	discard := func() { _ = staged.Invalidate(ctx); _ = r.store.Remove(ctx, staged.Key()) }
-	write := func() error {
-		if stream != nil {
-			return stream(staged)
-		}
-		return appendOutputRecords(staged, records)
-	}
-	if err := write(); err != nil {
+	if err := appendOutputRecords(staged, records); err != nil {
 		discard()
 		return err
 	}

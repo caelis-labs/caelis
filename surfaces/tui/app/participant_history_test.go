@@ -261,3 +261,29 @@ func TestParticipantHistoryRetryRecoversAndFollowsNextActivity(t *testing.T) {
 		}
 	})
 }
+
+func TestPartialHistoryNeverDowngradesCommittedPane(t *testing.T) {
+	m, _ := newParticipantHistoryPane(t, task.StateCompleted)
+	apply := func(text string, partial bool) string {
+		batch := taskStreamBatchMsg{sessionID: "session", taskID: "task", token: 7, phase: taskstream.DeliveryReplaceBegin, activityID: "turn"}
+		m.Update(batch)
+		batch.phase = taskstream.DeliveryReplacePage
+		if partial {
+			batch.events = []eventstream.Envelope{{Kind: eventstream.KindNotice, NoticeKind: eventstream.NoticeKindPartialHistory}}
+		}
+		batch.events = append(batch.events, participantHistoryReply(text))
+		m.Update(batch)
+		batch.phase, batch.cursor, batch.events = taskstream.DeliveryReplaceEnd, "commit", nil
+		m.Update(batch)
+		return ansi.Strip(m.renderSubagentOutputOverlay())
+	}
+	if frame := apply("short reply", true); !strings.Contains(frame, "Partial history") || !strings.Contains(frame, "short reply") {
+		t.Fatal(frame)
+	}
+	if frame := apply("full reply", false); strings.Contains(frame, "Partial history") || !strings.Contains(frame, "full reply") {
+		t.Fatal(frame)
+	}
+	if frame := apply("short reply", true); !strings.Contains(frame, "full reply") || strings.Contains(frame, "short reply") {
+		t.Fatal(frame)
+	}
+}

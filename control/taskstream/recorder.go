@@ -66,7 +66,8 @@ type recordingPartition struct {
 }
 
 type outputWrite struct {
-	stream  func(streamspool.Writer) error
+	partial bool
+	stream  func(streamspool.LogicalKey) error
 	records []streamspool.Record
 	bytes   int
 	replace bool
@@ -199,7 +200,7 @@ func (o *boundRecorder) ReplaceTaskHistory(ctx context.Context, events []*sessio
 		}
 		window.Append(event)
 	}
-	item := outputWrite{replace: true}
+	item := outputWrite{replace: true, partial: window.Trimmed()}
 	for _, event := range window.Events() {
 		record, err := historyOutputRecord(o.binding.ActivityID, event)
 		if err != nil {
@@ -390,8 +391,7 @@ func (r *Recorder) Close(ctx context.Context) error {
 	for _, item := range partitions {
 		joined = errors.Join(joined, r.releasePartition(ctx, item.logical, item.partition))
 	}
-	r.snapshots.close()
-	return joined
+	return errors.Join(joined, r.snapshots.close(ctx))
 }
 
 func (r *Recorder) releasePartition(ctx context.Context, logical streamspool.LogicalKey, p *recordingPartition) error {
