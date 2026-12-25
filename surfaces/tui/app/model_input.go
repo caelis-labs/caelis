@@ -60,14 +60,17 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		if handled, changed := m.tryScrollPanelAtMouse(typed.Mouse()); handled {
 			if changed {
-				offset := m.viewport.YOffset()
+				m.materializeViewportContentIfStale()
+				offset := m.viewportVisibleOffset()
 				keepFollowState := m.viewportFollowState
 				m.syncViewportContent()
-				maxOffset := maxInt(0, m.viewport.TotalLineCount()-m.viewport.Height())
+				maxOffset := m.viewportMaxOffset()
 				if offset > maxOffset {
 					offset = maxOffset
 				}
-				m.viewport.SetYOffset(offset)
+				if !m.viewportContentStale {
+					m.viewport.SetYOffset(offset)
+				}
 				m.setViewportFollowState(keepFollowState)
 			}
 			if changed {
@@ -290,6 +293,7 @@ func (m *Model) handleViewportMousePress(mouse tea.Mouse) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	m.materializeViewportContentIfStale()
 	m.selecting = true
 	m.selectionStart = point
 	m.selectionEnd = point

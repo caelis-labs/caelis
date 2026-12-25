@@ -633,7 +633,7 @@ func (m *Model) viewportViewCacheKey(showScrollbar bool) string {
 		strconv.FormatUint(m.viewportSelectionVersion, 10),
 		strconv.Itoa(m.viewport.Width()),
 		strconv.Itoa(m.viewport.Height()),
-		strconv.Itoa(m.viewport.YOffset()),
+		strconv.Itoa(m.viewportVisibleOffset()),
 		strconv.Itoa(m.viewport.XOffset()),
 		strconv.Itoa(len(m.viewportStyledLines)),
 		strconv.FormatBool(m.viewportContentStale),

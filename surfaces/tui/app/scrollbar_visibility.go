@@ -166,7 +166,7 @@ func (m *Model) viewportScrollbarGeometry() scrollbarGeometry {
 	return newScrollbarGeometry(
 		m.viewportLineCount(),
 		maxInt(1, m.viewport.Height()),
-		m.viewport.YOffset(),
+		m.viewportVisibleOffset(),
 	)
 }
 

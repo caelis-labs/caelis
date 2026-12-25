@@ -163,17 +163,15 @@ var glamourCache struct {
 }
 
 type streamingNarrativeCacheEntry struct {
-	blockID            string
-	width              int
-	themeKey           string
-	role               tuikit.LineStyle
-	rendererVersion    string
-	stableRaw          string
-	rolePrefix         string
-	renderedRows       []RenderedRow
-	hasLinkRefDef      bool
-	endsWithList       bool
-	endsWithNestedList bool
+	blockID         string
+	width           int
+	themeKey        string
+	role            tuikit.LineStyle
+	rendererVersion string
+	stableRaw       string
+	rolePrefix      string
+	renderedRows    []RenderedRow
+	streamingMarkdownMeta
 }
 
 var glamourStreamingCache struct {

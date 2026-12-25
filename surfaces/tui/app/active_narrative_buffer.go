@@ -36,7 +36,7 @@ func narrativeTailStart(text string, displayBytes int) int {
 func activeNarrativeTailStart(raw string) int {
 	start := narrativeTailStart(raw, activeNarrativeDisplayBytes-activeNarrativeRetentionSlack)
 	searchEnd := min(len(raw), start+activeNarrativeRetentionSlack/2)
-	for boundary := range streamingMarkdownBoundaries(raw[:searchEnd]) {
+	for boundary := range streamingMarkdownBoundariesBefore(raw, searchEnd) {
 		if boundary >= start {
 			return boundary
 		}

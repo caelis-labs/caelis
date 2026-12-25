@@ -16,6 +16,9 @@ func (m *Model) setViewportFollowState(state viewportFollowState) {
 	default:
 		state = viewportFollowTail
 	}
+	if m.viewportContentStale && m.viewportFollowState == viewportFollowTail && state != viewportFollowTail {
+		m.materializeViewportContentIfStale()
+	}
 	m.viewportFollowState = state
 	m.userScrolledUp = state != viewportFollowTail
 }
@@ -33,6 +36,7 @@ func (m *Model) refreshViewportFollowStateFromOffset() {
 }
 
 func (m *Model) enterViewportSelecting() {
+	m.materializeViewportContentIfStale()
 	m.setViewportFollowState(viewportSelecting)
 }
 

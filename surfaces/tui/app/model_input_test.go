@@ -2,8 +2,10 @@ package tuiapp
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1819,5 +1821,312 @@ func TestClipboardImageHintFollowsFormatAndPlatform(t *testing.T) {
 		if got := hint(); got != "" {
 			t.Fatalf("stale image hint: %q", got)
 		}
+	}
+}
+
+func runTestClipboardCmd(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			runTestClipboardCmd(sub)
+		}
+	}
+}
+
+func setupStaleFollowTailRunCommandModel(t *testing.T, targetTotalLines int) (*Model, *[]string, int) {
+	t.Helper()
+	var copied []string
+	m := NewModel(Config{
+		NoAnimation: true,
+		WriteClipboardText: func(text string) error {
+			copied = append(copied, text)
+			return nil
+		},
+	})
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 96, Height: 24})
+	m = updated.(*Model)
+	const wantViewportHeight = 18
+	if m.viewport.Height() != wantViewportHeight {
+		updated, _ = m.Update(tea.WindowSizeMsg{Width: 96, Height: 24 + (wantViewportHeight - m.viewport.Height())})
+		m = updated.(*Model)
+	}
+	if m.viewport.Height() != wantViewportHeight {
+		t.Fatalf("viewport height = %d, want %d", m.viewport.Height(), wantViewportHeight)
+	}
+
+	// Build a baseline historical block plus a running RunCommand with 1 output
+	// line so total lines start at targetTotalLines-4 and grow by 4 lines while
+	// following tail with viewportContentStale=true.
+	const initialToolOutput = "first"
+	const expandedToolOutput = "first\nsecond\nthird\nfourth\nfifth"
+
+	buildWithHistoryLines := func(histLines int) (*Model, *[]string) {
+		copied = nil
+		model := NewModel(Config{
+			NoAnimation: true,
+			WriteClipboardText: func(text string) error {
+				copied = append(copied, text)
+				return nil
+			},
+		})
+		winH := 24 + (wantViewportHeight - m.viewport.Height())
+		u, _ := model.Update(tea.WindowSizeMsg{Width: 96, Height: winH})
+		model = u.(*Model)
+		if model.viewport.Height() != wantViewportHeight {
+			u, _ = model.Update(tea.WindowSizeMsg{Width: 96, Height: winH + (wantViewportHeight - model.viewport.Height())})
+			model = u.(*Model)
+		}
+		model.resetConversationView()
+		if histLines > 0 {
+			var hist strings.Builder
+			for i := range histLines {
+				if i > 0 {
+					hist.WriteByte('\n')
+				}
+				fmt.Fprintf(&hist, "history line %03d", i)
+			}
+			hb := NewMainACPTurnBlock("hist-turn")
+			hb.Status = "completed"
+			hb.ReplaceFinalStreamEvent(SEAssistant, hist.String(), narrativeSourceIdentity{})
+			model.doc.Append(hb)
+		}
+		tb := NewMainACPTurnBlock("active-cmd-turn")
+		tb.Status = "running"
+		tb.UpdateToolWithMeta(
+			"call-run-cmd",
+			surfaceToolRunCommand,
+			"printf lines",
+			initialToolOutput,
+			false,
+			false,
+			ToolUpdateMeta{Terminal: true, OutputTerminal: true},
+		)
+		model.doc.Append(tb)
+		model.mainTimelineTailID = tb.BlockID()
+		model.liveTurn.Active = true
+		model.markViewportStructureDirty()
+		model.syncViewportContent()
+		model.viewport.GotoBottom()
+		model.refreshViewportFollowStateFromOffset()
+		_ = model.View()
+		return model, &copied
+	}
+
+	probe, _ := buildWithHistoryLines(1)
+	overhead := len(probe.viewportStyledLines) - 1
+	histCount := targetTotalLines - 4 - overhead
+	if histCount < 0 {
+		t.Fatalf("targetTotalLines %d too small for overhead %d", targetTotalLines, overhead)
+	}
+	model, copiedPtr := buildWithHistoryLines(histCount)
+	if got, want := len(model.viewportStyledLines), targetTotalLines-4; got != want {
+		// Plain paragraphs may collapse single newlines in markdown; fall back to
+		// one user narrative block per needed line for exact line count control.
+		copied = nil
+		model = NewModel(Config{
+			NoAnimation: true,
+			WriteClipboardText: func(text string) error {
+				copied = append(copied, text)
+				return nil
+			},
+		})
+		u, _ := model.Update(tea.WindowSizeMsg{Width: 96, Height: 24})
+		model = u.(*Model)
+		if model.viewport.Height() != wantViewportHeight {
+			u, _ = model.Update(tea.WindowSizeMsg{Width: 96, Height: 24 + (wantViewportHeight - model.viewport.Height())})
+			model = u.(*Model)
+		}
+		model.resetConversationView()
+		baseBlock := NewMainACPTurnBlock("active-cmd-turn")
+		baseBlock.Status = "running"
+		baseBlock.UpdateToolWithMeta(
+			"call-run-cmd",
+			surfaceToolRunCommand,
+			"printf lines",
+			initialToolOutput,
+			false,
+			false,
+			ToolUpdateMeta{Terminal: true, OutputTerminal: true},
+		)
+		model.doc.Append(baseBlock)
+		model.markViewportStructureDirty()
+		model.syncViewportContent()
+		baseLines := len(model.viewportStyledLines)
+		needed := (targetTotalLines - 4) - baseLines
+		model.resetConversationView()
+		if needed > 0 {
+			var code strings.Builder
+			code.WriteString("```text\n")
+			// Fenced code block adds 0-2 padding rows depending on theme; measure exact lines below.
+			for i := range needed {
+				fmt.Fprintf(&code, "hist-%03d\n", i)
+			}
+			code.WriteString("```")
+			hb := NewMainACPTurnBlock("hist-turn")
+			hb.Status = "completed"
+			hb.ReplaceFinalStreamEvent(SEAssistant, code.String(), narrativeSourceIdentity{})
+			model.doc.Append(hb)
+		}
+		model.doc.Append(baseBlock)
+		model.markViewportStructureDirty()
+		model.syncViewportContent()
+		delta := len(model.viewportStyledLines) - (targetTotalLines - 4)
+		if delta != 0 {
+			model.resetConversationView()
+			lines := needed - delta
+			var code strings.Builder
+			code.WriteString("```text\n")
+			for i := range lines {
+				fmt.Fprintf(&code, "hist-%03d\n", i)
+			}
+			code.WriteString("```")
+			hb := NewMainACPTurnBlock("hist-turn")
+			hb.Status = "completed"
+			hb.ReplaceFinalStreamEvent(SEAssistant, code.String(), narrativeSourceIdentity{})
+			model.doc.Append(hb)
+			model.doc.Append(baseBlock)
+			model.markViewportStructureDirty()
+			model.syncViewportContent()
+		}
+		model.mainTimelineTailID = baseBlock.BlockID()
+		model.liveTurn.Active = true
+		model.viewport.GotoBottom()
+		model.refreshViewportFollowStateFromOffset()
+		_ = model.View()
+		copiedPtr = &copied
+	}
+	if got, want := len(model.viewportStyledLines), targetTotalLines-4; got != want {
+		t.Fatalf("initial lines = %d, want %d", got, want)
+	}
+	initialOffset := model.viewport.YOffset()
+
+	// Grow RunCommand from 1 line to 5 lines through production TranscriptEventsMsg + frameTicks.
+	now := time.Now()
+	u, _ := model.Update(TranscriptEventsMsg{Events: []TranscriptEvent{{
+		Kind:                  TranscriptEventTool,
+		Scope:                 ACPProjectionMain,
+		TurnID:                "active-cmd-turn",
+		ToolCallID:            "call-run-cmd",
+		ToolName:              surfaceToolRunCommand,
+		ToolArgs:              "printf lines",
+		ToolOutput:            expandedToolOutput,
+		ToolTerminal:          true,
+		ToolOutputTerminal:    true,
+		ToolOutputReplacement: true,
+	}}})
+	model = u.(*Model)
+	u, _ = model.Update(frameTickMsg{kind: frameTickRenderDrain, at: now})
+	model = u.(*Model)
+	u, _ = model.Update(frameTickMsg{kind: frameTickViewportSync, at: now})
+	model = u.(*Model)
+	_ = model.View()
+
+	if !model.isViewportFollowTail() || !model.viewportContentStale {
+		t.Fatalf("expected followTail=true and viewportContentStale=true, got follow=%v stale=%v",
+			model.isViewportFollowTail(), model.viewportContentStale)
+	}
+	if got := len(model.viewportStyledLines); got != targetTotalLines {
+		t.Fatalf("expanded lines = %d, want %d", got, targetTotalLines)
+	}
+	wantOffset := targetTotalLines - wantViewportHeight
+	if got := model.viewportVisibleOffset(); got != wantOffset {
+		t.Fatalf("visible offset = %d, want %d", got, wantOffset)
+	}
+	if got := model.viewport.YOffset(); got != initialOffset {
+		t.Fatalf("stale underlying viewport YOffset = %d, want %d", got, initialOffset)
+	}
+	return model, copiedPtr, wantOffset
+}
+
+func TestViewportMouseSelectionWhenFollowingTailWithStaleContent(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		totalLines     int
+		wantOffset     int
+		staleRawOffset int
+	}{
+		{name: "history_22_offset_4", totalLines: 22, wantOffset: 4, staleRawOffset: 0},
+		{name: "history_100_offset_82", totalLines: 100, wantOffset: 82, staleRawOffset: 78},
+	} {
+		t.Run(tc.name+"/click_in_place_does_not_copy_or_jump", func(t *testing.T) {
+			m, copied, wantOffset := setupStaleFollowTailRunCommandModel(t, tc.totalLines)
+			if wantOffset != tc.wantOffset || m.viewport.YOffset() != tc.staleRawOffset {
+				t.Fatalf("offsets = visible:%d raw:%d, want visible:%d raw:%d",
+					wantOffset, m.viewport.YOffset(), tc.wantOffset, tc.staleRawOffset)
+			}
+
+			fourthLine := slices.IndexFunc(m.viewportPlainLines, func(line string) bool {
+				return strings.Contains(line, "fourth")
+			})
+			if fourthLine < 0 {
+				t.Fatalf("fourth line missing: %#v", m.viewportPlainLines)
+			}
+			colIdx := strings.Index(m.viewportPlainLines[fourthLine], "fourth")
+			clickX := m.mainColumnX() + tuikit.GutterNarrative + displayColumns(m.viewportPlainLines[fourthLine][:colIdx]) + 2
+			clickY := fourthLine - wantOffset
+
+			// Pure Model.Update mouse press + release in place (no PgUp beforehand).
+			u, pressCmd := m.Update(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: clickX, Y: clickY}))
+			m = u.(*Model)
+			runTestClipboardCmd(pressCmd)
+			if got := m.viewportVisibleOffset(); got != wantOffset {
+				t.Errorf("visible offset jumped on MouseClickMsg: got %d, want %d", got, wantOffset)
+			}
+
+			u, releaseCmd := m.Update(tea.MouseReleaseMsg(tea.Mouse{Button: tea.MouseLeft, X: clickX, Y: clickY}))
+			m = u.(*Model)
+			runTestClipboardCmd(releaseCmd)
+			if len(*copied) != 0 {
+				t.Errorf("in-place click on fourth mistakenly copied clipboard text: %#v", *copied)
+			}
+			if got := m.viewportVisibleOffset(); got != wantOffset {
+				t.Errorf("visible offset after release = %d, want %d", got, wantOffset)
+			}
+			if !m.isViewportFollowTail() {
+				t.Errorf("expected follow-tail to remain active after in-place click at bottom, state=%v", m.viewportFollowState)
+			}
+		})
+
+		t.Run(tc.name+"/drag_select_fourth_copies_fourth", func(t *testing.T) {
+			m, copied, wantOffset := setupStaleFollowTailRunCommandModel(t, tc.totalLines)
+			fourthLine := slices.IndexFunc(m.viewportPlainLines, func(line string) bool {
+				return strings.Contains(line, "fourth")
+			})
+			if fourthLine < 0 {
+				t.Fatalf("fourth line missing: %#v", m.viewportPlainLines)
+			}
+			lineText := m.viewportPlainLines[fourthLine]
+			colIdx := strings.Index(lineText, "fourth")
+			startX := m.mainColumnX() + tuikit.GutterNarrative + displayColumns(lineText[:colIdx])
+			endX := startX + displayColumns("fourth")
+			dragY := fourthLine - wantOffset
+
+			u, pressCmd := m.Update(tea.MouseClickMsg(tea.Mouse{Button: tea.MouseLeft, X: startX, Y: dragY}))
+			m = u.(*Model)
+			runTestClipboardCmd(pressCmd)
+			if got := m.viewportVisibleOffset(); got != wantOffset {
+				t.Errorf("visible offset jumped on drag press: got %d, want %d", got, wantOffset)
+			}
+
+			u, motionCmd := m.Update(tea.MouseMotionMsg(tea.Mouse{Button: tea.MouseLeft, X: endX, Y: dragY}))
+			m = u.(*Model)
+			runTestClipboardCmd(motionCmd)
+			if got := m.viewportVisibleOffset(); got != wantOffset {
+				t.Errorf("visible offset jumped on drag motion: got %d, want %d", got, wantOffset)
+			}
+
+			u, releaseCmd := m.Update(tea.MouseReleaseMsg(tea.Mouse{Button: tea.MouseLeft, X: endX, Y: dragY}))
+			m = u.(*Model)
+			runTestClipboardCmd(releaseCmd)
+			if len(*copied) != 1 || (*copied)[0] != "fourth" {
+				t.Errorf("drag-select fourth copied %#v, want [\"fourth\"]", *copied)
+			}
+			if got := m.viewportVisibleOffset(); got != wantOffset {
+				t.Errorf("visible offset after drag release = %d, want %d", got, wantOffset)
+			}
+		})
 	}
 }

@@ -2,12 +2,15 @@ package tuiapp
 
 import (
 	"iter"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
 
@@ -155,19 +158,17 @@ func cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(streamKey, blockID, st
 	if len(rows) == 0 {
 		return nil, 1, false
 	}
-	endsWithList, endsWithNestedList := streamingMarkdownTrailingListState(stableRaw)
+	meta := analyzeStreamingMarkdownChunk(stableRaw)
 	storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
-		blockID:            blockID,
-		width:              width,
-		themeKey:           themeKey,
-		role:               roleStyle,
-		rendererVersion:    streamingNarrativeRendererVersion,
-		stableRaw:          stableRaw,
-		rolePrefix:         rolePrefix,
-		renderedRows:       cloneRenderedRows(rows),
-		hasLinkRefDef:      containsMarkdownLinkRefDefinition(stableRaw),
-		endsWithList:       endsWithList,
-		endsWithNestedList: endsWithNestedList,
+		blockID:               blockID,
+		width:                 width,
+		themeKey:              themeKey,
+		role:                  roleStyle,
+		rendererVersion:       streamingNarrativeRendererVersion,
+		stableRaw:             stableRaw,
+		rolePrefix:            rolePrefix,
+		renderedRows:          cloneRenderedRows(rows),
+		streamingMarkdownMeta: meta,
 	})
 	return rows, 1, false
 }
@@ -210,27 +211,32 @@ func extendStreamingNarrativePrefixRows(
 	}
 	if strings.TrimSpace(deltaRaw) == "" {
 		storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
-			blockID:            blockID,
-			width:              width,
-			themeKey:           themeKey,
-			role:               roleStyle,
-			rendererVersion:    streamingNarrativeRendererVersion,
-			stableRaw:          stableRaw,
-			rolePrefix:         rolePrefix,
-			renderedRows:       cloneRenderedRows(prev.renderedRows),
-			hasLinkRefDef:      prev.hasLinkRefDef,
-			endsWithList:       prev.endsWithList,
-			endsWithNestedList: prev.endsWithNestedList,
+			blockID:               blockID,
+			width:                 width,
+			themeKey:              themeKey,
+			role:                  roleStyle,
+			rendererVersion:       streamingNarrativeRendererVersion,
+			stableRaw:             stableRaw,
+			rolePrefix:            rolePrefix,
+			renderedRows:          cloneRenderedRows(prev.renderedRows),
+			streamingMarkdownMeta: prev.streamingMarkdownMeta,
 		})
 		return prev.renderedRows, 0, true, true
 	}
-	if prev.hasLinkRefDef || containsMarkdownLinkRefDefinition(deltaRaw) {
+	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList || prev.endsWithNestedList {
 		return nil, 0, false, false
 	}
 	if startsWithDefinitionListMarker(deltaRaw) {
 		return nil, 0, false, false
 	}
-	if prev.endsWithNestedList || (prev.endsWithList && startsWithListOrIndentedContinuation(deltaRaw)) {
+	if prev.endsWithList && startsWithListOrIndentedContinuation(deltaRaw) {
+		return nil, 0, false, false
+	}
+	if prev.endsWithIndentedCode && isMarkdownIndentedLine(firstNonEmptyLine(deltaRaw)) {
+		return nil, 0, false, false
+	}
+	deltaMeta := analyzeStreamingMarkdownChunk(deltaRaw)
+	if deltaMeta.hasLinkRefDef {
 		return nil, 0, false, false
 	}
 	if observeGlamour != nil {
@@ -251,26 +257,37 @@ func extendStreamingNarrativePrefixRows(
 		PreWrapped: true,
 	})
 	rows = append(rows, deltaRows...)
-	endsWithList, endsWithNestedList := streamingMarkdownTrailingListState(deltaRaw)
+	deltaMeta.hasLinkRefDef = false
 	storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
-		blockID:            blockID,
-		width:              width,
-		themeKey:           themeKey,
-		role:               roleStyle,
-		rendererVersion:    streamingNarrativeRendererVersion,
-		stableRaw:          stableRaw,
-		rolePrefix:         rolePrefix,
-		renderedRows:       cloneRenderedRows(rows),
-		hasLinkRefDef:      false,
-		endsWithList:       endsWithList,
-		endsWithNestedList: endsWithNestedList,
+		blockID:               blockID,
+		width:                 width,
+		themeKey:              themeKey,
+		role:                  roleStyle,
+		rendererVersion:       streamingNarrativeRendererVersion,
+		stableRaw:             stableRaw,
+		rolePrefix:            rolePrefix,
+		renderedRows:          cloneRenderedRows(rows),
+		streamingMarkdownMeta: deltaMeta,
 	})
 	return rows, 1, false, true
 }
 
-var markdownLinkRefParser = goldmark.New(
-	goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
-).Parser()
+type streamingMarkdownMeta struct {
+	hasLinkRefDef         bool
+	endsWithList          bool
+	endsWithNestedList    bool
+	endsWithDefList       bool
+	endsWithIndentedCode  bool
+	endsWithUnclosedBlock bool
+}
+
+var (
+	markdownLinkRefParser = goldmark.New(
+		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+	).Parser()
+	markdownHTMLType1OpenRegexp  = regexp.MustCompile(`(?i)^[ ]{0,3}<(script|pre|style|textarea)(?:\s.*|>.*|/>.*|)(?:\r\n|\n)?$`)
+	markdownHTMLType1CloseRegexp = regexp.MustCompile(`(?i)</(?:script|pre|style|textarea)>`)
+)
 
 func markdownIndentColumns(line string) (cols int, idx int) {
 	for idx < len(line) {
@@ -319,6 +336,120 @@ func markdownFenceUpdate(line string, fenceChar byte, fenceLen int) (byte, int, 
 	return fenceChar, fenceLen, false
 }
 
+// markdownHTMLBlockUpdate tracks CommonMark / Goldmark HTML block types 1-5,
+// which can span blank lines until their closing sequence appears.
+func markdownHTMLBlockUpdate(line string, htmlBlockType int) int {
+	if htmlBlockType != 0 {
+		if markdownHTMLBlockCloses(line, htmlBlockType) {
+			return 0
+		}
+		return htmlBlockType
+	}
+	spaces := 0
+	for spaces < len(line) && spaces < 4 && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces >= 4 || spaces >= len(line) || line[spaces] != '<' {
+		return 0
+	}
+	rest := line[spaces:]
+	opened := 0
+	switch {
+	case strings.HasPrefix(rest, "<!--"):
+		opened = 2
+	case strings.HasPrefix(rest, "<?"):
+		opened = 3
+	case strings.HasPrefix(rest, "<![CDATA["):
+		opened = 5
+	case len(rest) >= 3 && rest[1] == '!' && rest[2] >= 'A' && rest[2] <= 'Z':
+		opened = 4
+	case markdownHTMLType1OpenRegexp.MatchString(line):
+		opened = 1
+	}
+	if opened == 0 {
+		return 0
+	}
+	if markdownHTMLBlockCloses(line, opened) {
+		return 0
+	}
+	return opened
+}
+
+func markdownHTMLBlockCloses(line string, htmlBlockType int) bool {
+	switch htmlBlockType {
+	case 1:
+		return markdownHTMLType1CloseRegexp.MatchString(line)
+	case 2:
+		return strings.Contains(line, "-->")
+	case 3:
+		return strings.Contains(line, "?>")
+	case 4:
+		return strings.IndexByte(line, '>') >= 0
+	case 5:
+		return strings.Contains(line, "]]>")
+	default:
+		return false
+	}
+}
+
+func streamingMarkdownEndsInsideOpenBlock(raw string) bool {
+	fenceChar := byte(0)
+	fenceLen := 0
+	htmlBlockType := 0
+	for segment := range strings.Lines(raw) {
+		if htmlBlockType != 0 {
+			htmlBlockType = markdownHTMLBlockUpdate(segment, htmlBlockType)
+		} else if fenceChar != 0 {
+			fenceChar, fenceLen, _ = markdownFenceUpdate(segment, fenceChar, fenceLen)
+		} else if strings.TrimSpace(segment) != "" {
+			var toggled bool
+			fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, 0, 0)
+			if !toggled {
+				htmlBlockType = markdownHTMLBlockUpdate(segment, 0)
+			}
+		}
+	}
+	return fenceChar != 0 || htmlBlockType != 0
+}
+
+func analyzeStreamingMarkdownChunk(raw string) streamingMarkdownMeta {
+	pc := parser.NewContext()
+	doc := markdownLinkRefParser.Parse(text.NewReader([]byte(raw)), parser.WithContext(pc))
+	meta := streamingMarkdownMeta{
+		hasLinkRefDef:         len(pc.References()) > 0,
+		endsWithUnclosedBlock: streamingMarkdownEndsInsideOpenBlock(raw),
+	}
+	last := doc.LastChild()
+	if last == nil {
+		return meta
+	}
+	switch typed := last.(type) {
+	case *ast.List:
+		meta.endsWithList = true
+		meta.endsWithNestedList = astNodeContainsNestedList(typed)
+	case *extast.DefinitionList:
+		meta.endsWithDefList = true
+	case *ast.CodeBlock:
+		meta.endsWithIndentedCode = true
+	}
+	return meta
+}
+
+func astNodeContainsNestedList(root *ast.List) bool {
+	nested := false
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering || node == root {
+			return ast.WalkContinue, nil
+		}
+		if _, ok := node.(*ast.List); ok {
+			nested = true
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return nested
+}
+
 func containsMarkdownLinkRefDefinition(raw string) bool {
 	if !strings.Contains(raw, "]:") {
 		return false
@@ -347,25 +478,33 @@ func startsWithDefinitionListMarker(raw string) bool {
 }
 
 func isMarkdownIndentedLine(line string) bool {
-	return strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "  ")
+	cols, _ := markdownIndentColumns(line)
+	return cols >= 1
 }
 
 func isMarkdownListMarkerLine(line string) bool {
 	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 || len(trimmed) < 2 {
+	if len(line)-len(trimmed) > 3 || len(trimmed) == 0 {
 		return false
 	}
 	switch trimmed[0] {
 	case '-', '*', '+':
-		return trimmed[1] == ' ' || trimmed[1] == '\t'
+		if len(trimmed) == 1 {
+			return true
+		}
+		return trimmed[1] == ' ' || trimmed[1] == '\t' || trimmed[1] == '\r' || trimmed[1] == '\n'
 	}
 	if trimmed[0] >= '0' && trimmed[0] <= '9' {
 		i := 0
 		for i < len(trimmed) && i < 9 && trimmed[i] >= '0' && trimmed[i] <= '9' {
 			i++
 		}
-		if i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && (trimmed[i+1] == ' ' || trimmed[i+1] == '\t') {
-			return true
+		if i > 0 && i < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') {
+			if i+1 == len(trimmed) {
+				return true
+			}
+			next := trimmed[i+1]
+			return next == ' ' || next == '\t' || next == '\r' || next == '\n'
 		}
 	}
 	return false
@@ -377,52 +516,6 @@ func startsWithListOrIndentedContinuation(raw string) bool {
 		return false
 	}
 	return isMarkdownIndentedLine(line) || isMarkdownListMarkerLine(line)
-}
-
-func streamingMarkdownTrailingListState(raw string) (endsWithList bool, endsWithNestedList bool) {
-	fenceChar := byte(0)
-	fenceLen := 0
-	atBlockStart := true
-	for segment := range strings.Lines(raw) {
-		trimmed := strings.TrimSpace(segment)
-		if fenceChar == 0 && trimmed == "" {
-			atBlockStart = true
-			continue
-		}
-		prevFence := fenceChar
-		var toggled bool
-		fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, fenceChar, fenceLen)
-		if toggled {
-			if prevFence == 0 && atBlockStart && !isMarkdownIndentedLine(segment) {
-				endsWithList = false
-				endsWithNestedList = false
-			}
-			atBlockStart = false
-			continue
-		}
-		if fenceChar != 0 {
-			continue
-		}
-		if atBlockStart {
-			if isMarkdownListMarkerLine(segment) {
-				if isMarkdownIndentedLine(segment) && endsWithList {
-					endsWithNestedList = true
-				} else {
-					endsWithList = true
-					endsWithNestedList = false
-				}
-			} else if endsWithList && isMarkdownIndentedLine(segment) {
-				endsWithNestedList = true
-			} else {
-				endsWithList = false
-				endsWithNestedList = false
-			}
-			atBlockStart = false
-		} else if endsWithList && isMarkdownIndentedLine(segment) && isMarkdownListMarkerLine(segment) {
-			endsWithNestedList = true
-		}
-	}
-	return endsWithList, endsWithNestedList
 }
 
 func storeStreamingNarrativeCacheEntry(streamKey string, entry streamingNarrativeCacheEntry) {
@@ -533,7 +626,7 @@ func splitStableStreamingMarkdownContinuation(raw string, hasStablePrefix bool) 
 		return "", raw
 	}
 	lastBoundary := 0
-	for boundary := range streamingMarkdownBoundaries(raw[:streamingStableTailCutoff(raw)]) {
+	for boundary := range streamingMarkdownBoundariesBefore(raw, streamingStableTailCutoff(raw)) {
 		lastBoundary = boundary
 	}
 	if strings.TrimSpace(raw[:lastBoundary]) == "" {
@@ -542,38 +635,74 @@ func splitStableStreamingMarkdownContinuation(raw string, hasStablePrefix bool) 
 	return raw[:lastBoundary], raw[lastBoundary:]
 }
 
-// streamingMarkdownBoundaries yields complete blank line ends outside fences.
+// streamingMarkdownBoundaries yields complete blank-line ends outside fenced
+// code blocks and multi-line HTML blocks (Types 1-5) where the next non-blank
+// line does not continue an indented construct or definition list.
 func streamingMarkdownBoundaries(raw string) iter.Seq[int] {
+	return streamingMarkdownBoundariesBefore(raw, len(raw))
+}
+
+func streamingMarkdownBoundariesBefore(raw string, limit int) iter.Seq[int] {
+	if limit > len(raw) {
+		limit = len(raw)
+	}
 	return func(yield func(int) bool) {
 		offset := 0
 		fenceChar := byte(0)
 		fenceLen := 0
-		for segment := range strings.Lines(raw) {
+		htmlBlockType := 0
+		cachedLookaheadEnd := -1
+		cachedLookaheadSafe := true
+		for segment := range strings.Lines(raw[:limit]) {
 			if !strings.HasSuffix(segment, "\n") {
 				return
 			}
 			trimmed := strings.TrimSpace(segment)
-			if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-				ch := trimmed[0]
-				count := 1
-				for count < len(trimmed) && trimmed[count] == ch {
-					count++
-				}
-				if count >= 3 {
-					if fenceChar == 0 {
-						fenceChar = ch
-						fenceLen = count
-					} else if ch == fenceChar && count >= fenceLen && strings.TrimSpace(trimmed[count:]) == "" {
-						fenceChar = 0
-					}
+			if htmlBlockType != 0 {
+				htmlBlockType = markdownHTMLBlockUpdate(segment, htmlBlockType)
+			} else if fenceChar != 0 {
+				fenceChar, fenceLen, _ = markdownFenceUpdate(segment, fenceChar, fenceLen)
+			} else if trimmed != "" {
+				var toggled bool
+				fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, 0, 0)
+				if !toggled {
+					htmlBlockType = markdownHTMLBlockUpdate(segment, 0)
 				}
 			}
 			offset += len(segment)
-			if fenceChar == 0 && trimmed == "" && !yield(offset) {
-				return
+			if fenceChar == 0 && htmlBlockType == 0 && trimmed == "" {
+				if !streamingMarkdownBoundarySafeBeforeNextBlock(raw, offset, &cachedLookaheadEnd, &cachedLookaheadSafe) {
+					continue
+				}
+				if !yield(offset) {
+					return
+				}
 			}
 		}
 	}
+}
+
+func streamingMarkdownBoundarySafeBeforeNextBlock(raw string, offset int, cachedEnd *int, cachedSafe *bool) bool {
+	if offset < *cachedEnd {
+		return *cachedSafe
+	}
+	pos := offset
+	for pos < len(raw) {
+		end := len(raw)
+		if nl := strings.IndexByte(raw[pos:], '\n'); nl >= 0 {
+			end = pos + nl + 1
+		}
+		line := raw[pos:end]
+		if strings.TrimSpace(line) != "" {
+			*cachedEnd = end
+			*cachedSafe = !isMarkdownIndentedLine(line) && !startsWithDefinitionListMarker(line)
+			return *cachedSafe
+		}
+		pos = end
+	}
+	*cachedEnd = len(raw)
+	*cachedSafe = true
+	return true
 }
 
 // A cut can leave enough non-leading tail runes only at or before this point.

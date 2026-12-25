@@ -749,3 +749,323 @@ func TestStreamingMarkdownLinkRefDefinitionsInContainersAndMultiline(t *testing.
 		t.Fatal("code blocks with ']:' marked hasLinkRefDef=true and lost incremental optimization")
 	}
 }
+
+func runProductionStreamingMarkdownPipeline(t *testing.T, chunks []string) (string, []string, string) {
+	t.Helper()
+	m := NewModel(Config{
+		NoAnimation:  true,
+		ColorProfile: colorprofile.TrueColor,
+	})
+	m.theme = tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	m.themeCacheKey = ""
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 104, Height: 80})
+	m = u.(*Model)
+
+	now := time.Now()
+	for _, chunk := range chunks {
+		u, _ = m.Update(TranscriptEventsMsg{Events: []TranscriptEvent{{
+			Kind:          TranscriptEventNarrative,
+			NarrativeKind: TranscriptNarrativeAssistant,
+			Scope:         ACPProjectionMain,
+			ScopeID:       "prod-stream-parity",
+			TurnID:        "prod-stream-turn",
+			MessageID:     "prod-stream-msg",
+			Actor:         "assistant",
+			Text:          chunk,
+			Final:         false,
+		}}})
+		m = u.(*Model)
+		now = now.Add(time.Second)
+		u, _ = m.Update(frameTickMsg{kind: frameTickRenderDrain, at: now})
+		m = u.(*Model)
+		for range 128 {
+			if !m.hasImmediateStreamSmoothingWork() {
+				break
+			}
+			now = now.Add(time.Second)
+			u, _ = m.Update(frameTickMsg{kind: frameTickStreamSmoothing, at: now})
+			m = u.(*Model)
+		}
+		if m.hasImmediateStreamSmoothingWork() {
+			t.Fatal("stream smoothing did not drain via frameTickStreamSmoothing")
+		}
+		now = now.Add(time.Second)
+		u, _ = m.Update(frameTickMsg{kind: frameTickViewportSync, at: now})
+		m = u.(*Model)
+		_ = m.View()
+	}
+
+	view := m.View().Content
+	plain := append([]string(nil), m.viewportPlainLines...)
+	block := requireMainACPTurnBlockForTest(t, m)
+	stable := ""
+	for _, ev := range block.Events {
+		if ev.Kind == SEAssistant && ev.ActiveBuffer != nil {
+			stable = ev.ActiveBuffer.stablePrefixRaw
+		}
+	}
+	return view, plain, stable
+}
+
+func TestProductionStreamingMarkdownBatchedMatchesFullPrefixView(t *testing.T) {
+	const longTail = "Trailing unpromoted raw tail text with enough ordinary words so that preceding Markdown blocks definitely cross the ninety-six rune stable promotion cutoff and exceed initial two-tail promotion threshold easily."
+	const midTail = "Intermediate streaming suffix carrying enough ordinary characters and words so that the first batch exceeds two hundred runes and promotes the earlier blank-line boundary before the second batch arrives."
+
+	cases := []struct {
+		name               string
+		batches            []string
+		wantFirstPromoted  string
+		forbidFirstPromote string
+		wantPromotedSub    string
+		wantPlainSub       []string
+		forbidPlainSub     []string
+		checkEveryPrefix   bool
+	}{
+		{
+			name: "ordered_list_interrupting_paragraph",
+			batches: []string{
+				"Intro\n1. one\n\n1. **second** " + midTail,
+				"\n\n" + longTail,
+			},
+			wantPromotedSub: "1. **second**",
+			wantPlainSub:    []string{"1. one", "2. second"},
+			forbidPlainSub:  []string{"1. second", "**second**"},
+		},
+		{
+			name: "unordered_list_interrupting_paragraph_indented_continuation",
+			batches: []string{
+				"Intro\n- one\n\n  **second** " + midTail,
+				"\n\n" + longTail,
+			},
+			wantPromotedSub: "**second**",
+			wantPlainSub:    []string{"one", "second"},
+			forbidPlainSub:  []string{"**second**"},
+		},
+		{
+			name: "definition_list_indented_and_marker_continuation",
+			batches: []string{
+				"Term\n: one\n\n  **second** " + midTail,
+				"\n\n: **third**\n\n" + longTail,
+			},
+			wantPromotedSub: ": **third**",
+			wantPlainSub:    []string{"Term", "one", "second", "third"},
+			forbidPlainSub:  []string{"**second**", "**third**"},
+		},
+		{
+			name: "list_interrupting_paragraph_indented_link_ref_def",
+			batches: []string{
+				"See [docs][ref].\n1. one\n\n    [ref]: https://example.com/a\n    **second** " + midTail,
+				"\n\n" + longTail,
+			},
+			wantPromotedSub: "**second**",
+			wantPlainSub:    []string{"https://example.com/a", "second"},
+			forbidPlainSub:  []string{"**second**", "[ref]:"},
+		},
+		{
+			name: "fenced_code_4space_fake_close",
+			batches: []string{
+				"Intro paragraph.\n\n```text\nfirst line\n    ```\n\n**second** " + midTail,
+				"\n\n```\n\nAfter code.\n\n" + longTail,
+			},
+			wantPromotedSub:  "After code.",
+			wantPlainSub:     []string{"first line", "**second**", "After code."},
+			checkEveryPrefix: true,
+		},
+		{
+			name: "fenced_code_tab_fake_close",
+			batches: []string{
+				"Intro paragraph.\n\n```text\nfirst line\n\t```\n\n**second** " + midTail,
+				"\n\n```\n\nAfter code.\n\n" + longTail,
+			},
+			wantPromotedSub:  "After code.",
+			wantPlainSub:     []string{"first line", "**second**", "After code."},
+			checkEveryPrefix: true,
+		},
+		{
+			name: "fenced_code_invalid_backtick_info_and_true_close",
+			batches: []string{
+				"Intro paragraph.\n\n```go `invalid`\n\n**bold after invalid** " + midTail,
+				"\n\n```text\ninside fence\n   ```   \n\n**bold after true close**\n\n" + longTail,
+			},
+			wantFirstPromoted: "```go `invalid`",
+			wantPromotedSub:   "**bold after true close**",
+			wantPlainSub:      []string{"bold after invalid", "inside fence", "bold after true close"},
+			forbidPlainSub:    []string{"**bold after invalid**", "**bold after true close**"},
+			checkEveryPrefix:  true,
+		},
+		{
+			name: "cross_block_html_comment",
+			batches: []string{
+				"Intro paragraph.\n\n<!-- hidden start\n\nsecret middle line " + midTail,
+				"\n\nhidden end -->\n\nVisible **after**.\n\n" + longTail,
+			},
+			forbidFirstPromote: "<!-- hidden start",
+			wantPromotedSub:    "Visible **after**.",
+			wantPlainSub:       []string{"Intro paragraph.", "Visible after."},
+			forbidPlainSub:     []string{"secret middle line", "hidden end -->", "**after**"},
+			checkEveryPrefix:   true,
+		},
+		{
+			name: "indented_fenced_code_inside_list",
+			batches: []string{
+				"1. item one\n\n    ```text\n    code line one\n\n    **still code** " + midTail,
+				"\n    ```\n\nAfter list.\n\n" + longTail,
+			},
+			wantPromotedSub:  "After list.",
+			wantPlainSub:     []string{"code line one", "**still code**", "After list."},
+			checkEveryPrefix: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearGlamourCache()
+			if tc.checkEveryPrefix {
+				for end := 1; end < len(tc.batches); end++ {
+					prefixBatches := tc.batches[:end]
+					clearGlamourCache()
+					gotView, gotPlain, gotPrefixStable := runProductionStreamingMarkdownPipeline(t, prefixBatches)
+					clearGlamourCache()
+					wantView, wantPlain, _ := runProductionStreamingMarkdownPipeline(t, []string{strings.Join(prefixBatches, "")})
+					if end == 1 && tc.wantFirstPromoted != "" && !strings.Contains(gotPrefixStable, tc.wantFirstPromoted) {
+						t.Fatalf("first batch did not promote %q: stable=%q", tc.wantFirstPromoted, gotPrefixStable)
+					}
+					if end == 1 && tc.forbidFirstPromote != "" && strings.Contains(gotPrefixStable, tc.forbidFirstPromote) {
+						t.Fatalf("first batch prematurely promoted %q: stable=%q", tc.forbidFirstPromote, gotPrefixStable)
+					}
+					if !slices.Equal(gotPlain, wantPlain) {
+						t.Fatalf("intermediate prefix %d plain diverged:\n--- got ---\n%s\n--- want ---\n%s",
+							end, strings.Join(gotPlain, "\n"), strings.Join(wantPlain, "\n"))
+					}
+					if gotView != wantView {
+						t.Fatalf("intermediate prefix %d View() diverged:\n--- got ---\n%s\n--- want ---\n%s",
+							end, ansi.Strip(gotView), ansi.Strip(wantView))
+					}
+				}
+			}
+
+			clearGlamourCache()
+			gotView, gotPlain, gotStable := runProductionStreamingMarkdownPipeline(t, tc.batches)
+			clearGlamourCache()
+			wantView, wantPlain, wantStable := runProductionStreamingMarkdownPipeline(t, []string{strings.Join(tc.batches, "")})
+
+			if !strings.Contains(gotStable, tc.wantPromotedSub) {
+				t.Fatalf("expected %q to be promoted into stable prefix, got stable=%q", tc.wantPromotedSub, gotStable)
+			}
+			if gotStable != wantStable {
+				t.Fatalf("stable prefix diverged:\n got=%q\nwant=%q", gotStable, wantStable)
+			}
+			if !slices.Equal(gotPlain, wantPlain) {
+				t.Fatalf("batched plain lines diverged from full prefix:\n--- got ---\n%s\n--- want ---\n%s",
+					strings.Join(gotPlain, "\n"), strings.Join(wantPlain, "\n"))
+			}
+			if gotView != wantView {
+				t.Fatalf("batched View() diverged from full prefix:\n--- got ---\n%s\n--- want ---\n%s",
+					ansi.Strip(gotView), ansi.Strip(wantView))
+			}
+
+			joinedPlain := strings.Join(gotPlain, "\n")
+			for _, sub := range tc.wantPlainSub {
+				if !strings.Contains(joinedPlain, sub) {
+					t.Fatalf("rendered plain output missing %q:\n%s", sub, joinedPlain)
+				}
+			}
+			for _, sub := range tc.forbidPlainSub {
+				if strings.Contains(joinedPlain, sub) {
+					t.Fatalf("rendered plain output unexpectedly contained %q:\n%s", sub, joinedPlain)
+				}
+			}
+		})
+	}
+}
+
+func TestStreamingMarkdownBoundariesCommonMarkFencesAndHTMLBlocks(t *testing.T) {
+	collect := func(raw string) []int {
+		var out []int
+		for b := range streamingMarkdownBoundaries(raw) {
+			out = append(out, b)
+		}
+		return out
+	}
+
+	// Literal tab and 4-space fences must not close an open fence; only a valid
+	// <4-column fence closes it.
+	raw := "Intro\n\n```text\nline1\n\t```\n\n**still code**\n    ```\n\n   ```   \n\nAfter.\n\n"
+	boundaries := collect(raw)
+	if len(boundaries) != 3 {
+		t.Fatalf("boundaries = %v, want 3 (after Intro, after true close, after After)", boundaries)
+	}
+	if got := raw[:boundaries[0]]; got != "Intro\n\n" {
+		t.Fatalf("boundary[0] prefix = %q, want %q", got, "Intro\n\n")
+	}
+	if got := raw[:boundaries[1]]; !strings.HasSuffix(got, "   ```   \n\n") {
+		t.Fatalf("boundary[1] did not wait for true close: %q", got)
+	}
+
+	// Invalid backtick info string must not open a fence.
+	invalidInfo := "```go `bad`\n\n**bold**\n\n"
+	if got := collect(invalidInfo); len(got) != 2 {
+		t.Fatalf("invalid backtick info suppressed boundaries: %v", got)
+	}
+
+	// Multi-line HTML comment and <pre> block must not yield internal blank-line boundaries.
+	htmlComment := "Intro\n\n<!-- start\n\nhidden\n\nend -->\n\nAfter\n\n"
+	htmlBoundaries := collect(htmlComment)
+	if len(htmlBoundaries) != 3 || !strings.HasSuffix(htmlComment[:htmlBoundaries[1]], "end -->\n\n") {
+		t.Fatalf("HTML comment boundaries = %v (prefix1=%q)", htmlBoundaries, htmlComment[:htmlBoundaries[min(1, len(htmlBoundaries)-1)]])
+	}
+	singleLineComment := "<!-- one line -->\n\nAfter\n\n"
+	if got := collect(singleLineComment); len(got) != 2 {
+		t.Fatalf("single-line HTML comment suppressed boundaries: %v", got)
+	}
+	preBlock := "<pre>\nline1\n\nline2\n</pre>\n\nAfter\n\n"
+	if got := collect(preBlock); len(got) != 2 || !strings.HasSuffix(preBlock[:got[0]], "</pre>\n\n") {
+		t.Fatalf("<pre> HTML block boundaries = %v", got)
+	}
+}
+
+func TestStreamingMarkdownDirectCacheExtensionFallsBackOnInterruptingListsAndOpenBlocks(t *testing.T) {
+	clearGlamourCache()
+	theme := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	themeKey := themeRenderCacheKey(theme)
+	const width = 104
+
+	cases := []struct {
+		name   string
+		chunks []string
+	}{
+		{
+			name:   "ordered_list_interrupting_paragraph",
+			chunks: []string{"Intro\n1. one\n\n", "1. **second**\n\n"},
+		},
+		{
+			name:   "unordered_list_interrupting_paragraph_continuation",
+			chunks: []string{"Intro\n- one\n\n", "  **second**\n\n"},
+		},
+		{
+			name:   "definition_list_indented_continuation",
+			chunks: []string{"Term\n: one\n\n", "  **second**\n\n", ": **third**\n\n"},
+		},
+		{
+			name:   "list_interrupting_paragraph_indented_link_ref_def",
+			chunks: []string{"See [docs][ref].\n1. one\n\n", "    [ref]: https://example.com/a\n    **second**\n\n"},
+		},
+		{
+			name:   "unclosed_html_comment_prefix",
+			chunks: []string{"Intro.\n\n<!-- open comment\n\n", "hidden\n\nend -->\n\nVisible.\n\n"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := "direct-fallback-" + tc.name
+			var acc strings.Builder
+			for _, chunk := range tc.chunks {
+				acc.WriteString(chunk)
+				got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+				want := glamourNarrativeRowsWithThemeKey("blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey)
+				assertRenderedRowsVisuallyEqual(t, width, got, want)
+			}
+		})
+	}
+}
