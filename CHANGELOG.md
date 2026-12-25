@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.99.0](https://github.com/caelis-labs/caelis/compare/v0.98.1...v0.99.0) (2026-12-25)
+
+
+### Features
+
+* **config:** persist sparse model profiles and channel working windows ([fef59cd](https://github.com/caelis-labs/caelis/commit/fef59cd35456240da1702f6023b2bbf6ec19c028))
+* **models:** unify canonical model catalog and on-demand models.dev sync ([50370f2](https://github.com/caelis-labs/caelis/commit/50370f280a7e3b332536ca426c254c8810eefa3c))
+
+
+### Bug Fixes
+
+* **models:** gate audio input by declared model capabilities and transport support ([#480](https://github.com/caelis-labs/caelis/issues/480)) ([cc192a8](https://github.com/caelis-labs/caelis/commit/cc192a87825e4cbabd049dd1f80ed96fcd59355f))
+* **runtime:** unify background compaction on async_compact ([c6ddf45](https://github.com/caelis-labs/caelis/commit/c6ddf45a0951b6e648ced519abe8913c75028d15))
+
+
+### Performance Improvements
+
+* **tui:** optimize viewport sync, streaming markdown, and theme background rendering ([#483](https://github.com/caelis-labs/caelis/issues/483)) ([064b391](https://github.com/caelis-labs/caelis/commit/064b391040cf47ade4746090d89d165fe59507e8))
+
 ## [0.98.1](https://github.com/caelis-labs/caelis/compare/v0.98.0...v0.98.1) (2026-12-24)
 
 
