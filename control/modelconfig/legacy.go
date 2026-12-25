@@ -44,7 +44,7 @@ func RestoreSavedCapabilities(cfg Config) Config {
 // strictly enforced.
 func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config) Config {
 	api := FirstNonEmptyAPI(cfg.API, defaultAPIForEndpoint(cfg.Provider, cfg.BaseURL))
-	if api == "" || judgmentAPI(api) {
+	if cfg.CapabilitiesPinned || api == "" || judgmentAPI(api) {
 		return cfg
 	}
 	caps, known := lookupCatalogCapabilities(catalog, cfg.Provider, api, cfg.BaseURL, cfg.Model)
@@ -67,7 +67,7 @@ func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config
 		cfg.ReasoningMode = modelcatalog.ReasoningModeNone
 		if len(cfg.ReasoningLevels) > 0 || (cfg.ReasoningEffort != "" && cfg.ReasoningEffort != "none") {
 			cfg.ReasoningMode = modelcatalog.ReasoningModeEffort
-		} else if known {
+		} else if known && cfg.ReasoningLevels == nil {
 			cfg.ReasoningMode = caps.ReasoningMode
 			cfg.ReasoningLevels = modelcatalog.ReasoningLevelsFromCapabilities(caps)
 		}

@@ -355,12 +355,8 @@ func TestSessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool(t *
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("Memory initialized files: %v, %v", entries, err)
 	}
-	doc, err := configstore.New(root).Load()
-	if err != nil {
+	if _, err := configstore.New(root).Load(); err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(string(doc.Memory), "unknown_legacy_field") {
-		t.Fatal("opaque Memory configuration lost")
 	}
 }
 

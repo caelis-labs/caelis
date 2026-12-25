@@ -1,7 +1,6 @@
 package configstore
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -28,24 +27,21 @@ const SchemaVersionV2 = 2
 // delegation, and system-Agent fields exist only in the private legacy wire
 // document used by the one-way migration.
 type AppConfig struct {
-	PolicyRules           []toolpolicy.Rule           `json:"policy_rules,omitempty"`
-	Experimental          experimental.Values         `json:"experimental,omitempty"`
-	UI                    uipreferences.Preferences   `json:"ui,omitzero"`
-	SchemaVersion         int                         `json:"schema_version"`
-	ConfigurationRevision uint64                      `json:"configuration_revision,omitempty"`
-	Models                PersistedModelConfig        `json:"models,omitempty"`
-	ExternalAgents        controlagents.Configuration `json:"external_agents,omitempty"`
-	ModelProfiles         modelprofile.Configuration  `json:"model_profiles,omitempty"`
-	AgentBindings         agentbinding.Configuration  `json:"agent_bindings,omitempty"`
-	Sandbox               SandboxConfig               `json:"sandbox,omitempty"`
-	Runtime               RuntimeConfig               `json:"runtime,omitempty"`
-	Plugins               []PluginConfig              `json:"plugins,omitempty"`
-	PluginMarketplaces    []MarketplaceConfig         `json:"plugin_marketplaces,omitempty"`
-	MCPServers            mcpconfig.Servers           `json:"mcp_servers,omitempty"`
-	// Memory preserves retired configuration without interpreting or activating it.
-	// Remove when the supported configuration floor excludes Memory writers.
-	Memory         json.RawMessage              `json:"memory,omitempty"`
-	WorkspaceTrust workspacetrust.Configuration `json:"workspace_trust,omitempty"`
+	PolicyRules           []toolpolicy.Rule            `json:"policy_rules,omitempty"`
+	Experimental          experimental.Values          `json:"experimental,omitempty"`
+	UI                    uipreferences.Preferences    `json:"ui,omitzero"`
+	SchemaVersion         int                          `json:"schema_version"`
+	ConfigurationRevision uint64                       `json:"configuration_revision,omitempty"`
+	Models                PersistedModelConfig         `json:"models,omitempty"`
+	ExternalAgents        controlagents.Configuration  `json:"external_agents,omitempty"`
+	ModelProfiles         modelprofile.Configuration   `json:"model_profiles,omitempty"`
+	AgentBindings         agentbinding.Configuration   `json:"agent_bindings,omitempty"`
+	Sandbox               SandboxConfig                `json:"sandbox,omitempty"`
+	Runtime               RuntimeConfig                `json:"runtime,omitempty"`
+	Plugins               []PluginConfig               `json:"plugins,omitempty"`
+	PluginMarketplaces    []MarketplaceConfig          `json:"plugin_marketplaces,omitempty"`
+	MCPServers            mcpconfig.Servers            `json:"mcp_servers,omitempty"`
+	WorkspaceTrust        workspacetrust.Configuration `json:"workspace_trust,omitempty"`
 }
 
 // Validate checks the current persisted truth without reconstructing legacy
@@ -220,7 +216,6 @@ func NormalizeWithCatalog(doc AppConfig, catalog *modelcatalog.Store) AppConfig 
 	doc.Plugins = plugin.DedupeConfigs(doc.Plugins)
 	doc.PluginMarketplaces = plugin.DedupeMarketplaceConfigs(doc.PluginMarketplaces)
 	doc.MCPServers = mcpconfig.Normalize(doc.MCPServers)
-	doc.Memory = append(json.RawMessage(nil), doc.Memory...)
 	doc.WorkspaceTrust = workspacetrust.Normalize(doc.WorkspaceTrust)
 	return doc
 }

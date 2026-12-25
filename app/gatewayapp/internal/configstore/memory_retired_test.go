@@ -2,10 +2,10 @@ package configstore
 
 import (
 	"bytes"
-	"encoding/json"
+
 	"os"
 	"path/filepath"
-	"reflect"
+
 	"testing"
 )
 
@@ -30,30 +30,16 @@ func TestRetiredMemoryConfigurationLoadsWithoutValidationOrRewrite(t *testing.T)
 			if len(doc.AgentBindings.Bindings) != 0 || len(doc.AgentBindings.Sets) != 1 || len(doc.AgentBindings.Sets[0].Bindings) != 0 {
 				t.Fatalf("retired bindings remain active: %#v", doc.AgentBindings)
 			}
-			detached := Normalize(doc)
-			if len(detached.Memory) > 0 {
-				detached.Memory[0] = 'X'
-				if bytes.Equal(detached.Memory, doc.Memory) {
-					t.Fatal("opaque Memory aliases normalized copy")
-				}
-			}
 			doc.Runtime.ApprovalMode = "manual"
 			if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
 				t.Fatal(err)
 			}
-			loaded, err := store.Load()
-			if err != nil {
+			if _, err := store.Load(); err != nil {
 				t.Fatal(err)
 			}
-			var before, after any
-			if err := json.Unmarshal([]byte(memory), &before); err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(loaded.Memory, &after); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(before, after) {
-				t.Fatalf("opaque Memory changed: %#v != %#v", before, after)
+			got, err = os.ReadFile(path)
+			if err != nil || bytes.Contains(got, []byte(`"memory":`)) {
+				t.Fatalf("retired field survived save: %v", err)
 			}
 		})
 	}

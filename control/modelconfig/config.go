@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,23 +33,32 @@ type Config struct {
 	// the credential material in the model profile.
 	CredentialRef string `json:"credential_ref,omitempty"`
 
-	PersistToken           bool           `json:"persist_token,omitempty"`
-	AuthType               model.AuthType `json:"auth_type,omitempty"`
-	HeaderKey              string         `json:"header_key,omitempty"`
-	ContextWindowTokens    int            `json:"context_window_tokens,omitempty"`
-	MaxInputTokens         int            `json:"max_input_tokens,omitempty"`
-	ReasoningEffort        string         `json:"reasoning_effort,omitempty"`
-	DefaultReasoningEffort string         `json:"default_reasoning_effort,omitempty"`
-	ReasoningLevels        []string       `json:"reasoning_levels,omitempty"`
-	ReasoningMode          string         `json:"reasoning_mode,omitempty"`
+	PersistToken        bool           `json:"persist_token,omitempty"`
+	AuthType            model.AuthType `json:"auth_type,omitempty"`
+	HeaderKey           string         `json:"header_key,omitempty"`
+	ContextWindowTokens int            `json:"context_window_tokens,omitempty"`
+	// RecommendedWindowTokens is the channel's already adjusted recommendation
+	// when it differs from the full context. Older records store only the
+	// accepted ContextWindowTokens and must not be discounted again.
+	RecommendedWindowTokens int `json:"recommended_window_tokens,omitempty"`
+	// WorkingWindowTokens overrides the recommendation within the connection limit.
+	WorkingWindowTokens    int      `json:"working_window_tokens,omitempty"`
+	MaxInputTokens         int      `json:"max_input_tokens,omitempty"`
+	ReasoningEffort        string   `json:"reasoning_effort,omitempty"`
+	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty"`
+	ReasoningLevels        []string `json:"reasoning_levels,omitzero"`
+	ReasoningMode          string   `json:"reasoning_mode,omitempty"`
 	// ImageInput pins the accepted model's image capability. Nil is reserved for
-	// incomplete or older configurations and is distinct from explicit false.
+	// unknown capabilities and is distinct from explicit false.
 	ImageInput *bool `json:"image_input,omitempty"`
+	// CapabilitiesPinned marks a complete connection snapshot. Missing limits
+	// and modalities are unknown until reconnect, even after catalog refresh.
+	CapabilitiesPinned bool `json:"capabilities_pinned,omitempty"`
 	// AudioInput pins the accepted model's audio capability. Nil is reserved for
 	// incomplete or older configurations and is distinct from explicit false.
 	AudioInput *bool `json:"audio_input,omitempty"`
 	// SpeedModes is the accepted endpoint's request-speed capability snapshot.
-	SpeedModes []modelcatalog.SpeedMode `json:"speed_modes,omitempty"`
+	SpeedModes []modelcatalog.SpeedMode `json:"speed_modes,omitzero"`
 	// MaxOutputTok is the default per-request output token budget.
 	MaxOutputTok int `json:"max_output_tokens,omitempty"`
 	// MaxOutputLimit records the model's hard output token ceiling when distinct
@@ -116,8 +126,8 @@ func SpeedModesForConfigWithCatalog(catalog *modelcatalog.Store, cfg Config) []m
 	if !isOfficialOpenAIOrChatGPTEndpoint(cfg.Provider, cfg.API, cfg.BaseURL) {
 		return nil
 	}
-	if cfg.SpeedModes != nil {
-		return append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
+	if cfg.SpeedModes != nil || cfg.CapabilitiesPinned {
+		return slices.Clone(cfg.SpeedModes)
 	}
 	if caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok && len(caps.SpeedModes) > 0 {
 		return append([]modelcatalog.SpeedMode(nil), caps.SpeedModes...)
@@ -164,7 +174,7 @@ func normalizeConfigWithCatalog(catalog *modelcatalog.Store, cfg Config, endpoin
 	rawProviderEndpointID := strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID))
 	rawProvider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 
-	cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
+	cfg.SpeedModes = slices.Clone(cfg.SpeedModes)
 	if cfg.ImageInput != nil {
 		value := *cfg.ImageInput
 		cfg.ImageInput = &value
@@ -241,7 +251,9 @@ func normalizeConfigWithCatalog(catalog *modelcatalog.Store, cfg Config, endpoin
 	if cfg.ContextWindowTokens > 0 && cfg.MaxInputTokens > cfg.ContextWindowTokens {
 		cfg.MaxInputTokens = cfg.ContextWindowTokens
 	}
-	cfg.ReasoningLevels = DedupeNonEmptyStrings(cfg.ReasoningLevels)
+	if len(cfg.ReasoningLevels) > 0 {
+		cfg.ReasoningLevels = DedupeNonEmptyStrings(cfg.ReasoningLevels)
+	}
 	return cfg
 }
 
@@ -356,7 +368,7 @@ func ConfigCarriesProviderEndpointFields(cfg Config) bool {
 // restore omitted capabilities once against the merged endpoint and catalog.
 func ApplyProviderEndpoint(cfg Config, endpoint ProviderEndpointConfig) Config {
 	endpoint = NormalizeProviderEndpoint(endpoint)
-	cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
+	cfg.SpeedModes = slices.Clone(cfg.SpeedModes)
 	if cfg.ImageInput != nil {
 		value := *cfg.ImageInput
 		cfg.ImageInput = &value

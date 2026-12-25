@@ -2,6 +2,7 @@ package modelconfig
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"slices"
@@ -506,5 +507,39 @@ func TestReasoningTrueWithoutOptionsStaysModeNoneEndToEnd(t *testing.T) {
 	}
 	if built.DefaultReasoningEffort != "" || built.MinimumReasoningEffort != "" {
 		t.Fatalf("built reasoning = default:%q min:%q, want empty", built.DefaultReasoningEffort, built.MinimumReasoningEffort)
+	}
+}
+
+func TestLateCatalogCannotChangeAcceptedImageTools(t *testing.T) {
+	const name = "gpt-4.1"
+	catalog := newFixtureCatalogStore(t, strings.ReplaceAll(unifiedModelsDevFixture, "gpt-6.4-remote", name), nil)
+	req := ConnectRequest{Provider: "custom-chat", BaseURL: "https://provider.invalid/v1", APIKey: "fixture", Models: []ModelSelection{{Name: name}}}
+	configs, err := AssembleConnect(t.Context(), req, ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configs[0]
+	if ModelImageInput(cfg) != nil {
+		t.Fatal("expected an unknown initial image capability")
+	}
+	if _, err = catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	req.Catalog = catalog
+	updated, err := AssembleConnect(t.Context(), req, ConnectOptions{})
+	if err != nil || !ModelSupportsImagesWithCatalog(catalog, updated[0]) {
+		t.Fatalf("reconnect did not adopt image support: %v", err)
+	}
+	data, err := json.Marshal(SanitizePersistedConfig(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Config
+	if err = json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	restored := MergeConfigProviderEndpointWithCatalog(catalog, saved, ProviderEndpointFromConfig(cfg))
+	if ModelImageInputWithCatalog(catalog, cfg) != nil || restored.ImageInput != nil || ModelSupportsImagesWithCatalog(catalog, restored) {
+		t.Fatal("late refresh changed accepted image capability")
 	}
 }

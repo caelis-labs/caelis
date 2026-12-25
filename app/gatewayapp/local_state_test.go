@@ -1104,7 +1104,7 @@ func TestNewLocalStackAllowsEmptyInitialModelConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig() error = %v", err)
 	}
-	if len(document.Models.Configs) != 0 || len(document.Memory) != 0 {
+	if len(document.Models.Configs) != 0 {
 		t.Fatalf("initial config = %#v, want empty initial configuration", document)
 	}
 }

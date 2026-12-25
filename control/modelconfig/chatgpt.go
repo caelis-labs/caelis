@@ -99,12 +99,14 @@ func (entry chatGPTModel) defaultsWithCatalog(catalog *modelcatalog.Store, name 
 	if window <= 0 {
 		window = entry.MaxContext
 	}
+	recommended := 0
 	if window > 0 {
 		percent := entry.Percent
 		if percent <= 0 || percent > 100 {
 			percent = 95
 		}
-		declared.ContextWindowTokens = window * percent / 100
+		declared.ContextWindowTokens = max(window, entry.MaxContext)
+		recommended = window/100*percent + window%100*percent/100
 	}
 	if entry.MaxOutput > 0 {
 		declared.MaxOutputTokens = entry.MaxOutput
@@ -122,5 +124,8 @@ func (entry chatGPTModel) defaultsWithCatalog(catalog *modelcatalog.Store, name 
 		declared.DefaultReasoningEffort = entry.DefaultEffort
 	}
 	defaults, _ := resolveModelDefaults(catalog, "chatgpt", model.APIChatGPT, ChatGPTOAuthBaseURL, name, declared)
+	if recommended > 0 && recommended < defaults.ContextWindowTokens {
+		defaults.RecommendedWindowTokens = recommended
+	}
 	return defaults
 }

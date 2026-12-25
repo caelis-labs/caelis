@@ -54,14 +54,16 @@ func TestRetiredMemoryHTTPPreservesSharedConfigurationUpdates(t *testing.T) {
 		SchemaVersion: configstore.SchemaVersionV2, ConfigurationRevision: 7,
 		Models:        configstore.PersistedModelConfig{Configs: []modelconfig.Config{cfg}},
 		ModelProfiles: profiles,
-		Memory:        json.RawMessage(`{"default_binding_ref":"unavailable","future":{"keep":[1,2]}}`),
 		AgentBindings: agentbinding.Configuration{
 			Bindings: append([]agentbinding.Binding{orbit}, legacy...),
 			Sets:     []agentbinding.BindingSet{{Name: "legacy-team", Bindings: append([]agentbinding.Binding{orbit}, legacy...)}},
 		},
 	}
 	// Deliberately bypass current normalization to represent an older writer.
-	before, err := json.Marshal(doc)
+	before, err := json.Marshal(struct {
+		configstore.AppConfig
+		Memory json.RawMessage `json:"memory"`
+	}{doc, json.RawMessage(`{"future":{"keep":[1,2]}}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,15 +183,12 @@ func TestRetiredMemoryHTTPPreservesSharedConfigurationUpdates(t *testing.T) {
 			t.Fatalf("experimental save lost %s: %+v", feature.ID, loadedDoc.Experimental)
 		}
 	}
-	var originalMemory, retainedMemory any
-	if err := json.Unmarshal(doc.Memory, &originalMemory); err != nil {
-		t.Fatal(err)
+	data, err := os.ReadFile(configPath)
+	if err != nil || strings.Contains(string(data), `"memory":`) {
+		t.Fatalf("legacy memory survived save: %v", err)
 	}
-	if err := json.Unmarshal(loadedDoc.Memory, &retainedMemory); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(originalMemory, retainedMemory) || !reflect.DeepEqual(loadedDoc.AgentBindings.Bindings, []agentbinding.Binding{orbit}) {
-		t.Fatalf("unrelated save lost opaque Memory or ordinary binding: %+v", loadedDoc)
+	if !reflect.DeepEqual(loadedDoc.AgentBindings.Bindings, []agentbinding.Binding{orbit}) {
+		t.Fatalf("unrelated save lost ordinary binding: %+v", loadedDoc)
 	}
 	if provider.requestCount() != 0 {
 		t.Fatal("configuration access scheduled a model request")

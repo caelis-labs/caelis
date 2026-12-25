@@ -123,6 +123,11 @@ func TestACPConnectHTTPCommitsSelectedModelsInOneRevision(t *testing.T) {
 	if doc.ConfigurationRevision != revision+1 || len(doc.ExternalAgents.Connections) != 1 || len(doc.ExternalAgents.Agents) != 1 || len(doc.ExternalAgents.Discoveries) != 2 {
 		t.Fatalf("expected one revision, one endpoint, and two discoveries, got revision %d and %#v", doc.ConfigurationRevision, doc.ExternalAgents)
 	}
+	for _, discovery := range doc.ExternalAgents.Discoveries {
+		if len(discovery.Models)+len(discovery.ConfigOptions) != 0 || discovery.SelectedModelID == "" {
+			t.Fatalf("unexpected saved discovery: %+v", discovery)
+		}
+	}
 	for i, expectedEffort := range []string{"high", "low"} {
 		committed := connected.Profiles[i]
 		stored, ok := modelprofile.Lookup(doc.ModelProfiles, committed.ID)
@@ -187,6 +192,12 @@ func TestACPConnectHTTPCommitsSelectedModelsInOneRevision(t *testing.T) {
 		}
 	})
 
+	t.Run("reconnect from sparse configuration", func(t *testing.T) {
+		again, err := adapter.ConnectACP(ctx, request)
+		if err != nil || again.Connection.ID != connected.Connection.ID || !reflect.DeepEqual(again.Profiles, connected.Profiles) {
+			t.Fatalf("reconnect profiles = %+v, %v", again, err)
+		}
+	})
 	t.Run("Codex prerequisites", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		const diagnostic = `install Codex so "codex" is available on PATH`

@@ -146,6 +146,7 @@ func migrateLegacyAppConfig(legacy legacyAppConfig) (legacyMigration, error) {
 	doc := Normalize(AppConfig{
 		SchemaVersion:      SchemaVersionV2,
 		Models:             models,
+		WorkspaceTrust:     legacy.WorkspaceTrust,
 		ExternalAgents:     externalAgents,
 		ModelProfiles:      profiles,
 		AgentBindings:      bindings,
@@ -154,6 +155,8 @@ func migrateLegacyAppConfig(legacy legacyAppConfig) (legacyMigration, error) {
 		Plugins:            legacy.Plugins,
 		PluginMarketplaces: legacy.PluginMarketplaces,
 	})
+	// Resolve every model and selector from the original discoveries first.
+	discardDiscoveryCandidates(&doc)
 	hasSafeContent := legacyDocumentHasSafeContent(doc)
 	if !hasSafeContent {
 		doc = AppConfig{SchemaVersion: SchemaVersionV2}
@@ -387,6 +390,9 @@ func convertLegacyProviderModel(raw legacyModelConfig) (
 ) {
 	if strings.TrimSpace(raw.Provider) == "" || strings.TrimSpace(raw.Model) == "" {
 		return modelconfig.Config{}, modelconfig.ProviderEndpointConfig{}, credentialstore.Source{}, false, false, nil
+	}
+	if raw.MaxOutputTok == 0 {
+		raw.MaxOutputTok = 4096
 	}
 	configured := modelconfig.NormalizeConfig(modelconfig.Config{
 		ID:                      raw.ID,
@@ -745,7 +751,7 @@ func rejectPersistedProviderCredentials(models PersistedModelConfig) error {
 }
 
 func legacyDocumentHasSafeContent(doc AppConfig) bool {
-	return len(doc.Models.ProviderEndpoints) > 0 ||
+	return len(doc.WorkspaceTrust) > 0 || len(doc.Models.ProviderEndpoints) > 0 ||
 		len(doc.Models.Configs) > 0 ||
 		len(doc.ExternalAgents.Connections) > 0 ||
 		len(doc.ExternalAgents.Agents) > 0 ||

@@ -79,6 +79,11 @@ each model's discovered defaults and returns every committed profile in selectio
 order. A Host that only supports single-model connect rejects the unselected
 roster as a single-model request.
 
+The saved discovery retains the selected model, launcher fingerprint and
+session metadata. Candidate lists (`models` and `config_options`) are refreshed
+during discovery and omitted from `config.json`. The Host can load the selected
+profiles offline and validates negotiated options again with the live peer.
+
 Preparation, authentication, and connect are Host-scoped, principal-bound,
 idempotent commands. Durable intent is recorded before process, authentication,
 Session, or configuration effects. A committed configuration write is not rolled

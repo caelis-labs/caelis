@@ -182,8 +182,8 @@ func (d *assembler) status(ctx context.Context, includeDiagnostics bool) (contro
 		// later total-only provider usage event can still render the ratio.
 		// Surfaces hide the compact label until observed token usage arrives.
 		if !activeACP && d.deps.Model.ConfigFn != nil {
-			if cfg, found := d.deps.Model.ConfigFn(rawModelText); found && cfg.ContextWindowTokens > 0 {
-				status.Usage.ContextWindowTokens = cfg.ContextWindowTokens
+			if cfg, found := d.deps.Model.ConfigFn(rawModelText); found && cfg.WorkingWindow() > 0 {
+				status.Usage.ContextWindowTokens = cfg.WorkingWindow()
 				status.Usage.ContextUsageAvailable = true
 			}
 		}

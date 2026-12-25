@@ -1,6 +1,7 @@
 package configstore
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/caelis-labs/caelis/control/modelcatalog"
@@ -9,30 +10,52 @@ import (
 	"github.com/caelis-labs/caelis/control/modelprofile/builder"
 )
 
-// refreshProviderProfiles derives provider labels and speed capabilities from
-// the current endpoint and catalog. ACP capabilities remain peer-discovered snapshots and are checked
-// again by session configuration before execution.
+// providerDefaults reconstructs the same endpoint-scoped values for both
+// hydration and omission. ACP selectors belong to the negotiated profile.
+func providerDefaults(doc AppConfig, catalog *modelcatalog.Store) map[string]modelprofile.ModelProfile {
+	endpoints := make(map[string]modelconfig.ProviderEndpointConfig)
+	for _, e := range doc.Models.ProviderEndpoints {
+		endpoints[strings.ToLower(strings.TrimSpace(e.ID))] = e
+	}
+	defaults := make(map[string]modelprofile.ModelProfile)
+	for _, cfg := range doc.Models.Configs {
+		if ep, ok := endpoints[cfg.ProviderEndpointID]; ok {
+			cfg = modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, cfg, ep)
+		}
+		if p, err := builder.FromProviderWithCatalog(catalog, cfg); err == nil {
+			defaults[cfg.ID] = p
+		}
+	}
+	return defaults
+}
+
 func refreshProviderProfiles(doc *AppConfig, catalog *modelcatalog.Store) {
-	for index, profile := range doc.ModelProfiles.Profiles {
-		if profile.Kind() != modelprofile.BackendProvider {
+	defaults := providerDefaults(*doc, catalog)
+	aliases := map[string]string{}
+	for _, cfg := range doc.Models.Configs {
+		aliases[cfg.ID] = cfg.Alias
+	}
+	for i := range doc.ModelProfiles.Profiles {
+		p := &doc.ModelProfiles.Profiles[i]
+		if p.Kind() != modelprofile.BackendProvider {
 			continue
 		}
-		for _, configured := range doc.Models.Configs {
-			if configured.ID != profile.Backend.Provider.ModelConfigID {
-				continue
+		fresh, ok := defaults[p.Backend.Provider.ModelConfigID]
+		if !ok {
+			continue
+		}
+		// The old generated label was the provider alias.
+		if p.DisplayName == "" || p.DisplayName == aliases[p.Backend.Provider.ModelConfigID] {
+			p.DisplayName = fresh.DisplayName
+		}
+		if reflect.ValueOf(p.Effort).IsZero() {
+			p.Effort = fresh.Effort
+			if p.ID == doc.ModelProfiles.DefaultProfileID && doc.ModelProfiles.DefaultEffort == "" {
+				doc.ModelProfiles.DefaultEffort = p.Effort.DefaultEffort
 			}
-			for _, endpoint := range doc.Models.ProviderEndpoints {
-				if strings.EqualFold(strings.TrimSpace(endpoint.ID), strings.TrimSpace(configured.ProviderEndpointID)) && strings.TrimSpace(endpoint.ID) != "" {
-					configured = modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, configured, endpoint)
-					break
-				}
-			}
-			fresh, err := builder.FromProviderWithCatalog(catalog, configured)
-			if err == nil {
-				doc.ModelProfiles.Profiles[index].Speed = fresh.Speed
-				doc.ModelProfiles.Profiles[index].DisplayName = fresh.DisplayName
-			}
-			break
+		}
+		if reflect.ValueOf(p.Speed).IsZero() {
+			p.Speed = fresh.Speed
 		}
 	}
 }

@@ -13,10 +13,14 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	sdkruntime "github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
+	"github.com/caelis-labs/caelis/control/modelprofile"
+	"github.com/caelis-labs/caelis/control/modelprofile/builder"
+	"github.com/caelis-labs/caelis/control/placement"
 )
 
 func TestReloadedModelUsesSavedWindowBeforeCatalogDefault(t *testing.T) {
@@ -529,5 +533,106 @@ func TestOfflineRestoreFromHostModelsDevCacheEndToEnd(t *testing.T) {
 
 	if networkHits.Load() != 0 {
 		t.Fatalf("offline load/lookup/build triggered %d network requests, want 0", networkHits.Load())
+	}
+}
+
+func TestMainAndChildWorkingWindowsReachCompaction(t *testing.T) {
+	store := configstore.New(t.TempDir())
+	doc := AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{
+		{Provider: "ollama", Model: "parent", ContextWindowTokens: 1050000, RecommendedWindowTokens: 258400, WorkingWindowTokens: 180000, MaxInputTokens: 922000, MaxOutputLimit: 128000, MaxOutputTok: 32768},
+		{Provider: "ollama", Model: "child", ContextWindowTokens: 475000, MaxInputTokens: 400000, MaxOutputLimit: 75000, MaxOutputTok: 8192},
+	}}}
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup, err := newModelLookupFromDocument(saved, 128000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	composition := &runtimeComposition{lookup: lookup}
+	for i, want := range []int{180000, 475000} {
+		cfg := saved.Models.Configs[i]
+		byAlias, err := lookup.ResolveModel(t.Context(), cfg.Alias, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := lookup.ResolveConfig(cfg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		placed, err := lookup.ResolveModelConfig(t.Context(), merged, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, llm := range []model.LLM{byAlias.Model, placed.Model} {
+			usage := sdkruntime.EvaluateModelRequestBudget(llm, &model.Request{}, defaultCompactionConfig(128000))
+			if usage.ContextWindowTokens != want || usage.EffectiveInputBudget >= want || usage.EffectiveInputBudget <= 0 || composition.currentContextWindowTokensForAlias(cfg.Alias) != want {
+				t.Fatalf("%s usage %+v", cfg.Alias, usage)
+			}
+		}
+		original := doc.Models.Configs[i]
+		if cfg.ContextWindowTokens != original.ContextWindowTokens || cfg.MaxInputTokens != original.MaxInputTokens || cfg.MaxOutputTok != original.MaxOutputTok || cfg.MaxOutputLimit != original.MaxOutputLimit {
+			t.Fatalf("physical limits changed: %+v", cfg)
+		}
+	}
+}
+
+func TestChildPlacementSurvivesLateCatalogRefresh(t *testing.T) {
+	ctx := t.Context()
+	req := modelconfig.ConnectRequest{Provider: "custom-chat", BaseURL: "https://provider.invalid/v1", APIKey: "fixture", Models: []modelconfig.ModelSelection{{Name: "gpt-4.1"}}}
+	configs, err := modelconfig.AssembleConnect(ctx, req, modelconfig.ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configs[0]
+	cfg.Token = ""
+	cfg.PersistToken = false
+	cfg.CredentialRef = "apikey:custom:test"
+	profile, err := builder.FromProvider(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := modelcatalog.NewStore(modelcatalog.StoreOptions{HTTPClient: &http.Client{Transport: stubCatalogRoundTripper(func(*http.Request) (*http.Response, error) {
+		const data = `{"openai":{"models":{"gpt-4.1":{"id":"gpt-4.1","modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1047576,"output":32768}}}}}`
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}})
+	t.Cleanup(func() { _ = catalog.Close() })
+	store := configstore.NewWithCatalog(t.TempDir(), catalog)
+	doc := AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{cfg}}, ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}}}
+	if _, err = store.CompareAndSave(ctx, doc); err != nil {
+		t.Fatal(err)
+	}
+	read := func() placement.Snapshot {
+		saved, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newPlacementSnapshotWithCatalog(saved, catalog).placement
+	}
+	before := read()
+	frozen, err := placement.ResolveProfile(before, profile.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The catalog completes after self selection, before the child resolves its target.
+	if _, err = catalog.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after := read()
+	if err = placement.ValidateFrozen(after, frozen); err != nil {
+		t.Fatalf("output ceiling %d -> %d: %v", before.Models[0].MaxOutputLimit, after.Models[0].MaxOutputLimit, err)
+	}
+	req.Catalog = catalog
+	updated, err := modelconfig.AssembleConnect(ctx, req, modelconfig.ConnectOptions{})
+	if err != nil || updated[0].MaxOutputLimit != 32768 {
+		t.Fatalf("reconnect: %+v %v", updated, err)
+	}
+	after.Models[0].MaxOutputLimit = updated[0].MaxOutputLimit
+	if err = placement.ValidateFrozen(after, frozen); err == nil {
+		t.Fatal("accepted a changed connection")
 	}
 }

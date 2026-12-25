@@ -7,6 +7,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
+	"github.com/caelis-labs/caelis/control/workspacetrust"
 )
 
 // The types in this file are the complete private wire contract for the
@@ -14,6 +15,7 @@ import (
 // be used by current product code.
 
 type legacyAppConfig struct {
+	WorkspaceTrust     workspacetrust.Configuration  `json:"workspace_trust,omitempty"`
 	Models             legacyPersistedModelConfig    `json:"models,omitempty"`
 	AgentRoster        legacyAgentConfiguration      `json:"agent_roster,omitempty"`
 	Delegation         legacyDelegationConfiguration `json:"delegation,omitempty"`
@@ -169,6 +171,14 @@ func decodeLegacyWireAppConfigWithReport(data []byte) (legacyAppConfig, Migratio
 		return legacyAppConfig{}, MigrationReport{}, err
 	}
 	var decoded legacyAppConfig
+	if raw, ok := root["workspace_trust"]; ok {
+		if err := json.Unmarshal(raw, &decoded.WorkspaceTrust); err != nil {
+			return legacyAppConfig{}, MigrationReport{}, err
+		}
+		if err := workspacetrust.ValidateIdentities(decoded.WorkspaceTrust); err != nil {
+			return legacyAppConfig{}, MigrationReport{}, err
+		}
+	}
 	report := MigrationReport{}
 	if models, ok := decodeLegacyNestedObject(root["models"], "models", &report); ok {
 		decoded.Models = decodeLegacyModels(models, &report)

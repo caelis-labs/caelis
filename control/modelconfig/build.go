@@ -24,6 +24,24 @@ type ModelBuildOptions struct {
 	OverrideContextWindow int
 }
 
+// WorkingWindow returns the channel recommendation already accepted at
+// connection time, optionally overridden by a local preference.
+// ChatGPT discovery has already applied effective_context_window_percent.
+func (cfg Config) WorkingWindow() int {
+	return cfg.workingWindow(cfg.ContextWindowTokens)
+}
+
+func (cfg Config) workingWindow(window int) int {
+	preferred := cfg.WorkingWindowTokens
+	if preferred <= 0 {
+		preferred = cfg.RecommendedWindowTokens
+	}
+	if preferred > 0 && (window <= 0 || preferred < window) {
+		return preferred
+	}
+	return window
+}
+
 // BuildModel constructs an SDK model from a complete Control configuration.
 // OverrideContextWindow wins over the configured and host fallback values.
 func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
@@ -34,7 +52,7 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 		effectiveContextWindow = cfg.ContextWindowTokens
 		if cfg.MaxInputTokens > 0 && cfg.MaxInputTokens <= effectiveContextWindow {
 			effectiveMaxInput = cfg.MaxInputTokens
-		} else if opts.Catalog != nil {
+		} else if !cfg.CapabilitiesPinned && opts.Catalog != nil {
 			if caps, ok := lookupCatalogCapabilities(opts.Catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok &&
 				caps.MaxInputTokens > 0 && caps.ContextWindowTokens == effectiveContextWindow && caps.MaxInputTokens <= effectiveContextWindow {
 				effectiveMaxInput = caps.MaxInputTokens
@@ -49,6 +67,7 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 			}
 		}
 	}
+	effectiveContextWindow = cfg.workingWindow(effectiveContextWindow)
 	if opts.OverrideContextWindow > 0 {
 		effectiveContextWindow = opts.OverrideContextWindow
 		if opts.OverrideContextWindow != cfg.ContextWindowTokens {

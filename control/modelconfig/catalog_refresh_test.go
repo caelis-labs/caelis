@@ -43,7 +43,11 @@ func TestChatGPT61ConnectContextDefaultsAndExplicitOverrides(t *testing.T) {
 				t.Fatalf("AssembleConnect() = %#v, %v", configs, err)
 			}
 			cfg := configs[0]
-			if cfg.ContextWindowTokens != tc.want || cfg.Model != tc.model {
+			physical := tc.want
+			if tc.declaredContext > 0 && tc.window == 0 {
+				physical = tc.declaredContext
+			}
+			if cfg.ContextWindowTokens != physical || cfg.WorkingWindow() != tc.want || cfg.Model != tc.model {
 				t.Fatalf("connected config = %#v, want original model ID and window %d", cfg, tc.want)
 			}
 			resolved, err := BuildModel(cfg, ModelBuildOptions{FallbackContextWindow: 128000})
@@ -97,5 +101,36 @@ func TestBuildSol61ContextWindowPrecedence(t *testing.T) {
 				t.Fatalf("built window = %#v, %t, want %d", window, ok, tc.want)
 			}
 		})
+	}
+}
+
+func TestChatGPTWorkingWindowPreservesPhysicalLimits(t *testing.T) {
+	entry := chatGPTModel{Context: 272000, MaxContext: 1050000, Percent: 90, MaxOutput: 128000}
+	configs, err := AssembleConnect(t.Context(), ConnectRequest{Provider: "chatgpt", HTTPClient: &http.Client{}, Models: []ModelSelection{{Name: "gpt-6.3-astra"}}}, ConnectOptions{
+		Authenticate: func(context.Context, AuthenticateRequest) error { return nil },
+		ChatGPTModels: func(context.Context) ([]SelectableModel, error) {
+			return []SelectableModel{{Name: "gpt-6.3-astra", Defaults: entry.defaults("gpt-6.3-astra")}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configs[0]
+	if cfg.ContextWindowTokens != 1050000 || cfg.MaxInputTokens != 922000 || cfg.MaxOutputLimit != 128000 || cfg.MaxOutputTok != 128000 || cfg.RecommendedWindowTokens != 244800 {
+		t.Fatalf("channel limits %+v", cfg)
+	}
+	for override, want := range map[int]int{0: 244800, 100000: 100000, 500000: 500000, 2000000: 1050000} {
+		cfg.WorkingWindowTokens = override
+		resolved, err := BuildModel(cfg, ModelBuildOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		llm := resolved.Model.(interface {
+			ContextWindowTokens() int
+			MaxInputTokens() int
+		})
+		if llm.ContextWindowTokens() != want || llm.MaxInputTokens() != 922000 {
+			t.Fatalf("override %d: window=%d input=%d", override, llm.ContextWindowTokens(), llm.MaxInputTokens())
+		}
 	}
 }
