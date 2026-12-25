@@ -269,6 +269,41 @@ func TestBackgroundFramePainterMatchesPaintLineBackground(t *testing.T) {
 	}
 }
 
+func TestBackgroundFramePainterTruncatedEscapeSequencesMatchPaintLineBackground(t *testing.T) {
+	bg := lipgloss.Color("#1e1e2e")
+	cases := []struct {
+		name  string
+		block string
+	}{
+		{"truncated_esc", "line1\x1b\n[31mred\x1b[0m"},
+		{"truncated_csi_prefix", "line1\x1b[\n31mred\x1b[0m"},
+		{"truncated_csi_params", "line1\x1b[38;2;255\n;0;0mred\x1b[0m"},
+		{"truncated_osc8", "line1\x1b]8;;https://example.com\nnext\x07after"},
+		{"truncated_osc8_before_semicolon", "line1\x1b]8\n;;https://example.com\x07link\x1b]8;;\x07"},
+		{"truncated_osc0", "line1\x1b]0;title\nnext\x07visible"},
+		{"truncated_osc_trailing_esc", "line1\x1b]8;;https://example.com\x1b\n\\link\x1b]8;;\x1b\\"},
+		{"unclosed_osc8", "line1\x1b]8;;https://example.com\x07link\nstill linked\x1b]8;;\x07"},
+		{"truncated_dcs", "line1\x1bP1$r\nnext\x1b\\"},
+		{"truncated_apc", "line1\x1b_Ga=T\nnext\x1b\\"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var painter BackgroundFramePainter
+			// Run twice so a mis-cached first frame would also poison the second frame.
+			for pass := range 2 {
+				got := painter.PaintFrame(tc.block, 48, bg)
+				want := PaintLineBackground(tc.block, 48, bg)
+				if got != want {
+					t.Fatalf("pass %d PaintFrame diverged from PaintLineBackground:\n got=%q\nwant=%q", pass, got, want)
+				}
+				if len(painter.prev) != 0 {
+					t.Fatalf("pass %d mis-cached non-independent frame: cached=%d", pass, len(painter.prev))
+				}
+			}
+		})
+	}
+}
+
 func TestPaintSurfacePoolConcurrentSafety(t *testing.T) {
 	bg := lipgloss.Color("#1e1e2e")
 	edge := lipgloss.Color("#89b4fa")

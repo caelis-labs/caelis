@@ -6,6 +6,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
@@ -263,46 +268,64 @@ func extendStreamingNarrativePrefixRows(
 	return rows, 1, false, true
 }
 
+var markdownLinkRefParser = goldmark.New(
+	goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
+).Parser()
+
+func markdownIndentColumns(line string) (cols int, idx int) {
+	for idx < len(line) {
+		switch line[idx] {
+		case ' ':
+			cols++
+			idx++
+		case '\t':
+			cols += 4 - (cols % 4)
+			idx++
+		default:
+			return cols, idx
+		}
+	}
+	return cols, idx
+}
+
 func markdownFenceUpdate(line string, fenceChar byte, fenceLen int) (byte, int, bool) {
-	trimmed := strings.TrimSpace(line)
-	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+	cols, idx := markdownIndentColumns(line)
+	if cols >= 4 || idx >= len(line) {
 		return fenceChar, fenceLen, false
 	}
-	ch := trimmed[0]
+	rest := line[idx:]
+	if len(rest) < 3 || (rest[0] != '`' && rest[0] != '~') {
+		return fenceChar, fenceLen, false
+	}
+	ch := rest[0]
 	count := 1
-	for count < len(trimmed) && trimmed[count] == ch {
+	for count < len(rest) && rest[count] == ch {
 		count++
 	}
 	if count < 3 {
 		return fenceChar, fenceLen, false
 	}
+	tail := strings.TrimRight(rest[count:], " \t\r\n")
 	if fenceChar == 0 {
+		// CommonMark / Goldmark: backtick fence info strings cannot contain backticks.
+		if ch == '`' && strings.IndexByte(tail, '`') >= 0 {
+			return 0, 0, false
+		}
 		return ch, count, true
 	}
-	if ch == fenceChar && count >= fenceLen && strings.TrimSpace(trimmed[count:]) == "" {
+	if ch == fenceChar && count >= fenceLen && strings.TrimSpace(tail) == "" {
 		return 0, 0, true
 	}
 	return fenceChar, fenceLen, false
 }
 
 func containsMarkdownLinkRefDefinition(raw string) bool {
-	fenceChar := byte(0)
-	fenceLen := 0
-	for segment := range strings.Lines(raw) {
-		var toggled bool
-		fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, fenceChar, fenceLen)
-		if toggled || fenceChar != 0 {
-			continue
-		}
-		trimmed := strings.TrimLeft(segment, " ")
-		if len(segment)-len(trimmed) > 3 {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "[") && strings.Contains(trimmed, "]:") {
-			return true
-		}
+	if !strings.Contains(raw, "]:") {
+		return false
 	}
-	return false
+	pc := parser.NewContext()
+	markdownLinkRefParser.Parse(text.NewReader([]byte(raw)), parser.WithContext(pc))
+	return len(pc.References()) > 0
 }
 
 func firstNonEmptyLine(raw string) string {

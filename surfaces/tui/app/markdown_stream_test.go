@@ -619,3 +619,133 @@ func TestStreamingMarkdownIncrementalInvalidatesWidthThemeAndClipping(t *testing
 	wantSealed := glamourNarrativeRowsWithThemeKey("clip-blk", buf.Text(), "· ", tuikit.LineStyleAssistant, ctx.Width, mocha, ctx.ThemeKey)
 	assertRenderedRowsVisuallyEqual(t, ctx.Width, gotSealed, wantSealed)
 }
+
+func TestMarkdownFenceUpdateCommonMarkBoundaries(t *testing.T) {
+	cases := []struct {
+		name        string
+		line        string
+		inChar      byte
+		inLen       int
+		wantChar    byte
+		wantLen     int
+		wantToggled bool
+	}{
+		{"indented_4_spaces_not_open", "    ```go\n", 0, 0, 0, 0, false},
+		{"tab_indented_not_open", "\t```go\n", 0, 0, 0, 0, false},
+		{"indented_3_spaces_opens", "   ```go\n", 0, 0, '`', 3, true},
+		{"inline_triple_backticks_not_open", "```inline```\n", 0, 0, 0, 0, false},
+		{"backtick_info_with_backtick_not_open", "```go `meta`\n", 0, 0, 0, 0, false},
+		{"tilde_info_with_backtick_opens", "~~~go `ok`\n", 0, 0, '~', 3, true},
+		{"indented_4_spaces_not_close", "    ```\n", '`', 3, '`', 3, false},
+		{"tab_indented_not_close", "\t```\n", '`', 3, '`', 3, false},
+		{"shorter_fence_not_close", "```\n", '`', 4, '`', 4, false},
+		{"trailing_text_not_close", "``` end\n", '`', 3, '`', 3, false},
+		{"indented_3_spaces_closes", "   ````   \n", '`', 4, 0, 0, true},
+		{"tilde_does_not_close_backtick", "~~~\n", '`', 3, '`', 3, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotChar, gotLen, gotToggled := markdownFenceUpdate(tc.line, tc.inChar, tc.inLen)
+			if gotChar != tc.wantChar || gotLen != tc.wantLen || gotToggled != tc.wantToggled {
+				t.Fatalf("markdownFenceUpdate(%q, %q, %d) = (%q, %d, %v), want (%q, %d, %v)",
+					tc.line, tc.inChar, tc.inLen, gotChar, gotLen, gotToggled, tc.wantChar, tc.wantLen, tc.wantToggled)
+			}
+		})
+	}
+}
+
+func TestStreamingMarkdownLinkRefDefinitionsInContainersAndMultiline(t *testing.T) {
+	clearGlamourCache()
+	theme := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	themeKey := themeRenderCacheKey(theme)
+	const width = 104
+
+	cases := []struct {
+		name   string
+		chunks []string
+	}{
+		{
+			name:   "blockquote_forward_ref",
+			chunks: []string{"> [ref]: https://example.com/bq\n> quoted note\n\n", "See [the quote link][ref].\n\n"},
+		},
+		{
+			name:   "blockquote_backward_ref",
+			chunks: []string{"See [the quote link][ref].\n\n", "Middle paragraph.\n\n", "> [ref]: https://example.com/bq\n> quoted note\n\n"},
+		},
+		{
+			name:   "list_backward_ref",
+			chunks: []string{"See [list link][ref].\n\n", "- [ref]: https://example.com/list\n\n"},
+		},
+		{
+			name:   "ordered_list_backward_ref",
+			chunks: []string{"See [ordered link][ref].\n\n", "1. [ref]: https://example.com/olist\n\n"},
+		},
+		{
+			name:   "nested_blockquote_list_backward_ref",
+			chunks: []string{"See [nested link][ref].\n\n", "> - [ref]: https://example.com/nested\n\n"},
+		},
+		{
+			name:   "multiline_label_forward_ref",
+			chunks: []string{"Intro line.\n\n[multi\nline]: https://example.com/multi\n\n", "See [multi line].\n\n"},
+		},
+		{
+			name:   "multiline_label_backward_ref",
+			chunks: []string{"See [multi line].\n\n", "Middle paragraph.\n\n", "Footer line.\n\n[multi\nline]: https://example.com/multi\n\n"},
+		},
+		{
+			name:   "blockquote_multiline_label_backward_ref",
+			chunks: []string{"See [bq multi].\n\n", "> [bq\n> multi]: https://example.com/bqmulti\n> quoted note\n\n"},
+		},
+		{
+			name:   "inline_triple_backticks_before_ref_and_list",
+			chunks: []string{"See [after inline][ref].\n\n", "```inline```\n\n[ref]: https://example.com/inline\n\n"},
+		},
+		{
+			name:   "indented_code_fence_before_ref",
+			chunks: []string{"See [after indented][ref].\n\n", "    ```go\n    fmt.Println(1)\n\n[ref]: https://example.com/indented\n\n"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := "refdef-" + tc.name
+			var acc strings.Builder
+			for _, chunk := range tc.chunks {
+				acc.WriteString(chunk)
+				got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+				want := glamourNarrativeRowsWithThemeKey("blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey)
+				if len(got) == 0 && len(want) == 0 {
+					continue
+				}
+				assertRenderedRowsVisuallyEqual(t, width, got, want)
+			}
+		})
+	}
+
+	// Normal fenced or 4-space indented code blocks containing "]:" must NOT
+	// falsely disable incremental prefix reuse.
+	codeChunks := []string{
+		"```go\n// [not-a-ref]: https://example.com/code\nfunc f() {}\n```\n\n",
+		"    [indented-code]: https://example.com/indented\n\n",
+		"Next ordinary paragraph after code.\n\n",
+	}
+	for i, chunk := range codeChunks {
+		if containsMarkdownLinkRefDefinition(chunk) {
+			t.Fatalf("chunk %d falsely detected link ref definition in code block: %q", i, chunk)
+		}
+	}
+	key := "code-keeps-incremental"
+	var acc strings.Builder
+	for _, chunk := range codeChunks {
+		acc.WriteString(chunk)
+		got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+		want := glamourNarrativeRowsWithThemeKey("blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey)
+		assertRenderedRowsVisuallyEqual(t, width, got, want)
+	}
+	glamourStreamingCache.Lock()
+	entry := glamourStreamingCache.entries[key]
+	glamourStreamingCache.Unlock()
+	if entry.hasLinkRefDef {
+		t.Fatal("code blocks with ']:' marked hasLinkRefDef=true and lost incremental optimization")
+	}
+}

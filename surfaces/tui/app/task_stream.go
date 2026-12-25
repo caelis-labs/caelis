@@ -192,6 +192,9 @@ func taskStreamPanelHandle(events []SubagentEvent, callID string) string {
 	return ""
 }
 
+// taskStreamPanelExpanded resolves presentation demand from the newest matching
+// block, matching mainBlockForStreamOwner's reverse-scan delivery routing when
+// a CallID/handle pair appears in both an older and newer turn block.
 func (m *Model) taskStreamPanelExpanded(callID, handle string) bool {
 	if m == nil || m.doc == nil {
 		return false

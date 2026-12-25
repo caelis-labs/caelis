@@ -165,30 +165,6 @@ func (m *Model) markPulseDirtyViewportBlocks() bool {
 	return marked
 }
 
-func (m *Model) dirtyViewportBlocksOnlyActiveNarrative() bool {
-	if m == nil || len(m.dirtyViewportBlocks) == 0 || m.viewportStructureDirty {
-		return false
-	}
-	if m.streamLine != m.lastViewportStreamLine {
-		return false
-	}
-	for blockID := range m.dirtyViewportBlocks {
-		switch block := m.doc.Find(blockID).(type) {
-		case *MainACPTurnBlock:
-			if !narrativeEventsHaveActiveTail(block.Events, block.Status) {
-				return false
-			}
-		case *ParticipantTurnBlock:
-			if !narrativeEventsHaveActiveTail(block.Events, block.Status) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 func (m *Model) dirtyViewportBlocksCanDeferSetContent() bool {
 	if m == nil || len(m.dirtyViewportBlocks) == 0 || m.viewportStructureDirty {
 		return false

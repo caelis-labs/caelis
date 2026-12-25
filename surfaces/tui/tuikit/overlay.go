@@ -112,9 +112,18 @@ func releaseSurfaceBuffer(screen *uv.ScreenBuffer) {
 	}
 }
 
-func paintSurfaceWithBuffer(screen *uv.ScreenBuffer, block string, lines []string, width int, background, edge color.Color) string {
-	screen.Resize(width, len(lines))
-	screen.Method = ansi.GraphemeWidth
+func paintSurface(block string, width int, background, edge color.Color) string {
+	if width <= 0 || background == nil {
+		return block
+	}
+	// Lipgloss returns NoColor for an inherited terminal background. Painting
+	// that sentinel into physical cells would convert transparency to black.
+	if _, ok := background.(lipgloss.NoColor); ok {
+		return block
+	}
+	lines := strings.Split(block, "\n")
+	screen := acquireSurfaceBuffer(width, len(lines))
+	defer releaseSurfaceBuffer(screen)
 	uv.NewStyledString(block).Draw(screen, screen.Bounds())
 	for y := range len(lines) {
 		for x := 0; x < width; x++ {
@@ -131,21 +140,6 @@ func paintSurfaceWithBuffer(screen *uv.ScreenBuffer, block string, lines []strin
 		lines[y] = screen.Line(y).Render()
 	}
 	return strings.Join(lines, "\n")
-}
-
-func paintSurface(block string, width int, background, edge color.Color) string {
-	if width <= 0 || background == nil {
-		return block
-	}
-	// Lipgloss returns NoColor for an inherited terminal background. Painting
-	// that sentinel into physical cells would convert transparency to black.
-	if _, ok := background.(lipgloss.NoColor); ok {
-		return block
-	}
-	lines := strings.Split(block, "\n")
-	screen := acquireSurfaceBuffer(width, len(lines))
-	defer releaseSurfaceBuffer(screen)
-	return paintSurfaceWithBuffer(screen, block, lines, width, background, edge)
 }
 
 // BackgroundFramePainter paints full-screen named-theme backgrounds while
@@ -203,7 +197,7 @@ func (p *BackgroundFramePainter) PaintFrame(block string, width int, background 
 			paintedLines[i] = painted
 			continue
 		}
-		if lineLeavesANSIStateOpen(line) {
+		if !uv.IndependentLine(ansi.GraphemeWidth, line, false) {
 			clear(p.prev)
 			clear(p.next)
 			return PaintLineBackground(block, width, background)
@@ -225,30 +219,6 @@ func paintSingleLineWithBuffer(screen *uv.ScreenBuffer, line string, width int, 
 		}
 	}
 	return screen.Line(0).Render()
-}
-
-func lineLeavesANSIStateOpen(line string) bool {
-	if strings.IndexByte(line, ansi.ESC) < 0 &&
-		strings.IndexByte(line, ansi.CSI) < 0 &&
-		strings.IndexByte(line, ansi.OSC) < 0 {
-		return false
-	}
-	p := ansi.GetParser()
-	defer ansi.PutParser(p)
-	var style uv.Style
-	var link uv.Link
-	var state byte
-	for rest := line; len(rest) > 0; {
-		seq, _, n, nextState := ansi.DecodeSequence(rest, state, p)
-		switch {
-		case ansi.HasCsiPrefix(seq) && p.Command() == 'm':
-			uv.ReadStyle(p.Params(), &style)
-		case ansi.HasOscPrefix(seq) && p.Command() == 8:
-			uv.ReadLink(p.Data(), &link)
-		}
-		rest, state = rest[n:], nextState
-	}
-	return !style.IsZero() || !link.IsZero()
 }
 
 // ---------------------------------------------------------------------------

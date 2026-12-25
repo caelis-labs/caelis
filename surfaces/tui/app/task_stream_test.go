@@ -359,6 +359,46 @@ func TestTaskStreamPanelHandleRejectsTaskControlOwners(t *testing.T) {
 	}
 }
 
+func TestTaskStreamPanelExpandedAlignsWithLatestStreamOwner(t *testing.T) {
+	t.Parallel()
+
+	model := NewModel(Config{NoColor: true, NoAnimation: true})
+	model.doc.Clear()
+
+	older := NewMainACPTurnBlock("turn-1")
+	older.Status = "completed"
+	older.UpdateToolWithMeta("call-shared", surfaceToolRunCommand, "echo old", "old", true, false, ToolUpdateMeta{
+		TaskHandle: "cmd-1", Terminal: true, OutputTerminal: true,
+	})
+	older.setToolPanelExpanded("call-shared", true)
+
+	newer := NewMainACPTurnBlock("turn-2")
+	newer.Status = "running"
+	newer.UpdateToolWithMeta("call-shared", surfaceToolRunCommand, "echo new", "new", false, false, ToolUpdateMeta{
+		TaskHandle: "cmd-1", Terminal: true, OutputTerminal: true,
+	})
+	newer.setToolPanelExpanded("call-shared", false)
+
+	model.doc.Append(older)
+	model.doc.Append(newer)
+
+	owner := model.mainBlockForStreamOwner(
+		TranscriptEvent{Meta: map[string]any{"caelis": map[string]any{"runtime": map[string]any{"stream": map[string]any{"mode": "append"}}}}},
+		transcriptToolMutation{callID: "call-shared", name: surfaceToolRunCommand, meta: ToolUpdateMeta{TaskHandle: "cmd-1"}},
+	)
+	if owner != newer {
+		t.Fatalf("mainBlockForStreamOwner returned %v, want newer block %v", owner, newer)
+	}
+	if model.taskStreamPanelExpanded("call-shared", "cmd-1") {
+		t.Fatal("taskStreamPanelExpanded followed older collapsed/expanded mismatch instead of latest stream owner")
+	}
+
+	newer.setToolPanelExpanded("call-shared", true)
+	if !model.taskStreamPanelExpanded("call-shared", "cmd-1") {
+		t.Fatal("taskStreamPanelExpanded did not reflect latest stream owner's expanded state")
+	}
+}
+
 func TestTUIVisibleSubagentObservationRetriesDirectoryAndSubscriptionFailures(t *testing.T) {
 	t.Parallel()
 
