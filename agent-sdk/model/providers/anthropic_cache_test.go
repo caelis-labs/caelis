@@ -2,6 +2,7 @@ package providers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	anthropic "github.com/anthropics/anthropic-sdk-go"
 
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
@@ -21,20 +23,25 @@ func TestAnthropicCacheBreakpointsPreserveDispatchedBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		messages []model.Message
+		tail     int
 		want     []int
 		tools    bool
 	}{
-		{"initial", []model.Message{user("first")}, []int{0}, true},
-		{"ordinary", []model.Message{user("first"), assistant("answer"), user("second")}, []int{0, 2}, true},
-		{"frozen", []model.Message{user("first"), assistant("answer"), user("second"), user("compact")}, []int{0, 2, 3}, false},
-		{"completed", []model.Message{user("first"), assistant("answer"), user("second"), assistant("final"), user("compact")}, []int{2, 4}, true},
-		{"queued", []model.Message{user("first"), assistant("answer"), user("q1"), user("q2"), user("q3")}, []int{0, 3, 4}, false},
+		{"initial", []model.Message{user("first")}, 0, []int{0}, true},
+		{"ordinary", []model.Message{user("first"), assistant("answer"), user("second")}, 0, []int{0, 2}, true},
+		{"frozen_compaction_tail", []model.Message{user("first"), assistant("answer"), user("second"), user("compact")}, 1, []int{0, 2}, true},
+		{"completed_compaction_tail", []model.Message{user("first"), assistant("answer"), user("second"), assistant("final"), user("compact")}, 1, []int{0, 2}, true},
+		{"queued", []model.Message{user("first"), assistant("answer"), user("q1"), user("q2"), user("q3")}, 0, []int{0, 3, 4}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := &model.Request{Instructions: []model.Part{model.NewTextPart("system")}, Messages: tc.messages, Tools: []model.ToolSpec{model.NewFunctionToolSpec("lookup", "lookup", map[string]any{"type": "object"})}}
 			before, _ := json.Marshal(req)
 			llm := newAnthropic(Config{Provider: "anthropic", Model: "claude-sonnet-4-6"}, "").(*anthropicSDKLLM)
-			params, err := llm.buildRequest(req)
+			ctx := t.Context()
+			if tc.tail > 0 {
+				ctx = sdkctx.WithRequestMessageTail(ctx, tc.tail)
+			}
+			params, err := llm.buildRequestWithContext(ctx, req)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -171,7 +178,7 @@ func anthropicContentPrefix(t *testing.T, body map[string]any, last int) []byte 
 	return raw
 }
 
-func TestAnthropicActualHTTPPrefixesForAsyncIdleAndQueuedMessages(t *testing.T) {
+func TestAnthropicActualHTTPPrefixesForCompactionAndQueuedMessages(t *testing.T) {
 	var captured map[string]any
 	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		captured = nil
@@ -187,10 +194,10 @@ func TestAnthropicActualHTTPPrefixesForAsyncIdleAndQueuedMessages(t *testing.T) 
 		return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(response)), Request: request}, nil
 	})
 	llm := newAnthropic(Config{Provider: "anthropic", Model: "claude-sonnet-4-6", HTTPClient: &http.Client{Transport: transport}}, "fixture")
-	send := func(t *testing.T, req *model.Request) map[string]any {
+	send := func(t *testing.T, ctx context.Context, req *model.Request) map[string]any {
 		t.Helper()
 		var final *model.Response
-		for event, err := range model.Generate(t.Context(), llm, req) {
+		for event, err := range model.Generate(ctx, llm, req) {
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,15 +215,15 @@ func TestAnthropicActualHTTPPrefixesForAsyncIdleAndQueuedMessages(t *testing.T) 
 	reasoning.Reasoning.Replay = &model.ReplayMeta{Provider: "anthropic", Kind: anthropicReplayKindThinkingSignature, Token: "preserved-signature"}
 	frozen.Messages[1].Parts = append([]model.Part{reasoning}, frozen.Messages[1].Parts...)
 	frozen.Messages[2].Parts = append(frozen.Messages[2].Parts, model.NewMediaPart(model.MediaModalityImage, model.MediaSource{Kind: model.MediaSourceURL, URI: "https://example.test/immutable.png"}, "image/png", "source image"))
-	first := send(t, frozen)
+	first := send(t, t.Context(), frozen)
 	expected := anthropicContentPrefix(t, first, 2)
-	for _, variant := range []string{"async", "idle", "queued"} {
+	for _, variant := range []string{"async", "completed", "queued"} {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%v", variant, stream), func(t *testing.T) {
 				req := model.CloneRequest(frozen)
 				req.Stream = stream
 				switch variant {
-				case "idle":
+				case "completed":
 					req.Messages = append(req.Messages, model.NewTextMessage(model.RoleAssistant, "new final answer"))
 				case "queued":
 					req.Messages = append(req.Messages, model.NewTextMessage(model.RoleAssistant, "new tool step"))
@@ -225,11 +232,17 @@ func TestAnthropicActualHTTPPrefixesForAsyncIdleAndQueuedMessages(t *testing.T) 
 					}
 				}
 				req.Messages = append(req.Messages, model.NewTextMessage(model.RoleUser, "compact the preceding context"))
-				body := send(t, req)
+				compactCtx := sdkctx.WithRequestMessageTail(t.Context(), 1)
+				body := send(t, compactCtx, req)
 				if !bytes.Equal(expected, anthropicContentPrefix(t, body, 2)) {
 					t.Fatal("actual HTTP prefix changed during compaction append")
 				}
-				blocks := body["messages"].([]any)[2].(map[string]any)["content"].([]any)
+				msgs := body["messages"].([]any)
+				lastBlocks := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
+				if _, ok := lastBlocks[len(lastBlocks)-1].(map[string]any)["cache_control"]; ok {
+					t.Fatal("one-shot compaction prompt unexpectedly received cache_control")
+				}
+				blocks := msgs[2].(map[string]any)["content"].([]any)
 				if _, ok := blocks[len(blocks)-1].(map[string]any)["cache_control"]; !ok {
 					t.Fatal("original dispatch boundary lost its explicit breakpoint")
 				}
@@ -247,7 +260,7 @@ func TestAnthropicActualHTTPPrefixesForAsyncIdleAndQueuedMessages(t *testing.T) 
 					case "history":
 						negative.Messages[0] = model.NewTextMessage(model.RoleUser, "edited history")
 					}
-					if bytes.Equal(expected, anthropicContentPrefix(t, send(t, negative), 2)) {
+					if bytes.Equal(expected, anthropicContentPrefix(t, send(t, compactCtx, negative), 2)) {
 						t.Fatalf("claimed prefix reuse after %s changed", changed)
 					}
 				}
@@ -291,5 +304,89 @@ func TestAnthropicCacheMarksOuterToolResult(t *testing.T) {
 		if bytes.Contains(nested, []byte("cache_control")) {
 			t.Fatal("cache marker entered result contents")
 		}
+	}
+}
+
+func TestAnthropicCompactionPromptSkipsOneShotCacheBreakpoint(t *testing.T) {
+	var body []byte
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body, _ = io.ReadAll(req.Body)
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"type":"message","role":"assistant","content":[{"type":"text","text":"summary"}],"stop_reason":"end_turn"}`)),
+			Request:    req,
+		}, nil
+	})
+	llm := newAnthropic(Config{Provider: "anthropic", Model: "claude-sonnet-4-6", HTTPClient: &http.Client{Transport: transport}}, "fixture")
+	req := &model.Request{
+		Instructions: []model.Part{model.NewTextPart("stable system")},
+		Tools:        []model.ToolSpec{model.NewFunctionToolSpec("lookup", "lookup", map[string]any{"type": "object"})},
+		Messages: []model.Message{
+			model.NewTextMessage(model.RoleUser, "first"),
+			model.NewTextMessage(model.RoleAssistant, "answer"),
+			model.NewTextMessage(model.RoleUser, "reusable prefix tail"),
+			model.NewTextMessage(model.RoleUser, "one-shot compaction instruction"),
+		},
+	}
+	ctx := sdkctx.WithRequestMessageTail(t.Context(), 1)
+	for _, err := range model.Generate(ctx, llm, req) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wire struct {
+		Messages []struct{ Content []map[string]any } `json:"messages"`
+		System   []map[string]any                     `json:"system"`
+		Tools    []map[string]any                     `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if _, marked := wire.Messages[3].Content[0]["cache_control"]; marked {
+		t.Fatalf("one-shot compaction instruction must not receive a cache breakpoint: %s", body)
+	}
+	if _, marked := wire.Messages[2].Content[0]["cache_control"]; !marked {
+		t.Fatalf("reusable prefix tail lost its cache breakpoint: %s", body)
+	}
+	if _, marked := wire.Messages[0].Content[0]["cache_control"]; !marked {
+		t.Fatalf("prior user boundary lost its cache breakpoint: %s", body)
+	}
+	if _, marked := wire.System[0]["cache_control"]; !marked {
+		t.Fatalf("system prefix lost its cache breakpoint: %s", body)
+	}
+	if _, marked := wire.Tools[0]["cache_control"]; !marked {
+		t.Fatalf("tools prefix lost its cache breakpoint: %s", body)
+	}
+
+	toolReq := &model.Request{
+		Instructions: []model.Part{model.NewTextPart("stable system")},
+		Tools:        []model.ToolSpec{model.NewFunctionToolSpec("lookup", "lookup", map[string]any{"type": "object"})},
+		Messages: []model.Message{
+			model.NewTextMessage(model.RoleUser, "first"),
+			{Role: model.RoleAssistant, Parts: []model.Part{model.NewToolUsePart("c1", "lookup", json.RawMessage(`{}`))}},
+			{Role: model.RoleTool, Parts: []model.Part{model.NewToolResultJSONPart("c1", "lookup", map[string]any{"ok": true}, false)}},
+			model.NewTextMessage(model.RoleUser, "one-shot compaction instruction"),
+		},
+	}
+	for _, err := range model.Generate(ctx, llm, toolReq) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Messages) != 4 {
+		t.Fatalf("wire messages len = %d, want 4: %s", len(wire.Messages), body)
+	}
+	if _, marked := wire.Messages[3].Content[0]["cache_control"]; marked {
+		t.Fatalf("one-shot compaction instruction after tool_result received cache breakpoint: %s", body)
+	}
+	if _, marked := wire.Messages[2].Content[0]["cache_control"]; !marked {
+		t.Fatalf("tool_result prefix boundary lost its cache breakpoint: %s", body)
+	}
+	if _, marked := wire.Tools[0]["cache_control"]; !marked {
+		t.Fatalf("tools prefix lost its cache breakpoint after tool_result: %s", body)
 	}
 }

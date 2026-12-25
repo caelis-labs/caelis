@@ -16,6 +16,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 )
 
@@ -72,7 +73,7 @@ func newAnthropicWithDefaults(cfg Config, token string, defaults anthropicProvid
 		opts = append(opts, option.WithoutEnvironmentDefaults())
 	}
 	// Core owns retries so every HTTP attempt crosses admission, timing and
-	// accounting. SDK-internal retries would bypass idle attempt limits.
+	// accounting.
 	opts = append(opts, option.WithMaxRetries(0), option.WithBaseURL(baseURL))
 	opts = append(opts, option.WithHTTPClient(coalesceHTTPClient(cfg.HTTPClient)))
 	opts = append(opts, anthropicAuthOptions(cfg, token)...)
@@ -131,7 +132,7 @@ func (l *anthropicSDKLLM) Generate(ctx context.Context, req *model.Request) iter
 			yield(nil, fmt.Errorf("model: request is nil"))
 			return
 		}
-		params, err := l.buildRequest(req)
+		params, err := l.buildRequestWithContext(ctx, req)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -360,6 +361,10 @@ func (l *anthropicSDKLLM) emitStreamingTextDelta(index int, kind model.PartKind,
 }
 
 func (l *anthropicSDKLLM) buildRequest(req *model.Request) (anthropic.MessageNewParams, error) {
+	return l.buildRequestWithContext(context.Background(), req)
+}
+
+func (l *anthropicSDKLLM) buildRequestWithContext(ctx context.Context, req *model.Request) (anthropic.MessageNewParams, error) {
 	messages := req.Messages
 	if isAnthropicPrefixBoundThinkingModel(l.name) && anthropicThinkingOff(req.Reasoning.Effort) {
 		// between_tools and disabled cannot use drop_block. Callers
@@ -373,10 +378,11 @@ func (l *anthropicSDKLLM) buildRequest(req *model.Request) (anthropic.MessageNew
 			})
 		}
 	}
+	wireMessages, cachePrefixLen := toAnthropicMessagesWithCachePrefix(messages, sdkctx.RequestMessageTail(ctx))
 	params := anthropic.MessageNewParams{
 		Model:     l.name,
 		MaxTokens: int64(l.maxOutputTok),
-		Messages:  toAnthropicMessages(messages),
+		Messages:  wireMessages,
 		System:    toAnthropicSystem(req.Instructions),
 		Tools:     toAnthropicTools(req.Tools),
 	}
@@ -400,7 +406,7 @@ func (l *anthropicSDKLLM) buildRequest(req *model.Request) (anthropic.MessageNew
 		applyAnthropicMaxTokensForThinking(&params)
 	}
 	if l.promptCache {
-		applyAnthropicCacheBreakpoints(&params)
+		applyAnthropicCacheBreakpoints(&params, cachePrefixLen)
 	}
 	return params, nil
 }
@@ -656,8 +662,20 @@ func toAnthropicSystem(instructions []model.Part) []anthropic.TextBlockParam {
 }
 
 func toAnthropicMessages(messages []model.Message) []anthropic.MessageParam {
+	wire, _ := toAnthropicMessagesWithCachePrefix(messages, 0)
+	return wire
+}
+
+func toAnthropicMessagesWithCachePrefix(messages []model.Message, tail int) ([]anthropic.MessageParam, int) {
 	if len(messages) == 0 {
-		return nil
+		return nil, 0
+	}
+	if tail < 0 {
+		tail = 0
+	}
+	tailStart := len(messages) - tail
+	if tailStart < 0 {
+		tailStart = 0
 	}
 	out := make([]anthropic.MessageParam, 0, len(messages))
 	var pendingToolResults []anthropic.ContentBlockParamUnion
@@ -668,7 +686,12 @@ func toAnthropicMessages(messages []model.Message) []anthropic.MessageParam {
 		out = append(out, anthropic.NewUserMessage(pendingToolResults...))
 		pendingToolResults = nil
 	}
-	for _, msg := range messages {
+	prefixLen := -1
+	for i, msg := range messages {
+		if i == tailStart && prefixLen < 0 {
+			flushToolResults()
+			prefixLen = len(out)
+		}
 		switch msg.Role {
 		case model.RoleSystem:
 			continue
@@ -693,9 +716,12 @@ func toAnthropicMessages(messages []model.Message) []anthropic.MessageParam {
 	}
 	flushToolResults()
 	if len(out) == 0 {
-		return nil
+		return nil, 0
 	}
-	return out
+	if prefixLen < 0 {
+		prefixLen = len(out)
+	}
+	return out, prefixLen
 }
 
 func toAnthropicContentBlocks(parts []model.Part, userRole bool) []anthropic.ContentBlockParamUnion {

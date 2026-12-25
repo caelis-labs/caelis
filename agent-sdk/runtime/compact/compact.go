@@ -136,7 +136,7 @@ func PromptEventsFromLatestCompact(events []*session.Event) []*session.Event {
 			out = append(out, replacement)
 			out = append(out, retainedInputEvents(visible, data)...)
 		}
-		out = append(out, eventsAfterCheckpointCoverage(visible, index, data)...)
+		out = append(out, promptEventsAfterCheckpointCoverage(visible, index, data)...)
 		return out
 	}
 	return session.CloneEvents(visible[index:])
@@ -204,6 +204,90 @@ func eventsAfterCheckpointCoverage(events []*session.Event, checkpointIndex int,
 		}
 	}
 	return out
+}
+
+func promptEventsAfterCheckpointCoverage(events []*session.Event, checkpointIndex int, data session.CheckpointData) []*session.Event {
+	tail := eventsAfterCheckpointCoverage(events, checkpointIndex, data)
+	if !data.CoversPrefix() || data.Purpose == session.CheckpointReplacement {
+		return tail
+	}
+	checkpoint := events[checkpointIndex]
+	out := make([]*session.Event, 0, len(tail))
+	for _, event := range tail {
+		if !isPreCheckpointTailEvent(event, checkpoint, data) {
+			out = append(out, event)
+			continue
+		}
+		if stripped, keep := stripPreCheckpointTailReasoning(event); keep {
+			out = append(out, stripped)
+		}
+	}
+	return out
+}
+
+// isPreCheckpointTailEvent reports whether event belongs to the uncovered tail
+// already persisted against the pre-compaction prefix before checkpoint commit.
+// Events created after checkpoint adoption have Seq > checkpoint.Seq and retain
+// their own reasoning.
+func isPreCheckpointTailEvent(event, checkpoint *session.Event, data session.CheckpointData) bool {
+	if event == nil || checkpoint == nil || event.Seq <= data.SummarizedThroughSeq {
+		return false
+	}
+	if checkpoint.Seq > 0 {
+		return event.Seq < checkpoint.Seq
+	}
+	// An unpersisted candidate checkpoint (Seq == 0) will receive a sequence
+	// strictly greater than every already-persisted event (event.Seq > 0).
+	return true
+}
+
+// stripPreCheckpointTailReasoning strips stale reasoning and encrypted
+// reasoning replay tokens from a cloned pre-checkpoint tail event while
+// preserving required tool signatures (e.g. Gemini ToolUse.Replay),
+// server-side tool replay blocks, text, tool calls, tool results, and user input.
+func stripPreCheckpointTailReasoning(event *session.Event) (*session.Event, bool) {
+	if event == nil || event.Message == nil || event.Message.Role != model.RoleAssistant {
+		return event, true
+	}
+	parts := event.Message.Parts
+	hasStale := false
+	for _, part := range parts {
+		if isStalePreCheckpointReasoningPart(part) {
+			hasStale = true
+			break
+		}
+	}
+	if !hasStale {
+		return event, true
+	}
+	filtered := make([]model.Part, 0, len(parts))
+	for _, part := range parts {
+		if isStalePreCheckpointReasoningPart(part) {
+			continue
+		}
+		filtered = append(filtered, part)
+	}
+	if len(filtered) == 0 && event.Tool == nil && strings.TrimSpace(event.Text) == "" {
+		return nil, false
+	}
+	event.Message.Parts = filtered
+	return event, true
+}
+
+func isStalePreCheckpointReasoningPart(part model.Part) bool {
+	if part.Kind != model.PartKindReasoning {
+		return false
+	}
+	if part.Reasoning != nil && part.Reasoning.Replay != nil {
+		switch strings.TrimSpace(part.Reasoning.Replay.Kind) {
+		case "server_tool_use", "web_search_tool_result",
+			"server_tool_call", "server_tool_response":
+			// Provider-executed tool blocks reuse PartKindReasoning for wire
+			// replay (including Gemini's required server-tool thoughtSignature).
+			return false
+		}
+	}
+	return true
 }
 
 func nonCompactEvents(events []*session.Event) []*session.Event {

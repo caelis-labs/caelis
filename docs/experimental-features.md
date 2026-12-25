@@ -1,14 +1,13 @@
 # Experimental Runtime features
 
-Control exposes the independent `async_compact` and `idle_compact` opt-ins through
-`experimental-features-v1`. Core defaults both to false. `control/experimental` owns their identifiers,
-definitions and defaults; Surfaces render that catalog and the SDK receives
-explicit Runtime/Manager options.
+Control exposes the `async_compact` opt-in through `experimental-features-v1`.
+Core defaults it to false. `control/experimental` owns its identifier,
+definition and default; Surfaces render that catalog and the SDK receives
+explicit Runtime options.
 
 | ID | Effect |
 | --- | --- |
 | `async_compact` | Generate background checkpoints as the active Turn fills successive context windows. |
-| `idle_compact` | Generate and commit a checkpoint after a completed Turn has remained idle for 60 seconds. |
 
 MCP catalog refresh is always enabled and independent of compaction. MCP-enabled
 product Sessions use fixed `js_exec` with original-name Session routes plus
@@ -26,16 +25,20 @@ Values are Host defaults, persisted in the existing Store's `config.json` under
 `experimental`, using the Host configuration revision and operation ledger.
 Omitted values default to false; sparse writes change only the supplied keys.
 Unknown keys, including unknown keys set to false, are rejected. The retired
-`mcp_catalog_refresh` and `deferred_tool_retirement` input keys are accepted and
-ignored for compatibility; reads and the editor expose only the two compaction settings.
+`idle_compact`, `mcp_catalog_refresh` and `deferred_tool_retirement` input keys
+are accepted and ignored for compatibility; reads and the editor expose only
+`async_compact`.
 
-Both workspace and explicit-profile Sessions sample these defaults at their next
-Runtime activation. An existing activation keeps its current values until it is
-released. Saving does not cancel running work or replace a live Runtime. No App
-restart is required: a new Session's first work uses the saved defaults, and an
-idle released Session samples them when activated again. A connected observer
-can retain an existing activation, so a new Session is the immediate opt-in path.
-These settings do not change external ACP agents or enable Guardian experiments.
+Both workspace and explicit-profile main Sessions (including Sessions with an
+explicit per-Session model selection) sample `async_compact` at their next
+Runtime activation. Subagent Sessions (hosted and explicit-profile children) and
+Guardian always use synchronous fallback compaction. An existing activation keeps
+its current values until it is released. Saving does not cancel running work or
+replace a live Runtime. No App restart is required: a new Session's first work
+uses the saved defaults, and an idle released Session samples them when activated
+again. A connected observer can retain an existing activation, so a new Session
+is the immediate opt-in path. These settings do not change external ACP agents or
+enable Guardian experiments.
 
 Discovery returns `desired`, `scope: "host"`, and
 `applies_at: "next_runtime_activation"`. With `session_id`, it also returns
@@ -149,62 +152,30 @@ state from the latest source. An unknown write is reconciled with the original
 ID and complete payload before any further action. Tool admission still checks
 current bindings and permissions independently of compaction.
 
-Summary model fidelity and prompt tuning are outside these switches' structural
+Summary model fidelity and prompt tuning are outside this switch's structural
 validation. Token counts and fixture latency do not establish provider cache hits
 or monetary savings. The [testing guide](testing.md) names deterministic,
 real-local-protocol and rendered-terminal evidence separately.
 
-## Idle compaction
-
-A successful native Turn may retain its last actual request and canonical final
-answer. After the original fence is atomically released, the Host schedules one
-60-second timer. Observer connections alone do not prevent this work; foreground
-uses, running Tasks and pending approvals do. Foreground work cancels the job
-without waiting for generation or acquiring an idle write lock. Each Host admits
-one idle generation at a time and drops overlapping opportunities.
-
-Eligibility requires at least two completed Turns and 16k estimated delta tokens,
-a known context window at least half full but below the ordinary compaction
-watermark, complete tool-call/result batches, and unchanged source/configuration.
-ChatGPT requests and Codex-named channels, including Magpie Codex routes, are treated as
-`NeverExpires` and skipped. Other channels use a five-minute freshness assumption
-with a 30-second margin, measured from dispatch; clock discontinuities also skip
-work. This is not a cache-hit guarantee or a provider allowlist.
-
-The Store's 180-second opportunity window is separate from the two-second grant
-for one fixed checkpoint. Foreground acquisition or another mutation permanently
-revokes that opportunity. Generation allows at most two actual attempts, using
-the [SDK generation allowance](agent-sdk-boundary.md) shortened to the remaining
-opportunity window. The same adoption checks as async compaction require a
-strictly smaller projected context, without an additional percentage/token saving
-threshold. A completed candidate displaced by foreground activity can be retained
-in bounded memory for up to 120 seconds and revalidated under the new foreground
-fence; its old grant is never reused.
-
-A dedicated work reference retains the provider/configuration lease until the
-producer drains and original-ID usage accounting settles. Shutdown cancels, drains,
-settles accounting, then releases dependencies. If drain or accounting cannot finish,
-shutdown reports an error and retains dependencies. Durable bounded reservations
-allow an exclusively owned Host restart to journal sealed usage, or an explicit
-unknown outcome when no terminal data survived; recovery never replays generation.
-
 ## Native Anthropic cache and usage
 
 Native Anthropic requests receive at most four `ephemeral/5m` breakpoints after
-wire conversion. Priority is the last user message, the user before the last
-assistant, the penultimate user, then system and tools, with duplicate points
-removed. This preserves an explicit lookup boundary for frozen async requests,
-completed-request idle prefixes and batches of queued user messages. Compatible
-endpoints do not inherit these markers. Canonical messages and tool schemas are
-unchanged; compaction appends its instruction to the exact dispatched prefix.
+wire conversion. Priority is the last reusable user message, the user before the
+last assistant, the penultimate user, then system and tools, with duplicate
+points removed. Trailing one-shot compaction instructions marked with
+`sdkctx.RequestMessageTail` are excluded from breakpoint placement so they do
+not consume a cache slot or displace reusable prefix boundaries. This preserves
+an explicit lookup boundary for frozen async requests, completed-answer
+compaction prefixes and batches of queued user messages. Compatible endpoints do
+not inherit these markers. Canonical messages and tool schemas are unchanged;
+compaction appends its instruction to the exact dispatched prefix.
 
 Replacing history with a checkpoint creates a new prefix. The optimization makes
 the generation request eligible to reuse the old input; it does not promise that
-requests after adoption can read all the old history from cache. The final answer
-appended for idle generation was output, so it is new input rather than a proven
-cache read. TTL, provider scope, minimum length and server availability still
-control real hits. Failed or cancelled attempts can incur usage even without an
-adopted checkpoint, and each actual attempt remains in accounting.
+requests after adoption can read all the old history from cache. TTL, provider
+scope, minimum length and server availability still control real hits. Failed or
+cancelled attempts can incur usage even without an adopted checkpoint, and each
+actual attempt remains in accounting.
 
 Usage retains cache reads, cache writes, reported 5m/1h write breakdowns, and
 presence separately. For Anthropic, normalized prompt tokens contain uncached

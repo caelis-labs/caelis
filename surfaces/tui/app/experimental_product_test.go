@@ -33,8 +33,8 @@ func TestProductExperimentalAPIAndTUISurviveHostRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Async and idle compaction are independent; refresh and retirement are built in.
-	if len(first.Features) != 2 || first.Features[0].ID != experimental.AsyncCompact || first.Effective != nil {
+	// Only async_compact is configurable; idle_compact, refresh and retirement are omitted.
+	if len(first.Features) != 1 || first.Features[0].ID != experimental.AsyncCompact || first.Effective != nil {
 		t.Fatalf("discovery=%+v", first)
 	}
 	for _, v := range first.Desired {
@@ -58,7 +58,7 @@ func TestProductExperimentalAPIAndTUISurviveHostRestart(t *testing.T) {
 		t.Fatalf("TUI save failed: %+v", m.experimental)
 	}
 	saved, err := clients.Experimental.ExperimentalFeatures(t.Context(), "")
-	if err != nil || !saved.Desired[experimental.AsyncCompact] || saved.Desired[experimental.MCPRefresh] || saved.Desired[experimental.ToolRetirement] {
+	if err != nil || !saved.Desired[experimental.AsyncCompact] || saved.Desired[experimental.IdleCompact] || saved.Desired[experimental.MCPRefresh] || saved.Desired[experimental.ToolRetirement] {
 		t.Fatalf("API readback=%+v %v", saved, err)
 	}
 	result, err := clients.Experimental.SetExperimentalFeatures(t.Context(), appserver.ExperimentalRequest{WriteBase: appserver.WriteBase{OperationID: "stale-feature", ExpectedRevision: &revision}, Values: experimental.Values{experimental.MCPRefresh: true}})

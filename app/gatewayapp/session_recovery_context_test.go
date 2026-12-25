@@ -256,9 +256,6 @@ func TestSessionRecoveryNextModelRequestUsesCanonicalToolResultsWithoutSpool(t *
 		if err := s.WaitApprovalRecovery(ctx); err != nil {
 			t.Fatalf("Host readiness: %v", err)
 		}
-		if s.composition.authorities.idleGeneration == nil {
-			t.Fatal("Session read errors disabled Host idle compaction")
-		}
 		return s, func() {
 			if err := s.Close(); err != nil {
 				t.Fatal(err)

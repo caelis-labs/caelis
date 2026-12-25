@@ -70,9 +70,10 @@ func (s *controlCommandBackend) executeExperimentalCommand(ctx context.Context, 
 	next := experimental.Complete(doc.Experimental)
 	maps.Copy(next, req.Values)
 	next = experimental.Complete(next)
+	_, legacyIdle := doc.Experimental[experimental.IdleCompact]
 	_, legacyRefresh := doc.Experimental[experimental.MCPRefresh]
 	_, legacyRetirement := doc.Experimental[experimental.ToolRetirement]
-	if maps.Equal(next, experimental.Complete(doc.Experimental)) && !legacyRefresh && !legacyRetirement {
+	if maps.Equal(next, experimental.Complete(doc.Experimental)) && !legacyIdle && !legacyRefresh && !legacyRetirement {
 		return result, nil
 	}
 	doc.Experimental = next

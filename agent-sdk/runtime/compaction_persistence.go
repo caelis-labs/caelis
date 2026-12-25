@@ -12,20 +12,14 @@ import (
 )
 
 func (r *Runtime) persistCompactionArtifacts(ctx context.Context, active *session.Session, source session.LoadedSession, turnID string, result compact.Result) (*session.Event, error) {
-	return r.persistContextArtifactUsing(ctx, active, turnID, result.CompactEvent, func(current session.LoadedSession, _ *session.Event) bool {
+	return r.persistContextArtifact(ctx, active, turnID, result.CompactEvent, func(current session.LoadedSession, _ *session.Event) bool {
 		return reflect.DeepEqual(mainInvocationEvents(source.Events), mainInvocationEvents(current.Events)) &&
 			reflect.DeepEqual(source.State, current.State)
-	}, nil)
+	})
 }
 
-type checkpointAppender func(context.Context, session.AppendEventRequest) (*session.Event, error)
-
-// Synchronous, asynchronous and idle compaction commit through this sole owner.
-func (r *Runtime) persistContextArtifactUsing(ctx context.Context, active *session.Session, turnID string, artifact *session.Event, rebase func(session.LoadedSession, *session.Event) bool, appendCheckpoint checkpointAppender) (*session.Event, error) {
-	if appendCheckpoint == nil {
-		appendCheckpoint = r.sessions.AppendEvent
-	}
-
+// Synchronous and asynchronous compaction commit through this sole owner.
+func (r *Runtime) persistContextArtifact(ctx context.Context, active *session.Session, turnID string, artifact *session.Event, rebase func(session.LoadedSession, *session.Event) bool) (*session.Event, error) {
 	if artifact == nil {
 		return nil, errors.New("agent-sdk/runtime: compact event is required")
 	}
@@ -51,18 +45,16 @@ func (r *Runtime) persistContextArtifactUsing(ctx context.Context, active *sessi
 	var err error
 	for range 8 {
 		var persisted *session.Event
-		persisted, err = appendCheckpoint(ctx, session.AppendEventRequest{
+		persisted, err = r.sessions.AppendEvent(ctx, session.AppendEventRequest{
 			SessionRef: active.SessionRef, ExpectedRevision: &active.Revision,
 			MutationGuard: session.RuntimeMutationGuard(ctx), Event: event,
 		})
 		if err == nil {
-			r.clearCompactionRequest(active.SessionRef)
 			return persisted, nil
 		}
 		if !errors.Is(err, session.ErrRevisionConflict) {
 			persisted, readErr := r.reconcileEventAppend(ctx, active.SessionRef, event)
 			if readErr == nil && persisted != nil {
-				r.clearCompactionRequest(active.SessionRef)
 				return persisted, nil
 			}
 			return nil, errors.Join(err, readErr)

@@ -9,14 +9,12 @@ import (
 )
 
 // Retain a request snapshot while background generation or synchronous recovery
-// uses its model and validator. Idle handoff retains this only until it obtains
-// an independent snapshot from the resolver; it does not reuse Turn admission.
+// uses its model and validator.
 type modelRequestAuthority struct {
 	epoch         string
 	admit         func(context.Context, agent.ModelRequestAdmission) error
 	validate      func(context.Context) (func(), error)
 	deferredTools tool.Source
-	resolveIdle   agent.ModelRequestResolver
 	mu            sync.Mutex
 	refs          int
 	release       func()

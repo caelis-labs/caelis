@@ -212,10 +212,10 @@ affected Session bindings so later work cannot resolve a deleted endpoint.
 
 Synchronous compaction asks for a summary that lets the same conversation
 continue. Manual compaction rebuilds its input from the Session and current
-model assembly. Async and idle compaction summarize a frozen conversation
-prefix using only the information in that prefix. Both instructions request
-summary text. Runtime rejects proposed client tool calls. Background compaction
-keeps the source request's tool declarations and verifies coverage at commit. Overflow recovery
+model assembly. Async compaction summarizes a frozen conversation prefix using
+only the information in that prefix. Both instructions request summary text.
+Runtime rejects proposed client tool calls. Background compaction keeps the
+source request's tool declarations and verifies coverage at commit. Overflow recovery
 covers the largest complete prefix that fits the compaction budget. Each new
 checkpoint is followed by its uncovered history, including the current Turn's
 input and settled tool results, when assembling the next request. Session
@@ -418,7 +418,7 @@ The Store copies events before returning them to a caller.
 
 | Local storage | Contents and recovery owner | Database-backed host |
 | --- | --- | --- |
-| `rollout-*.json` | Session identity and namespace, revision, timestamps, execution configuration, title, metadata, controller and participant bindings, and mutable state. Enabled features also persist transaction identities and digests, fence ownership, and idle-compaction windows and receipts. Pending approvals are indexed from events. | Store header and state at a consistent revision. Add coordination records for each capability the host enables. |
+| `rollout-*.json` | Session identity and namespace, revision, timestamps, execution configuration, title, metadata, controller and participant bindings, and mutable state. Enabled features also persist transaction identities and digests, fence ownership, and historical v2 compaction receipt recovery state. Pending approvals are indexed from events. | Store header and state at a consistent revision. Add coordination records for each capability the host enables. |
 | `*.events.jsonl` | Session owns ordered messages, tool calls, full tool results and their model views, context edits, checkpoints and journal facts. | Store ordered events with stable identity and lossless payloads. Rebuild model context from these facts. |
 | `.sessions.index.sqlite` · `sessions` | The file adapter uses a derived summary and document path for lookup and listing. | Query and index the Session rows directly. |
 | `.sessions.index.sqlite` · `tasks` | The Task store owns durable Task identity, specification, state, lease, cursors and terminal result. Task access initializes this table. | Configure `runtime.Config.TaskStore` for durable Jobs. Ordinary native tool turns need only the Session backend. |

@@ -40,13 +40,13 @@ func TestCompactionResponsesWire(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			for _, tc := range []struct {
-				name, toolChoice string
-				output           *model.OutputSpec
-				idle, truncated  bool
+				name, toolChoice           string
+				output                     *model.OutputSpec
+				completedAnswer, truncated bool
 			}{
 				{name: "tool choice absent"},
 				{name: "tool choice auto", toolChoice: `"auto"`, output: &model.OutputSpec{Mode: model.OutputModeText, MaxOutputTokens: 768}},
-				{name: "tool choice none and idle answer", toolChoice: `"none"`, idle: true},
+				{name: "tool choice none and completed answer", toolChoice: `"none"`, completedAnswer: true},
 				{name: "JSON", toolChoice: `"auto"`, output: &model.OutputSpec{Mode: model.OutputModeJSON, MaxOutputTokens: 768}},
 				{name: "schema", toolChoice: `"auto"`, output: &model.OutputSpec{
 					Mode: model.OutputModeSchema, MaxOutputTokens: 768,
@@ -108,12 +108,12 @@ func TestCompactionResponsesWire(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if tc.idle {
+					if tc.completedAnswer {
 						frozen.Messages = append(frozen.Messages, model.NewTextMessage(model.RoleAssistant, "final durable answer"))
 						ctx = sdkctx.WithRequestMessageTail(ctx, 1)
 					}
 					instruction := syncCompactionPrompt
-					if tc.idle {
+					if tc.completedAnswer {
 						instruction = backgroundCompactionPrompt
 					}
 					text, err := modelCompactMarkdownInContext(ctx, llm, frozen, instruction)
@@ -136,14 +136,14 @@ func TestCompactionResponsesWire(t *testing.T) {
 						t.Fatal(err)
 					}
 					tail := 1
-					if tc.idle {
+					if tc.completedAnswer {
 						tail++
 					}
 					if len(after) != len(before)+tail || !slices.EqualFunc(before, after[:len(before)], sameJSON) {
 						t.Fatalf("input changed before the appended tail:\nordinary %s\nsummary %s", before, after)
 					}
-					if tc.idle && !bytes.Contains(after[len(before)], []byte(`"text":"final durable answer"`)) {
-						t.Fatalf("idle answer missing: %s", after[len(before)])
+					if tc.completedAnswer && !bytes.Contains(after[len(before)], []byte(`"text":"final durable answer"`)) {
+						t.Fatalf("completed answer missing: %s", after[len(before)])
 					}
 					prompt, _ := json.Marshal(instruction)
 					wantInput := fmt.Sprintf(`{"role":"user","content":[{"type":"input_text","text":%s}]}`, prompt)
@@ -440,5 +440,62 @@ func TestCompactionDoesNotDispatchNativeWebSearch(t *testing.T) {
 	}
 	if mainRequests.Load() != 3 || searchRequests.Load() != 1 {
 		t.Fatalf("ordinary turn main requests=%d search requests=%d, want 3 and 1", mainRequests.Load(), searchRequests.Load())
+	}
+}
+
+func TestCompactionAnthropicSkipsOneShotCacheBreakpointEndToEnd(t *testing.T) {
+	t.Parallel()
+	var captured []byte
+	llm, err := providers.New(providers.Config{
+		API: model.APIAnthropic, Provider: "anthropic", BaseURL: "https://provider.invalid", Model: "claude-sonnet-4-6",
+		Auth: providers.AuthConfig{Token: "fixture"},
+		HTTPClient: &http.Client{Transport: compactionTerminalTransport(func(req *http.Request) (*http.Response, error) {
+			var readErr error
+			captured, readErr = io.ReadAll(req.Body)
+			if readErr != nil {
+				return nil, readErr
+			}
+			return providerCorrectnessResponse(req, http.StatusOK, "application/json",
+				fmt.Sprintf(`{"id":"msg_compact","type":"message","role":"assistant","content":[{"type":"text","text":%q}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}`, asyncFixtureSummary)), nil
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen := &model.Request{
+		Instructions: []model.Part{model.NewTextPart("stable system prompt")},
+		Tools:        []model.ToolSpec{model.NewFunctionToolSpec("lookup", "lookup", map[string]any{"type": "object"})},
+		Messages: []model.Message{
+			model.NewTextMessage(model.RoleUser, "first user input"),
+			model.NewTextMessage(model.RoleAssistant, "assistant response"),
+			model.NewTextMessage(model.RoleUser, "reusable tail boundary"),
+		},
+	}
+	text, err := modelCompactMarkdownInContext(t.Context(), llm, frozen, backgroundCompactionPrompt)
+	if err != nil || text == "" {
+		t.Fatalf("compaction = %q, err = %v", text, err)
+	}
+	var wire struct {
+		System   []map[string]any                     `json:"system"`
+		Tools    []map[string]any                     `json:"tools"`
+		Messages []struct{ Content []map[string]any } `json:"messages"`
+	}
+	if err := json.Unmarshal(captured, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Messages) != 4 {
+		t.Fatalf("wire messages = %d, want 4: %s", len(wire.Messages), captured)
+	}
+	if _, ok := wire.Messages[3].Content[0]["cache_control"]; ok {
+		t.Fatalf("one-shot compaction prompt received cache_control: %s", captured)
+	}
+	if _, ok := wire.Messages[2].Content[0]["cache_control"]; !ok {
+		t.Fatalf("reusable prefix boundary lost cache_control: %s", captured)
+	}
+	if _, ok := wire.System[0]["cache_control"]; !ok {
+		t.Fatalf("system prefix lost cache_control: %s", captured)
+	}
+	if _, ok := wire.Tools[0]["cache_control"]; !ok {
+		t.Fatalf("tools prefix lost cache_control: %s", captured)
 	}
 }

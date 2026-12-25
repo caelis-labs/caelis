@@ -9,7 +9,10 @@ import (
 // Stable identifiers accepted by the Control API.
 const (
 	AsyncCompact = "async_compact"
-	IdleCompact  = "idle_compact"
+	// IdleCompact is accepted and ignored for legacy configs and Control clients.
+	// Owner: control/experimental; scope: config/API input compatibility;
+	// remove when pre-unification configs and clients are retired.
+	IdleCompact = "idle_compact"
 	// MCPRefresh is accepted and ignored for legacy Control clients.
 	// Remove when the minimum supported clients no longer send it.
 	MCPRefresh = "mcp_catalog_refresh"
@@ -33,14 +36,13 @@ type Definition struct {
 func Definitions() []Definition {
 	return []Definition{
 		{ID: AsyncCompact, Name: "Async compact", Description: "Prepare a context checkpoint in the background."},
-		{ID: IdleCompact, Name: "Idle compact", Description: "Compact completed context while idle."},
 	}
 }
 
 // Validate rejects unknown names, including unknown false values.
 func Validate(values Values) error {
 	for id := range values {
-		known := id == MCPRefresh || id == ToolRetirement
+		known := id == IdleCompact || id == MCPRefresh || id == ToolRetirement
 		for _, feature := range Definitions() {
 			known = known || feature.ID == id
 		}

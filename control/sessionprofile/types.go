@@ -124,7 +124,7 @@ type RequestConfiguration struct {
 	Revision  uint64 `json:"revision"`
 	RequestID string `json:"request_id"`
 	TurnID    string `json:"turn_id"`
-	// JobID is present for idle compaction requests, whose TurnID is empty.
+	// JobID is retained for compatibility with historical persisted request records.
 	JobID           string `json:"job_id,omitempty"`
 	Model           string `json:"model,omitempty"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`

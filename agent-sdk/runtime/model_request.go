@@ -26,7 +26,7 @@ func (r *Runtime) resolveAgent(
 	spec := cloneAgentSpec(req.AgentSpec)
 	spec.Request = req.Request.WithDefaults(spec.Request)
 	prepare := func(bound *agent.AgentSpec, snapshot *agent.ModelRequestSnapshot) error {
-		if err := r.prepareRequestModels(ref, bound, snapshot, req.AgentSpec.ResolveModelRequest); err != nil {
+		if err := r.prepareRequestModels(ref, bound, snapshot); err != nil {
 			return err
 		}
 		// The deferred source can outlive this preparation. Capture this request's
@@ -89,7 +89,7 @@ func bindModelRequests(spec agent.AgentSpec, turnID string, prepare func(*agent.
 	}
 }
 
-func (r *Runtime) prepareRequestModels(ref session.SessionRef, spec *agent.AgentSpec, snapshot *agent.ModelRequestSnapshot, resolveIdle agent.ModelRequestResolver) error {
+func (r *Runtime) prepareRequestModels(ref session.SessionRef, spec *agent.AgentSpec, snapshot *agent.ModelRequestSnapshot) error {
 	if err := validateAgentSpecCapabilities(spec.Model, spec.Tools, spec.Request.OutputSpec(), spec.Request.StreamEnabled(false), spec.RequiredModelCapabilities); err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (r *Runtime) prepareRequestModels(ref session.SessionRef, spec *agent.Agent
 			authority = &modelRequestAuthority{epoch: "static", refs: 1, deferredTools: spec.DeferredTools, validate: func(context.Context) (func(), error) { return func() {}, nil }}
 		} else {
 			authority = &modelRequestAuthority{epoch: snapshot.Revision, refs: 1, deferredTools: spec.DeferredTools,
-				admit: snapshot.Admit, validate: snapshot.Validate, release: snapshot.Release, resolveIdle: resolveIdle}
+				admit: snapshot.Admit, validate: snapshot.Validate, release: snapshot.Release}
 			snapshot.Release = authority.drop
 		}
 	}

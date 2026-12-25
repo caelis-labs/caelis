@@ -248,6 +248,7 @@ func TestCompactionKeepsMailOutsideSampledRequest(t *testing.T) {
 
 func TestAsyncCompactionWatermarkWaitFallsBack(t *testing.T) {
 	h := newAsyncHarness(t, "")
+	h.rt.compaction.Async.FallbackTimeout = 80 * time.Millisecond
 	run := h.run(t)
 	next := h.startCandidate(t)
 	job := next.scope.job

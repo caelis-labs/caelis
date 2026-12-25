@@ -1,121 +1,94 @@
 package file
 
 import (
-	"errors"
-	"os"
-	"strings"
+	"context"
 	"testing"
 	"time"
 
+	"github.com/caelis-labs/caelis/agent-sdk/internal/sdkctx"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/task"
 )
 
-func fileIdleCheckpoint(t *testing.T) (*Store, session.AppendIdleCompactionCheckpointRequest, *time.Time) {
-	t.Helper()
-	now := time.Now()
-	store := newLogicalTestStore(t, Config{RootDir: t.TempDir(), Clock: func() time.Time { return now }})
-	active, err := store.StartSession(t.Context(), session.StartSessionRequest{AppName: "idle", UserID: "fixture"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := model.NewTextMessage(model.RoleAssistant, "complete source")
-	event, err := store.AppendEvent(t.Context(), session.AppendEventRequest{SessionRef: active.SessionRef, Event: &session.Event{Type: session.EventTypeAssistant, Message: &message}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fence, err := store.AcquireSessionFence(t.Context(), session.AcquireSessionFenceRequest{SessionRef: active.SessionRef, OwnerID: "host"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := store.LoadSession(t.Context(), session.LoadSessionRequest{SessionRef: active.SessionRef})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stamp, err := session.CheckpointSourceStamp(loaded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	window, err := store.ReleaseSessionFenceForIdleCompaction(t.Context(), session.NewIdleCompactionRelease(fence, session.IdleCompactionSource{JobID: "job", HostID: "host", ActivationID: "activation", TurnID: "turn", ThroughSeq: event.Seq, Stamp: stamp, Coverage: session.IdleCompactionCoverage{Revision: 1, EventCount: 1, EndSeq: event.Seq, EndID: event.ID}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := model.NewTextMessage(model.RoleUser, "CONTEXT CHECKPOINT")
-	checkpoint := &session.Event{ID: "candidate", IdempotencyKey: "candidate", SessionID: active.SessionID, Type: session.EventTypeCompact, Visibility: session.VisibilityCanonical, Message: &text, Meta: map[string]any{session.CheckpointMetadataKey: session.CheckpointDataValue(session.CheckpointData{ContractVersion: 1, Revision: 1, SourceEventCount: 1, SummarizedThroughSeq: event.Seq, SummarizedThroughID: event.ID})}}
-	grant, err := store.IssueIdleCompactionGrant(t.Context(), session.IssueIdleCompactionGrantRequest{Window: window, Event: checkpoint})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store, session.AppendIdleCompactionCheckpointRequest{Grant: grant, Event: checkpoint, ExpectedRevision: loaded.Session.Revision}, &now
-}
-
-func TestIdleCheckpointWALRecoveryKeepsConsumedGrantAndOriginalIdentity(t *testing.T) {
+func TestLegacyIdleWindowInvalidatedOnTaskWriteWhileKeepingPendingReceipts(t *testing.T) {
 	t.Parallel()
-	store, req, now := fileIdleCheckpoint(t)
-	store.transactionFault = func(phase string) error {
-		if phase == "after_commit" {
-			return errors.New("fixture: lost committed reply")
-		}
-		return nil
-	}
-	original, err := store.AppendIdleCompactionCheckpoint(t.Context(), req)
-	if !session.IsCommitted(err) || original == nil {
-		t.Fatalf("committed result=%v %v", original, err)
-	}
-	*now = now.Add(time.Hour)
-	reopened := newLogicalTestStore(t, Config{RootDir: store.rootDir, Clock: func() time.Time { return *now }})
-	again, err := reopened.AppendIdleCompactionCheckpoint(t.Context(), req)
-	if err != nil || again.ID != original.ID || again.Seq != original.Seq {
-		t.Fatalf("original readback=%v %v", again, err)
-	}
-	loaded, err := reopened.LoadSession(t.Context(), session.LoadSessionRequest{SessionRef: req.Grant.SessionRef()})
+	now := time.Date(2026, 10, 28, 1, 0, 0, 0, time.UTC)
+	root := t.TempDir()
+	store, capability := NewStoreWithPriorHostFences(Config{RootDir: root, Clock: func() time.Time { return now }}, func(context.Context) (func(), bool) {
+		return func() {}, true
+	})
+	store = sdkctx.UseLogicalFileStore(t, store)
+
+	active, err := store.StartSession(t.Context(), session.StartSessionRequest{AppName: "compat", UserID: "fixture"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Events) != 2 {
-		t.Fatalf("WAL replay duplicated checkpoint: %d", len(loaded.Events))
+	msg := model.NewTextMessage(model.RoleAssistant, "complete source")
+	if _, err := store.AppendEvent(t.Context(), session.AppendEventRequest{
+		SessionRef: active.SessionRef,
+		Event:      &session.Event{Type: session.EventTypeAssistant, Message: &msg},
+	}); err != nil {
+		t.Fatal(err)
 	}
-}
 
-func TestIdleCheckpointGrantExpiresDuringWALPreparation(t *testing.T) {
-	t.Parallel()
-	store, req, now := fileIdleCheckpoint(t)
-	store.durability.syncFile = func(file *os.File) error {
-		if strings.Contains(file.Name(), transactionSuffix) {
-			*now = now.Add(3 * time.Second)
-		}
-		return file.Sync()
-	}
-	if _, err := store.AppendIdleCompactionCheckpoint(t.Context(), req); !errors.Is(err, session.ErrIdleCompactionRevoked) {
-		t.Fatalf("expired grant committed after WAL preparation: %v", err)
-	}
-	loaded, err := store.LoadSession(t.Context(), session.LoadSessionRequest{SessionRef: req.Grant.SessionRef()})
+	// Simulate persisted pre-unification idle_compaction state containing both
+	// an active window and an unsettled prior-Host attempt receipt.
+	doc, err := store.readDocumentForRef(active.SessionRef)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Events) != 1 {
-		t.Fatal("expired checkpoint became durable")
+	doc.Idle = session.IdleCompactionState{
+		Epoch: 1,
+		Window: &session.IdleCompactionWindowRecord{
+			Source: session.IdleCompactionSource{JobID: "legacy-job", HostID: "prior-host", TurnID: "turn-1"},
+			Epoch:  1,
+		},
+		Attempts: map[string]*session.CompactionAttemptRecord{
+			"pending-receipt": {
+				Invocation: model.Invocation{ID: "pending-receipt", Provider: "anthropic", Model: "claude-sonnet-4-6", StartedAt: now.Add(-time.Minute)},
+				TurnID:     "turn-1", JobID: "legacy-job", HostID: "prior-host",
+			},
+		},
 	}
-}
+	if err := store.writeFenceDocument(t.Context(), doc); err != nil {
+		t.Fatal(err)
+	}
 
-func TestTaskWriteDiscardsIdleWindowBeforeReopen(t *testing.T) {
-	t.Parallel()
-	store, req, now := fileIdleCheckpoint(t)
-	ref := req.Grant.SessionRef()
-	entry := &task.Entry{TaskID: "running", Kind: task.KindCommand, Session: ref, State: task.StateRunning, Running: true}
+	entry := &task.Entry{TaskID: "running", Kind: task.KindCommand, Session: active.SessionRef, State: task.StateRunning, Running: true}
 	if err := NewTaskStore(store).Upsert(t.Context(), entry); err != nil {
 		t.Fatal(err)
 	}
-	reopened := newLogicalTestStore(t, Config{RootDir: store.rootDir, Clock: func() time.Time { return *now }})
-	if _, err := reopened.AppendIdleCompactionCheckpoint(t.Context(), req); !errors.Is(err, session.ErrIdleCompactionRevoked) {
-		t.Fatalf("grant after task write and reopen: %v", err)
-	}
-	doc, err := reopened.readDocumentForRef(ref)
+	reopened, reopenedCap := NewStoreWithPriorHostFences(Config{RootDir: root, Clock: func() time.Time { return now }}, func(context.Context) (func(), bool) {
+		return func() {}, true
+	})
+	reopened = sdkctx.UseLogicalFileStore(t, reopened)
+	afterTask, err := reopened.readDocumentForRef(active.SessionRef)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.Idle.Window != nil {
-		t.Fatal("revoked window and grant still stored")
+	if afterTask.Idle.Window != nil {
+		t.Fatal("historical idle window survived task write and reopen")
+	}
+	if len(afterTask.Idle.Attempts) != 1 {
+		t.Fatalf("pending receipt dropped on task write: %+v", afterTask.Idle.Attempts)
+	}
+	_ = capability
+	recovery := reopenedCap.(session.PriorHostCompactionReceiptRecovery)
+	if err := recovery.RecoverCompactionReceipts(t.Context(), active.SessionRef, "new-host"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := reopened.LoadSession(t.Context(), session.LoadSessionRequest{SessionRef: active.SessionRef, IncludeTransient: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundReceipt := false
+	for _, ev := range loaded.Events {
+		if session.IsModelInvocationReceipt(ev) && ev.ID == "pending-receipt" {
+			foundReceipt = true
+		}
+	}
+	if !foundReceipt {
+		t.Fatal("pending receipt was not recovered into durable journal")
 	}
 }

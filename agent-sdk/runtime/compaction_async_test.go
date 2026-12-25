@@ -632,6 +632,9 @@ func TestAsyncCompactionPendingHardGateCancelsThenFallsBack(t *testing.T) {
 
 func testPendingHardGate(t *testing.T, repeats int, reject bool) {
 	h := newAsyncHarness(t, "")
+	if !reject {
+		h.rt.compaction.Async.FallbackTimeout = 80 * time.Millisecond
+	}
 	run := h.run(t)
 	job := h.startCandidate(t).scope.job
 	h.llm.responses <- asyncToolResponse("second")
