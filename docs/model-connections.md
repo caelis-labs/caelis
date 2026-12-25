@@ -203,18 +203,44 @@ Channel and transport boundaries are enforced after lookup:
 - ChatGPT-only reasoning tiers (`ultra`/`persistent`) and `fast` speed modes
   apply only to verified official ChatGPT / OpenAI endpoints.
 
+#### Working window and saved profiles
+
+Each record in `models.configs` holds the accepted model limits. The working
+window drives main and child requests, usage projection and compaction.
+For example, ChatGPT may advertise a maximum of 1,050,000 tokens and recommend
+272,000 at 95%. Caelis records 258,400 as `recommended_window_tokens` once.
+Without a separate recommendation the accepted `context_window_tokens` applies,
+including previously saved windows. No percentage is applied when loading.
+
+To override the recommendation, set `"working_window_tokens": 180000` in
+that model's record in `config.json`. The preference is capped at the accepted
+context window. Remove the key to return to the channel default. An explicit
+Host context override takes precedence. Input and output limits remain separate.
+
+Provider profiles retain stable IDs, backend references and explicit differences.
+The Host reconstructs matching display names, reasoning choices and speed choices
+from the saved model and endpoint before validating bindings. ACP profiles keep
+their negotiated selectors and wire values.
+
 #### Existing connections policy
 
 - Explicit non-zero/non-empty fields already persisted in `config.json` (such as
   historical saved windows, output budgets, modalities, or user overrides) stay
   pinned across restarts and `models.dev` refreshes and are never silently
   overwritten.
-- Omitted/empty fields on saved connections are hydrated offline from the
+- Explicit false values, empty capability lists and reasoning mode `none`
+  remain distinct from missing capabilities. Older snapshots with a saved
+  window or reasoning mode and no request budget retain 4,096 output tokens.
+  A bare model reference still uses offline catalog defaults.
+- When a new connection has no image declaration, `image_input_unknown`
+  keeps it unknown. A late catalog refresh cannot add `ViewImage` between
+  Sessions. Reconnecting can adopt a new declaration.
+- Other omitted fields on saved connections are hydrated offline from the
   already-loaded local catalog without network I/O, subject to the same channel
   and transport constraints (omitted `audio_input` on proxy connections never
   auto-enables Listen; omitted `max_input_tokens` is filled only when the saved
-  context window matches the catalog entry; official endpoint speed modes are
-  re-derived on load).
+  context window matches the catalog entry; missing official endpoint speed
+  modes are derived on load).
 - To adopt refreshed catalog defaults on an existing connection (for example,
   upgrading a saved legacy limit to current `models.dev` defaults), reconnect
   the model with `/connect` or apply an explicit override; endpoint credentials

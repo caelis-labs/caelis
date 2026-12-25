@@ -144,8 +144,8 @@ func spawnTools(agents []task.DelegationAgent) []tool.Tool {
 func (s *runtimeComposition) currentContextWindowTokensForAlias(alias string) int {
 	alias = strings.TrimSpace(alias)
 	if alias != "" {
-		if cfg, ok := s.modelConfigForAlias(alias); ok && cfg.ContextWindowTokens > 0 {
-			return cfg.ContextWindowTokens
+		if cfg, ok := s.modelConfigForAlias(alias); ok && cfg.WorkingWindow() > 0 {
+			return cfg.WorkingWindow()
 		}
 	}
 	if s != nil && s.lookup != nil {

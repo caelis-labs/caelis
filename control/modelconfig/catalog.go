@@ -374,6 +374,9 @@ func ModelImageInputWithCatalog(catalog *modelcatalog.Store, cfg Config) *bool {
 		value := *cfg.ImageInput
 		return &value
 	}
+	if cfg.ImageInputUnknown {
+		return nil
+	}
 	if IsJudgment(cfg) {
 		return boolPointer(false)
 	}

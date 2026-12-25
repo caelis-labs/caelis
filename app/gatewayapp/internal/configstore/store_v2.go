@@ -15,7 +15,6 @@ import (
 	"github.com/caelis-labs/caelis/control/mcpconfig"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
-	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/platform/filelock"
 )
 
@@ -130,7 +129,7 @@ func (s *Store) migrateLocked(data []byte, version int) (AppConfig, bool, error)
 		return AppConfig{}, false, err
 	}
 	migrated.Document.ConfigurationRevision = 1
-	if err := s.saveUnlocked(migrated.Document, nil, true); err != nil {
+	if err := s.saveUnlocked(migrated.Document, data, true); err != nil {
 		persistErr := fmt.Errorf("gatewayapp: persist migrated app config: %w", err)
 		if WriteCommitted(err) {
 			return migrated.Document, true, persistErr
@@ -147,6 +146,17 @@ func decodeCurrentAppConfig(data []byte, catalog *modelcatalog.Store) (AppConfig
 	var doc AppConfig
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return AppConfig{}, fmt.Errorf("gatewayapp: decode app config: %w", err)
+	}
+	// Older v2 writers omitted the 4096 request budget. Pin it before a
+	// newer offline catalog can increase the limit. Remove this adapter
+	// when configurations from those writers are no longer supported.
+	for i := range doc.Models.Configs {
+		// A bare reference with no saved capability snapshot still requests
+		// offline catalog defaults. The old writer materialized a window.
+		cfg := doc.Models.Configs[i]
+		if cfg.MaxOutputTok == 0 && (cfg.ContextWindowTokens > 0 || cfg.ReasoningMode != "") {
+			doc.Models.Configs[i].MaxOutputTok = 4096
+		}
 	}
 	discardRetiredCodex(&doc)
 	if err := validateCurrentRecordIdentities(doc); err != nil {
@@ -292,15 +302,7 @@ func (s *Store) saveUnlocked(doc AppConfig, previous []byte, migratingLegacy boo
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	// Normalize has detached the profiles. Validate bindings against the full
-	// catalog first, then omit only provider speed choices rebuilt on load.
-	// ACP wire values are negotiated and cannot be inferred from a model ID.
-	for i, profile := range doc.ModelProfiles.Profiles {
-		if profile.Kind() == modelprofile.BackendProvider {
-			doc.ModelProfiles.Profiles[i].Speed = modelprofile.SpeedCapability{}
-		}
-	}
-	data, err := json.MarshalIndent(doc, "", "  ")
+	data, err := encodeConfig(doc, previous, s.catalog)
 	if err != nil {
 		return fmt.Errorf("gatewayapp: encode app config: %w", err)
 	}

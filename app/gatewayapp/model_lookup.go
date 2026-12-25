@@ -76,8 +76,8 @@ func newModelLookupFromDocumentWithCatalog(doc AppConfig, contextWindow int, cat
 			lookup.defaultID = cfg.ID
 			lookup.defaultEffort = firstNonEmpty(defaults.DefaultEffort, cfg.ReasoningEffort, cfg.DefaultReasoningEffort, "none")
 			lookup.defaultFastMode = defaults.DefaultFastMode
-			if cfg.ContextWindowTokens > 0 {
-				lookup.contextWindow = cfg.ContextWindowTokens
+			if cfg.WorkingWindow() > 0 {
+				lookup.contextWindow = cfg.WorkingWindow()
 			}
 		}
 	}
@@ -300,8 +300,8 @@ func (l *modelLookup) upsertLocked(cfg ModelConfig) (string, error) {
 		}
 	}
 	l.configs[strings.ToLower(cfg.ID)] = cfg
-	if cfg.ContextWindowTokens > 0 && !modelconfig.IsJudgment(cfg) {
-		l.contextWindow = cfg.ContextWindowTokens
+	if cfg.WorkingWindow() > 0 && !modelconfig.IsJudgment(cfg) {
+		l.contextWindow = cfg.WorkingWindow()
 	}
 	return cfg.ID, nil
 }

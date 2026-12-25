@@ -67,7 +67,7 @@ func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config
 		cfg.ReasoningMode = modelcatalog.ReasoningModeNone
 		if len(cfg.ReasoningLevels) > 0 || (cfg.ReasoningEffort != "" && cfg.ReasoningEffort != "none") {
 			cfg.ReasoningMode = modelcatalog.ReasoningModeEffort
-		} else if known {
+		} else if known && cfg.ReasoningLevels == nil {
 			cfg.ReasoningMode = caps.ReasoningMode
 			cfg.ReasoningLevels = modelcatalog.ReasoningLevelsFromCapabilities(caps)
 		}
@@ -108,7 +108,7 @@ func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config
 			cfg.MaxOutputTok = 4096
 		}
 	}
-	if cfg.ImageInput == nil {
+	if cfg.ImageInput == nil && !cfg.ImageInputUnknown {
 		if known && caps.ImageInputKnown {
 			cfg.ImageInput = boolPointer(caps.SupportsImages)
 		} else {

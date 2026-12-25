@@ -224,8 +224,8 @@ remove the whole boundary once the minimum installed Host is v0.72.2.
 ## Retired Core Memory
 
 Control owns the compatibility reader for retired Core Memory. `configstore`
-accepts any valid JSON in the legacy `memory` field, retains it opaquely on
-unrelated saves, and does not validate credentials or open Memory storage.
+ignores the legacy `memory` field on read and omits it on the next save.
+It does not validate Memory credentials or open Memory storage.
 `agentbinding` ignores `steward` and `memory-verifier` in loaded bindings and
 saved sets. They are absent from catalogs, placement and `/team`, remain reserved
 against reuse as custom roles, and cannot retain a model dependency.

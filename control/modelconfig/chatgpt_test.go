@@ -34,7 +34,7 @@ func TestChatGPTAccountCatalogAndAssembly(t *testing.T) {
 		t.Fatalf("%+v %v", configs, err)
 	}
 	c := configs[0]
-	if c.Model != "new-model" || c.ContextWindowTokens != 475000 || !slices.Equal(c.ReasoningLevels, []string{"low", "high"}) || c.ReasoningEffort != "high" || !ModelSupportsImages(c) || c.AudioInput == nil || *c.AudioInput {
+	if c.Model != "new-model" || c.ContextWindowTokens != 500000 || c.WorkingWindow() != 475000 || !slices.Equal(c.ReasoningLevels, []string{"low", "high"}) || c.ReasoningEffort != "high" || !ModelSupportsImages(c) || c.AudioInput == nil || *c.AudioInput {
 		t.Fatalf("%+v", c)
 	}
 	astra := configs[1]

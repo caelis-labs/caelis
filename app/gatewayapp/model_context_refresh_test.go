@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	sdkruntime "github.com/caelis-labs/caelis/agent-sdk/runtime"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
@@ -529,5 +530,50 @@ func TestOfflineRestoreFromHostModelsDevCacheEndToEnd(t *testing.T) {
 
 	if networkHits.Load() != 0 {
 		t.Fatalf("offline load/lookup/build triggered %d network requests, want 0", networkHits.Load())
+	}
+}
+
+func TestMainAndChildWorkingWindowsReachCompaction(t *testing.T) {
+	store := configstore.New(t.TempDir())
+	doc := AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{
+		{Provider: "ollama", Model: "parent", ContextWindowTokens: 1050000, RecommendedWindowTokens: 258400, WorkingWindowTokens: 180000, MaxInputTokens: 922000, MaxOutputLimit: 128000, MaxOutputTok: 32768},
+		{Provider: "ollama", Model: "child", ContextWindowTokens: 475000, MaxInputTokens: 400000, MaxOutputLimit: 75000, MaxOutputTok: 8192},
+	}}}
+	if _, err := store.CompareAndSave(t.Context(), doc); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup, err := newModelLookupFromDocument(saved, 128000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	composition := &runtimeComposition{lookup: lookup}
+	for i, want := range []int{180000, 475000} {
+		cfg := saved.Models.Configs[i]
+		byAlias, err := lookup.ResolveModel(t.Context(), cfg.Alias, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := lookup.ResolveConfig(cfg.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		placed, err := lookup.ResolveModelConfig(t.Context(), merged, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, llm := range []model.LLM{byAlias.Model, placed.Model} {
+			usage := sdkruntime.EvaluateModelRequestBudget(llm, &model.Request{}, defaultCompactionConfig(128000))
+			if usage.ContextWindowTokens != want || usage.EffectiveInputBudget >= want || usage.EffectiveInputBudget <= 0 || composition.currentContextWindowTokensForAlias(cfg.Alias) != want {
+				t.Fatalf("%s usage %+v", cfg.Alias, usage)
+			}
+		}
+		original := doc.Models.Configs[i]
+		if cfg.ContextWindowTokens != original.ContextWindowTokens || cfg.MaxInputTokens != original.MaxInputTokens || cfg.MaxOutputTok != original.MaxOutputTok || cfg.MaxOutputLimit != original.MaxOutputLimit {
+			t.Fatalf("physical limits changed: %+v", cfg)
+		}
 	}
 }

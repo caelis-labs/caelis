@@ -1003,3 +1003,44 @@ func TestHostConnectModelSelectionsPreserveImageInput(t *testing.T) {
 		t.Fatalf("model selections = %#v, want explicit image input", selections)
 	}
 }
+
+func TestHostReconnectKeepsFileWorkingWindow(t *testing.T) {
+	stack := newLocalStateTestHost(t)
+	store := stack.composition.authorities.store
+	principal := appserver.Principal{ID: stack.composition.authorities.userID}
+	for _, op := range []string{"first", "second"} {
+		doc, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := stack.ConfigurationCommands().ConnectModel(t.Context(), principal, appserver.ConnectModelRequest{
+			WriteBase: appserver.WriteBase{OperationID: op, ExpectedRevision: &doc.ConfigurationRevision},
+			Config:    appserver.ConnectConfig{Provider: "custom-responses", Model: "window-test", BaseURL: "https://models.example/v1", APIKey: "fixture"},
+		})
+		if err != nil || result.Outcome != appserver.OutcomeCommitted {
+			t.Fatalf("connect: %+v %v", result, err)
+		}
+		doc, err = store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for i, cfg := range doc.Models.Configs {
+			if cfg.Model != "window-test" {
+				continue
+			}
+			found = true
+			if op == "first" {
+				doc.Models.Configs[i].WorkingWindowTokens = 45000
+				if _, err = store.CompareAndSave(t.Context(), doc); err != nil {
+					t.Fatal(err)
+				}
+			} else if cfg.WorkingWindow() != 45000 {
+				t.Fatalf("lost working window: %+v", cfg)
+			}
+		}
+		if !found {
+			t.Fatal("connected model missing")
+		}
+	}
+}

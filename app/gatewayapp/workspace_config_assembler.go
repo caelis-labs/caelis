@@ -259,8 +259,6 @@ func cloneSessionModelLookup(source *modelLookup, doc AppConfig) (*modelLookup, 
 
 func ptrToRuntimeConfigSnapshot(doc AppConfig, catalog *modelcatalog.Store) *AppConfig {
 	snapshot := configstore.NormalizeWithCatalog(doc, catalog)
-	// Legacy Memory configuration is persistence-only data, not Runtime input.
-	snapshot.Memory = nil
 	return &snapshot
 }
 

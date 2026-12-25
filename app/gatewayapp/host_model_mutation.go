@@ -43,6 +43,11 @@ func (s *controlCommandBackend) connectModelsAtRevision(ctx context.Context, con
 
 	modelIDs := make([]string, 0, len(prepared))
 	for _, cfg := range prepared {
+		// Reconnection refreshes channel metadata. The file-only working
+		// window belongs to this exact configured model across reconnects.
+		if previous, ok := candidate.Config(cfg.ID); ok && previous.ID == cfg.ID && cfg.WorkingWindowTokens == 0 {
+			cfg.WorkingWindowTokens = previous.WorkingWindowTokens
+		}
 		modelID, upsertErr := candidate.upsert(cfg)
 		if upsertErr != nil {
 			return result, fmt.Errorf("gatewayapp: invalid model config: %w", upsertErr)

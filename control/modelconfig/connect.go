@@ -99,13 +99,14 @@ type ConnectOptions struct {
 // ModelDefaults contains Control-selected limits, reasoning behavior, and
 // maintained capability metadata for a model choice.
 type ModelDefaults struct {
-	ContextWindowTokens    int
-	MaxInputTokens         int
-	MaxOutputTokens        int
-	MaxOutputLimit         int
-	ReasoningLevels        []string
-	ReasoningMode          string
-	DefaultReasoningEffort string
+	RecommendedWindowTokens int
+	ContextWindowTokens     int
+	MaxInputTokens          int
+	MaxOutputTokens         int
+	MaxOutputLimit          int
+	ReasoningLevels         []string
+	ReasoningMode           string
+	DefaultReasoningEffort  string
 	// ImageInput is non-nil when the selected endpoint or catalog declares
 	// image-input support or non-support for this model.
 	ImageInput *bool
@@ -315,9 +316,11 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			}
 		}
 		contextWindow := selection.ContextWindowTokens
+		recommended := 0
 		maxInput := defaults.MaxInputTokens
 		if contextWindow <= 0 {
 			contextWindow = defaults.ContextWindowTokens
+			recommended = defaults.RecommendedWindowTokens
 		} else if contextWindow != defaults.ContextWindowTokens {
 			// An explicit user context window override supersedes catalog-coupled
 			// input partitioning.
@@ -369,7 +372,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			audioInput = defaults.AudioInput
 		}
 
-		out = append(out, NormalizeConfig(Config{
+		configured := NormalizeConfig(Config{
 			Provider:                template.Provider,
 			EndpointID:              strings.TrimSpace(modelEndpointID),
 			API:                     modelAPI,
@@ -382,6 +385,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			PersistToken:            req.APIKey != "",
 			AuthType:                authType,
 			ContextWindowTokens:     contextWindow,
+			RecommendedWindowTokens: recommended,
 			MaxInputTokens:          maxInput,
 			DefaultReasoningEffort:  reasoningEffort,
 			ReasoningEffort:         reasoningEffort,
@@ -394,7 +398,9 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			MaxOutputLimit:          defaults.MaxOutputLimit,
 			Timeout:                 timeout,
 			StreamFirstEventTimeout: time.Duration(req.StreamFirstEventTimeoutSeconds) * time.Second,
-		}))
+		})
+		configured.ImageInputUnknown = configured.ImageInput == nil
+		out = append(out, configured)
 	}
 	return out, nil
 }
