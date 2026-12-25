@@ -28,11 +28,18 @@ type ModelBuildOptions struct {
 func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 	cfg = NormalizeConfig(cfg)
 	effectiveContextWindow := opts.FallbackContextWindow
+	effectiveMaxInput := 0
 	if cfg.ContextWindowTokens > 0 {
 		effectiveContextWindow = cfg.ContextWindowTokens
+		if cfg.MaxInputTokens > 0 && cfg.MaxInputTokens <= effectiveContextWindow {
+			effectiveMaxInput = cfg.MaxInputTokens
+		}
 	}
 	if opts.OverrideContextWindow > 0 {
 		effectiveContextWindow = opts.OverrideContextWindow
+		if opts.OverrideContextWindow != cfg.ContextWindowTokens {
+			effectiveMaxInput = 0
+		}
 	}
 	llm, err := providers.New(providers.Config{
 		Provider:                cfg.Provider,
@@ -46,6 +53,7 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 		StreamFirstEventTimeout: cfg.StreamFirstEventTimeout,
 		MaxOutputTok:            cfg.MaxOutputTok,
 		ContextWindowTokens:     effectiveContextWindow,
+		MaxInputTokens:          effectiveMaxInput,
 		ImageInput:              ModelSupportsImages(cfg),
 		AudioInput:              ModelSupportsAudio(cfg),
 		ReasoningLevels:         append([]string(nil), cfg.ReasoningLevels...),

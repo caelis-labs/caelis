@@ -27,6 +27,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	acptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/memorybinding"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
@@ -45,9 +46,12 @@ import (
 type Config struct {
 	// BuiltinPackage supplies this Host's fixed plugin. Nil uses the embedded release.
 	BuiltinPackage plugin.BuiltinPackage
-	AppName        string
-	UserID         string
-	StoreDir       string
+	// ModelCatalog optionally supplies the shared canonical model catalog store
+	// (models.dev sync + cache). Nil constructs one persisted under StoreDir.
+	ModelCatalog *modelcatalog.Store
+	AppName      string
+	UserID       string
+	StoreDir     string
 	// SandboxHostAuthorityDir optionally injects a writable Host-user authority
 	// base for platform sandbox coordination. Production normally uses the
 	// platform default; tests and restricted embeddings may provide one.
@@ -482,10 +486,22 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	providerUsage := providerusage.NewRegistry(map[string]providerusage.Reader{
 		"xai": grokAuth,
 	})
+	modelCatalog := cfg.ModelCatalog
+	ownsModelCatalog := false
+	if modelCatalog == nil {
+		modelCatalog = modelcatalog.NewStore(modelcatalog.StoreOptions{
+			CachePath: modelcatalog.DefaultCachePath(storeDir),
+		})
+		ownsModelCatalog = true
+	}
 	lookup, err := newModelLookupFromDocument(doc, cfg.ContextWindow)
 	if err != nil {
+		if ownsModelCatalog {
+			_ = modelCatalog.Close()
+		}
 		return nil, err
 	}
+	lookup.catalogStore = modelCatalog
 	defaultProfiles := modelprofile.NormalizeConfiguration(doc.ModelProfiles)
 	modelProfileID := modelprofile.NormalizeID(cfg.ModelProfileID)
 	if modelProfileID == "" {
@@ -574,6 +590,8 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 				grokAuth:                grokAuth,
 				apiKeyCredentials:       apiKeyCredentials,
 				providerUsage:           providerUsage,
+				modelCatalog:            modelCatalog,
+				ownsModelCatalog:        ownsModelCatalog,
 				sessionModelPins:        sessionModelPins,
 			},
 			sessions:  sessions,
@@ -771,6 +789,11 @@ func (s *Stack) closeWithQuiesceTimeout(timeout time.Duration) error {
 	}
 	if cache := s.composition.authorities.imageCache; cache != nil {
 		cache.Close()
+	}
+	if s.composition.authorities.ownsModelCatalog && s.composition.authorities.modelCatalog != nil {
+		_ = s.composition.authorities.modelCatalog.Close()
+		s.composition.authorities.modelCatalog = nil
+		s.composition.authorities.ownsModelCatalog = false
 	}
 	if s.composition.authorities.approvalRecovery != nil {
 		s.composition.authorities.approvalRecovery.Close()

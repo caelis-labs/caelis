@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/internal/retrytransport"
 	"github.com/caelis-labs/caelis/platform/filelock"
@@ -335,9 +336,15 @@ func detectHeadlessEnvironment() bool {
 
 // Models fetches the visible catalog with this manager's authenticated transport.
 func (m *Manager) Models(ctx context.Context) ([]modelconfig.SelectableModel, error) {
+	return m.ModelsWithCatalog(ctx, nil)
+}
+
+// ModelsWithCatalog fetches the visible account catalog and fills omitted
+// metadata from catalog when supplied.
+func (m *Manager) ModelsWithCatalog(ctx context.Context, catalog *modelcatalog.Store) ([]modelconfig.SelectableModel, error) {
 	client, err := m.AuthenticatedClient(m.httpClient)
 	if err != nil {
 		return nil, err
 	}
-	return modelconfig.ChatGPTModels(ctx, client)
+	return modelconfig.ChatGPTModelsWithCatalog(ctx, client, catalog)
 }

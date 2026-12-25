@@ -398,6 +398,28 @@ func resolveContextWindowTokens(llm model.LLM, fallback int) int {
 	return fallback
 }
 
+func resolveMaxInputTokens(llm model.LLM) int {
+	if provider, ok := llm.(compact.InputLimitProvider); ok {
+		if tokens := provider.MaxInputTokens(); tokens > 0 {
+			return tokens
+		}
+	}
+	return 0
+}
+
+func applyMaxInputLimit(usage compact.UsageSnapshot, maxInput int, cfg CompactionConfig) compact.UsageSnapshot {
+	if maxInput <= 0 || usage.ContextWindowTokens <= 0 || maxInput >= usage.ContextWindowTokens {
+		return usage
+	}
+	cfg = normalizeCompactionConfig(cfg)
+	safety := resolveSafetyMarginTokens(usage.ContextWindowTokens, cfg.SafetyMarginTokens)
+	capped := max(maxInput-safety, 1)
+	if usage.EffectiveInputBudget <= 0 || capped < usage.EffectiveInputBudget {
+		usage.EffectiveInputBudget = capped
+	}
+	return usage
+}
+
 func resolveReserveOutputTokens(window int, configured int) int {
 	if configured <= 0 {
 		configured = policyForContextWindow(window).reserveOutputTokens
@@ -424,6 +446,17 @@ func resolveSafetyMarginTokens(window int, configured int) int {
 		return maxSafety
 	}
 	return configured
+}
+
+func resolveEffectiveInputBudgetWithLimit(window, maxInput, reserve, safety int) int {
+	effective := resolveEffectiveInputBudget(window, reserve, safety)
+	if maxInput > 0 && window > 0 && maxInput < window {
+		capped := max(maxInput-safety, 1)
+		if capped < effective {
+			return capped
+		}
+	}
+	return effective
 }
 
 func resolveEffectiveInputBudget(window, reserve, safety int) int {
@@ -558,12 +591,13 @@ func usageRatio(usage compact.UsageSnapshot) float64 {
 func EvaluateModelRequestBudget(llm model.LLM, req *model.Request, cfg CompactionConfig) compact.UsageSnapshot {
 	cfg = normalizeCompactionConfig(cfg)
 	window := resolveContextWindowTokens(llm, cfg.DefaultContextWindowTokens)
+	maxInput := resolveMaxInputTokens(llm)
 	reserve := resolveReserveOutputTokens(window, cfg.ReserveOutputTokens)
 	safety := resolveSafetyMarginTokens(window, cfg.SafetyMarginTokens)
 	return compact.UsageSnapshot{
 		TotalTokens:          estimateModelRequestTokens(req),
 		ContextWindowTokens:  window,
-		EffectiveInputBudget: resolveEffectiveInputBudget(window, reserve, safety),
+		EffectiveInputBudget: resolveEffectiveInputBudgetWithLimit(window, maxInput, reserve, safety),
 		Source:               compact.UsageSourceEstimated,
 	}
 }
@@ -579,6 +613,7 @@ func usageForModelRequest(
 	usage, providerSnapshot, hasProviderSnapshot := snapshotUsageWithResolvedWindowDetailsUsing(promptEvents, window, cfg, usageCheckpointSeq(events), func(snapshot providerTokenSnapshot) bool {
 		return providerSnapshotCompatibleWithLLM(snapshot, llm)
 	}, promptEstimator(llm))
+	usage = applyMaxInputLimit(usage, resolveMaxInputTokens(llm), cfg)
 	return usageWithModelRequestEstimate(usage, providerSnapshot, hasProviderSnapshot, req)
 }
 

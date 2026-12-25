@@ -162,6 +162,7 @@ func (s *controlCommandBackend) assembleHostModelConnect(ctx context.Context, cf
 		return err
 	}
 	assembled, err := modelconfig.AssembleConnect(ctx, modelconfig.ConnectRequest{
+		Catalog:                        s.composition.authorities.modelCatalog,
 		Provider:                       cfg.Provider,
 		ClientVersion:                  version.String(),
 		EndpointID:                     cfg.EndpointID,

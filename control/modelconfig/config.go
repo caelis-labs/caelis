@@ -36,6 +36,7 @@ type Config struct {
 	AuthType               model.AuthType `json:"auth_type,omitempty"`
 	HeaderKey              string         `json:"header_key,omitempty"`
 	ContextWindowTokens    int            `json:"context_window_tokens,omitempty"`
+	MaxInputTokens         int            `json:"max_input_tokens,omitempty"`
 	ReasoningEffort        string         `json:"reasoning_effort,omitempty"`
 	DefaultReasoningEffort string         `json:"default_reasoning_effort,omitempty"`
 	ReasoningLevels        []string       `json:"reasoning_levels,omitempty"`
@@ -47,10 +48,14 @@ type Config struct {
 	// incomplete or older configurations and is distinct from explicit false.
 	AudioInput *bool `json:"audio_input,omitempty"`
 	// SpeedModes is the accepted endpoint's request-speed capability snapshot.
-	SpeedModes              []modelcatalog.SpeedMode `json:"speed_modes,omitempty"`
-	MaxOutputTok            int                      `json:"max_output_tokens,omitempty"`
-	Timeout                 time.Duration            `json:"timeout,omitempty"`
-	StreamFirstEventTimeout time.Duration            `json:"stream_first_event_timeout,omitempty"`
+	SpeedModes []modelcatalog.SpeedMode `json:"speed_modes,omitempty"`
+	// MaxOutputTok is the default per-request output token budget.
+	MaxOutputTok int `json:"max_output_tokens,omitempty"`
+	// MaxOutputLimit records the model's hard output token ceiling when distinct
+	// from MaxOutputTok.
+	MaxOutputLimit          int           `json:"max_output_limit,omitempty"`
+	Timeout                 time.Duration `json:"timeout,omitempty"`
+	StreamFirstEventTimeout time.Duration `json:"stream_first_event_timeout,omitempty"`
 }
 
 // ProviderEndpointConfig stores endpoint and credential data shared by
@@ -102,31 +107,14 @@ type Choice struct {
 // protocol supports service tier requests.
 func SpeedModesForConfig(cfg Config) []modelcatalog.SpeedMode {
 	cfg = NormalizeConfig(cfg)
-	var provider string
-	switch cfg.API {
-	case model.APIOpenAI:
-		provider = "openai"
-	case model.APIChatGPT:
-		provider = "chatgpt"
-	default:
-		return nil
-	}
-	if cfg.Provider != provider {
-		return nil
-	}
-	baseURL := NormalizeBaseURL(cfg.BaseURL)
-	root := ChatGPTOAuthBaseURL
-	if provider == "openai" {
-		root = "https://api.openai.com/v1"
-	}
-	if baseURL != "" && baseURL != NormalizeBaseURL(root) {
+	if !isOfficialOpenAIOrChatGPTEndpoint(cfg.Provider, cfg.API, cfg.BaseURL) {
 		return nil
 	}
 	if cfg.SpeedModes != nil {
 		return append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
 	}
-	if modes := modelcatalog.SpeedModesForModel(provider, cfg.Model); len(modes) > 0 {
-		return modes
+	if caps, ok := lookupCatalogCapabilities(nil, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok && len(caps.SpeedModes) > 0 {
+		return append([]modelcatalog.SpeedMode(nil), caps.SpeedModes...)
 	}
 	return RestoreSavedCapabilities(cfg).SpeedModes
 }
@@ -186,14 +174,25 @@ func NormalizeConfig(cfg Config) Config {
 		cfg.ReasoningLevels, cfg.DefaultReasoningEffort = restored.ReasoningLevels, restored.DefaultReasoningEffort
 		cfg.ReasoningMode = restored.ReasoningMode
 		if cfg.ReasoningMode == "" {
-			cfg.ReasoningMode = modelcatalog.ReasoningModeForModel(catalogProviderFor(cfg.Provider), cfg.Model)
+			if caps, ok := lookupCatalogCapabilities(nil, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok {
+				cfg.ReasoningMode = caps.ReasoningMode
+			}
 		}
 	}
 	if cfg.MaxOutputTok <= 0 {
 		cfg.MaxOutputTok = 4096
 	}
+	if cfg.MaxOutputLimit < 0 {
+		cfg.MaxOutputLimit = 0
+	}
 	if cfg.ContextWindowTokens < 0 {
 		cfg.ContextWindowTokens = 0
+	}
+	if cfg.MaxInputTokens < 0 {
+		cfg.MaxInputTokens = 0
+	}
+	if cfg.ContextWindowTokens > 0 && cfg.MaxInputTokens > cfg.ContextWindowTokens {
+		cfg.MaxInputTokens = cfg.ContextWindowTokens
 	}
 	cfg.ReasoningLevels = DedupeNonEmptyStrings(cfg.ReasoningLevels)
 	return cfg

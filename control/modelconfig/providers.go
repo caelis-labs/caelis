@@ -70,7 +70,7 @@ type ProviderTemplate struct {
 }
 
 var providerTemplates = []ProviderTemplate{
-	{Label: "chatgpt", Provider: "chatgpt", API: model.APIChatGPT, AuthType: model.AuthOAuthToken, AuthFlow: AuthFlowChatGPTOAuth, AuthDisplay: "browser oauth", Description: "Continue with ChatGPT", DefaultBaseURL: ChatGPTOAuthBaseURL, DefaultContextWindowTokens: 258400, DefaultMaxOutputTokens: 32768},
+	{Label: "chatgpt", Provider: "chatgpt", API: model.APIChatGPT, AuthType: model.AuthOAuthToken, AuthFlow: AuthFlowChatGPTOAuth, AuthDisplay: "browser oauth", Description: "Continue with ChatGPT", DefaultBaseURL: ChatGPTOAuthBaseURL},
 	{Label: "grok", Provider: "xai", API: model.APIXAIResponses, AuthType: model.AuthOAuthToken, AuthFlow: AuthFlowGrokOAuth, AuthDisplay: "browser/device oauth", Description: "Sign in with Grok", DefaultBaseURL: GrokOAuthBaseURL, DefaultContextWindowTokens: 500000, DefaultMaxOutputTokens: 32768},
 	{Label: "deepseek", Provider: "deepseek", API: model.APIDeepSeek, AuthType: model.AuthAPIKey, Description: "Connect with a DeepSeek API key", DefaultBaseURL: "https://api.deepseek.com/anthropic", DefaultBaseURLAliases: []string{"https://api.deepseek.com/v1"}, DefaultContextWindowTokens: 1048576},
 	{Label: "xiaomi", Provider: "xiaomi", API: model.APIMimo, AuthType: model.AuthAPIKey, Description: "MiMo API and Token Plan endpoints", DefaultEndpointID: "api-cn", DefaultBaseURL: XiaomiAPIBaseURL, DefaultContextWindowTokens: 262144, Endpoints: []EndpointTemplate{

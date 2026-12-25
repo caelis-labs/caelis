@@ -264,7 +264,7 @@ func compactionRequestWithMessages(template *model.Request, messages []model.Mes
 
 func compactionBudget(llm model.LLM, cfg CompactionConfig) int {
 	window := resolveContextWindowTokens(llm, cfg.DefaultContextWindowTokens)
-	effective := resolveEffectiveInputBudget(window, resolveReserveOutputTokens(window, cfg.ReserveOutputTokens), resolveSafetyMarginTokens(window, cfg.SafetyMarginTokens))
+	effective := resolveEffectiveInputBudgetWithLimit(window, resolveMaxInputTokens(llm), resolveReserveOutputTokens(window, cfg.ReserveOutputTokens), resolveSafetyMarginTokens(window, cfg.SafetyMarginTokens))
 	soft, _ := dynamicWatermarks(window, cfg.WatermarkRatio, cfg.ForceWatermarkRatio)
 	return min(effective, int(float64(effective)*soft))
 }

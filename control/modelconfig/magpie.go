@@ -17,8 +17,11 @@ const magpieLuna = "openai/gpt-6-luna"
 // canonical upstream ID and retain distinct endpoint and profile identities.
 const MagpieLunaDecisions = magpieLuna + ":decisions"
 
-// Magpie is a connection/discovery preset. Upstream IDs remain opaque.
-func selectableMagpieModels(ctx context.Context, template ProviderTemplate, baseURL string, client *http.Client, token string, includeJudgments bool, clientVersion string) ([]SelectableModel, error) {
+// Magpie is a connection/discovery preset. Upstream IDs remain untouched on the
+// wire, while omitted metadata can fill from canonical catalog keys via trusted
+// exact mapping (still constrained by Magpie's connection declarations and the
+// #480 audio boundary).
+func selectableMagpieModels(ctx context.Context, catalog *modelcatalog.Store, template ProviderTemplate, baseURL string, client *http.Client, token string, includeJudgments bool, clientVersion string) ([]SelectableModel, error) {
 	headers := map[string]string{}
 	judgmentOnly := template.API == APISystemOne
 	if judgmentOnly || includeJudgments {
@@ -34,6 +37,19 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 	})
 	if err != nil {
 		return nil, fmt.Errorf("modelconfig: discover Magpie models: %w", err)
+	}
+	chatNames := make([]string, 0, len(remote))
+	for _, entry := range remote {
+		kind := strings.ToLower(strings.TrimSpace(entry.Kind))
+		if kind == "" || kind == "model" {
+			kind = knownMagpieModelKind(entry.Name)
+		}
+		if kind == "" || kind == "model" || kind == "chat" {
+			chatNames = append(chatNames, entry.Name)
+		}
+	}
+	if !judgmentOnly && len(chatNames) > 0 {
+		ensureCatalogForConnect(ctx, catalog, "magpie", model.APIOpenAIResponses, baseURL, chatNames...)
 	}
 	out := make([]SelectableModel, 0, len(remote))
 	lunaDecisions := SelectableModel{
@@ -64,20 +80,25 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 		if judgmentOnly && !judgment || !judgmentOnly && judgment && !includeJudgments {
 			continue
 		}
-		defaults := ModelDefaults{ContextWindowTokens: entry.ContextWindowTokens, ImageInput: entry.ImageInput, AudioInput: entry.AudioInput, ReasoningMode: modelcatalog.ReasoningModeNone}
-		if defaults.ContextWindowTokens <= 0 {
-			defaults.ContextWindowTokens = template.DefaultContextWindowTokens
-		}
+		var (
+			defaults     ModelDefaults
+			catalogKnown bool
+		)
 		if judgment {
 			defaults = judgmentDefaults()
 		} else {
-			defaults.ReasoningLevels = NormalizeReasoningLevels(entry.ReasoningLevels)
-			if len(defaults.ReasoningLevels) > 0 {
-				defaults.ReasoningMode = modelcatalog.ReasoningModeEffort
-				defaults.DefaultReasoningEffort = modelcatalog.PreferredReasoningEffort(defaults.ReasoningLevels)
+			declared := connectionCapabilityDeclaration{
+				ContextWindowTokens: entry.ContextWindowTokens,
+				MaxInputTokens:      entry.MaxInputTokens,
+				MaxOutputTokens:     entry.MaxOutputTokens,
+				ImageInput:          entry.ImageInput,
+				AudioInput:          entry.AudioInput,
+				Reasoning:           entry.Reasoning,
 			}
-			reasoning := entry.Reasoning != nil && *entry.Reasoning
-			defaults.MaxOutputTokens = modelcatalog.RecommendedFallbackMaxOutputTokens(entry.ContextWindowTokens, entry.MaxOutputTokens, reasoning)
+			if len(entry.ReasoningLevels) > 0 {
+				declared.ReasoningLevels = entry.ReasoningLevels
+			}
+			defaults, catalogKnown = resolveModelDefaults(catalog, "magpie", model.APIOpenAIResponses, baseURL, entry.Name, declared)
 		}
 		detail := "Magpie gateway"
 		if judgment {
@@ -85,7 +106,15 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 		} else if len(defaults.ReasoningLevels) > 0 {
 			detail += " · reasoning"
 		}
-		out = append(out, SelectableModel{Name: entry.Name, Judgment: judgment, Detail: detail, MetadataComplete: judgment || entry.ContextWindowTokens > 0 && entry.MaxOutputTokens > 0 && entry.Reasoning != nil, ImageInputKnown: defaults.ImageInput != nil, Defaults: defaults})
+		metadataComplete := judgment || (defaults.ContextWindowTokens > 0 && (defaults.MaxOutputLimit > 0 || entry.MaxOutputTokens > 0) && (entry.Reasoning != nil || catalogKnown))
+		out = append(out, SelectableModel{
+			Name:             entry.Name,
+			Judgment:         judgment,
+			Detail:           detail,
+			MetadataComplete: metadataComplete,
+			ImageInputKnown:  defaults.ImageInput != nil,
+			Defaults:         defaults,
+		})
 		if offerLuna {
 			out = append(out, lunaDecisions)
 		}

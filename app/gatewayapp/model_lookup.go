@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
@@ -36,6 +37,7 @@ type modelLookup struct {
 	resolveHTTPClient          func(context.Context, ModelConfig) (*http.Client, error)
 	resolveTransportHTTPClient func(context.Context, ModelConfig) (*http.Client, error)
 	resolveAPIKey              func(context.Context, string) (string, error)
+	catalogStore               *modelcatalog.Store
 	pinnedAPIKeys              *runtimeAPIKeySnapshot
 }
 
@@ -468,9 +470,17 @@ func (l *modelLookup) hydrateModelConfigLocked(cfg ModelConfig) ModelConfig {
 		return cfg
 	}
 	cfg = modelconfig.MergeConfigProviderEndpoint(cfg, endpoint)
-	if cfg.ContextWindowTokens <= 0 {
-		if defaults, err := modelconfig.ResolveModelDefaultsForEndpoint(cfg.Provider, cfg.BaseURL, cfg.Model); err == nil {
-			cfg.ContextWindowTokens = defaults.ContextWindowTokens
+	if cfg.ContextWindowTokens <= 0 || cfg.MaxInputTokens <= 0 || cfg.MaxOutputLimit <= 0 {
+		if defaults, err := modelconfig.ResolveModelDefaultsWithCatalog(l.catalogStore, cfg.Provider, cfg.BaseURL, cfg.Model); err == nil {
+			if cfg.ContextWindowTokens <= 0 {
+				cfg.ContextWindowTokens = defaults.ContextWindowTokens
+			}
+			if cfg.MaxInputTokens <= 0 && defaults.MaxInputTokens > 0 && cfg.ContextWindowTokens == defaults.ContextWindowTokens {
+				cfg.MaxInputTokens = defaults.MaxInputTokens
+			}
+			if cfg.MaxOutputLimit <= 0 && defaults.MaxOutputLimit > 0 {
+				cfg.MaxOutputLimit = defaults.MaxOutputLimit
+			}
 		}
 	}
 	return cfg

@@ -93,10 +93,12 @@ without a shared cache. Only entries with `visibility: list` appear, in server
 order, excluding models already connected on the endpoint. Labels use
 `display_name` and requests use `slug`. Connecting checks availability again.
 After cancellation, an empty list or a failed request, go back and select
-ChatGPT again to retry. Bundled metadata only fills gaps for visible models.
-Reported limits, input modalities and reasoning levels override bundled defaults.
-New variants inherit no optional capabilities by name. Dated snapshots can
-inherit defaults.
+ChatGPT again to retry. Shared canonical catalog metadata (`openai/<slug>`)
+from `models.dev` and the lightweight built-in catalog fills gaps only for
+visible models. Account-reported limits, input modalities and reasoning levels
+override catalog defaults. Unknown variants inherit no optional or sensitive
+capabilities by prefix. Valid `-YYYY-MM-DD` dated snapshots inherit only
+non-sensitive defaults (audio input and speed modes are stripped).
 
 Inference uses streaming `/v1/responses` with `store: false`. Each turn sends
 history, encrypted reasoning when available, and tool results by call ID.
@@ -113,44 +115,118 @@ again and use `/model` to select a replacement in an affected Session. The
 Codex CLI ACP adapter and gateway model IDs such as `codex/gpt-6-luna` remain
 independent.
 
-### Maintaining native models
+### Unified model catalog and `models.dev` sync
 
-[The native catalog](../control/modelcatalog/catalog.json) is the single editable
-source for offline recommendation order, limits, image input, reasoning controls and
-request-speed choices. Entries use the connection namespace (`chatgpt`,
-`xai`, `deepseek` or `xiaomi`) and the upstream model ID. ChatGPT uses the account order and
-checks exact IDs and dated snapshots. Other native connections use the most
-specific matching prefix. Custom and gateway endpoints do not inherit
-metadata from an upstream vendor name.
+`control/modelcatalog` provides one shared canonical capability directory keyed
+by vendor and model ID (such as `openai/gpt-6.3-astra`, `xai/grok-4.7`,
+`deepseek/deepseek-v4-pro`, `xiaomi/mimo-v2.6-pro`). ChatGPT login, direct
+vendor presets, Magpie gateways, custom endpoints and hidden channels share the
+same canonical keys without changing any connection's authentication, endpoint
+routing, protocol, or upstream `model` ID.
 
-Edit this JSON directly to add or update a native model; no generator, remote
-models.dev feed or overlay is involved. Keep `default_max_output` distinct from
-the provider's `max_output` ceiling, and declare only supported reasoning levels.
-Set `recommended: false` for retired models whose capabilities must remain
-available to saved connections; omitted values keep the entry recommended.
-Run `go test ./control/modelcatalog ./control/modelconfig` after an edit. The
-catalog test rejects duplicate entries, unsupported namespaces, missing limits
-and default efforts outside the declared set.
+Canonical mapping is trusted and exact-only:
 
-Connection assembly pins accepted context, output budget, image input and
-reasoning controls. Directory edits affect new connections; reconnect a saved
-model to accept refreshed defaults. Explicit model settings and Runtime context
-window overrides retain their precedence. The context window is not a compaction
-threshold: Runtime subtracts its output reserve and safety margin first.
+- Local `ollama` connections and typed judgment protocols (`typesafe-system-one`,
+  `openai-decisions`) never map into the shared chat catalog.
+- Direct vendor channels map bare or vendor-prefixed IDs into their own vendor
+  namespace (`chatgpt` and `openai` both map to `openai`).
+- Proxy, gateway, custom and hidden channels map explicit trusted vendor
+  prefixes (`openai/`, `chatgpt/`, `codex/`, `anthropic/`, `google/`, `gemini/`,
+  `xai/`, `grok/`, `deepseek/`, `xiaomi/`, `mimo/`, `minimax/`, `volcengine/`,
+  `moonshotai/`, `zhipuai/`, `zai/`, `alibaba/`, `mistral/`, `cohere/`) and
+  unambiguous bare model families compatible with the selected wire dialect.
+  Arbitrary route prefixes (such as `auto/`, `group/`, `vendor/`, `acme/`) never
+  map.
+- Catalog lookups require an exact canonical match. Unknown variants never
+  prefix-inherit capabilities; valid `-YYYY-MM-DD` dated snapshots fall back
+  only for non-sensitive metadata and strip `audio` input and speed modes.
 
-ChatGPT entries use the subscription catalog rather than public API limits. Its
-`context_window` is reduced by the upstream effective-context percentage (95%
-when omitted): Terra's 500,000 becomes 475,000, while Sol's 272,000 becomes
-258,400. The 32,768 output budget is a Caelis default; an omitted `max_output`
-means no verified subscription output ceiling. Speed hints describe upstream
-service tiers, not API prices. Recommendation order does not change the saved
-global default model.
+The Host fetches public read-only metadata on demand from
+`https://models.dev/api.json` during model discovery, connection assembly, or
+explicit catalog refresh (`ModelService.RefreshModelCatalog`):
 
-Use these first-party sources when maintaining the native directory:
+- No CI snapshot is embedded in the binary and no user, account, credential or
+  custom model data is uploaded.
+- Inference and configuration-read hot paths never perform network I/O and there
+  is no background polling loop.
+- First-use sync is bounded by a short timeout, filters to trusted canonical
+  providers, and atomically persists `<storeDir>/control/models-dev-cache.json`
+  (`0600`).
+- Cached entries remain fresh for 24 hours. Stale reads return the cached data
+  immediately and trigger one singleflight conditional background refresh
+  (`If-None-Match` / HTTP `304 Not Modified`). Missing canonical keys can
+  trigger rate-limited refreshes (15-minute cooldown); manual refresh bypasses
+  TTL, cooldown and backoff. Failed fetches apply exponential backoff (1 minute
+  to 1 hour) and corrupt or unavailable cache files fall back cleanly to the
+  lightweight built-in catalog and safe defaults.
+
+[The built-in catalog](../control/modelcatalog/catalog.json) keeps only
+lightweight offline recommendations, verified limits and official channel
+overrides (`recommended_channels` and `channel_overrides` for ChatGPT reasoning
+tiers such as `ultra`/`persistent` and official OpenAI/ChatGPT `fast` speed
+modes). Edit this JSON directly when maintaining offline presets; run
+`go test ./control/modelcatalog ./control/modelconfig` after edits.
+
+Capability and limit resolution follows one strict precedence chain:
+
+1. Explicit user field settings (`ModelSelection` or persisted overrides)
+2. Live connection declarations (such as ChatGPT or Magpie `/v1/models`)
+3. Cached or freshly synced `models.dev` metadata
+4. Lightweight built-in catalog recommendations and official channel overrides
+5. Safe conservative defaults
+
+Limits distinguish context window, separate input ceiling (`max_input_tokens`),
+default per-request output budget (`max_output_tokens`), and hard output ceiling
+(`max_output_limit`):
+
+- Partitioned models such as `openai/gpt-6.3-astra` declare `1,050,000` context,
+  `922,000` input, and `128,000` output. Runtime compaction and request-budget
+  gates enforce `max_input_tokens` (subtracting the safety margin) rather than
+  only the total context window, and the dedicated `128,000` output limit is not
+  clamped to `32,768`.
+- Shared-window models whose hard output ceiling equals or spans much of the
+  context window (such as `xai/grok-4.7` at `500,000`/`500,000`) retain a
+  conservative default output budget (`32,768`) while keeping the full
+  `max_output_limit` separately.
+
+Channel and transport boundaries are enforced after lookup:
+
+- Inline audio input (Listen) requires both declared model support and a wire
+  transport where `providers.SupportsAudioInput(api)` is true (`openai` and
+  `openai_responses`). ChatGPT subscription sharing (`chatgpt` API) and other
+  transports keep execution audio disabled even if the model lists `audio`.
+- Proxy, gateway, hidden and third-party custom endpoints never auto-enable
+  audio input from catalog names alone; they require an explicit user setting or
+  a live connection modality declaration. Direct vendor endpoints (and
+  `custom-responses` targeting the official `https://api.openai.com/v1` base
+  URL) may populate audio metadata from exact catalog entries.
+- ChatGPT-only reasoning tiers (`ultra`/`persistent`) and `fast` speed modes
+  apply only to verified official ChatGPT / OpenAI endpoints.
+
+#### Existing connections policy
+
+- Explicit non-zero/non-empty fields already persisted in `config.json` (such as
+  historical saved windows, output budgets, modalities, or user overrides) stay
+  pinned across restarts and `models.dev` refreshes and are never silently
+  overwritten.
+- Omitted/empty fields on saved connections are hydrated offline from the
+  already-loaded local catalog without network I/O, subject to the same channel
+  and transport constraints (omitted `audio_input` on proxy connections never
+  auto-enables Listen; omitted `max_input_tokens` is filled only when the saved
+  context window matches the catalog entry; official endpoint speed modes are
+  re-derived on load).
+- To adopt refreshed catalog defaults on an existing connection (for example,
+  upgrading a saved legacy limit to current `models.dev` defaults), reconnect
+  the model with `/connect` or apply an explicit override; endpoint credentials
+  and stable configuration IDs are preserved. Already activated Session Runtimes
+  keep their activation snapshot until released or switched with `/model`.
+
+Use these first-party sources alongside `https://models.dev/api.json` when
+maintaining the lightweight built-in directory:
 
 | Provider | Capability sources |
 | --- | --- |
-| ChatGPT | [Sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference), [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) |
+| OpenAI / ChatGPT | [Sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference), [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations) |
 | xAI | [Grok models](https://docs.x.ai/developers/models), [release notes](https://docs.x.ai/developers/release-notes) |
 | DeepSeek | [Model details](https://api-docs.deepseek.com/quick_start/pricing/), [reasoning controls](https://api-docs.deepseek.com/guides/thinking_mode/), [output ceiling](https://api-docs.deepseek.com/api/create-chat-completion/) |
 | Xiaomi | [Models and availability](https://mimo.mi.com/docs/en-US/quick-start/summary/model), [API parameters](https://mimo.mi.com/docs/en-US/api/chat/openai-api) |
@@ -203,12 +279,17 @@ without contacting the gateway. The original `connect-model:` completion keeps
 its chat-only menu for existing clients; `connect-models:` is the unified TUI
 menu. Both use the same discovery and assembly owner.
 
-Discovery imports declared context/output limits, image and audio modalities,
-and reasoning levels. Missing metadata remains unknown and the wizard collects
-advanced settings. A reasoning model with no declared effort levels exposes no invented
-selector and leaves the gateway's reasoning default unchanged. Output defaults
-use a conservative budget bounded by the declared
-maximum. Chat and judgment endpoints have separate protocol identities.
+Discovery imports declared context/input/output limits, image and audio
+modalities, and reasoning levels first. Undeclared non-sensitive fields for
+trusted canonical model IDs (such as `openai/gpt-6.3-astra` or
+`codex/gpt-6.3-astra`) can be filled from `models.dev` and the lightweight
+built-in catalog while preserving the exact upstream ID and without
+auto-enabling undeclared audio input. Unmapped gateway routes (such as
+`group/daily`) remain unknown and the wizard collects advanced settings. A
+reasoning model with no declared effort levels exposes no invented selector and
+leaves the gateway's reasoning default unchanged. Output defaults distinguish
+partitioned input/output ceilings from shared-window ceilings. Chat and judgment
+endpoints have separate protocol identities.
 
 ### Custom and retained configuration
 

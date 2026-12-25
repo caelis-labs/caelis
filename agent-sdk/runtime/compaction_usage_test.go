@@ -1036,3 +1036,97 @@ func TestContextUsageProjectionMatchesFullHistoryAtEveryCut(t *testing.T) {
 		t.Fatal("published projection changed while a clone caught up")
 	}
 }
+
+func TestMaxInputLimitBoundsEffectiveInputBudget(t *testing.T) {
+	t.Parallel()
+
+	const (
+		astraContext = 1_050_000
+		astraInput   = 922_000
+	)
+	for _, api := range []model.APIType{model.APIOpenAIResponses, model.APIChatGPT} {
+		t.Run(string(api), func(t *testing.T) {
+			auth := providers.AuthConfig{Type: model.AuthAPIKey, Token: "test-key"}
+			var httpClient *http.Client
+			if api == model.APIChatGPT {
+				auth = providers.AuthConfig{Type: model.AuthOAuthToken}
+				httpClient = &http.Client{}
+			}
+			base, err := providers.New(providers.Config{
+				API:                 api,
+				Provider:            "openai",
+				Model:               "gpt-6.3-astra",
+				BaseURL:             "http://fixture.invalid",
+				HTTPClient:          httpClient,
+				ContextWindowTokens: astraContext,
+				MaxInputTokens:      astraInput,
+				MaxOutputTok:        128_000,
+				Auth:                auth,
+			})
+			if err != nil {
+				t.Fatalf("providers.New(%s): %v", api, err)
+			}
+			retrying := model.WithRetry(base, model.RetryConfig{MaxRetries: 1})
+			gated := &autoCompactGatedLLM{inner: retrying}
+			for _, candidate := range []struct {
+				name string
+				llm  model.LLM
+			}{
+				{name: "provider", llm: base},
+				{name: "retrying", llm: retrying},
+				{name: "gated", llm: gated},
+			} {
+				limitProvider, ok := candidate.llm.(compact.InputLimitProvider)
+				if !ok {
+					t.Fatalf("%s does not implement compact.InputLimitProvider", candidate.name)
+				}
+				if got := limitProvider.MaxInputTokens(); got != astraInput {
+					t.Fatalf("%s MaxInputTokens() = %d, want %d", candidate.name, got, astraInput)
+				}
+				usage := EvaluateModelRequestBudget(candidate.llm, &model.Request{
+					Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")},
+				}, CompactionConfig{Enabled: true})
+				safety := resolveSafetyMarginTokens(astraContext, 0)
+				wantEffective := astraInput - safety
+				if usage.ContextWindowTokens != astraContext {
+					t.Fatalf("%s ContextWindowTokens = %d, want %d", candidate.name, usage.ContextWindowTokens, astraContext)
+				}
+				if usage.EffectiveInputBudget != wantEffective {
+					t.Fatalf("%s EffectiveInputBudget = %d, want %d (bounded by max_input %d - safety %d)",
+						candidate.name, usage.EffectiveInputBudget, wantEffective, astraInput, safety)
+				}
+				prepared, err := newCodexStyleCompactor(CompactionConfig{Enabled: true}).Prepare(t.Context(), compact.Request{
+					Model:  candidate.llm,
+					Events: []*session.Event{userTextEvent("hello")},
+				})
+				if err != nil {
+					t.Fatalf("%s Prepare: %v", candidate.name, err)
+				}
+				if prepared.Usage.ContextWindowTokens != astraContext || prepared.Usage.EffectiveInputBudget != wantEffective {
+					t.Fatalf("%s Prepare usage = %+v, want window=%d effective=%d",
+						candidate.name, prepared.Usage, astraContext, wantEffective)
+				}
+			}
+		})
+	}
+
+	// Models without a distinct smaller MaxInputTokens retain the full window-based calculation.
+	plain, err := providers.New(providers.Config{
+		API:                 model.APIOpenAIResponses,
+		Provider:            "openai",
+		Model:               "gpt-6.3-astra",
+		BaseURL:             "http://fixture.invalid",
+		ContextWindowTokens: astraContext,
+		Auth:                providers.AuthConfig{Type: model.AuthAPIKey, Token: "test-key"},
+	})
+	if err != nil {
+		t.Fatalf("providers.New(plain): %v", err)
+	}
+	plainUsage := EvaluateModelRequestBudget(plain, &model.Request{
+		Messages: []model.Message{model.NewTextMessage(model.RoleUser, "hello")},
+	}, CompactionConfig{Enabled: true})
+	wantPlain := resolveEffectiveInputBudget(astraContext, resolveReserveOutputTokens(astraContext, 0), resolveSafetyMarginTokens(astraContext, 0))
+	if plainUsage.EffectiveInputBudget != wantPlain {
+		t.Fatalf("plain EffectiveInputBudget = %d, want %d", plainUsage.EffectiveInputBudget, wantPlain)
+	}
+}

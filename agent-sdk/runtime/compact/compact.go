@@ -91,6 +91,13 @@ type ContextWindowProvider interface {
 	ContextWindowTokens() int
 }
 
+// InputLimitProvider optionally reports a hard input token ceiling strictly
+// smaller than ContextWindowTokens (for example 922000 input within a 1050000
+// total context window).
+type InputLimitProvider interface {
+	MaxInputTokens() int
+}
+
 func IsCompactEvent(event *session.Event) bool {
 	if event == nil {
 		return false

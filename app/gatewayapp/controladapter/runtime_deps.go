@@ -191,6 +191,7 @@ type ModelRuntimeDeps struct {
 	ListChoicesFn          func(context.Context, session.SessionRef) ([]ModelChoice, error)
 	HasReusableAuthFn      func(context.Context, string, string) bool
 	ConnectionModelsFn     func(context.Context, modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error)
+	ResolveModelDefaultsFn func(context.Context, string, string, string) (modelconfig.ModelDefaults, error)
 }
 
 // SkillRuntimeDeps carries access to the current runtime skill catalog used for

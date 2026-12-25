@@ -63,6 +63,9 @@ type ConnectRequest struct {
 	// IncludeJudgments includes typed evaluators in the gateway discovery menu.
 	// Existing HTTP clients retain their chat-only menu unless explicitly requested.
 	IncludeJudgments bool
+	// Catalog optionally supplies the Host-owned runtime models.dev store used
+	// on discovery and connection setup paths (never on inference hot paths).
+	Catalog *modelcatalog.Store
 	// ClientVersion is the Host build version used for catalog HTTP attribution.
 	ClientVersion                  string
 	Provider                       string
@@ -97,15 +100,17 @@ type ConnectOptions struct {
 // maintained capability metadata for a model choice.
 type ModelDefaults struct {
 	ContextWindowTokens    int
+	MaxInputTokens         int
 	MaxOutputTokens        int
+	MaxOutputLimit         int
 	ReasoningLevels        []string
 	ReasoningMode          string
 	DefaultReasoningEffort string
-	// ImageInput is non-nil when the selected endpoint or native preset declares
+	// ImageInput is non-nil when the selected endpoint or catalog declares
 	// image-input support or non-support for this model.
 	ImageInput *bool
-	// AudioInput is non-nil when the selected endpoint or native preset declares
-	// audio-input support or non-support for this model.
+	// AudioInput is non-nil when the selected endpoint or direct vendor catalog
+	// declares audio-input support or non-support for this model.
 	AudioInput *bool
 	SpeedModes []modelcatalog.SpeedMode
 }
@@ -126,75 +131,41 @@ type SelectableModel struct {
 	Defaults         ModelDefaults
 }
 
-// ResolveModelDefaultsForEndpoint resolves maintained metadata with the
-// endpoint's catalog identity. This keeps endpoint-specific model semantics out
-// of callers and presentation adapters.
+// ResolveModelDefaultsForEndpoint resolves offline metadata for one onboarding
+// endpoint without network I/O.
 func ResolveModelDefaultsForEndpoint(provider string, baseURL string, modelName string) (ModelDefaults, error) {
+	return ResolveModelDefaultsWithCatalog(nil, provider, baseURL, modelName)
+}
+
+// ResolveModelDefaultsWithCatalog resolves metadata for one onboarding endpoint
+// using an optional already-loaded catalog store strictly without network I/O.
+func ResolveModelDefaultsWithCatalog(catalog *modelcatalog.Store, provider string, baseURL string, modelName string) (ModelDefaults, error) {
 	template, ok := LookupProvider(provider)
 	if !ok {
 		return ModelDefaults{}, fmt.Errorf("modelconfig: provider %q is not supported", strings.TrimSpace(provider))
 	}
-	if judgmentAPI(template.API) {
-		return ModelDefaults{ContextWindowTokens: 32000, MaxOutputTokens: 4096, DefaultReasoningEffort: "none", ImageInput: boolPointer(false), AudioInput: boolPointer(false)}, nil
+	api := template.API
+	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
+		api = endpoint.API
 	}
-	catalogProvider := catalogProviderFor(template.Provider)
-	caps, known := modelcatalog.LookupModelCapabilities(catalogProvider, modelName)
-	var imageInput *bool
-	var audioInput *bool
-	if known {
-		imageInput = boolPointer(caps.SupportsImages)
-		audioInput = boolPointer(caps.SupportsAudio)
-	}
-	if !known {
-		caps = modelcatalog.DefaultModelCapabilities()
-		if template.API == model.APIChatGPT {
-			imageInput = boolPointer(false)
-			audioInput = boolPointer(false)
-		}
-		if template.DefaultContextWindowTokens > 0 {
-			caps.ContextWindowTokens = template.DefaultContextWindowTokens
-		}
-		if template.DefaultMaxOutputTokens > 0 {
-			caps.MaxOutputTokens = template.DefaultMaxOutputTokens
-			caps.DefaultMaxOutputTokens = template.DefaultMaxOutputTokens
-		}
+	defaults, _ := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
+	return defaults, nil
+}
 
+// ResolveModelDefaultsForConnect triggers bounded on-demand catalog sync when
+// catalog is configured, then resolves defaults for one onboarding endpoint.
+func ResolveModelDefaultsForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, baseURL string, modelName string) (ModelDefaults, error) {
+	template, ok := LookupProvider(provider)
+	if !ok {
+		return ModelDefaults{}, fmt.Errorf("modelconfig: provider %q is not supported", strings.TrimSpace(provider))
 	}
-	contextWindow := caps.ContextWindowTokens
-	if contextWindow <= 0 {
-		contextWindow = template.DefaultContextWindowTokens
+	api := template.API
+	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
+		api = endpoint.API
 	}
-	if contextWindow <= 0 {
-		contextWindow = modelcatalog.DefaultModelCapabilities().ContextWindowTokens
-	}
-	maxOutput := caps.DefaultMaxOutputTokens
-	if maxOutput <= 0 {
-		maxOutput = caps.MaxOutputTokens
-	}
-	if maxOutput <= 0 {
-		maxOutput = template.DefaultMaxOutputTokens
-	}
-	if maxOutput <= 0 {
-		maxOutput = modelcatalog.DefaultModelCapabilities().DefaultMaxOutputTokens
-	}
-	reasoningLevels := NormalizeReasoningLevels(modelcatalog.ReasoningLevelsForModel(catalogProvider, modelName))
-	if len(reasoningLevels) == 0 {
-		reasoningLevels = NormalizeReasoningLevels(caps.ReasoningEfforts)
-	}
-	reasoningMode := modelcatalog.NormalizeReasoningMode(caps.ReasoningMode)
-	if reasoningMode == "" {
-		reasoningMode = modelcatalog.ReasoningModeForModel(catalogProvider, modelName)
-	}
-	return ModelDefaults{
-		ContextWindowTokens:    contextWindow,
-		MaxOutputTokens:        maxOutput,
-		ReasoningLevels:        reasoningLevels,
-		ReasoningMode:          reasoningMode,
-		DefaultReasoningEffort: modelcatalog.NormalizeReasoningEffort(caps.DefaultReasoningEffort),
-		ImageInput:             imageInput,
-		AudioInput:             audioInput,
-		SpeedModes:             caps.SpeedModes,
-	}, nil
+	ensureCatalogForConnect(ctx, catalog, template.Provider, api, baseURL, modelName)
+	defaults, _ := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
+	return defaults, nil
 }
 
 // AssembleConnect validates and authenticates a provider connection once, then
@@ -283,10 +254,16 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			}
 		}
 		var err error
-		discovered, err = selectableMagpieModels(ctx, template, req.BaseURL, req.HTTPClient, discoveryToken, template.API != APISystemOne, req.ClientVersion)
+		discovered, err = selectableMagpieModels(ctx, req.Catalog, template, req.BaseURL, req.HTTPClient, discoveryToken, template.API != APISystemOne, req.ClientVersion)
 		if err != nil {
 			return nil, err
 		}
+	} else if template.API != model.APIChatGPT && !judgmentAPI(api) && template.API != model.APIOllama {
+		names := make([]string, 0, len(req.Models))
+		for _, sel := range req.Models {
+			names = append(names, sel.Name)
+		}
+		ensureCatalogForConnect(ctx, req.Catalog, template.Provider, api, req.BaseURL, names...)
 	}
 	out := make([]Config, 0, len(req.Models))
 	for _, selection := range req.Models {
@@ -307,7 +284,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			}
 		} else {
 			var err error
-			defaults, err = ResolveModelDefaultsForEndpoint(template.Label, req.BaseURL, selection.Name)
+			defaults, err = ResolveModelDefaultsWithCatalog(req.Catalog, template.Label, req.BaseURL, selection.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -338,8 +315,13 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			}
 		}
 		contextWindow := selection.ContextWindowTokens
+		maxInput := defaults.MaxInputTokens
 		if contextWindow <= 0 {
 			contextWindow = defaults.ContextWindowTokens
+		} else if contextWindow != defaults.ContextWindowTokens {
+			// An explicit user context window override supersedes catalog-coupled
+			// input partitioning.
+			maxInput = 0
 		}
 		maxOutput := selection.MaxOutputTokens
 		if maxOutput <= 0 {
@@ -400,6 +382,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			PersistToken:            req.APIKey != "",
 			AuthType:                authType,
 			ContextWindowTokens:     contextWindow,
+			MaxInputTokens:          maxInput,
 			DefaultReasoningEffort:  reasoningEffort,
 			ReasoningEffort:         reasoningEffort,
 			ReasoningLevels:         reasoningLevels,
@@ -408,6 +391,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			AudioInput:              audioInput,
 			SpeedModes:              defaults.SpeedModes,
 			MaxOutputTok:            maxOutput,
+			MaxOutputLimit:          defaults.MaxOutputLimit,
 			Timeout:                 timeout,
 			StreamFirstEventTimeout: time.Duration(req.StreamFirstEventTimeoutSeconds) * time.Second,
 		}))
@@ -429,7 +413,7 @@ func SelectableModels(ctx context.Context, req ConnectRequest) ([]SelectableMode
 		template, _ = LookupProvider("magpie-judgment")
 	}
 	if template.Provider == "magpie" {
-		return selectableMagpieModels(ctx, template, firstNonEmpty(baseURL, template.DefaultBaseURL), req.HTTPClient, req.APIKey, req.IncludeJudgments, req.ClientVersion)
+		return selectableMagpieModels(ctx, req.Catalog, template, firstNonEmpty(baseURL, template.DefaultBaseURL), req.HTTPClient, req.APIKey, req.IncludeJudgments, req.ClientVersion)
 	}
 	if template.API == model.APIOllama {
 		return selectableOllamaModels(ctx, firstNonEmpty(baseURL, template.DefaultBaseURL), req.HTTPClient, req.ClientVersion)
@@ -441,20 +425,27 @@ func SelectableModels(ctx context.Context, req ConnectRequest) ([]SelectableMode
 		return nil, fmt.Errorf("ChatGPT model discovery requires Host sign-in")
 	}
 	maintained := modelcatalog.ListRecommendedModels(template.Provider)
-	return selectableModelsFromMaintained(template, baseURL, maintained), nil
+	api := template.API
+	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
+		api = endpoint.API
+	}
+	if len(maintained) > 0 {
+		ensureCatalogForConnect(ctx, req.Catalog, template.Provider, api, baseURL, maintained...)
+	}
+	return selectableModelsFromMaintained(req.Catalog, template, api, baseURL, maintained), nil
 }
 
-func selectableModelsFromMaintained(template ProviderTemplate, baseURL string, maintained []string) []SelectableModel {
+func selectableModelsFromMaintained(catalog *modelcatalog.Store, template ProviderTemplate, api model.APIType, baseURL string, maintained []string) []SelectableModel {
 	models := make([]SelectableModel, 0, len(maintained))
 	for _, name := range maintained {
-		metadataComplete := hasCompleteModelMetadataForEndpoint(template.Provider, baseURL, name)
-		defaults, _ := ResolveModelDefaultsForEndpoint(template.Label, baseURL, name)
+		metadataComplete := hasCompleteModelMetadataForEndpoint(catalog, template.Provider, api, baseURL, name)
+		defaults, _ := ResolveModelDefaultsWithCatalog(catalog, template.Label, baseURL, name)
 
 		models = append(models, SelectableModel{
 			Name:             name,
-			Detail:           selectableModelDetail(template.Provider, baseURL, name),
+			Detail:           selectableModelDetail(catalog, template.Provider, api, baseURL, name),
 			MetadataComplete: metadataComplete,
-			ImageInputKnown:  hasKnownImageInputForEndpoint(template.Provider, baseURL, name),
+			ImageInputKnown:  defaults.ImageInput != nil,
 			Defaults:         defaults,
 		})
 	}
@@ -570,9 +561,8 @@ func cloneBoolPointer(value *bool) *bool {
 	return boolPointer(*value)
 }
 
-func hasCompleteModelMetadataForEndpoint(provider string, baseURL string, modelName string) bool {
-	catalogProvider := catalogProviderFor(provider)
-	caps, ok := modelcatalog.LookupModelCapabilities(catalogProvider, modelName)
+func hasCompleteModelMetadataForEndpoint(catalog *modelcatalog.Store, provider string, api model.APIType, baseURL string, modelName string) bool {
+	caps, ok := lookupCatalogCapabilities(catalog, provider, api, baseURL, modelName)
 	if !ok || caps.ContextWindowTokens <= 0 {
 		return false
 	}
@@ -580,11 +570,6 @@ func hasCompleteModelMetadataForEndpoint(provider string, baseURL string, modelN
 		return false
 	}
 	return modelcatalog.NormalizeReasoningMode(caps.ReasoningMode) != ""
-}
-
-func hasKnownImageInputForEndpoint(provider string, baseURL string, modelName string) bool {
-	defaults, err := ResolveModelDefaultsForEndpoint(provider, baseURL, modelName)
-	return err == nil && defaults.ImageInput != nil
 }
 
 func uniqueSelectableModels(values []SelectableModel) []SelectableModel {

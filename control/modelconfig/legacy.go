@@ -10,7 +10,7 @@ import (
 // Control reads these protocol/address defaults only for saved configurations.
 // They are not onboarding templates or a model directory. Remove this adapter
 // when the minimum supported configuration persists explicit endpoint protocols,
-// authentication and capabilities. Exact historical model limits are not restored.
+// authentication and capabilities.
 var savedProviderDefaults = map[string]ProviderTemplate{
 	"typesafe":                    {API: APISystemOne, AuthType: model.AuthBearerToken, DefaultBaseURL: "https://api.typesafe.ai/v1"},
 	"openai":                      {API: model.APIOpenAI, AuthType: model.AuthAPIKey, DefaultBaseURL: "https://api.openai.com/v1"},
@@ -28,46 +28,52 @@ var savedProviderDefaults = map[string]ProviderTemplate{
 	"ollama": {Endpoints: []EndpointTemplate{{ID: "cloud", BaseURL: "https://ollama.com", API: model.APIOllama, AuthType: model.AuthAPIKey}}},
 }
 
-// RestoreSavedCapabilities fills omitted saved fields with native metadata or
-// lightweight protocol defaults. It preserves explicit capabilities, IDs and
-// credentials; retired providers cannot be used to assemble new connections.
+// RestoreSavedCapabilities fills omitted saved fields with unified canonical
+// metadata or lightweight protocol defaults without network I/O. It preserves
+// explicit capabilities, limits, IDs, and credentials; retired providers cannot
+// be used to assemble new connections.
 func RestoreSavedCapabilities(cfg Config) Config {
-	api := FirstNonEmptyAPI(cfg.API, DefaultAPIForProvider(cfg.Provider))
+	return RestoreSavedCapabilitiesWithCatalog(nil, cfg)
+}
+
+// RestoreSavedCapabilitiesWithCatalog fills omitted saved fields using an
+// optional already-loaded catalog store strictly without network I/O.
+func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config) Config {
+	api := FirstNonEmptyAPI(cfg.API, defaultAPIForEndpoint(cfg.Provider, cfg.BaseURL))
 	if api == "" {
 		return cfg
 	}
-	caps, known := modelcatalog.LookupModelCapabilities(catalogProviderFor(cfg.Provider), cfg.Model)
-	if cfg.Provider == "openai" {
-		caps, known = modelcatalog.LookupModelCapabilities("chatgpt", cfg.Model)
-	}
+	caps, known := lookupCatalogCapabilities(catalog, cfg.Provider, api, cfg.BaseURL, cfg.Model)
 	if cfg.ContextWindowTokens <= 0 {
-		cfg.ContextWindowTokens = 128000
+		cfg.ContextWindowTokens = modelcatalog.DefaultModelCapabilities().ContextWindowTokens
 		if template, ok := LookupProvider(cfg.Provider); ok && template.DefaultContextWindowTokens > 0 {
 			cfg.ContextWindowTokens = template.DefaultContextWindowTokens
 		}
-		if known {
+		if known && caps.ContextWindowTokens > 0 {
 			cfg.ContextWindowTokens = caps.ContextWindowTokens
 		}
+	}
+	if cfg.MaxInputTokens <= 0 && known && caps.MaxInputTokens > 0 && cfg.ContextWindowTokens == caps.ContextWindowTokens {
+		cfg.MaxInputTokens = caps.MaxInputTokens
+	}
+	if cfg.MaxOutputLimit <= 0 && known && caps.MaxOutputTokens > 0 {
+		cfg.MaxOutputLimit = caps.MaxOutputTokens
 	}
 	// Older writers omitted 4096 because it was the configured default.
 	if cfg.MaxOutputTok <= 0 {
 		cfg.MaxOutputTok = 4096
 	}
 	if cfg.ImageInput == nil {
-		if known {
+		if known && caps.ImageInputKnown {
 			cfg.ImageInput = boolPointer(caps.SupportsImages)
 		} else {
 			switch api {
-			case model.APIOpenAI:
-				if strings.HasPrefix(strings.ToLower(cfg.Model), "gpt-") {
-					cfg.ImageInput = boolPointer(true)
-				}
 			case model.APIGemini, model.APIAnthropic, model.APIXAIResponses:
 				cfg.ImageInput = boolPointer(true)
 			}
 		}
 	}
-	if cfg.AudioInput == nil && known {
+	if cfg.AudioInput == nil && isDirectVendorChannel(cfg.Provider, api, cfg.BaseURL) && known && caps.AudioInputKnown {
 		cfg.AudioInput = boolPointer(caps.SupportsAudio)
 	}
 	if cfg.ReasoningMode == "" {
@@ -76,7 +82,7 @@ func RestoreSavedCapabilities(cfg Config) Config {
 			cfg.ReasoningMode = modelcatalog.ReasoningModeEffort
 		} else if known {
 			cfg.ReasoningMode = caps.ReasoningMode
-			cfg.ReasoningLevels = append([]string(nil), caps.ReasoningEfforts...)
+			cfg.ReasoningLevels = modelcatalog.ReasoningLevelsFromCapabilities(caps)
 		}
 	}
 	if cfg.DefaultReasoningEffort == "" && cfg.ReasoningMode != modelcatalog.ReasoningModeNone {
@@ -85,9 +91,10 @@ func RestoreSavedCapabilities(cfg Config) Config {
 			cfg.DefaultReasoningEffort = caps.DefaultReasoningEffort
 		}
 	}
-	if cfg.SpeedModes == nil && (api == model.APIOpenAI || api == model.APIChatGPT) {
-		cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), caps.SpeedModes...)
-		if api == model.APIOpenAI && !known && strings.HasPrefix(cfg.Model, "gpt-5.") && !strings.HasSuffix(cfg.Model, "-pro") {
+	if cfg.SpeedModes == nil && isOfficialOpenAIOrChatGPTEndpoint(cfg.Provider, api, cfg.BaseURL) {
+		if known && len(caps.SpeedModes) > 0 {
+			cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), caps.SpeedModes...)
+		} else if api == model.APIOpenAI && !known && strings.HasPrefix(strings.ToLower(cfg.Model), "gpt-5.") && !strings.HasSuffix(strings.ToLower(cfg.Model), "-pro") {
 			cfg.SpeedModes = []modelcatalog.SpeedMode{{Level: "fast", Description: "Faster responses, increased usage"}}
 		}
 	}

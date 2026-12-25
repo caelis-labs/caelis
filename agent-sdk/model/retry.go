@@ -279,6 +279,16 @@ func (l *retryingLLM) ContextWindowTokens() int {
 	return 0
 }
 
+func (l *retryingLLM) MaxInputTokens() int {
+	if l == nil || l.inner == nil {
+		return 0
+	}
+	if provider, ok := l.inner.(interface{ MaxInputTokens() int }); ok {
+		return provider.MaxInputTokens()
+	}
+	return 0
+}
+
 func (l *retryingSearchLLM) SearchWeb(ctx context.Context, req WebSearchRequest) (WebSearchResponse, error) {
 	if l == nil || l.retryingLLM == nil || l.inner == nil {
 		return WebSearchResponse{}, errors.New("model: llm is nil")

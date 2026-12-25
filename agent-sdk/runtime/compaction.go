@@ -233,7 +233,7 @@ func (c *codexStyleCompactor) snapshotUsage(req compact.Request, promptEvents []
 	usage, _, _ := snapshotUsageWithResolvedWindowDetailsUsing(promptEvents, window, c.cfg, usageCheckpointSeq(req.Events), func(snapshot providerTokenSnapshot) bool {
 		return req.Model == nil || providerSnapshotCompatibleWithLLM(snapshot, req.Model)
 	}, promptEstimator(req.Model))
-	return usage
+	return applyMaxInputLimit(usage, resolveMaxInputTokens(req.Model), c.cfg)
 }
 
 func computeUsageSnapshotForModel(

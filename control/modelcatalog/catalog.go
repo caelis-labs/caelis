@@ -4,82 +4,192 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"slices"
 	"strings"
-	"time"
 )
 
 //go:embed catalog.json
 var catalogJSON []byte
 
+type channelOverride struct {
+	ReasoningMode          string      `json:"reasoning_mode,omitempty"`
+	ReasoningEfforts       []string    `json:"reasoning_efforts,omitempty"`
+	DefaultReasoningEffort string      `json:"default_reasoning_effort,omitempty"`
+	SpeedModes             []SpeedMode `json:"speed_modes,omitempty"`
+}
+
 type catalogEntry struct {
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
-	Recommended *bool  `json:"recommended,omitempty"`
+	Provider            string                     `json:"provider"`
+	Model               string                     `json:"model"`
+	RecommendedChannels []string                   `json:"recommended_channels,omitempty"`
+	ChannelOverrides    map[string]channelOverride `json:"channel_overrides,omitempty"`
 	ModelCapabilities
 }
 
-var catalog = loadCatalog()
+type builtinCatalog struct {
+	entries []catalogEntry
+	byKey   map[string]*catalogEntry
+}
 
-func loadCatalog() []catalogEntry {
+var builtin = loadBuiltinCatalog()
+
+func loadBuiltinCatalog() builtinCatalog {
 	var entries []catalogEntry
 	decoder := json.NewDecoder(bytes.NewReader(catalogJSON))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&entries); err != nil {
 		panic(err)
 	}
+	byKey := make(map[string]*catalogEntry, len(entries))
 	for i := range entries {
-		normalizeModelCapabilitiesReasoning(&entries[i].ModelCapabilities)
+		e := &entries[i]
+		e.Provider = strings.ToLower(strings.TrimSpace(e.Provider))
+		e.Model = strings.ToLower(strings.TrimSpace(e.Model))
+		e.ImageInputKnown = true
+		e.AudioInputKnown = true
+		normalizeModelCapabilitiesReasoning(&e.ModelCapabilities)
+		byKey[e.Provider+"/"+e.Model] = e
 	}
-	return entries
+	return builtinCatalog{entries: entries, byKey: byKey}
 }
 
-// LookupModelCapabilities resolves only the maintained native connection's
-// namespace. Gateway and custom endpoints never inherit an upstream catalog.
-// The longest model prefix wins, allowing dated IDs within a maintained line.
+func lookupBuiltinExact(key CanonicalKey) (*catalogEntry, bool) {
+	if key.IsZero() {
+		return nil, false
+	}
+	e, ok := builtin.byKey[key.String()]
+	return e, ok
+}
+
+func lookupBuiltin(key CanonicalKey) (entry *catalogEntry, exact bool, ok bool) {
+	if e, found := lookupBuiltinExact(key); found {
+		return e, true, true
+	}
+	if base, dated := splitDatedSnapshot(key.Model); dated {
+		if e, found := lookupBuiltinExact(CanonicalKey{Provider: key.Provider, Model: base}); found {
+			return e, false, true
+		}
+	}
+	return nil, false, false
+}
+
+func applyChannelSpecials(caps ModelCapabilities, entry *catalogEntry, opts LookupOptions, exact bool) ModelCapabilities {
+	if !exact {
+		// Dated snapshots never inherit sensitive audio or speed-tier claims.
+		caps.SupportsAudio = false
+		caps.AudioInputKnown = true
+		caps.SpeedModes = nil
+		return caps
+	}
+	if entry == nil || !opts.AllowChannelSpecials {
+		caps.SpeedModes = nil
+		return caps
+	}
+	channel := strings.ToLower(strings.TrimSpace(opts.Channel))
+	override, ok := entry.ChannelOverrides[channel]
+	if !ok {
+		caps.SpeedModes = nil
+		return caps
+	}
+	if override.ReasoningMode != "" {
+		caps.ReasoningMode = override.ReasoningMode
+		caps.SupportsReasoning = NormalizeReasoningMode(override.ReasoningMode) != ReasoningModeNone
+	}
+	if len(override.ReasoningEfforts) > 0 {
+		caps.SupportsReasoning = true
+		if caps.ReasoningMode == "" || caps.ReasoningMode == ReasoningModeNone {
+			caps.ReasoningMode = ReasoningModeEffort
+		}
+		caps.ReasoningEfforts = append([]string(nil), override.ReasoningEfforts...)
+	}
+	if override.DefaultReasoningEffort != "" {
+		caps.DefaultReasoningEffort = override.DefaultReasoningEffort
+	}
+	if len(override.SpeedModes) > 0 {
+		caps.SpeedModes = append([]SpeedMode(nil), override.SpeedModes...)
+	} else {
+		caps.SpeedModes = nil
+	}
+	normalizeModelCapabilitiesReasoning(&caps)
+	return caps
+}
+
+func mergeRemoteAndBuiltin(remote ModelCapabilities, builtinEntry *catalogEntry) ModelCapabilities {
+	if builtinEntry == nil {
+		return CloneCapabilities(remote)
+	}
+	merged := CloneCapabilities(remote)
+	// Preserve remote models.dev facts first; fill only fields omitted by
+	// models.dev from the lightweight built-in entry.
+	if merged.ContextWindowTokens <= 0 {
+		merged.ContextWindowTokens = builtinEntry.ContextWindowTokens
+	}
+	if merged.MaxInputTokens <= 0 && builtinEntry.MaxInputTokens > 0 && merged.ContextWindowTokens == builtinEntry.ContextWindowTokens {
+		merged.MaxInputTokens = builtinEntry.MaxInputTokens
+	}
+	if merged.MaxOutputTokens <= 0 {
+		merged.MaxOutputTokens = builtinEntry.MaxOutputTokens
+	}
+	if merged.DefaultMaxOutputTokens <= 0 && builtinEntry.DefaultMaxOutputTokens > 0 {
+		merged.DefaultMaxOutputTokens = builtinEntry.DefaultMaxOutputTokens
+		if merged.MaxOutputTokens > 0 && merged.DefaultMaxOutputTokens > merged.MaxOutputTokens {
+			merged.DefaultMaxOutputTokens = merged.MaxOutputTokens
+		}
+	}
+	if !merged.ImageInputKnown && builtinEntry.ImageInputKnown {
+		merged.SupportsImages = builtinEntry.SupportsImages
+		merged.ImageInputKnown = true
+	}
+	if !merged.AudioInputKnown && builtinEntry.AudioInputKnown {
+		merged.SupportsAudio = builtinEntry.SupportsAudio
+		merged.AudioInputKnown = true
+	}
+	if merged.SupportsReasoning && builtinEntry.DefaultReasoningEffort != "" {
+		if SupportsReasoningEffortList(merged.ReasoningEfforts, builtinEntry.DefaultReasoningEffort) {
+			merged.DefaultReasoningEffort = builtinEntry.DefaultReasoningEffort
+		}
+	}
+	normalizeModelCapabilitiesReasoning(&merged)
+	return merged
+}
+
+// defaultOfflineStore provides pure read-only access to the lightweight
+// built-in catalog when no runtime Store is supplied.
+var defaultOfflineStore = NewStore(StoreOptions{DisableRemote: true})
+
+// LookupModelCapabilities resolves capabilities for one channel/model using
+// the offline lightweight built-in catalog without network I/O. Official
+// single-vendor channels receive their channel specials; proxy/custom channels
+// share canonical model entries without inheriting official channel specials.
 func LookupModelCapabilities(provider, name string) (ModelCapabilities, bool) {
-	provider, name = strings.ToLower(strings.TrimSpace(provider)), strings.ToLower(strings.TrimSpace(name))
-	var best *catalogEntry
-	for i := range catalog {
-		e := &catalog[i]
-		if e.Provider != provider || !strings.HasPrefix(name, e.Model) {
-			continue
-		}
-		// New ChatGPT variants need their own capability declarations. Only
-		// dated snapshots inherit the base model's limits and reasoning modes.
-		if provider == "chatgpt" && name != e.Model {
-			if _, err := time.Parse("-2006-01-02", name[len(e.Model):]); err != nil {
-				continue
-			}
-		}
-		if best == nil || len(e.Model) > len(best.Model) {
-			best = e
-		}
-	}
-	if best == nil {
-		return DefaultModelCapabilities(), false
-	}
-	caps := best.ModelCapabilities
-	// Audio enables the local Listen reader. Require an explicit declaration
-	// for this exact ID even when older metadata uses a family prefix.
-	caps.SupportsAudio = caps.SupportsAudio && name == best.Model
-	caps.ReasoningEfforts = append([]string(nil), caps.ReasoningEfforts...)
-	caps.SpeedModes = append([]SpeedMode(nil), caps.SpeedModes...)
-	return caps, true
+	channel := strings.ToLower(strings.TrimSpace(provider))
+	return defaultOfflineStore.Lookup(name, LookupOptions{
+		Channel:              channel,
+		AllowChannelSpecials: channel == "chatgpt" || channel == "openai",
+	})
 }
 
-// ListRecommendedModels returns the maintained connection's models in file
-// order. Updating catalog.json updates recommendations and capabilities together.
-func ListRecommendedModels(provider string) []string {
+// ListRecommendedModels returns one onboarding channel's lightweight built-in
+// recommended models in file order.
+func ListRecommendedModels(channel string) []string {
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	if channel == "grok" {
+		channel = "xai"
+	}
+	if channel == "mimo" || channel == "xiaomi-token-plan-cn" {
+		channel = "xiaomi"
+	}
 	var models []string
-	for _, e := range catalog {
-		if e.Provider == strings.ToLower(strings.TrimSpace(provider)) && (e.Recommended == nil || *e.Recommended) {
+	for _, e := range builtin.entries {
+		if slices.Contains(e.RecommendedChannels, channel) {
 			models = append(models, e.Model)
 		}
 	}
 	return models
 }
 
-// ReasoningLevelsForModel returns the maintained model's selectable controls.
+// ReasoningLevelsForModel returns the maintained model's selectable controls
+// from the offline built-in catalog.
 func ReasoningLevelsForModel(provider, name string) []string {
 	caps, ok := LookupModelCapabilities(provider, name)
 	if !ok {
@@ -88,13 +198,13 @@ func ReasoningLevelsForModel(provider, name string) []string {
 	return reasoningLevelsFromCapabilities(caps)
 }
 
-// ReasoningModeForModel returns none when the connection declares no controls.
+// ReasoningModeForModel returns none when the catalog declares no controls.
 func ReasoningModeForModel(provider, name string) string {
 	caps, _ := LookupModelCapabilities(provider, name)
 	return caps.ReasoningMode
 }
 
-// DefaultReasoningEffortForModel returns the maintained model's default effort.
+// DefaultReasoningEffortForModel returns the catalog's default effort.
 func DefaultReasoningEffortForModel(provider, name string) string {
 	caps, _ := LookupModelCapabilities(provider, name)
 	return caps.DefaultReasoningEffort
