@@ -31,7 +31,7 @@ func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.Conn
 	if err != nil {
 		return nil, err
 	}
-	lookup, err := newModelLookupFromDocument(doc, 0)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, 0, s.composition.authorities.modelCatalog)
 	if err != nil {
 		return nil, err
 	}

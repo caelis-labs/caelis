@@ -18,6 +18,7 @@ type ModelResolution struct {
 
 // ModelBuildOptions supplies the Host build identity and context-window policy.
 type ModelBuildOptions struct {
+	Catalog               *modelcatalog.Store
 	ClientVersion         string
 	FallbackContextWindow int
 	OverrideContextWindow int
@@ -26,13 +27,26 @@ type ModelBuildOptions struct {
 // BuildModel constructs an SDK model from a complete Control configuration.
 // OverrideContextWindow wins over the configured and host fallback values.
 func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
-	cfg = NormalizeConfig(cfg)
+	cfg = NormalizeConfigWithCatalog(opts.Catalog, cfg)
 	effectiveContextWindow := opts.FallbackContextWindow
 	effectiveMaxInput := 0
 	if cfg.ContextWindowTokens > 0 {
 		effectiveContextWindow = cfg.ContextWindowTokens
 		if cfg.MaxInputTokens > 0 && cfg.MaxInputTokens <= effectiveContextWindow {
 			effectiveMaxInput = cfg.MaxInputTokens
+		} else if opts.Catalog != nil {
+			if caps, ok := lookupCatalogCapabilities(opts.Catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok &&
+				caps.MaxInputTokens > 0 && caps.ContextWindowTokens == effectiveContextWindow && caps.MaxInputTokens <= effectiveContextWindow {
+				effectiveMaxInput = caps.MaxInputTokens
+			}
+		}
+	} else if effectiveContextWindow <= 0 && opts.Catalog != nil {
+		restored := RestoreSavedCapabilitiesWithCatalog(opts.Catalog, cfg)
+		if restored.ContextWindowTokens > 0 {
+			effectiveContextWindow = restored.ContextWindowTokens
+			if restored.MaxInputTokens > 0 && restored.MaxInputTokens <= effectiveContextWindow {
+				effectiveMaxInput = restored.MaxInputTokens
+			}
 		}
 	}
 	if opts.OverrideContextWindow > 0 {
@@ -40,6 +54,11 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 		if opts.OverrideContextWindow != cfg.ContextWindowTokens {
 			effectiveMaxInput = 0
 		}
+	}
+	reasoningLevels := ReasoningLevelsForConfigWithCatalog(opts.Catalog, cfg)
+	defaultReasoningEffort := cfg.DefaultReasoningEffort
+	if defaultReasoningEffort == "" && cfg.ReasoningMode != modelcatalog.ReasoningModeNone {
+		defaultReasoningEffort = DefaultReasoningEffortForConfigWithCatalog(opts.Catalog, cfg)
 	}
 	llm, err := providers.New(providers.Config{
 		Provider:                cfg.Provider,
@@ -54,9 +73,9 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 		MaxOutputTok:            cfg.MaxOutputTok,
 		ContextWindowTokens:     effectiveContextWindow,
 		MaxInputTokens:          effectiveMaxInput,
-		ImageInput:              ModelSupportsImages(cfg),
-		AudioInput:              ModelSupportsAudio(cfg),
-		ReasoningLevels:         append([]string(nil), cfg.ReasoningLevels...),
+		ImageInput:              ModelSupportsImagesWithCatalog(opts.Catalog, cfg),
+		AudioInput:              ModelSupportsAudioWithCatalog(opts.Catalog, cfg),
+		ReasoningLevels:         reasoningLevels,
 		ReasoningMode:           cfg.ReasoningMode,
 		Auth: providers.AuthConfig{
 			Type:      cfg.AuthType,
@@ -71,12 +90,12 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 	switch modelcatalog.NormalizeReasoningMode(cfg.ReasoningMode) {
 	case modelcatalog.ReasoningModeToggle, modelcatalog.ReasoningModeEffort, modelcatalog.ReasoningModeFixed:
 		// A connection may narrow a toggle model's choices to exclude "none".
-		minimum = modelcatalog.LowestReasoningEffort(ReasoningLevelsForConfig(cfg))
+		minimum = modelcatalog.LowestReasoningEffort(reasoningLevels)
 	}
 	return ModelResolution{
 		MinimumReasoningEffort: minimum,
 		Model:                  llm,
 		ReasoningEffort:        cfg.ReasoningEffort,
-		DefaultReasoningEffort: cfg.DefaultReasoningEffort,
+		DefaultReasoningEffort: defaultReasoningEffort,
 	}, nil
 }

@@ -70,11 +70,11 @@ func IsTrustedCanonicalProvider(provider string) bool {
 	return ok
 }
 
-// directChannelVendor maps single-vendor connections to their canonical vendor
-// namespace in the shared catalog.
-func directChannelVendor(channel string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(channel)) {
-	case "chatgpt", "openai":
+// sharedVendorAlias maps vendor identifiers and maintained vendor-specific plan
+// aliases shared by both direct vendor connections and proxy/gateway prefixes.
+func sharedVendorAlias(name string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "openai":
 		return "openai", true
 	case "xai", "grok":
 		return "xai", true
@@ -95,23 +95,29 @@ func directChannelVendor(channel string) (string, bool) {
 	}
 }
 
+// directChannelVendor admits only active direct single-vendor connection
+// channels into their canonical vendor namespace. Retired direct channels
+// ("codex", "openai-codex") are intentionally excluded.
+func directChannelVendor(channel string) (string, bool) {
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	if channel == "chatgpt" {
+		return "openai", true
+	}
+	return sharedVendorAlias(channel)
+}
+
 // canonicalVendorPrefix maps explicit "<prefix>/<model>" route prefixes on
 // proxy, gateway, custom, or hidden channels to a canonical vendor namespace.
+// Proxy routes may additionally carry gateway-owned prefixes such as "codex/"
+// or multi-vendor aggregator namespaces without reviving direct codex channels.
 func canonicalVendorPrefix(prefix string) (string, bool) {
 	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	if vendor, ok := sharedVendorAlias(prefix); ok {
+		return vendor, true
+	}
 	switch prefix {
-	case "chatgpt", "codex", "openai":
+	case "chatgpt", "codex":
 		return "openai", true
-	case "grok", "xai":
-		return "xai", true
-	case "mimo", "xiaomi", "xiaomi-token-plan-cn", "xiaomi-token-plan-sgp", "xiaomi-token-plan-ams":
-		return "xiaomi", true
-	case "gemini", "google":
-		return "google", true
-	case "minimax", "minimax-cn", "minimax-coding-plan", "minimax-cn-coding-plan":
-		return "minimax", true
-	case "volcengine", "volcengine-coding-plan":
-		return "volcengine", true
 	case "moonshotai", "moonshotai-cn":
 		return "moonshotai", true
 	case "zhipuai", "zhipuai-coding-plan":
@@ -133,9 +139,11 @@ func canonicalVendorPrefix(prefix string) (string, bool) {
 // upstream model ID.
 //
 // Rules:
-//   - Local Ollama and typed judgment APIs never map to the shared chat catalog.
+//   - Local Ollama, retired direct codex/openai-codex channels, and typed
+//     judgment APIs never map to the shared chat catalog.
 //   - Direct single-vendor channels (including ChatGPT login -> openai) map
-//     their bare model IDs (or matching vendor-prefixed IDs) into that vendor.
+//     their bare model IDs (or matching direct-vendor-prefixed IDs) into that
+//     vendor.
 //   - Proxy, gateway, custom, and hidden channels map explicit trusted
 //     "<vendor>/<model>" prefixes (including "openai/", "chatgpt/", "codex/")
 //     and unambiguous bare canonical model families (such as "gpt-*", "o3*",
@@ -151,8 +159,10 @@ func ResolveCanonicalKey(channel, api, modelID string) (CanonicalKey, bool) {
 	if name == "" {
 		return CanonicalKey{}, false
 	}
-	// Local Ollama runtimes and typed judgment protocols keep independent limits.
-	if channel == "ollama" || api == "ollama" || api == "typesafe-system-one" || api == "openai-decisions" {
+	// Local Ollama runtimes, retired direct codex channels, and typed judgment
+	// protocols never map into the shared chat catalog.
+	if channel == "ollama" || channel == "codex" || channel == "openai-codex" ||
+		api == "ollama" || api == "typesafe-system-one" || api == "openai-decisions" {
 		return CanonicalKey{}, false
 	}
 
@@ -161,7 +171,7 @@ func ResolveCanonicalKey(channel, api, modelID string) (CanonicalKey, bool) {
 			if rest == "" || strings.Contains(rest, "/") {
 				return CanonicalKey{}, false
 			}
-			mapped, ok := canonicalVendorPrefix(prefix)
+			mapped, ok := directChannelVendor(prefix)
 			if !ok || mapped != vendor {
 				return CanonicalKey{}, false
 			}

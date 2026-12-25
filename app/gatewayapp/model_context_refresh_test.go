@@ -6,13 +6,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/configstore"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
+	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 )
 
 func TestReloadedModelUsesSavedWindowBeforeCatalogDefault(t *testing.T) {
@@ -259,5 +263,271 @@ func TestHostModelCatalogSyncRefreshAndExistingConnectionPolicy(t *testing.T) {
 	}
 	if filepath.Dir(cachePath) != filepath.Join(storeDir, "control") {
 		t.Fatalf("cachePath = %q, want under <storeDir>/control", cachePath)
+	}
+}
+
+func TestOfflineRestoreFromHostModelsDevCacheEndToEnd(t *testing.T) {
+	storeDir := t.TempDir()
+	cachePath := modelcatalog.DefaultCachePath(storeDir)
+	// Populate <storeDir>/control/models-dev-cache.json through the real Store
+	// writer using a models.dev payload containing a model absent from the
+	// built-in lightweight catalog, then tear down the writer so all subsequent
+	// loads and builds run strictly offline against the persisted cache file.
+	const modelsDevSeed = `{
+	  "openai": {
+	    "models": {
+	      "gpt-6.9-cached": {
+	        "id": "gpt-6.9-cached",
+	        "reasoning": true,
+	        "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}],
+	        "tool_call": true,
+	        "structured_output": true,
+	        "modalities": {"input": ["text", "image", "audio"], "output": ["text"]},
+	        "limit": {"context": 750000, "input": 650000, "output": 100000}
+	      }
+	    }
+	  }
+	}`
+	seedStore := modelcatalog.NewStore(modelcatalog.StoreOptions{
+		CachePath:   cachePath,
+		EndpointURL: "https://models.dev/api.json",
+		HTTPClient: &http.Client{
+			Transport: stubCatalogRoundTripper(func(req *http.Request) (*http.Response, error) {
+				h := make(http.Header)
+				h.Set("Content-Type", "application/json")
+				h.Set("ETag", `"cached-v1"`)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     h,
+					Body:       io.NopCloser(strings.NewReader(modelsDevSeed)),
+					Request:    req,
+				}, nil
+			}),
+		},
+	})
+	if res, err := seedStore.Refresh(t.Context()); err != nil || res.Status != modelcatalog.RefreshUpdated {
+		t.Fatalf("seed models.dev cache failed: %+v, %v", res, err)
+	}
+	if err := seedStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Provision managed API keys for both endpoints so ResolveModel builds real SDK models.
+	creds, err := credentialstore.New(storeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	officialRef := credentialstore.BuildReference("openai", "openai")
+	proxyRef := credentialstore.BuildReference("openai", "openai@proxy")
+	if err := creds.Put(t.Context(), officialRef, "sk-official-test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := creds.Put(t.Context(), proxyRef, "sk-proxy-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a real v2 config.json with separated provider_endpoints and omitted
+	// capabilities, plus one explicit false/none/numeric override record and one
+	// third-party openai gpt-6.3-astra record.
+	rawConfig := fmt.Sprintf(`{
+	  "schema_version": 2,
+	  "configuration_revision": 1,
+	  "models": {
+	    "provider_endpoints": [
+	      {
+	        "id": "openai",
+	        "provider": "openai",
+	        "api": "openai",
+	        "base_url": "https://api.openai.com/v1",
+	        "credential_ref": %q,
+	        "auth_type": "api_key"
+	      },
+	      {
+	        "id": "openai@proxy",
+	        "provider": "openai",
+	        "endpoint_id": "proxy",
+	        "api": "openai",
+	        "base_url": "https://proxy.example/v1",
+	        "credential_ref": %q,
+	        "auth_type": "api_key"
+	      }
+	    ],
+	    "configs": [
+	      {
+	        "id": "openai/openai/gpt-6.9-cached",
+	        "alias": "openai/gpt-6.9-cached",
+	        "provider_endpoint_id": "openai",
+	        "model": "gpt-6.9-cached"
+	      },
+	      {
+	        "id": "openai@proxy/openai/gpt-6.9-cached",
+	        "alias": "openai/gpt-6.9-cached",
+	        "provider_endpoint_id": "openai@proxy",
+	        "model": "gpt-6.9-cached"
+	      },
+	      {
+	        "id": "openai/explicit-override",
+	        "alias": "explicit-override",
+	        "provider_endpoint_id": "openai",
+	        "model": "gpt-6.9-cached",
+	        "context_window_tokens": 300000,
+	        "max_output_tokens": 4096,
+	        "reasoning_mode": "none",
+	        "image_input": false,
+	        "audio_input": false
+	      },
+	      {
+	        "id": "openai@proxy/openai/gpt-6.3-astra",
+	        "alias": "openai/gpt-6.3-astra",
+	        "provider_endpoint_id": "openai@proxy",
+	        "model": "gpt-6.3-astra"
+	      }
+	    ]
+	  }
+	}`, officialRef, proxyRef)
+	if err := os.WriteFile(filepath.Join(storeDir, "config.json"), []byte(rawConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify standalone offline configstore.New(storeDir).Load() also restores
+	// omitted fields from <storeDir>/control/models-dev-cache.json without network.
+	standaloneDoc, err := configstore.New(storeDir).Load()
+	if err != nil {
+		t.Fatalf("standalone configstore.Load() error = %v", err)
+	}
+	if len(standaloneDoc.Models.Configs) != 4 {
+		t.Fatalf("standalone loaded %d configs, want 4", len(standaloneDoc.Models.Configs))
+	}
+	if got := standaloneDoc.Models.Configs[0]; got.ContextWindowTokens != 750000 || got.MaxInputTokens != 650000 || got.MaxOutputTok != 100000 ||
+		got.ImageInput == nil || !*got.ImageInput || got.AudioInput == nil || !*got.AudioInput ||
+		got.ReasoningMode != modelcatalog.ReasoningModeEffort || !slices.Equal(got.ReasoningLevels, []string{"low", "medium", "high"}) || got.DefaultReasoningEffort != "medium" {
+		t.Fatalf("standalone official restore = %+v", got)
+	}
+	if got := standaloneDoc.Models.Configs[1]; got.AudioInput != nil && *got.AudioInput {
+		t.Fatalf("standalone third-party openai restore leaked AudioInput=true: %+v", got)
+	}
+	if got := standaloneDoc.Models.Configs[2]; got.ContextWindowTokens != 300000 || got.MaxOutputTok != 4096 ||
+		got.ReasoningMode != modelcatalog.ReasoningModeNone || got.ImageInput == nil || *got.ImageInput || got.AudioInput == nil || *got.AudioInput {
+		t.Fatalf("standalone explicit override mutated: %+v", got)
+	}
+
+	// Build a full Host Stack whose ModelCatalog fails on any HTTP call and
+	// counts network attempts, proving load -> lookup -> BuildModel is strictly offline.
+	var networkHits atomic.Int32
+	catalogStore := modelcatalog.NewStore(modelcatalog.StoreOptions{
+		CachePath:   cachePath,
+		EndpointURL: "https://models.dev/api.json",
+		HTTPClient: &http.Client{
+			Transport: stubCatalogRoundTripper(func(req *http.Request) (*http.Response, error) {
+				networkHits.Add(1)
+				return nil, fmt.Errorf("unexpected network fetch %s", req.URL)
+			}),
+		},
+	})
+	stack, err := newGatewayAppTestStack(t, Config{
+		StoreDir:     storeDir,
+		ModelCatalog: catalogStore,
+	})
+	if err != nil {
+		t.Fatalf("newGatewayAppTestStack: %v", err)
+	}
+
+	type windowInspector interface {
+		ContextWindowTokens() int
+	}
+	type inputInspector interface {
+		MaxInputTokens() int
+	}
+
+	// 1. Official OpenAI saved record restores all omitted fields into built SDK model.
+	officialCfg, ok := stack.Models().Config("openai/openai/gpt-6.9-cached")
+	if !ok {
+		t.Fatal("official cached model missing")
+	}
+	if officialCfg.ContextWindowTokens != 750000 || officialCfg.MaxInputTokens != 650000 || officialCfg.MaxOutputTok != 100000 || officialCfg.MaxOutputLimit != 100000 ||
+		officialCfg.ReasoningMode != modelcatalog.ReasoningModeEffort || !slices.Equal(officialCfg.ReasoningLevels, []string{"low", "medium", "high"}) || officialCfg.DefaultReasoningEffort != "medium" {
+		t.Fatalf("official restored config = %+v", officialCfg)
+	}
+	officialBuilt, err := stack.composition.lookup.ResolveModel(t.Context(), officialCfg.ID, 0)
+	if err != nil {
+		t.Fatalf("ResolveModel(official) error = %v", err)
+	}
+	officialCaps, declared := model.CapabilitiesOf(officialBuilt.Model)
+	if !declared || !officialCaps.ImageInput || !officialCaps.AudioInput {
+		t.Fatalf("official built capabilities = %+v (declared=%t), want image=true audio=true", officialCaps, declared)
+	}
+	if w, ok := officialBuilt.Model.(windowInspector); !ok || w.ContextWindowTokens() != 750000 {
+		t.Fatalf("official built context window = %#v, want 750000", w)
+	}
+	if in, ok := officialBuilt.Model.(inputInspector); !ok || in.MaxInputTokens() != 650000 {
+		t.Fatalf("official built max input = %#v, want 650000", in)
+	}
+	if officialBuilt.DefaultReasoningEffort != "medium" || officialBuilt.MinimumReasoningEffort != "low" {
+		t.Fatalf("official built reasoning = default:%q min:%q, want medium/low", officialBuilt.DefaultReasoningEffort, officialBuilt.MinimumReasoningEffort)
+	}
+
+	// 2. Third-party OpenAI proxy restores image/reasoning/limits from local cache,
+	//    but keeps audio disabled and Fast disabled.
+	proxyCfg, ok := stack.Models().Config("openai@proxy/openai/gpt-6.9-cached")
+	if !ok {
+		t.Fatal("proxy cached model missing")
+	}
+	if proxyCfg.ContextWindowTokens != 750000 || proxyCfg.MaxInputTokens != 650000 || proxyCfg.MaxOutputTok != 100000 ||
+		!slices.Equal(proxyCfg.ReasoningLevels, []string{"low", "medium", "high"}) || proxyCfg.DefaultReasoningEffort != "medium" {
+		t.Fatalf("proxy restored config = %+v", proxyCfg)
+	}
+	if modelconfig.SupportsSpeedModeWithCatalog(catalogStore, proxyCfg, "fast") {
+		t.Fatalf("third-party openai proxy enabled Fast mode: %+v", proxyCfg)
+	}
+	proxyBuilt, err := stack.composition.lookup.ResolveModel(t.Context(), proxyCfg.ID, 0)
+	if err != nil {
+		t.Fatalf("ResolveModel(proxy) error = %v", err)
+	}
+	proxyCaps, _ := model.CapabilitiesOf(proxyBuilt.Model)
+	if !proxyCaps.ImageInput || proxyCaps.AudioInput {
+		t.Fatalf("proxy built capabilities = %+v, want image=true audio=false", proxyCaps)
+	}
+
+	// 3. Explicit false/none/300000/4096 overrides remain intact through load and build.
+	overrideCfg, ok := stack.Models().Config("openai/explicit-override")
+	if !ok {
+		t.Fatal("explicit override model missing")
+	}
+	if overrideCfg.ContextWindowTokens != 300000 || overrideCfg.MaxOutputTok != 4096 || overrideCfg.ReasoningMode != modelcatalog.ReasoningModeNone || overrideCfg.DefaultReasoningEffort != "" {
+		t.Fatalf("explicit override config mutated = %+v", overrideCfg)
+	}
+	overrideBuilt, err := stack.composition.lookup.ResolveModel(t.Context(), overrideCfg.ID, 0)
+	if err != nil {
+		t.Fatalf("ResolveModel(override) error = %v", err)
+	}
+	overrideCaps, _ := model.CapabilitiesOf(overrideBuilt.Model)
+	if overrideCaps.ImageInput || overrideCaps.AudioInput {
+		t.Fatalf("explicit override built capabilities = %+v, want image=false audio=false", overrideCaps)
+	}
+	if w, ok := overrideBuilt.Model.(windowInspector); !ok || w.ContextWindowTokens() != 300000 {
+		t.Fatalf("explicit override context window = %#v, want 300000", w)
+	}
+	if overrideBuilt.DefaultReasoningEffort != "" || overrideBuilt.MinimumReasoningEffort != "" {
+		t.Fatalf("explicit reasoning_mode=none leaked effort: default=%q min=%q", overrideBuilt.DefaultReasoningEffort, overrideBuilt.MinimumReasoningEffort)
+	}
+
+	// 4. Third-party OpenAI proxy with built-in gpt-6.3-astra does not enable audio or Fast.
+	proxyAstraCfg, ok := stack.Models().Config("openai@proxy/openai/gpt-6.3-astra")
+	if !ok {
+		t.Fatal("proxy astra model missing")
+	}
+	if modelconfig.SupportsSpeedModeWithCatalog(catalogStore, proxyAstraCfg, "fast") {
+		t.Fatalf("third-party openai proxy gpt-6.3-astra enabled Fast: %+v", proxyAstraCfg)
+	}
+	proxyAstraBuilt, err := stack.composition.lookup.ResolveModel(t.Context(), proxyAstraCfg.ID, 0)
+	if err != nil {
+		t.Fatalf("ResolveModel(proxy astra) error = %v", err)
+	}
+	if caps, _ := model.CapabilitiesOf(proxyAstraBuilt.Model); !caps.ImageInput || caps.AudioInput {
+		t.Fatalf("third-party openai proxy gpt-6.3-astra capabilities = %+v, want image=true audio=false", caps)
+	}
+
+	if networkHits.Load() != 0 {
+		t.Fatalf("offline load/lookup/build triggered %d network requests, want 0", networkHits.Load())
 	}
 }

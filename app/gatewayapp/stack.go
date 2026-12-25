@@ -367,7 +367,21 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	if cfg.HostOwnership != nil && !cfg.HostOwnership.Authorizes(storeDir) {
 		return nil, fmt.Errorf("gatewayapp: Host ownership does not authorize StoreDir")
 	}
-	configStore := configstore.New(storeDir)
+	modelCatalog := cfg.ModelCatalog
+	ownsModelCatalog := false
+	if modelCatalog == nil {
+		modelCatalog = modelcatalog.NewStore(modelcatalog.StoreOptions{
+			CachePath: modelcatalog.DefaultCachePath(storeDir),
+		})
+		ownsModelCatalog = true
+	}
+	catalogOwned := ownsModelCatalog
+	defer func() {
+		if catalogOwned && modelCatalog != nil {
+			_ = modelCatalog.Close()
+		}
+	}()
+	configStore := configstore.NewWithCatalog(storeDir, modelCatalog)
 	runtimeDiagnostics := newRuntimeDiagnosticsLogger(storeDir)
 	probeNativeSandboxHost(runtimeDiagnostics)
 	doc, err := configStore.Load()
@@ -486,22 +500,10 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	providerUsage := providerusage.NewRegistry(map[string]providerusage.Reader{
 		"xai": grokAuth,
 	})
-	modelCatalog := cfg.ModelCatalog
-	ownsModelCatalog := false
-	if modelCatalog == nil {
-		modelCatalog = modelcatalog.NewStore(modelcatalog.StoreOptions{
-			CachePath: modelcatalog.DefaultCachePath(storeDir),
-		})
-		ownsModelCatalog = true
-	}
-	lookup, err := newModelLookupFromDocument(doc, cfg.ContextWindow)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, cfg.ContextWindow, modelCatalog)
 	if err != nil {
-		if ownsModelCatalog {
-			_ = modelCatalog.Close()
-		}
 		return nil, err
 	}
-	lookup.catalogStore = modelCatalog
 	defaultProfiles := modelprofile.NormalizeConfiguration(doc.ModelProfiles)
 	modelProfileID := modelprofile.NormalizeID(cfg.ModelProfileID)
 	if modelProfileID == "" {
@@ -570,7 +572,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 			authorities: runtimeHostAuthorities{
 				imageCache:              model.NewImagePreparationCache(),
 				productDefaults:         cfg.BuiltinPackage,
-				mcp:                     newHostMCP(configstore.New(storeDir), doc, runtimeDiagnostics),
+				mcp:                     newHostMCP(configstore.NewWithCatalog(storeDir, modelCatalog), doc, runtimeDiagnostics),
 				applicationChildClients: &applicationChildClientFactory{},
 				appName:                 appName,
 				userID:                  userID,
@@ -605,6 +607,8 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 			sandbox: sandboxCfg,
 		},
 	}
+	// Ownership of modelCatalog transfers to stack.Close() once stack exists.
+	catalogOwned = false
 	stack.adapterHost, err = newHostedAdapterManager()
 	if err != nil {
 		_ = stack.Close()
@@ -632,7 +636,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		_ = stack.Close()
 		return nil, err
 	}
-	stack.composition.placementCache = newPlacementSnapshot(doc)
+	stack.composition.placementCache = newPlacementSnapshotWithCatalog(doc, modelCatalog)
 	configStore.AfterSave = stack.composition.invalidateOwnPlacementSnapshot
 	controlAssembly, err := assembleHostControlServices(stack, cfg, storeDir, cursorSecret, sessionStore)
 	if err != nil {

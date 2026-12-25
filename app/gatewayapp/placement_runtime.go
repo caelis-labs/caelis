@@ -10,6 +10,7 @@ import (
 	sdkplacement "github.com/caelis-labs/caelis/agent-sdk/placement"
 	"github.com/caelis-labs/caelis/control/agentbinding"
 	controlagents "github.com/caelis-labs/caelis/control/agents"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	assembly "github.com/caelis-labs/caelis/internal/controlassembly"
@@ -23,6 +24,10 @@ type placementSnapshot struct {
 }
 
 func newPlacementSnapshot(doc AppConfig) *placementSnapshot {
+	return newPlacementSnapshotWithCatalog(doc, nil)
+}
+
+func newPlacementSnapshotWithCatalog(doc AppConfig, catalog *modelcatalog.Store) *placementSnapshot {
 	endpoints := make(map[string]modelconfig.ProviderEndpointConfig, len(doc.Models.ProviderEndpoints))
 	for _, raw := range doc.Models.ProviderEndpoints {
 		endpoint := modelconfig.NormalizeProviderEndpoint(raw)
@@ -32,9 +37,14 @@ func newPlacementSnapshot(doc AppConfig) *placementSnapshot {
 	}
 	models := make([]modelconfig.Config, 0, len(doc.Models.Configs))
 	for _, raw := range doc.Models.Configs {
-		configured := modelconfig.NormalizeConfig(raw)
+		endpointID := strings.ToLower(strings.TrimSpace(raw.ProviderEndpointID))
+		if endpoint, ok := endpoints[endpointID]; ok {
+			models = append(models, modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, raw, endpoint))
+			continue
+		}
+		configured := modelconfig.NormalizeConfigWithCatalog(catalog, raw)
 		if endpoint, ok := endpoints[configured.ProviderEndpointID]; ok {
-			configured = modelconfig.MergeConfigProviderEndpoint(configured, endpoint)
+			configured = modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, raw, endpoint)
 		}
 		models = append(models, configured)
 	}
@@ -106,7 +116,7 @@ func (s *runtimeComposition) beginPinnedACPSelection(ctx context.Context, frozen
 	if err != nil {
 		return nil, err
 	}
-	canonical := newPlacementSnapshot(doc)
+	canonical := newPlacementSnapshotWithCatalog(doc, s.authorities.modelCatalog)
 	if err := controlplacement.ValidateSnapshot(canonical.placement); err != nil {
 		return nil, err
 	}
@@ -202,13 +212,13 @@ func (s *runtimeComposition) placementSnapshot(ctx context.Context) (*placementS
 		if cached != nil && cached.revision == doc.ConfigurationRevision && cached.lookup != nil {
 			return cached, nil
 		}
-		loaded := newPlacementSnapshot(doc)
+		loaded := newPlacementSnapshotWithCatalog(doc, s.authorities.modelCatalog)
 		catalog := s.lookup
 		if s.activation != nil && s.activation.modelCatalog != nil {
 			catalog = s.activation.modelCatalog
 		}
 		if catalog == nil {
-			loaded.lookup, err = newModelLookupFromDocument(doc, s.activeRuntime.ContextWindow)
+			loaded.lookup, err = newModelLookupFromDocumentWithCatalog(doc, s.activeRuntime.ContextWindow, s.authorities.modelCatalog)
 		} else {
 			loaded.lookup, err = cloneSessionModelLookup(catalog, doc)
 		}

@@ -168,7 +168,7 @@ func (s *runtimeComposition) HasReusableProviderAuth(ctx context.Context, provid
 	if err != nil {
 		return false
 	}
-	lookup, err := newModelLookupFromDocument(doc, 0)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, 0, s.authorities.modelCatalog)
 	if err != nil {
 		return false
 	}

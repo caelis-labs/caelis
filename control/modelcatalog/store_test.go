@@ -1,6 +1,7 @@
 package modelcatalog
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -540,5 +541,295 @@ func TestModelsDevRealPublicPayloadCompatibility(t *testing.T) {
 	mimo, ok := models["xiaomi/mimo-v2.6-pro"]
 	if !ok || mimo.ContextWindowTokens != 1048576 || mimo.MaxOutputTokens != 131072 || mimo.ReasoningMode != ReasoningModeToggle {
 		t.Fatalf("real xiaomi/mimo-v2.6-pro = %+v, ok=%t", mimo, ok)
+	}
+}
+
+func TestStoreEnsureBatchSingleBoundedWaitAndMissingKeyCheck(t *testing.T) {
+	t.Parallel()
+
+	t.Run("hung fetch waits once for whole batch", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
+		store := NewStore(StoreOptions{
+			HTTPClient:          client,
+			InitialFetchTimeout: 40 * time.Millisecond,
+			RefreshTimeout:      5 * time.Second,
+		})
+		defer store.Close()
+
+		start := time.Now()
+		store.Ensure(t.Context(),
+			CanonicalKey{Provider: "openai", Model: "gpt-6.3-astra"},
+			CanonicalKey{Provider: "openai", Model: "gpt-6.4-nova"},
+			CanonicalKey{Provider: "anthropic", Model: "claude-sonnet-5-6"},
+		)
+		elapsed := time.Since(start)
+		if calls.Load() != 1 {
+			t.Fatalf("calls = %d, want 1", calls.Load())
+		}
+		if elapsed >= 110*time.Millisecond {
+			t.Fatalf("batched Ensure waited %v, want single bounded wait (~40ms, not 3x40ms)", elapsed)
+		}
+	})
+
+	t.Run("batch detects missing key alongside cached key", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				return jsonResponse(http.StatusOK, sampleModelsDevV1, `"v1"`), nil
+			}
+			return jsonResponse(http.StatusOK, sampleModelsDevV2, `"v2"`), nil
+		})}
+		store := NewStore(StoreOptions{
+			HTTPClient:          client,
+			TTL:                 24 * time.Hour,
+			MissRefreshInterval: 15 * time.Minute,
+		})
+		defer store.Close()
+
+		store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.3-astra"})
+		if calls.Load() != 1 {
+			t.Fatalf("initial calls = %d, want 1", calls.Load())
+		}
+		store.Ensure(t.Context(),
+			CanonicalKey{Provider: "openai", Model: "gpt-6.3-astra"},
+			CanonicalKey{Provider: "openai", Model: "gpt-6.4-nova"},
+		)
+		if calls.Load() != 2 {
+			t.Fatalf("calls after batch with missing key = %d, want 2", calls.Load())
+		}
+		if _, ok := store.Lookup("gpt-6.4-nova", LookupOptions{Channel: "custom", API: "openai_responses"}); !ok {
+			t.Fatal("gpt-6.4-nova missing after batched miss refresh")
+		}
+	})
+}
+
+func TestStoreEnsurePreCanceledDoesNotFetchOrConsumeMissCooldown(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	var calls atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			return jsonResponse(http.StatusOK, sampleModelsDevV1, `"v1"`), nil
+		}
+		return jsonResponse(http.StatusOK, sampleModelsDevV2, `"v2"`), nil
+	})}
+	store := NewStore(StoreOptions{
+		HTTPClient:          client,
+		TTL:                 24 * time.Hour,
+		MissRefreshInterval: 15 * time.Minute,
+		Clock:               func() time.Time { return now },
+	})
+	defer store.Close()
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// Pre-canceled initial Ensure must not start any fetch.
+	store.Ensure(canceledCtx, CanonicalKey{Provider: "openai", Model: "gpt-6.3-astra"})
+	if calls.Load() != 0 {
+		t.Fatalf("calls after pre-canceled initial Ensure = %d, want 0", calls.Load())
+	}
+
+	// Populate fresh cache v1.
+	store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.3-astra"})
+	if calls.Load() != 1 {
+		t.Fatalf("calls after initial Ensure = %d, want 1", calls.Load())
+	}
+
+	// Pre-canceled miss Ensure must neither fetch nor consume miss cooldown.
+	store.Ensure(canceledCtx, CanonicalKey{Provider: "openai", Model: "gpt-6.4-nova"})
+	if calls.Load() != 1 {
+		t.Fatalf("calls after pre-canceled miss Ensure = %d, want 1", calls.Load())
+	}
+
+	// Immediate non-canceled miss Ensure at the same timestamp must trigger a new fetch.
+	store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.4-nova"})
+	if calls.Load() != 2 {
+		t.Fatalf("calls after live miss Ensure = %d, want 2 (cooldown was wrongly consumed)", calls.Load())
+	}
+	if _, ok := store.Lookup("gpt-6.4-nova", LookupOptions{Channel: "custom", API: "openai_responses"}); !ok {
+		t.Fatal("gpt-6.4-nova missing after live miss Ensure")
+	}
+}
+
+func TestStoreEnsureMissingKeyJoinInFlightDoesNotConsumeMissCooldown(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	var calls atomic.Int32
+	secondStarted := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch calls.Add(1) {
+		case 1:
+			return jsonResponse(http.StatusOK, sampleModelsDevV1, `"v1"`), nil
+		case 2:
+			close(secondStarted)
+			<-releaseSecond
+			return jsonResponse(http.StatusNotModified, "", `"v1"`), nil
+		case 3:
+			return jsonResponse(http.StatusOK, sampleModelsDevV2, `"v2"`), nil
+		default:
+			t.Errorf("unexpected extra fetch #%d", calls.Load())
+			return jsonResponse(http.StatusNotModified, "", `"v2"`), nil
+		}
+	})}
+	store := NewStore(StoreOptions{
+		HTTPClient:          client,
+		TTL:                 24 * time.Hour,
+		MissRefreshInterval: 15 * time.Minute,
+		InitialFetchTimeout: 2 * time.Second,
+		Clock:               func() time.Time { return now },
+	})
+	defer store.Close()
+
+	// 1. Seed fresh v1 cache.
+	store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.3-astra"})
+	if calls.Load() != 1 {
+		t.Fatalf("initial calls = %d, want 1", calls.Load())
+	}
+
+	// 2. Start an explicit Refresh that remains in flight.
+	refreshDone := make(chan error, 1)
+	go func() {
+		_, err := store.Refresh(t.Context())
+		refreshDone <- err
+	}()
+	<-secondStarted
+
+	// 3. Missing-key Ensure joins the existing in-flight request without
+	//    consuming miss-refresh cooldown.
+	joinDone := make(chan struct{})
+	go func() {
+		store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.4-nova"})
+		close(joinDone)
+	}()
+
+	// Wait briefly until Ensure has joined, then release the in-flight request.
+	time.Sleep(15 * time.Millisecond)
+	close(releaseSecond)
+	if err := <-refreshDone; err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	<-joinDone
+	if calls.Load() != 2 {
+		t.Fatalf("calls after joining in-flight refresh = %d, want 2", calls.Load())
+	}
+
+	// 4. Because step 3 joined an existing fetch instead of starting a new one,
+	//    lastMissRefreshAt must still be unset and a miss Ensure at the exact
+	//    same timestamp must immediately start fetch #3.
+	store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.4-nova"})
+	if calls.Load() != 3 {
+		t.Fatalf("calls after fresh miss Ensure = %d, want 3 (join wrongly consumed cooldown)", calls.Load())
+	}
+	if _, ok := store.Lookup("gpt-6.4-nova", LookupOptions{Channel: "custom", API: "openai_responses"}); !ok {
+		t.Fatal("gpt-6.4-nova missing after miss fetch #3")
+	}
+
+	// 5. Now that fetch #3 actually started a miss refresh, cooldown applies.
+	store.Ensure(t.Context(), CanonicalKey{Provider: "openai", Model: "gpt-6.9-unlisted"})
+	if calls.Load() != 3 {
+		t.Fatalf("calls during real miss cooldown = %d, want 3", calls.Load())
+	}
+}
+
+func TestStoreEnsureCallerCancelKeepsSharedRefreshAlive(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cachePath := DefaultCachePath(dir)
+
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	var calls atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		close(fetchStarted)
+		select {
+		case <-releaseFetch:
+			return jsonResponse(http.StatusOK, sampleModelsDevV1, `"v1"`), nil
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	})}
+	store := NewStore(StoreOptions{
+		CachePath:           cachePath,
+		HTTPClient:          client,
+		InitialFetchTimeout: 2 * time.Second,
+		RefreshTimeout:      5 * time.Second,
+	})
+	defer store.Close()
+
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	ensureDone := make(chan struct{})
+	go func() {
+		store.Ensure(callerCtx, CanonicalKey{Provider: "openai", Model: "gpt-5.4-mini"})
+		close(ensureDone)
+	}()
+
+	<-fetchStarted
+	cancelCaller()
+	select {
+	case <-ensureDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Ensure did not return promptly after caller context cancellation")
+	}
+
+	// Underlying shared refresh runs on store lifecycle and still completes.
+	close(releaseFetch)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if caps, ok := store.Lookup("gpt-5.4-mini", LookupOptions{Channel: "custom", API: "openai_responses"}); ok && caps.ContextWindowTokens == 400000 {
+			if calls.Load() != 1 {
+				t.Fatalf("calls = %d, want 1", calls.Load())
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("shared refresh did not survive caller cancellation")
+}
+
+func TestParseModelsDevReasoningWithoutOptionsPreservesModeNone(t *testing.T) {
+	t.Parallel()
+	const payload = `{
+	  "openai": {
+	    "models": {
+	      "o3-unlabeled": {
+	        "id": "o3-unlabeled",
+	        "reasoning": true,
+	        "tool_call": true,
+	        "modalities": {"input": ["text", "image"], "output": ["text"]},
+	        "limit": {"context": 200000, "output": 100000}
+	      }
+	    }
+	  }
+	}`
+	models, err := ParseModelsDevPayload([]byte(payload))
+	if err != nil {
+		t.Fatalf("ParseModelsDevPayload() error = %v", err)
+	}
+	caps, ok := models["openai/o3-unlabeled"]
+	if !ok {
+		t.Fatal("openai/o3-unlabeled missing from parsed models")
+	}
+	if !caps.SupportsReasoning {
+		t.Fatalf("SupportsReasoning = false, want true")
+	}
+	if caps.ReasoningMode != ReasoningModeNone {
+		t.Fatalf("ReasoningMode = %q, want %q (must not fabricate fixed mode)", caps.ReasoningMode, ReasoningModeNone)
+	}
+	if len(caps.ReasoningEfforts) != 0 || caps.DefaultReasoningEffort != "" {
+		t.Fatalf("fabricated reasoning options: efforts=%v default=%q", caps.ReasoningEfforts, caps.DefaultReasoningEffort)
+	}
+	if levels := ReasoningLevelsFromCapabilities(caps); len(levels) != 0 {
+		t.Fatalf("ReasoningLevelsFromCapabilities() = %v, want empty", levels)
 	}
 }

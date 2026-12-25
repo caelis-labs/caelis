@@ -38,9 +38,13 @@ func RestoreSavedCapabilities(cfg Config) Config {
 
 // RestoreSavedCapabilitiesWithCatalog fills omitted saved fields using an
 // optional already-loaded catalog store strictly without network I/O.
+// Explicit saved fields (including false, reasoning_mode="none", and explicit
+// numeric overrides) are preserved, and channel/transport boundaries (such as
+// third-party baseURL audio guards and official-endpoint Fast limits) remain
+// strictly enforced.
 func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config) Config {
 	api := FirstNonEmptyAPI(cfg.API, defaultAPIForEndpoint(cfg.Provider, cfg.BaseURL))
-	if api == "" {
+	if api == "" || judgmentAPI(api) {
 		return cfg
 	}
 	caps, known := lookupCatalogCapabilities(catalog, cfg.Provider, api, cfg.BaseURL, cfg.Model)
@@ -59,9 +63,50 @@ func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config
 	if cfg.MaxOutputLimit <= 0 && known && caps.MaxOutputTokens > 0 {
 		cfg.MaxOutputLimit = caps.MaxOutputTokens
 	}
-	// Older writers omitted 4096 because it was the configured default.
+	if cfg.ReasoningMode == "" {
+		cfg.ReasoningMode = modelcatalog.ReasoningModeNone
+		if len(cfg.ReasoningLevels) > 0 || (cfg.ReasoningEffort != "" && cfg.ReasoningEffort != "none") {
+			cfg.ReasoningMode = modelcatalog.ReasoningModeEffort
+		} else if known {
+			cfg.ReasoningMode = caps.ReasoningMode
+			cfg.ReasoningLevels = modelcatalog.ReasoningLevelsFromCapabilities(caps)
+		}
+	} else if cfg.ReasoningMode != modelcatalog.ReasoningModeNone && cfg.ReasoningLevels == nil && known {
+		cfg.ReasoningLevels = modelcatalog.ReasoningLevelsFromCapabilities(caps)
+	}
+	if cfg.DefaultReasoningEffort == "" && cfg.ReasoningMode != modelcatalog.ReasoningModeNone {
+		cfg.DefaultReasoningEffort = cfg.ReasoningEffort
+		if cfg.DefaultReasoningEffort == "" && known {
+			cfg.DefaultReasoningEffort = caps.DefaultReasoningEffort
+		}
+		if cfg.DefaultReasoningEffort == "" && len(cfg.ReasoningLevels) > 0 {
+			cfg.DefaultReasoningEffort = modelcatalog.PreferredReasoningEffort(cfg.ReasoningLevels)
+		}
+	}
 	if cfg.MaxOutputTok <= 0 {
-		cfg.MaxOutputTok = 4096
+		if known {
+			effectiveReasoning := cfg.ReasoningMode != modelcatalog.ReasoningModeNone || caps.SupportsReasoning
+			switch {
+			case caps.DefaultMaxOutputTokens > 0:
+				cfg.MaxOutputTok = caps.DefaultMaxOutputTokens
+				if cfg.MaxOutputLimit > 0 && cfg.MaxOutputTok > cfg.MaxOutputLimit {
+					cfg.MaxOutputTok = cfg.MaxOutputLimit
+				}
+			default:
+				cfg.MaxOutputTok = modelcatalog.SuggestedDefaultMaxOutputTokens(
+					cfg.ContextWindowTokens,
+					cfg.MaxInputTokens,
+					cfg.MaxOutputLimit,
+					effectiveReasoning,
+				)
+			}
+			if cfg.ContextWindowTokens > 0 && cfg.MaxOutputTok >= cfg.ContextWindowTokens {
+				cfg.MaxOutputTok = max(1, cfg.ContextWindowTokens/4)
+			}
+		} else {
+			// Older writers omitted 4096 when no model catalog entry existed.
+			cfg.MaxOutputTok = 4096
+		}
 	}
 	if cfg.ImageInput == nil {
 		if known && caps.ImageInputKnown {
@@ -75,21 +120,6 @@ func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config
 	}
 	if cfg.AudioInput == nil && isDirectVendorChannel(cfg.Provider, api, cfg.BaseURL) && known && caps.AudioInputKnown {
 		cfg.AudioInput = boolPointer(caps.SupportsAudio)
-	}
-	if cfg.ReasoningMode == "" {
-		cfg.ReasoningMode = modelcatalog.ReasoningModeNone
-		if len(cfg.ReasoningLevels) > 0 || cfg.ReasoningEffort != "" && cfg.ReasoningEffort != "none" {
-			cfg.ReasoningMode = modelcatalog.ReasoningModeEffort
-		} else if known {
-			cfg.ReasoningMode = caps.ReasoningMode
-			cfg.ReasoningLevels = modelcatalog.ReasoningLevelsFromCapabilities(caps)
-		}
-	}
-	if cfg.DefaultReasoningEffort == "" && cfg.ReasoningMode != modelcatalog.ReasoningModeNone {
-		cfg.DefaultReasoningEffort = cfg.ReasoningEffort
-		if cfg.DefaultReasoningEffort == "" && known {
-			cfg.DefaultReasoningEffort = caps.DefaultReasoningEffort
-		}
 	}
 	if cfg.SpeedModes == nil && isOfficialOpenAIOrChatGPTEndpoint(cfg.Provider, api, cfg.BaseURL) {
 		if known && len(caps.SpeedModes) > 0 {

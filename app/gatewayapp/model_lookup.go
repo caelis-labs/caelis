@@ -46,11 +46,18 @@ type modelLookup struct {
 // stale process-local lookup can never overwrite fields written by another
 // Host process.
 func newModelLookupFromDocument(doc AppConfig, contextWindow int) (*modelLookup, error) {
-	lookup := &modelLookup{modelCatalog: modelCatalog{
-		configs:           make(map[string]ModelConfig, len(doc.Models.Configs)),
-		providerEndpoints: make(map[string]ProviderEndpointConfig, len(doc.Models.ProviderEndpoints)),
-		contextWindow:     contextWindow,
-	}}
+	return newModelLookupFromDocumentWithCatalog(doc, contextWindow, nil)
+}
+
+func newModelLookupFromDocumentWithCatalog(doc AppConfig, contextWindow int, catalog *modelcatalog.Store) (*modelLookup, error) {
+	lookup := &modelLookup{
+		modelCatalog: modelCatalog{
+			configs:           make(map[string]ModelConfig, len(doc.Models.Configs)),
+			providerEndpoints: make(map[string]ProviderEndpointConfig, len(doc.Models.ProviderEndpoints)),
+			contextWindow:     contextWindow,
+		},
+		catalogStore: catalog,
+	}
 	for _, raw := range doc.Models.ProviderEndpoints {
 		endpoint := modelconfig.NormalizeProviderEndpoint(raw)
 		if endpoint.Provider == "" {
@@ -166,6 +173,7 @@ func (l *modelLookup) ResolveModel(ctx context.Context, alias string, contextWin
 	defaultID := l.defaultID
 	defaultEffort := l.defaultEffort
 	defaultFastMode := l.defaultFastMode
+	catalogStore := l.catalogStore
 	l.mu.RUnlock()
 	if resolveErr != nil {
 		return kernelimpl.ModelResolution{}, resolveErr
@@ -179,7 +187,7 @@ func (l *modelLookup) ResolveModel(ctx context.Context, alias string, contextWin
 	if strings.EqualFold(cfg.ID, defaultID) && defaultEffort != "" {
 		cfg.ReasoningEffort = defaultEffort
 	}
-	resolution, err := resolveModelFromConfig(ctx, cfg, fallbackContextWindow, contextWindow, l.resolveHTTPClient, l.resolveTransportHTTPClient, l.resolveAPIKey)
+	resolution, err := resolveModelFromConfig(ctx, cfg, fallbackContextWindow, contextWindow, catalogStore, l.resolveHTTPClient, l.resolveTransportHTTPClient, l.resolveAPIKey)
 	if err != nil {
 		return kernelimpl.ModelResolution{}, err
 	}
@@ -193,8 +201,9 @@ func (l *modelLookup) ResolveModelConfig(ctx context.Context, cfg ModelConfig, c
 	}
 	l.mu.RLock()
 	fallbackContextWindow := l.contextWindow
+	catalogStore := l.catalogStore
 	l.mu.RUnlock()
-	return resolveModelFromConfig(ctx, cfg, fallbackContextWindow, contextWindow, l.resolveHTTPClient, l.resolveTransportHTTPClient, l.resolveAPIKey)
+	return resolveModelFromConfig(ctx, cfg, fallbackContextWindow, contextWindow, catalogStore, l.resolveHTTPClient, l.resolveTransportHTTPClient, l.resolveAPIKey)
 }
 
 func resolveModelFromConfig(
@@ -202,6 +211,7 @@ func resolveModelFromConfig(
 	cfg ModelConfig,
 	fallbackContextWindow int,
 	contextWindow int,
+	catalogStore *modelcatalog.Store,
 	resolveHTTPClient func(context.Context, ModelConfig) (*http.Client, error),
 	resolveTransportHTTPClient func(context.Context, ModelConfig) (*http.Client, error),
 	resolveAPIKey func(context.Context, string) (string, error),
@@ -211,7 +221,10 @@ func resolveModelFromConfig(
 		return kernelimpl.ModelResolution{}, err
 	}
 	resolved, err := modelconfig.BuildModel(cfg, modelconfig.ModelBuildOptions{
-		ClientVersion: version.String(), FallbackContextWindow: fallbackContextWindow, OverrideContextWindow: contextWindow,
+		Catalog:               catalogStore,
+		ClientVersion:         version.String(),
+		FallbackContextWindow: fallbackContextWindow,
+		OverrideContextWindow: contextWindow,
 	})
 	if err != nil {
 		return kernelimpl.ModelResolution{}, err
@@ -252,34 +265,40 @@ func (l *modelLookup) upsert(cfg ModelConfig) (string, error) {
 
 func (l *modelLookup) upsertLocked(cfg ModelConfig) (string, error) {
 	rawConfig := cfg
-	cfg = modelconfig.NormalizeConfig(cfg)
 	if l.configs == nil {
 		l.configs = map[string]ModelConfig{}
 	}
 	if l.providerEndpoints == nil {
 		l.providerEndpoints = map[string]ProviderEndpointConfig{}
 	}
-	endpoint, ok := l.providerEndpoints[strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID))]
+	endpointKey := strings.ToLower(strings.TrimSpace(rawConfig.ProviderEndpointID))
+	if endpointKey == "" {
+		provider := strings.ToLower(strings.TrimSpace(rawConfig.Provider))
+		endpointID := modelconfig.NormalizeEndpointID(provider, rawConfig.EndpointID, rawConfig.BaseURL, rawConfig.API)
+		endpointKey = strings.ToLower(strings.TrimSpace(modelconfig.BuildProviderEndpointID(provider, endpointID, rawConfig.BaseURL)))
+	}
+	endpoint, ok := l.providerEndpoints[endpointKey]
 	if ok {
 		endpoint = modelconfig.ApplyConfigProviderEndpointFields(endpoint, rawConfig)
-		cfg.Provider = firstNonEmpty(cfg.Provider, endpoint.Provider)
-		cfg.EndpointID = firstNonEmpty(cfg.EndpointID, endpoint.EndpointID)
-		cfg = modelconfig.NormalizeConfig(cfg)
+		cfg = modelconfig.MergeConfigProviderEndpointWithCatalog(l.catalogStore, rawConfig, endpoint)
+	} else {
+		cfg = modelconfig.NormalizeConfigWithCatalog(l.catalogStore, rawConfig)
+		if cfg.Provider == "" || cfg.Model == "" {
+			return "", fmt.Errorf("gatewayapp: provider and model are required")
+		}
+		endpoint = modelconfig.ProviderEndpointFromConfig(cfg)
+		cfg.ProviderEndpointID = endpoint.ID
+		cfg = modelconfig.MergeConfigProviderEndpointWithCatalog(l.catalogStore, cfg, endpoint)
 	}
 	if cfg.Provider == "" || cfg.Model == "" {
 		return "", fmt.Errorf("gatewayapp: provider and model are required")
 	}
-	if !ok {
-		endpoint = modelconfig.ProviderEndpointFromConfig(cfg)
-	}
 	l.providerEndpoints[strings.ToLower(endpoint.ID)] = endpoint
 	for id, existing := range l.configs {
 		if strings.EqualFold(strings.TrimSpace(existing.ProviderEndpointID), endpoint.ID) {
-			l.configs[id] = modelconfig.MergeConfigProviderEndpoint(existing, endpoint)
+			l.configs[id] = modelconfig.MergeConfigProviderEndpointWithCatalog(l.catalogStore, existing, endpoint)
 		}
 	}
-	cfg.ProviderEndpointID = endpoint.ID
-	cfg = modelconfig.MergeConfigProviderEndpoint(cfg, endpoint)
 	l.configs[strings.ToLower(cfg.ID)] = cfg
 	if cfg.ContextWindowTokens > 0 && !modelconfig.IsJudgment(cfg) {
 		l.contextWindow = cfg.ContextWindowTokens
@@ -461,29 +480,22 @@ func (l *modelLookup) providerEndpointReferencedLocked(profileID string) bool {
 }
 
 func (l *modelLookup) hydrateModelConfigLocked(cfg ModelConfig) ModelConfig {
-	cfg = modelconfig.NormalizeConfig(cfg)
-	if l == nil || strings.TrimSpace(cfg.ProviderEndpointID) == "" {
-		return cfg
+	var catalog *modelcatalog.Store
+	if l != nil {
+		catalog = l.catalogStore
 	}
-	endpoint, ok := l.providerEndpoints[strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID))]
-	if !ok {
-		return cfg
-	}
-	cfg = modelconfig.MergeConfigProviderEndpoint(cfg, endpoint)
-	if cfg.ContextWindowTokens <= 0 || cfg.MaxInputTokens <= 0 || cfg.MaxOutputLimit <= 0 {
-		if defaults, err := modelconfig.ResolveModelDefaultsWithCatalog(l.catalogStore, cfg.Provider, cfg.BaseURL, cfg.Model); err == nil {
-			if cfg.ContextWindowTokens <= 0 {
-				cfg.ContextWindowTokens = defaults.ContextWindowTokens
-			}
-			if cfg.MaxInputTokens <= 0 && defaults.MaxInputTokens > 0 && cfg.ContextWindowTokens == defaults.ContextWindowTokens {
-				cfg.MaxInputTokens = defaults.MaxInputTokens
-			}
-			if cfg.MaxOutputLimit <= 0 && defaults.MaxOutputLimit > 0 {
-				cfg.MaxOutputLimit = defaults.MaxOutputLimit
-			}
+	if l != nil && strings.TrimSpace(cfg.ProviderEndpointID) != "" {
+		if endpoint, ok := l.providerEndpoints[strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID))]; ok {
+			merged := modelconfig.ApplyProviderEndpoint(cfg, endpoint)
+			merged = modelconfig.RestoreSavedCapabilitiesWithCatalog(catalog, merged)
+			return modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, merged, endpoint)
 		}
 	}
-	return cfg
+	if strings.TrimSpace(cfg.Provider) != "" && strings.TrimSpace(cfg.Model) != "" &&
+		(strings.TrimSpace(cfg.BaseURL) != "" || strings.TrimSpace(cfg.ProviderEndpointID) == "") {
+		cfg = modelconfig.RestoreSavedCapabilitiesWithCatalog(catalog, cfg)
+	}
+	return modelconfig.NormalizeConfigWithCatalog(catalog, cfg)
 }
 
 // resolveProviderCredentials hydrates one activation-owned provider configuration

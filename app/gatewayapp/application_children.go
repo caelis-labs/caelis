@@ -59,7 +59,7 @@ func (c *applicationChildren) selfSnapshot(ctx context.Context) (*placementSnaps
 		if err != nil {
 			return nil, nil, err
 		}
-		return newPlacementSnapshot(doc), lookup, nil
+		return newPlacementSnapshotWithCatalog(doc, c.composition.authorities.modelCatalog), lookup, nil
 	}
 	return c.snapshot(ctx)
 }

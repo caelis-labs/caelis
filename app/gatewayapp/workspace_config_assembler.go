@@ -14,6 +14,7 @@ import (
 	"github.com/caelis-labs/caelis/app/gatewayapp/internal/sandboxpolicy"
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/experimental"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	controlplacement "github.com/caelis-labs/caelis/control/placement"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
 	"github.com/caelis-labs/caelis/control/sessionvisibility"
@@ -120,7 +121,7 @@ func (a *workspaceConfigAssembler) activate(ctx context.Context, active session.
 			return nil, err
 		}
 	}
-	placement := newPlacementSnapshot(doc)
+	placement := newPlacementSnapshotWithCatalog(doc, authorities.modelCatalog)
 	if err := controlplacement.ValidateSnapshot(placement.placement); err != nil {
 		return nil, err
 	}
@@ -133,7 +134,7 @@ func (a *workspaceConfigAssembler) activate(ctx context.Context, active session.
 			lookup:      lookup,
 			activation: &sessionRuntimeActivation{
 				modelCatalog:          deps.modelCatalog,
-				appConfig:             ptrToRuntimeConfigSnapshot(doc),
+				appConfig:             ptrToRuntimeConfigSnapshot(doc, authorities.modelCatalog),
 				sessionRef:            active.SessionRef,
 				childControlURL:       process.childControlURL,
 				childControlTokenFile: process.childControlTokenFile,
@@ -240,12 +241,13 @@ func cloneSessionModelLookup(source *modelLookup, doc AppConfig) (*modelLookup, 
 	}
 	source.mu.RLock()
 	contextWindow := source.contextWindow
+	catalogStore := source.catalogStore
 	resolveHTTPClient := source.resolveHTTPClient
 	resolveTransportHTTPClient := source.resolveTransportHTTPClient
 	resolveAPIKey := source.resolveAPIKey
 	source.mu.RUnlock()
 
-	cloned, err := newModelLookupFromDocument(doc, contextWindow)
+	cloned, err := newModelLookupFromDocumentWithCatalog(doc, contextWindow, catalogStore)
 	if err != nil {
 		return nil, err
 	}
@@ -255,8 +257,8 @@ func cloneSessionModelLookup(source *modelLookup, doc AppConfig) (*modelLookup, 
 	return cloned, nil
 }
 
-func ptrToRuntimeConfigSnapshot(doc AppConfig) *AppConfig {
-	snapshot := configstore.Normalize(doc)
+func ptrToRuntimeConfigSnapshot(doc AppConfig, catalog *modelcatalog.Store) *AppConfig {
+	snapshot := configstore.NormalizeWithCatalog(doc, catalog)
 	// Legacy Memory configuration is persistence-only data, not Runtime input.
 	snapshot.Memory = nil
 	return &snapshot

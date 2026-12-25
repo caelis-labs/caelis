@@ -106,24 +106,36 @@ type Choice struct {
 // when the configured model uses an official OpenAI endpoint whose wire
 // protocol supports service tier requests.
 func SpeedModesForConfig(cfg Config) []modelcatalog.SpeedMode {
-	cfg = NormalizeConfig(cfg)
+	return SpeedModesForConfigWithCatalog(nil, cfg)
+}
+
+// SpeedModesForConfigWithCatalog returns non-default request-speed levels using
+// an optional offline catalog store strictly without network I/O.
+func SpeedModesForConfigWithCatalog(catalog *modelcatalog.Store, cfg Config) []modelcatalog.SpeedMode {
+	cfg = NormalizeConfigWithCatalog(catalog, cfg)
 	if !isOfficialOpenAIOrChatGPTEndpoint(cfg.Provider, cfg.API, cfg.BaseURL) {
 		return nil
 	}
 	if cfg.SpeedModes != nil {
 		return append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
 	}
-	if caps, ok := lookupCatalogCapabilities(nil, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok && len(caps.SpeedModes) > 0 {
+	if caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok && len(caps.SpeedModes) > 0 {
 		return append([]modelcatalog.SpeedMode(nil), caps.SpeedModes...)
 	}
-	return RestoreSavedCapabilities(cfg).SpeedModes
+	return RestoreSavedCapabilitiesWithCatalog(catalog, cfg).SpeedModes
 }
 
 // SupportsSpeedMode reports whether level is present in the configured model's
 // maintained non-default speed-mode list.
 func SupportsSpeedMode(cfg Config, level string) bool {
+	return SupportsSpeedModeWithCatalog(nil, cfg, level)
+}
+
+// SupportsSpeedModeWithCatalog reports speed-mode support using an optional
+// offline catalog store strictly without network I/O.
+func SupportsSpeedModeWithCatalog(catalog *modelcatalog.Store, cfg Config, level string) bool {
 	level = strings.ToLower(strings.TrimSpace(level))
-	for _, mode := range SpeedModesForConfig(cfg) {
+	for _, mode := range SpeedModesForConfigWithCatalog(catalog, cfg) {
 		if mode.Level == level {
 			return true
 		}
@@ -134,6 +146,24 @@ func SupportsSpeedMode(cfg Config, level string) bool {
 // NormalizeConfig canonicalizes identifiers, endpoint defaults, credentials,
 // and model limits.
 func NormalizeConfig(cfg Config) Config {
+	return NormalizeConfigWithCatalog(nil, cfg)
+}
+
+// NormalizeConfigWithCatalog canonicalizes identifiers, endpoint defaults,
+// credentials, and model limits using an optional offline catalog store without
+// network I/O. When a config explicitly references a ProviderEndpointID whose
+// BaseURL has not been merged yet, capability restoration is deferred until the
+// actual endpoint is merged so an empty BaseURL is never mistaken for an
+// official direct vendor endpoint.
+func NormalizeConfigWithCatalog(catalog *modelcatalog.Store, cfg Config) Config {
+	return normalizeConfigWithCatalog(catalog, cfg, false)
+}
+
+func normalizeConfigWithCatalog(catalog *modelcatalog.Store, cfg Config, endpointResolved bool) Config {
+	rawBaseURL := strings.TrimSpace(cfg.BaseURL)
+	rawProviderEndpointID := strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID))
+	rawProvider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+
 	cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
 	if cfg.ImageInput != nil {
 		value := *cfg.ImageInput
@@ -144,11 +174,11 @@ func NormalizeConfig(cfg Config) Config {
 		cfg.AudioInput = &value
 	}
 	cfg.ID = strings.ToLower(strings.TrimSpace(cfg.ID))
-	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
+	cfg.Provider = rawProvider
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	cfg.CredentialRef = strings.ToLower(strings.TrimSpace(cfg.CredentialRef))
 	cfg.EndpointID = NormalizeEndpointID(cfg.Provider, cfg.EndpointID, cfg.BaseURL, cfg.API)
-	cfg.ProviderEndpointID = strings.ToLower(strings.TrimSpace(cfg.ProviderEndpointID))
+	cfg.ProviderEndpointID = rawProviderEndpointID
 	if cfg.ProviderEndpointID == "" {
 		cfg.ProviderEndpointID = BuildProviderEndpointID(cfg.Provider, cfg.EndpointID, cfg.BaseURL)
 	}
@@ -168,14 +198,31 @@ func NormalizeConfig(cfg Config) Config {
 	if cfg.DefaultReasoningEffort == "" && cfg.ReasoningEffort != "" {
 		cfg.DefaultReasoningEffort = cfg.ReasoningEffort
 	}
-	if cfg.ReasoningMode == "" && cfg.Provider != "" && cfg.Model != "" {
-		restored := RestoreSavedCapabilities(cfg)
-		cfg.ImageInput, cfg.AudioInput, cfg.SpeedModes = restored.ImageInput, restored.AudioInput, restored.SpeedModes
-		cfg.ReasoningLevels, cfg.DefaultReasoningEffort = restored.ReasoningLevels, restored.DefaultReasoningEffort
-		cfg.ReasoningMode = restored.ReasoningMode
-		if cfg.ReasoningMode == "" {
-			if caps, ok := lookupCatalogCapabilities(nil, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok {
-				cfg.ReasoningMode = caps.ReasoningMode
+	unresolvedExternalEndpoint := !endpointResolved && rawBaseURL == "" && rawProviderEndpointID != ""
+	if !unresolvedExternalEndpoint && cfg.Provider != "" && cfg.Model != "" {
+		needsRestore := cfg.ReasoningMode == "" ||
+			(cfg.ReasoningMode != modelcatalog.ReasoningModeNone && (cfg.ReasoningLevels == nil || cfg.DefaultReasoningEffort == "")) ||
+			cfg.ImageInput == nil ||
+			cfg.AudioInput == nil ||
+			cfg.SpeedModes == nil ||
+			(catalog != nil && cfg.MaxOutputTok <= 0) ||
+			cfg.MaxOutputLimit <= 0
+		if needsRestore {
+			restoreMaxOut := cfg.ReasoningMode == "" || catalog != nil
+			restored := RestoreSavedCapabilitiesWithCatalog(catalog, cfg)
+			cfg.ImageInput, cfg.AudioInput, cfg.SpeedModes = restored.ImageInput, restored.AudioInput, restored.SpeedModes
+			cfg.ReasoningLevels, cfg.DefaultReasoningEffort = restored.ReasoningLevels, restored.DefaultReasoningEffort
+			cfg.ReasoningMode = restored.ReasoningMode
+			if restoreMaxOut && cfg.MaxOutputTok <= 0 && restored.MaxOutputTok > 0 {
+				cfg.MaxOutputTok = restored.MaxOutputTok
+			}
+			if cfg.MaxOutputLimit <= 0 && restored.MaxOutputLimit > 0 {
+				cfg.MaxOutputLimit = restored.MaxOutputLimit
+			}
+			if cfg.ReasoningMode == "" {
+				if caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok {
+					cfg.ReasoningMode = caps.ReasoningMode
+				}
 			}
 		}
 	}
@@ -304,10 +351,20 @@ func ConfigCarriesProviderEndpointFields(cfg Config) bool {
 		cfg.StreamFirstEventTimeout > 0
 }
 
-// MergeConfigProviderEndpoint hydrates a model record from its provider endpoint.
-func MergeConfigProviderEndpoint(cfg Config, endpoint ProviderEndpointConfig) Config {
-	cfg = NormalizeConfig(cfg)
+// ApplyProviderEndpoint overlays endpoint-owned connection fields onto cfg
+// without prematurely restoring capabilities or defaults. Callers can then
+// restore omitted capabilities once against the merged endpoint and catalog.
+func ApplyProviderEndpoint(cfg Config, endpoint ProviderEndpointConfig) Config {
 	endpoint = NormalizeProviderEndpoint(endpoint)
+	cfg.SpeedModes = append([]modelcatalog.SpeedMode(nil), cfg.SpeedModes...)
+	if cfg.ImageInput != nil {
+		value := *cfg.ImageInput
+		cfg.ImageInput = &value
+	}
+	if cfg.AudioInput != nil {
+		value := *cfg.AudioInput
+		cfg.AudioInput = &value
+	}
 	cfg.ProviderEndpointID = endpoint.ID
 	cfg.Provider = firstNonEmpty(endpoint.Provider, cfg.Provider)
 	cfg.EndpointID = endpoint.EndpointID
@@ -325,7 +382,19 @@ func MergeConfigProviderEndpoint(cfg Config, endpoint ProviderEndpointConfig) Co
 	if endpoint.StreamFirstEventTimeout > 0 {
 		cfg.StreamFirstEventTimeout = endpoint.StreamFirstEventTimeout
 	}
-	return NormalizeConfig(cfg)
+	return cfg
+}
+
+// MergeConfigProviderEndpoint hydrates a model record from its provider endpoint.
+func MergeConfigProviderEndpoint(cfg Config, endpoint ProviderEndpointConfig) Config {
+	return MergeConfigProviderEndpointWithCatalog(nil, cfg, endpoint)
+}
+
+// MergeConfigProviderEndpointWithCatalog merges endpoint-owned fields before
+// normalizing and restoring omitted capabilities using an optional offline
+// catalog store, ensuring endpoint BaseURL/API truth governs channel checks.
+func MergeConfigProviderEndpointWithCatalog(catalog *modelcatalog.Store, cfg Config, endpoint ProviderEndpointConfig) Config {
+	return normalizeConfigWithCatalog(catalog, ApplyProviderEndpoint(cfg, endpoint), true)
 }
 
 // SupportsReasoningEffort reports whether cfg accepts an effort value.
@@ -391,9 +460,6 @@ func SanitizePersistedConfig(cfg Config) Config {
 	}
 	if cfg.DefaultReasoningEffort == cfg.ReasoningEffort {
 		cfg.DefaultReasoningEffort = ""
-	}
-	if cfg.MaxOutputTok == 4096 {
-		cfg.MaxOutputTok = 0
 	}
 	cfg.PersistToken = false
 	cfg.HTTPClient = nil

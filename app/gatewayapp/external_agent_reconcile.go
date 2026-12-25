@@ -67,7 +67,7 @@ func (s *controlCommandBackend) reconcileDisconnectedACPAgent(
 	if err != nil {
 		return fmt.Errorf("gatewayapp: read canonical external Agent configuration: %w", err)
 	}
-	nextPlacement := newPlacementSnapshot(doc)
+	nextPlacement := newPlacementSnapshotWithCatalog(doc, s.composition.authorities.modelCatalog)
 	if err := controlplacement.ValidateSnapshot(nextPlacement.placement); err != nil {
 		return fmt.Errorf("gatewayapp: validate canonical placement after ACP disconnect: %w", err)
 	}
@@ -558,7 +558,7 @@ func (s *runtimeComposition) applyDisconnectedACPAgent(doc AppConfig, agentID st
 	}
 	s.acpSelectionMu.Lock()
 	defer s.acpSelectionMu.Unlock()
-	nextPlacement := newPlacementSnapshot(doc)
+	nextPlacement := newPlacementSnapshotWithCatalog(doc, s.authorities.modelCatalog)
 	if err := controlplacement.ValidateSnapshot(nextPlacement.placement); err != nil {
 		return err
 	}

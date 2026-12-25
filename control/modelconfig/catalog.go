@@ -35,22 +35,35 @@ func isOfficialOpenAIOrChatGPTEndpoint(provider string, api model.APIType, baseU
 	}
 }
 
+func isOfficialOpenAIBaseURL(baseURL string, allowEmpty bool) bool {
+	normalized := NormalizeBaseURL(baseURL)
+	if normalized == "" {
+		return allowEmpty
+	}
+	return normalized == NormalizeBaseURL("https://api.openai.com/v1")
+}
+
 // isDirectVendorChannel reports whether provider/api/baseURL connects directly
 // to one model vendor rather than through a multi-vendor proxy, gateway, or
-// third-party compatible endpoint. Proxy and third-party custom endpoints
-// require explicit or connection-declared audio support before enabling Listen (#480).
+// third-party compatible endpoint. Proxy and third-party endpoints (including
+// openai/APIOpenAI configured with a non-official baseURL) require explicit or
+// connection-declared audio support before enabling Listen (#480).
 func isDirectVendorChannel(provider string, api model.APIType, baseURL string) bool {
 	provider = strings.ToLower(strings.TrimSpace(provider))
+	switch {
+	case provider == "chatgpt" || api == model.APIChatGPT:
+		return isOfficialOpenAIBaseURL(baseURL, true)
+	case provider == "openai" || api == model.APIOpenAI:
+		return isOfficialOpenAIBaseURL(baseURL, true)
+	case api == model.APIOpenAIResponses:
+		return provider != "magpie" && isOfficialOpenAIBaseURL(baseURL, false)
+	}
 	switch provider {
-	case "chatgpt", "openai", "xai", "grok", "deepseek", "xiaomi", "mimo", XiaomiTokenPlanCNAlias,
+	case "xai", "grok", "deepseek", "xiaomi", "mimo", XiaomiTokenPlanCNAlias,
 		"anthropic", "gemini", "minimax", "volcengine":
 		return true
 	}
-	if api == model.APIOpenAIResponses && provider != "magpie" &&
-		NormalizeBaseURL(baseURL) == NormalizeBaseURL("https://api.openai.com/v1") {
-		return true
-	}
-	return api == model.APIChatGPT || api == model.APIOpenAI || api == model.APIXAIResponses ||
+	return api == model.APIXAIResponses ||
 		api == model.APIDeepSeek || api == model.APIMimo || api == model.APIAnthropic ||
 		api == model.APIGemini || api == model.APIMiniMax ||
 		api == model.APIVolcengine || api == model.APIVolcengineCoding
@@ -81,29 +94,20 @@ func offlineCatalogLookup(modelName string, opts modelcatalog.LookupOptions) (mo
 	return offlineCatalogStore.Lookup(modelName, opts)
 }
 
-// ensureCatalogForConnect triggers bounded on-demand models.dev synchronization
-// for discovery and connection assembly paths only. Never call this on the
-// inference hot path.
+// ensureCatalogForConnect triggers at most one bounded on-demand models.dev
+// synchronization pass for the full batch of candidate models on discovery and
+// connection assembly paths. Never call this on the inference hot path.
 func ensureCatalogForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, api model.APIType, baseURL string, modelNames ...string) {
 	if catalog == nil {
 		return
 	}
-	if len(modelNames) == 0 {
-		catalog.Ensure(ctx, modelcatalog.CanonicalKey{})
-		return
-	}
-	probed := false
+	keys := make([]modelcatalog.CanonicalKey, 0, len(modelNames))
 	for _, name := range modelNames {
-		key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), name)
-		if !ok {
-			continue
+		if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), name); ok {
+			keys = append(keys, key)
 		}
-		catalog.Ensure(ctx, key)
-		probed = true
 	}
-	if !probed {
-		catalog.Ensure(ctx, modelcatalog.CanonicalKey{})
-	}
+	catalog.Ensure(ctx, keys...)
 }
 
 // connectionCapabilityDeclaration holds optional metadata reported directly by
@@ -301,14 +305,20 @@ func resolveModelDefaults(
 
 // ReasoningLevelsForConfig returns endpoint-scoped catalog reasoning choices.
 func ReasoningLevelsForConfig(cfg Config) []string {
-	cfg = NormalizeConfig(cfg)
+	return ReasoningLevelsForConfigWithCatalog(nil, cfg)
+}
+
+// ReasoningLevelsForConfigWithCatalog resolves reasoning choices using an
+// optional offline catalog store without network I/O.
+func ReasoningLevelsForConfigWithCatalog(catalog *modelcatalog.Store, cfg Config) []string {
+	cfg = NormalizeConfigWithCatalog(catalog, cfg)
 	if cfg.ReasoningMode == modelcatalog.ReasoningModeNone {
 		return nil
 	}
 	if cfg.ReasoningLevels != nil {
 		return NormalizeReasoningLevels(cfg.ReasoningLevels)
 	}
-	caps, ok := lookupCatalogCapabilities(nil, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model)
+	caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model)
 	if !ok {
 		return nil
 	}
@@ -317,11 +327,20 @@ func ReasoningLevelsForConfig(cfg Config) []string {
 
 // DefaultReasoningEffortForConfig returns the endpoint-scoped catalog default.
 func DefaultReasoningEffortForConfig(cfg Config) string {
-	cfg = NormalizeConfig(cfg)
+	return DefaultReasoningEffortForConfigWithCatalog(nil, cfg)
+}
+
+// DefaultReasoningEffortForConfigWithCatalog resolves the default reasoning
+// effort using an optional offline catalog store without network I/O.
+func DefaultReasoningEffortForConfigWithCatalog(catalog *modelcatalog.Store, cfg Config) string {
+	cfg = NormalizeConfigWithCatalog(catalog, cfg)
+	if cfg.ReasoningMode == modelcatalog.ReasoningModeNone {
+		return ""
+	}
 	if cfg.DefaultReasoningEffort != "" || cfg.ReasoningEffort != "" {
 		return modelcatalog.NormalizeReasoningEffort(firstNonEmpty(cfg.DefaultReasoningEffort, cfg.ReasoningEffort))
 	}
-	caps, ok := lookupCatalogCapabilities(nil, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model)
+	caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model)
 	if !ok {
 		return ""
 	}
@@ -331,7 +350,13 @@ func DefaultReasoningEffortForConfig(cfg Config) string {
 // ModelSupportsImages reports endpoint-scoped catalog image-input support.
 // Accepted configuration capabilities remain stable across directory updates.
 func ModelSupportsImages(cfg Config) bool {
-	capability := ModelImageInput(cfg)
+	return ModelSupportsImagesWithCatalog(nil, cfg)
+}
+
+// ModelSupportsImagesWithCatalog resolves image-input support using an optional
+// already-loaded catalog store strictly without network I/O.
+func ModelSupportsImagesWithCatalog(catalog *modelcatalog.Store, cfg Config) bool {
+	capability := ModelImageInputWithCatalog(catalog, cfg)
 	return capability != nil && *capability
 }
 
@@ -387,7 +412,7 @@ func ModelSupportsAudio(cfg Config) bool {
 // ModelSupportsAudioWithCatalog reports whether cfg supports inline audio on
 // its configured wire transport using an optional offline catalog lookup.
 func ModelSupportsAudioWithCatalog(catalog *modelcatalog.Store, cfg Config) bool {
-	cfg = NormalizeConfig(cfg)
+	cfg = NormalizeConfigWithCatalog(catalog, cfg)
 	if !providers.SupportsAudioInput(cfg.API) {
 		return false
 	}

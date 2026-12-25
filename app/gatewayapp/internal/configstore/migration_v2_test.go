@@ -368,7 +368,7 @@ func TestOmittedGuardianEffortInLegacyAndCurrentDocuments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := decodeCurrentAppConfig(raw)
+	reopened, err := decodeCurrentAppConfig(raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

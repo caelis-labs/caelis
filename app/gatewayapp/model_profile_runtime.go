@@ -113,12 +113,12 @@ func (s *runtimeComposition) selfPlacementSnapshot(current *placementSnapshot, p
 	if s.activation.modelCatalog == nil || !s.activation.modelCatalog.HasAlias(configured.ID) {
 		return nil, fmt.Errorf("gatewayapp: self model %q is no longer configured", configured.ID)
 	}
-	profile, err := modelprofilebuilder.FromProvider(configured)
+	profile, err := modelprofilebuilder.FromProviderWithCatalog(s.authorities.modelCatalog, configured)
 	if err != nil {
 		return nil, err
 	}
 	doc := AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{configured}}, ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}}}
-	snapshot := newPlacementSnapshot(doc)
+	snapshot := newPlacementSnapshotWithCatalog(doc, s.authorities.modelCatalog)
 	snapshot.lookup, err = cloneSessionModelLookup(s.lookup, doc)
 	if err != nil {
 		return nil, err

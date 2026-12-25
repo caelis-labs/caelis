@@ -226,7 +226,7 @@ func (s *controlCommandBackend) reconcileDeletedModelProfiles(ctx context.Contex
 		if err != nil {
 			return err
 		}
-		placement := newPlacementSnapshot(doc)
+		placement := newPlacementSnapshotWithCatalog(doc, s.composition.authorities.modelCatalog)
 		if err := controlplacement.ValidateSnapshot(placement.placement); err != nil {
 			return fmt.Errorf("gatewayapp: validate placement after model removal: %w", err)
 		}
@@ -401,7 +401,7 @@ func (s *runtimeComposition) applyDeletedModelProfiles(ctx context.Context, plac
 			if effort := modelcatalog.NormalizeReasoningEffort(s.activeRuntime.ModelProfileEffort); effort != "" && !modelconfig.SupportsReasoningEffort(configured, effort) {
 				s.activeRuntime.ModelProfileEffort = ""
 			}
-			if !modelconfig.SupportsSpeedMode(configured, "fast") {
+			if !modelconfig.SupportsSpeedModeWithCatalog(s.authorities.modelCatalog, configured, "fast") {
 				s.activeRuntime.ModelFastMode = false
 			}
 		}

@@ -273,16 +273,24 @@ func (s *Store) LookupCanonical(key CanonicalKey, opts LookupOptions) (ModelCapa
 
 // Ensure triggers on-demand models.dev synchronization for discovery and
 // connection setup paths (never called on the inference hot path):
-//   - Empty cache: bounded synchronous fetch up to InitialFetchTimeout (with backoff).
+//   - Pre-canceled ctx: returns immediately without starting a fetch or
+//     consuming miss-refresh cooldown.
+//   - Empty cache: waits at most once up to InitialFetchTimeout for one shared
+//     fetch (respecting backoff when no fetch is already in flight).
 //   - Stale cache (age >= TTL): returns immediately with stale data and starts
 //     one deduplicated background conditional refresh (ETag/304).
-//   - Fresh cache missing probeKey: rate-limited bounded conditional refresh.
-func (s *Store) Ensure(ctx context.Context, probeKey CanonicalKey) {
+//   - Fresh cache missing any non-zero key in probeKeys: joins an in-flight
+//     refresh (without consuming miss cooldown) or starts one rate-limited
+//     bounded conditional refresh, waiting at most once for the whole batch.
+func (s *Store) Ensure(ctx context.Context, probeKeys ...CanonicalKey) {
 	if s == nil || s.disableRemote {
 		return
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
 	}
 
 	s.mu.Lock()
@@ -295,11 +303,11 @@ func (s *Store) Ensure(ctx context.Context, probeKey CanonicalKey) {
 
 	switch {
 	case !s.hasRemote:
-		if now.Before(s.backoffUntil) {
+		if s.inFlight == nil && now.Before(s.backoffUntil) {
 			s.mu.Unlock()
 			return
 		}
-		call := s.startOrJoinFetchLocked()
+		call, _ := s.startOrJoinFetchLocked()
 		s.mu.Unlock()
 		s.waitBounded(ctx, call, s.initialFetchTimeout)
 
@@ -307,11 +315,18 @@ func (s *Store) Ensure(ctx context.Context, probeKey CanonicalKey) {
 		// Stale-while-revalidate: serve stale cache immediately and refresh
 		// once in the background when not in backoff.
 		if !now.Before(s.backoffUntil) && s.inFlight == nil {
-			_ = s.startOrJoinFetchLocked()
+			_, _ = s.startOrJoinFetchLocked()
 		}
 		s.mu.Unlock()
 
-	case !probeKey.IsZero() && !s.hasRemoteExactLocked(probeKey):
+	case s.hasMissingRemoteKeyLocked(probeKeys):
+		if s.inFlight != nil {
+			// Joining an already-running refresh does not consume miss cooldown.
+			call := s.inFlight
+			s.mu.Unlock()
+			s.waitBounded(ctx, call, s.initialFetchTimeout)
+			return
+		}
 		if now.Before(s.backoffUntil) {
 			s.mu.Unlock()
 			return
@@ -320,14 +335,25 @@ func (s *Store) Ensure(ctx context.Context, probeKey CanonicalKey) {
 			s.mu.Unlock()
 			return
 		}
-		s.lastMissRefreshAt = now
-		call := s.startOrJoinFetchLocked()
+		call, started := s.startOrJoinFetchLocked()
+		if started {
+			s.lastMissRefreshAt = now
+		}
 		s.mu.Unlock()
 		s.waitBounded(ctx, call, s.initialFetchTimeout)
 
 	default:
 		s.mu.Unlock()
 	}
+}
+
+func (s *Store) hasMissingRemoteKeyLocked(probeKeys []CanonicalKey) bool {
+	for _, key := range probeKeys {
+		if !key.IsZero() && !s.hasRemoteExactLocked(key) {
+			return true
+		}
+	}
+	return false
 }
 
 // Refresh forces one conditional models.dev refresh, bypassing TTL, miss
@@ -349,7 +375,7 @@ func (s *Store) Refresh(ctx context.Context) (RefreshResult, error) {
 		return RefreshResult{Status: RefreshFailed}, context.Canceled
 	}
 	s.loadDiskLocked()
-	call := s.startOrJoinFetchLocked()
+	call, _ := s.startOrJoinFetchLocked()
 	s.mu.Unlock()
 
 	select {
@@ -374,9 +400,9 @@ func (s *Store) waitBounded(ctx context.Context, call *refreshCall, maxWait time
 	}
 }
 
-func (s *Store) startOrJoinFetchLocked() *refreshCall {
+func (s *Store) startOrJoinFetchLocked() (*refreshCall, bool) {
 	if s.inFlight != nil {
-		return s.inFlight
+		return s.inFlight, false
 	}
 	call := &refreshCall{done: make(chan struct{})}
 	s.inFlight = call
@@ -394,7 +420,7 @@ func (s *Store) startOrJoinFetchLocked() *refreshCall {
 		call.err = err
 		close(call.done)
 	}()
-	return call
+	return call, true
 }
 
 func (s *Store) runFetch(etag string) (RefreshResult, error) {
@@ -759,8 +785,10 @@ func convertModelsDevModel(m modelsDevModel) ModelCapabilities {
 			caps.ReasoningMode = ReasoningModeEffort
 			caps.ReasoningEfforts = efforts
 		default:
-			// Reasoning is implicit/fixed without selectable options; do not
-			// invent an effort selector.
+			// Upstream reports reasoning=true without selectable toggle/effort
+			// options. Keep SupportsReasoning=true (for output-budget sizing)
+			// while keeping ReasoningMode=ReasoningModeNone so Caelis never
+			// fabricates ReasoningModeFixed or synthetic effort selectors.
 			caps.ReasoningMode = ReasoningModeNone
 			caps.ReasoningEfforts = nil
 		}

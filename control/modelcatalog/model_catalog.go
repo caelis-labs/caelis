@@ -312,6 +312,10 @@ func normalizeModelCapabilitiesReasoning(caps *ModelCapabilities) {
 	case len(caps.ReasoningEfforts) > 0:
 		caps.ReasoningMode = ReasoningModeEffort
 	default:
+		// A reasoning-capable model without selectable toggle or effort
+		// options keeps SupportsReasoning=true (for budget defaults) while
+		// leaving ReasoningMode=ReasoningModeNone so callers never fabricate
+		// ReasoningModeFixed or synthetic effort selectors.
 		caps.ReasoningMode = ReasoningModeNone
 		caps.DefaultReasoningEffort = ""
 		return

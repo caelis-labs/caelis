@@ -15,7 +15,13 @@ import (
 // FromProvider constructs the selectable profile for one configured provider
 // model. The provider endpoint remains infrastructure referenced by cfg.
 func FromProvider(raw modelconfig.Config) (modelprofile.ModelProfile, error) {
-	configured := modelconfig.NormalizeConfig(raw)
+	return FromProviderWithCatalog(nil, raw)
+}
+
+// FromProviderWithCatalog constructs the selectable profile for one configured
+// provider model using an optional offline catalog store without network I/O.
+func FromProviderWithCatalog(catalog *modelcatalog.Store, raw modelconfig.Config) (modelprofile.ModelProfile, error) {
+	configured := modelconfig.NormalizeConfigWithCatalog(catalog, raw)
 	if configured.ID == "" {
 		return modelprofile.ModelProfile{}, fmt.Errorf("control/modelprofile/builder: provider model config ID is required")
 	}
@@ -26,8 +32,8 @@ func FromProvider(raw modelconfig.Config) (modelprofile.ModelProfile, error) {
 		Backend: modelprofile.Backend{Provider: &modelprofile.ProviderBackend{
 			ModelConfigID: configured.ID,
 		}},
-		Effort: providerEffortCapability(configured),
-		Speed:  providerSpeedCapability(configured),
+		Effort: providerEffortCapability(catalog, configured),
+		Speed:  providerSpeedCapability(catalog, configured),
 	})
 	if err := modelprofile.Validate(profile); err != nil {
 		return modelprofile.ModelProfile{}, err
@@ -163,8 +169,8 @@ func FromACP(
 	return profile, nil
 }
 
-func providerEffortCapability(configured modelconfig.Config) modelprofile.EffortCapability {
-	configured = modelconfig.NormalizeConfig(configured)
+func providerEffortCapability(catalog *modelcatalog.Store, configured modelconfig.Config) modelprofile.EffortCapability {
+	configured = modelconfig.NormalizeConfigWithCatalog(catalog, configured)
 	values := append([]string(nil), configured.ReasoningLevels...)
 	values = append(values, configured.DefaultReasoningEffort, configured.ReasoningEffort)
 	seen := map[string]struct{}{}

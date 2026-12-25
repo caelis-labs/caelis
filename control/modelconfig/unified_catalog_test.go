@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/caelis-labs/caelis/agent-sdk/model"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
@@ -304,5 +305,206 @@ func TestCapabilityPrecedenceExplicitOverConnectionOverModelsDevOverBuiltin(t *t
 	}
 	if cgConfigs[0].MaxOutputTok != 128000 || cgConfigs[0].MaxOutputLimit != 128000 || ModelSupportsImages(cgConfigs[0]) {
 		t.Fatalf("chatgpt output/override = %+v, want max_output=128000 and explicit image=false", cgConfigs[0])
+	}
+}
+
+func TestThirdPartyOpenAIBaseURLDoesNotEnableAudioOrFast(t *testing.T) {
+	t.Parallel()
+	const thirdPartyURL = "https://proxy.example/v1"
+	yes := true
+
+	// 1. Direct RestoreSavedCapabilities and NormalizeConfig on third-party BaseURL.
+	directRestored := RestoreSavedCapabilities(Config{
+		Provider: "openai",
+		API:      model.APIOpenAI,
+		BaseURL:  thirdPartyURL,
+		Model:    "gpt-6.3-astra",
+	})
+	if ModelSupportsAudio(directRestored) || SupportsSpeedMode(directRestored, "fast") {
+		t.Fatalf("direct RestoreSavedCapabilities on third-party openai enabled audio/fast: %+v", directRestored)
+	}
+	directNormalized := NormalizeConfig(Config{
+		Provider: "openai",
+		API:      model.APIOpenAI,
+		BaseURL:  thirdPartyURL,
+		Model:    "gpt-6.3-astra",
+	})
+	if ModelSupportsAudio(directNormalized) || SupportsSpeedMode(directNormalized, "fast") {
+		t.Fatalf("direct NormalizeConfig on third-party openai enabled audio/fast: %+v", directNormalized)
+	}
+
+	// 2. Separated ProviderEndpointConfig merged via MergeConfigProviderEndpoint
+	//    (including both custom endpoint ID and default "openai" endpoint ID, and
+	//    even when NormalizeConfig is called before merging).
+	for _, endpointID := range []string{"openai", "openai@proxy"} {
+		ep := ProviderEndpointConfig{
+			ID:       endpointID,
+			Provider: "openai",
+			API:      model.APIOpenAI,
+			BaseURL:  thirdPartyURL,
+			Token:    "sk-proxy",
+		}
+		saved := Config{
+			Provider:           "openai",
+			ProviderEndpointID: endpointID,
+			Model:              "gpt-6.3-astra",
+		}
+		preNormalized := NormalizeConfig(saved)
+		for _, candidate := range []Config{saved, preNormalized} {
+			merged := MergeConfigProviderEndpoint(candidate, ep)
+			if ModelSupportsAudio(merged) || SupportsSpeedMode(merged, "fast") {
+				t.Fatalf("endpoint %q third-party MergeConfigProviderEndpoint enabled audio/fast: %+v", endpointID, merged)
+			}
+			built, err := BuildModel(merged, ModelBuildOptions{})
+			if err != nil {
+				t.Fatalf("BuildModel(%q) error = %v", endpointID, err)
+			}
+			if caps, _ := model.CapabilitiesOf(built.Model); caps.AudioInput {
+				t.Fatalf("built third-party openai model (%q) leaked AudioInput=true", endpointID)
+			}
+		}
+	}
+
+	// 3. Explicit AudioInput=true on third-party openai endpoint is preserved.
+	explicitAudio := MergeConfigProviderEndpoint(Config{
+		Provider:           "openai",
+		ProviderEndpointID: "openai@proxy",
+		Model:              "gpt-6.3-astra",
+		AudioInput:         &yes,
+	}, ProviderEndpointConfig{
+		ID:       "openai@proxy",
+		Provider: "openai",
+		API:      model.APIOpenAI,
+		BaseURL:  thirdPartyURL,
+		Token:    "sk-proxy",
+	})
+	if !ModelSupportsAudio(explicitAudio) {
+		t.Fatalf("explicit AudioInput=true lost on third-party openai: %+v", explicitAudio)
+	}
+	if SupportsSpeedMode(explicitAudio, "fast") {
+		t.Fatalf("third-party openai must not enable Fast even with explicit audio: %+v", explicitAudio)
+	}
+	builtExplicit, err := BuildModel(explicitAudio, ModelBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildModel(explicit audio) error = %v", err)
+	}
+	if caps, _ := model.CapabilitiesOf(builtExplicit.Model); !caps.AudioInput {
+		t.Fatal("built explicit-audio third-party openai model lost AudioInput=true")
+	}
+
+	// 4. Official OpenAI endpoint retains direct audio + Fast; ChatGPT keeps #480 boundary.
+	official := MergeConfigProviderEndpoint(Config{
+		Provider:           "openai",
+		ProviderEndpointID: "openai",
+		Model:              "gpt-6.3-astra",
+	}, ProviderEndpointConfig{
+		ID:       "openai",
+		Provider: "openai",
+		API:      model.APIOpenAI,
+		BaseURL:  "https://api.openai.com/v1",
+		Token:    "sk-official",
+	})
+	if !ModelSupportsAudio(official) || !SupportsSpeedMode(official, "fast") {
+		t.Fatalf("official openai lost audio or fast: %+v", official)
+	}
+	builtOfficial, err := BuildModel(official, ModelBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildModel(official) error = %v", err)
+	}
+	if caps, _ := model.CapabilitiesOf(builtOfficial.Model); !caps.AudioInput {
+		t.Fatal("built official openai model lost AudioInput=true")
+	}
+
+	chatgpt := RestoreSavedCapabilities(Config{
+		Provider: "chatgpt",
+		API:      model.APIChatGPT,
+		BaseURL:  ChatGPTOAuthBaseURL,
+		Model:    "gpt-6.3-astra",
+	})
+	if ModelSupportsAudio(chatgpt) || !SupportsSpeedMode(chatgpt, "fast") {
+		t.Fatalf("chatgpt #480 boundary/fast regressed: %+v", chatgpt)
+	}
+}
+
+func TestEnsureCatalogForConnectSingleBoundedWait(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	store := modelcatalog.NewStore(modelcatalog.StoreOptions{
+		HTTPClient: &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})},
+		InitialFetchTimeout: 40 * time.Millisecond,
+		RefreshTimeout:      5 * time.Second,
+	})
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Pre-canceled context does not start a fetch.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	ensureCatalogForConnect(canceled, store, "custom-responses", model.APIOpenAIResponses, "https://proxy.example/v1", "gpt-6.3-astra", "gpt-6.4-remote", "gpt-5.4-mini")
+	if calls.Load() != 0 {
+		t.Fatalf("pre-canceled ensureCatalogForConnect made %d fetches, want 0", calls.Load())
+	}
+
+	// Live batch waits at most one InitialFetchTimeout (~40ms), not 3x40ms.
+	start := time.Now()
+	ensureCatalogForConnect(t.Context(), store, "custom-responses", model.APIOpenAIResponses, "https://proxy.example/v1", "gpt-6.3-astra", "gpt-6.4-remote", "gpt-5.4-mini")
+	elapsed := time.Since(start)
+	if calls.Load() != 1 {
+		t.Fatalf("batched ensureCatalogForConnect made %d fetches, want 1", calls.Load())
+	}
+	if elapsed >= 110*time.Millisecond {
+		t.Fatalf("batched ensureCatalogForConnect waited %v, want single bounded wait (~40ms)", elapsed)
+	}
+}
+
+func TestReasoningTrueWithoutOptionsStaysModeNoneEndToEnd(t *testing.T) {
+	t.Parallel()
+	const payload = `{
+	  "openai": {
+	    "models": {
+	      "o3-unlabeled": {
+	        "id": "o3-unlabeled",
+	        "reasoning": true,
+	        "tool_call": true,
+	        "modalities": {"input": ["text", "image"], "output": ["text"]},
+	        "limit": {"context": 200000, "output": 100000}
+	      }
+	    }
+	  }
+	}`
+	catalog := newFixtureCatalogStore(t, payload, nil)
+	catalog.Ensure(t.Context(), modelcatalog.CanonicalKey{Provider: "openai", Model: "o3-unlabeled"})
+
+	defaults, known := resolveModelDefaults(catalog, "openai", model.APIOpenAI, "https://api.openai.com/v1", "o3-unlabeled", connectionCapabilityDeclaration{})
+	if !known {
+		t.Fatal("o3-unlabeled should resolve from models.dev catalog")
+	}
+	if defaults.ReasoningMode != modelcatalog.ReasoningModeNone || len(defaults.ReasoningLevels) != 0 || defaults.DefaultReasoningEffort != "" {
+		t.Fatalf("defaults reasoning = mode:%q levels:%v default:%q, want none with no fabricated efforts", defaults.ReasoningMode, defaults.ReasoningLevels, defaults.DefaultReasoningEffort)
+	}
+	if defaults.MaxOutputTokens != 32768 {
+		t.Fatalf("defaults.MaxOutputTokens = %d, want 32768 reasoning budget", defaults.MaxOutputTokens)
+	}
+
+	restored := RestoreSavedCapabilitiesWithCatalog(catalog, Config{
+		Provider: "openai",
+		API:      model.APIOpenAI,
+		BaseURL:  "https://api.openai.com/v1",
+		Model:    "o3-unlabeled",
+		Token:    "sk-test",
+	})
+	if restored.ReasoningMode != modelcatalog.ReasoningModeNone || len(restored.ReasoningLevels) != 0 || restored.DefaultReasoningEffort != "" || restored.MaxOutputTok != 32768 {
+		t.Fatalf("restored = %+v", restored)
+	}
+
+	built, err := BuildModel(restored, ModelBuildOptions{Catalog: catalog})
+	if err != nil {
+		t.Fatalf("BuildModel() error = %v", err)
+	}
+	if built.DefaultReasoningEffort != "" || built.MinimumReasoningEffort != "" {
+		t.Fatalf("built reasoning = default:%q min:%q, want empty", built.DefaultReasoningEffort, built.MinimumReasoningEffort)
 	}
 }
