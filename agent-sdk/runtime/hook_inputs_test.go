@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -413,6 +414,12 @@ func TestHooksModelInvokeRetryHasDistinctActualReceipts(t *testing.T) {
 
 func TestHooksTimedOutProducerRetainsFenceUntilActualDrain(t *testing.T) {
 	t.Parallel()
+	// Advance the hook deadline only once the producer is blocked. Under load
+	// a wall-clock deadline can expire before next enters the tool.
+	synctest.Test(t, testHookProducerDrain)
+}
+
+func testHookProducerDrain(t *testing.T) {
 	store, active := newTestSessionService(t, "hook-drain")
 	expired, release := make(chan struct{}), make(chan struct{})
 	var effects atomic.Int64
@@ -439,7 +446,7 @@ func TestHooksTimedOutProducerRetainsFenceUntilActualDrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-expired
+	receiveSnapshotValue(t, expired)
 	wait, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if err := run.Handle.WaitCompletion(wait); !errors.Is(err, context.DeadlineExceeded) {

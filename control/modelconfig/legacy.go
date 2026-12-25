@@ -67,6 +67,9 @@ func RestoreSavedCapabilities(cfg Config) Config {
 			}
 		}
 	}
+	if cfg.AudioInput == nil && known {
+		cfg.AudioInput = boolPointer(caps.SupportsAudio)
+	}
 	if cfg.ReasoningMode == "" {
 		cfg.ReasoningMode = modelcatalog.ReasoningModeNone
 		if len(cfg.ReasoningLevels) > 0 || cfg.ReasoningEffort != "" && cfg.ReasoningEffort != "none" {

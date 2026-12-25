@@ -102,6 +102,10 @@ Inference uses streaming `/v1/responses` with `store: false`. Each turn sends
 history, encrypted reasoning when available, and tool results by call ID.
 Local and MCP functions share the `caelis` namespace. Hosted web search reads
 streamed output items and citations even when the final output array is empty.
+ChatGPT subscription sharing currently accepts text and image inputs on
+`/v1/responses` and rejects inline audio input even when the account catalog
+lists `audio` in `input_modalities`; inline audio requires an API-key Responses
+endpoint whose model declares audio input support.
 
 Old direct `codex` and `openai-codex` connections are invalid. Caelis drops
 their configuration on load and leaves old credentials untouched. Sign in
@@ -199,9 +203,9 @@ without contacting the gateway. The original `connect-model:` completion keeps
 its chat-only menu for existing clients; `connect-models:` is the unified TUI
 menu. Both use the same discovery and assembly owner.
 
-Discovery imports declared context/output limits, image modality and reasoning
-levels. Missing metadata remains unknown and the wizard collects advanced
-settings. A reasoning model with no declared effort levels exposes no invented
+Discovery imports declared context/output limits, image and audio modalities,
+and reasoning levels. Missing metadata remains unknown and the wizard collects
+advanced settings. A reasoning model with no declared effort levels exposes no invented
 selector and leaves the gateway's reasoning default unchanged. Output defaults
 use a conservative budget bounded by the declared
 maximum. Chat and judgment endpoints have separate protocol identities.

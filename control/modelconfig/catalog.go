@@ -3,7 +3,7 @@ package modelconfig
 import (
 	"strings"
 
-	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/agent-sdk/model/providers"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
 )
 
@@ -88,14 +88,41 @@ func selectableModelDetail(provider string, baseURL string, modelName string) st
 	return strings.Join(parts, " · ")
 }
 
-func modelSupportsAudio(cfg Config) bool {
-	switch cfg.Provider {
-	case "magpie":
-		// Local Magpie omits audio from discovery. Remove this exact route
-		// exception when its Responses catalog reports audio modalities.
-		preset, _ := LookupProvider("magpie")
-		return cfg.API == model.APIOpenAIResponses && NormalizeBaseURL(cfg.BaseURL) == preset.DefaultBaseURL &&
-			(cfg.Model == "codex/gpt-6.3-astra" || cfg.Model == "openai/gpt-6.3-astra")
+// ModelSupportsAudio reports whether the configured model declares audio-input
+// support and uses an API transport that can send inline audio.
+func ModelSupportsAudio(cfg Config) bool {
+	cfg = NormalizeConfig(cfg)
+	if !providers.SupportsAudioInput(cfg.API) {
+		return false
+	}
+	capability := ModelAudioInput(cfg)
+	return capability != nil && *capability
+}
+
+// ModelAudioInput returns the endpoint-scoped audio-input declaration used for
+// model assembly. Nil means unknown, distinct from an explicit non-audio
+// declaration. Saved capabilities take precedence over current onboarding defaults.
+func ModelAudioInput(cfg Config) *bool {
+	if cfg.AudioInput != nil {
+		value := *cfg.AudioInput
+		return &value
+	}
+	if IsJudgment(cfg) {
+		return boolPointer(false)
+	}
+	if defaults, err := ResolveModelDefaultsForEndpoint(cfg.Provider, cfg.BaseURL, cfg.Model); err == nil {
+		if defaults.AudioInput != nil {
+			return defaults.AudioInput
+		}
+	}
+	return RestoreSavedCapabilities(cfg).AudioInput
+}
+
+func containsModality(modalities []string, target string) bool {
+	for _, modality := range modalities {
+		if strings.EqualFold(strings.TrimSpace(modality), target) {
+			return true
+		}
 	}
 	return false
 }

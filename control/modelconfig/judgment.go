@@ -19,7 +19,7 @@ const APISystemOne model.APIType = "typesafe-system-one"
 const APIOpenAIDecisions model.APIType = "openai-decisions"
 
 func judgmentDefaults() ModelDefaults {
-	return ModelDefaults{ContextWindowTokens: 32000, MaxOutputTokens: 4096, ReasoningMode: modelcatalog.ReasoningModeNone, ImageInput: boolPointer(false)}
+	return ModelDefaults{ContextWindowTokens: 32000, MaxOutputTokens: 4096, ReasoningMode: modelcatalog.ReasoningModeNone, ImageInput: boolPointer(false), AudioInput: boolPointer(false)}
 }
 
 func judgmentAPI(api model.APIType) bool { return api == APISystemOne || api == APIOpenAIDecisions }

@@ -285,7 +285,7 @@ func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderE
 	}
 	configured = modelconfig.RestoreSavedCapabilities(configured)
 	raw.ContextWindowTokens, raw.MaxOutputTok = configured.ContextWindowTokens, configured.MaxOutputTok
-	raw.ImageInput, raw.ReasoningMode = configured.ImageInput, configured.ReasoningMode
+	raw.ImageInput, raw.AudioInput, raw.ReasoningMode = configured.ImageInput, configured.AudioInput, configured.ReasoningMode
 	raw.ReasoningLevels, raw.DefaultReasoningEffort, raw.SpeedModes = configured.ReasoningLevels, configured.DefaultReasoningEffort, configured.SpeedModes
 	return raw
 }

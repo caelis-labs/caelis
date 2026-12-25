@@ -269,5 +269,9 @@ func cloneSessionModelConfig(config ModelConfig) ModelConfig {
 		imageInput := *config.ImageInput
 		config.ImageInput = &imageInput
 	}
+	if config.AudioInput != nil {
+		audioInput := *config.AudioInput
+		config.AudioInput = &audioInput
+	}
 	return config
 }

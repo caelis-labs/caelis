@@ -47,7 +47,7 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 		MaxOutputTok:            cfg.MaxOutputTok,
 		ContextWindowTokens:     effectiveContextWindow,
 		ImageInput:              ModelSupportsImages(cfg),
-		AudioInput:              modelSupportsAudio(cfg),
+		AudioInput:              ModelSupportsAudio(cfg),
 		ReasoningLevels:         append([]string(nil), cfg.ReasoningLevels...),
 		ReasoningMode:           cfg.ReasoningMode,
 		Auth: providers.AuthConfig{

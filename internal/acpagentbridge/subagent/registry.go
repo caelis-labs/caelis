@@ -124,6 +124,10 @@ func normalizeAgentConfig(in AgentConfig) AgentConfig {
 			imageInput := *in.PinnedModel.ImageInput
 			pinned.ImageInput = &imageInput
 		}
+		if in.PinnedModel.AudioInput != nil {
+			audioInput := *in.PinnedModel.AudioInput
+			pinned.AudioInput = &audioInput
+		}
 		out.PinnedModel = &pinned
 	}
 	return out
