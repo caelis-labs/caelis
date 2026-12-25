@@ -139,6 +139,32 @@ func (m *Model) syncViewportContent() {
 	}
 }
 
+func (m *Model) markPulseDirtyViewportBlocks() bool {
+	if m == nil || m.doc == nil || len(m.viewportRenderEntries) == 0 {
+		return false
+	}
+	marked := false
+	for i := range m.viewportRenderEntries {
+		entry := &m.viewportRenderEntries[i]
+		if !entry.materialized {
+			continue
+		}
+		switch block := m.doc.Find(entry.blockID).(type) {
+		case *MainACPTurnBlock:
+			if acpTranscriptEventsHaveRunningTool(block.Events) {
+				m.markViewportBlockDirty(entry.blockID)
+				marked = true
+			}
+		case *ParticipantTurnBlock:
+			if acpTranscriptEventsHaveRunningTool(block.Events) {
+				m.markViewportBlockDirty(entry.blockID)
+				marked = true
+			}
+		}
+	}
+	return marked
+}
+
 func (m *Model) dirtyViewportBlocksOnlyActiveNarrative() bool {
 	if m == nil || len(m.dirtyViewportBlocks) == 0 || m.viewportStructureDirty {
 		return false

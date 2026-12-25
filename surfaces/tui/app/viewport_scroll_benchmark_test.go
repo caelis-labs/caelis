@@ -26,7 +26,9 @@ func stableViewportScrollFixtures() []stableViewportScrollFixture {
 				for index := range 220 {
 					fmt.Fprintf(&text, "plain transcript row %03d with paths and command output that wraps across the viewport width\n", index)
 				}
-				return NewUserNarrativeBlock(text.String())
+				block := NewUserNarrativeBlock(text.String())
+				block.expanded = true
+				return block
 			},
 		},
 		{
@@ -36,7 +38,9 @@ func stableViewportScrollFixtures() []stableViewportScrollFixture {
 				for index := range 220 {
 					fmt.Fprintf(&text, "普通中文文本第 %03d 行，用于对比宽字符滚动成本，并包含路径 surfaces/tui/app/view_render.go\n", index)
 				}
-				return NewUserNarrativeBlock(text.String())
+				block := NewUserNarrativeBlock(text.String())
+				block.expanded = true
+				return block
 			},
 		},
 		{

@@ -41,11 +41,13 @@ func (m *Model) rebuildViewportRenderCache(ctx BlockRenderContext) {
 
 	blocks := m.doc.Blocks()
 	compactBlocks := historicalTurnBlocks(blocks)
+	contextKey := viewportRenderContextKey(ctx)
+	sameContext := m.lastViewportRenderContextKey == contextKey
 	nextEntries := make([]viewportRenderEntry, 0, len(blocks))
 	for _, block := range blocks {
 		compact := compactBlocks[block.BlockID()]
 		cached, ok := oldEntries[block.BlockID()]
-		if ok && cached.compact == compact && m.lastViewportRenderContextKey == viewportRenderContextKey(ctx) {
+		if ok && cached.compact == compact && sameContext {
 			_, dirty := m.dirtyViewportBlocks[block.BlockID()]
 			if !dirty && (!cached.materialized || cached.cacheKey == viewportEntryRenderKey(block, ctx, compact)) {
 				nextEntries = append(nextEntries, cached)
@@ -487,13 +489,14 @@ func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
 		}
 		entry.lineStart = len(styledLines)
 		if !entry.materialized {
-			styledLines = append(styledLines, make([]string, entry.lineCount)...)
-			plainLines = append(plainLines, make([]string, entry.lineCount)...)
-			selectionIndents = append(selectionIndents, make([]int, entry.lineCount)...)
-			blockIDs = append(blockIDs, make([]string, entry.lineCount)...)
-			clickTokens = append(clickTokens, make([]string, entry.lineCount)...)
-			altClickTokens = append(altClickTokens, make([]string, entry.lineCount)...)
-			clickBounds = append(clickBounds, make([]clickColumnRange, entry.lineCount)...)
+			n := entry.lineCount
+			styledLines = growZeroSlice(styledLines, n)
+			plainLines = growZeroSlice(plainLines, n)
+			selectionIndents = growZeroSlice(selectionIndents, n)
+			blockIDs = growZeroSlice(blockIDs, n)
+			clickTokens = growZeroSlice(clickTokens, n)
+			altClickTokens = growZeroSlice(altClickTokens, n)
+			clickBounds = growZeroSlice(clickBounds, n)
 			if viewportEntryHasVisibleContent(*entry) {
 				prevEntry = entry
 			}
@@ -531,6 +534,17 @@ func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
 	m.viewportClickTokens = clickTokens
 	m.viewportClickAltTokens = altClickTokens
 	m.viewportClickBounds = clickBounds
+}
+
+func growZeroSlice[S ~[]E, E any](s S, n int) S {
+	if n <= 0 {
+		return s
+	}
+	s = slices.Grow(s, n)
+	start := len(s)
+	s = s[:start+n]
+	clear(s[start:])
+	return s
 }
 
 func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
