@@ -304,6 +304,20 @@ func TestBackgroundFramePainterTruncatedEscapeSequencesMatchPaintLineBackground(
 	}
 }
 
+func TestPaintSurfacePoolChangingDimensions(t *testing.T) {
+	tall := surfaceBufferForSize(nil, 32, 1024)
+	wide := surfaceBufferForSize(tall, 240, 1)
+	if wide == tall || tall.Width() != 32 || tall.Height() != 1024 {
+		t.Fatal("changing aspect ratio resized the old rows in place")
+	}
+	if wide.Width() != 240 || wide.Height() != 1 || cap(wide.Lines) != 1 {
+		t.Fatal("single line retained the tall surface")
+	}
+	if surfaceBufferForSize(wide, 240, 1) != wide {
+		t.Fatal("same-size paint failed to reuse the buffer")
+	}
+}
+
 func TestPaintSurfacePoolConcurrentSafety(t *testing.T) {
 	bg := lipgloss.Color("#1e1e2e")
 	edge := lipgloss.Color("#89b4fa")

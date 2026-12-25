@@ -54,11 +54,17 @@ CAELIS_TEST_GUARDIAN_NATIVE=1 bash ./scripts/go_test_nonempty.sh ./app/gatewayap
 bash ./scripts/go_test_nonempty.sh ./internal/cli \
   '^TestRunDoctorStartupRepairsWorkspaceIdentityConflict$' windows-workspace-paths -count=1
 bash ./scripts/go_test_nonempty.sh ./internal/cli \
+  '^(TestTUIRenderFPS|TestWindowsViewportConPTY)$' windows-tui-terminal -count=1
+bash ./scripts/go_test_nonempty.sh ./surfaces/tui/tuikit \
+  '^(TestPaintSurfacePoolChangingDimensions|TestBackgroundFramePainterMatchesPaintLineBackground)$' windows-tui-background -count=1
+bash ./scripts/go_test_nonempty.sh ./internal/cli \
   '^TestManaged(LocalHostUpgrade|LocalHostConcurrentLaunch|LocalHostDoesNotDowngrade|Transport|ConnectionError)' windows-host-upgrade -count=1
 bash ./scripts/go_test_nonempty.sh ./internal/acpagentbridge/subagent \
   '^Test(IdlePromptDispatchOrdersInputBeforePeerOutput|RestoredChildFollowsRealACPConnectionThroughOneSpool)$' windows-child-input-order -count=1
 bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
   '^Test.*(Clipboard|NativeWrite|OSC52)' windows-clipboard -count=1
+bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
+  '^(TestViewportLiveToolAcrossResizeAndThemeChange|TestHighFreqToolOutputAndScrollAvoidFullHistorySetContent|TestProductionStreamingMarkdownBatchedMatchesFullPrefixView|TestTerminalResponseGuardDoesNotBlockNormalInput)$' windows-tui-rendering -count=1
 bash ./scripts/go_test_nonempty.sh ./surfaces/tui/app \
   '^Test(SessionObservationRecovery|SessionObservationRetry|ProductSessionObservationAutomaticallyRecoversAfterHostReplacement|InputPreview|ViewportUserEcho)' windows-host-reconnect -count=1
 

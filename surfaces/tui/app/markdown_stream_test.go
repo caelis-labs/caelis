@@ -502,6 +502,9 @@ func TestStreamingMarkdownIncrementalPrefixMatchesFreshRenderAcrossConstructs(t 
 		{"list_nested", "- one\n  - two\n    - three\n\n"},
 		{"table", "| Col1 | Col2 |\n|---|---|\n| a | b |\n\n"},
 		{"hr", "---\n\n"},
+		{"html", "<div>html</div>\n\n"},
+		{"empty_fence", "Intro.\n\n~~~\n~~~\n\n"},
+		{"empty_heading", "Intro.\n\n##\n\n"},
 	}
 
 	for _, first := range blocks {
@@ -826,6 +829,21 @@ func TestProductionStreamingMarkdownBatchedMatchesFullPrefixView(t *testing.T) {
 		forbidPlainSub     []string
 		checkEveryPrefix   bool
 	}{
+		{
+			name:            "html_spacing",
+			batches:         []string{"<div>html</div>\n\n" + midTail, "\n\n" + longTail},
+			wantPromotedSub: midTail,
+		},
+		{
+			name:            "empty_fence_spacing",
+			batches:         []string{"Intro.\n\n~~~\n~~~\n\n" + midTail, "\n\n" + longTail},
+			wantPromotedSub: midTail,
+		},
+		{
+			name:            "empty_heading_spacing",
+			batches:         []string{"Intro.\n\n##\n\n" + midTail, "\n\n" + longTail},
+			wantPromotedSub: midTail,
+		},
 		{
 			name: "ordered_list_interrupting_paragraph",
 			batches: []string{

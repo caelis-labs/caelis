@@ -263,7 +263,7 @@ func BenchmarkNamedThemeTypingFrame(b *testing.B) {
 
 func BenchmarkHighFreqToolOutputFrame(b *testing.B) {
 	for _, mode := range []string{"append_exact", "preview_replace"} {
-		for _, turns := range []int{16, 64, 256, 512} {
+		for _, turns := range []int{16, 64, 256, 512, 2048, 8192} {
 			b.Run(fmt.Sprintf("mode=%s/turns=%d", mode, turns), func(b *testing.B) {
 				m := newPerfHistoryModel(b, turns, "auto", true, true)
 				appendPerfRunningToolTurn(m, "active-tool-turn", "call-active-tool")
@@ -386,6 +386,34 @@ func TestHighFreqToolOutputAndScrollAvoidFullHistorySetContent(t *testing.T) {
 	}
 	if !strings.Contains(m.View().Content, "line 019 ok") {
 		t.Fatal("End lost live tool output at tail")
+	}
+}
+
+func TestViewportLiveToolAcrossResizeAndThemeChange(t *testing.T) {
+	m := newPerfHistoryModel(t, 64, "auto", true, true)
+	block := appendPerfRunningToolTurn(m, "resize", "cmd")
+	for i := range 48 {
+		line := fmt.Sprintf("进度 %03d", i)
+		m.Update(TranscriptEventsMsg{Events: []TranscriptEvent{{
+			Kind: TranscriptEventTool, Scope: ACPProjectionMain, TurnID: "resize",
+			ToolCallID: "cmd", ToolName: surfaceToolRunCommand, ToolArgs: "go test -v ./...",
+			ToolTerminal: true, ToolOutputTerminal: true, ToolOutputExact: true, ToolOutput: line + "\n",
+		}}})
+		m.Update(frameTickMsg{kind: frameTickRenderDrain, at: time.Now()})
+		m.Update(frameTickMsg{kind: frameTickViewportSync, at: time.Now()})
+		switch i % 12 {
+		case 6:
+			m.Update(tea.WindowSizeMsg{Width: 88, Height: 30})
+			m.applySavedTheme("catppuccin-mocha")
+		case 0:
+			m.Update(tea.WindowSizeMsg{Width: 180, Height: 60})
+			m.applySavedTheme("auto")
+		}
+		if !m.isViewportFollowTail() || m.viewportVisibleOffset() != m.viewportMaxOffset() ||
+			!strings.Contains(ansi.Strip(m.View().Content), line) || m.doc.Find(block.BlockID()) != block {
+			t.Fatalf("live tool lost its tail at update %d", i)
+		}
+		assertVisibleViewportMaterialized(t, m)
 	}
 }
 

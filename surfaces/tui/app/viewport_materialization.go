@@ -1,6 +1,9 @@
 package tuiapp
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // Offscreen entries retain only their height and identity. Bubbles still owns
 // global scroll coordinates; empty, noninteractive rows reserve estimated space
@@ -59,8 +62,9 @@ func (m *Model) viewportAnchorAt(line int) viewportRowAnchor {
 	if line < 0 {
 		return viewportRowAnchor{}
 	}
-	for _, entry := range m.viewportRenderEntries {
-		if entry.lineCount > 0 && line < entry.lineStart+entry.lineCount {
+	for i := m.firstViewportEntryAfter(line); i < len(m.viewportRenderEntries); i++ {
+		entry := &m.viewportRenderEntries[i]
+		if entry.lineCount > 0 {
 			return viewportRowAnchor{
 				blockID: entry.blockID, row: max(0, line-entry.lineStart), gap: min(0, line-entry.lineStart),
 				count: entry.lineCount, width: entry.layoutWidth, cold: !entry.materialized,
@@ -70,20 +74,35 @@ func (m *Model) viewportAnchorAt(line int) viewportRowAnchor {
 	return viewportRowAnchor{}
 }
 
+// Row ends are monotone, including zero-height entries and rhythm gaps.
+func (m *Model) firstViewportEntryAfter(line int) int {
+	return sort.Search(len(m.viewportRenderEntries), func(i int) bool {
+		e := &m.viewportRenderEntries[i]
+		return e.lineStart+e.lineCount > line
+	})
+}
+
 func (m *Model) viewportAnchorLine(anchor viewportRowAnchor, fallback int) int {
-	for _, entry := range m.viewportRenderEntries {
-		if entry.blockID == anchor.blockID {
-			row := anchor.row
-			if anchor.cold || anchor.width != entry.layoutWidth {
-				row = row * entry.lineCount / max(1, anchor.count)
-			}
-			return max(0, entry.lineStart+min(row, max(0, entry.lineCount-1))+anchor.gap)
+	if i := m.viewportRenderEntryIndex(anchor.blockID); i >= 0 {
+		entry := &m.viewportRenderEntries[i]
+		row := anchor.row
+		if anchor.cold || anchor.width != entry.layoutWidth {
+			row = row * entry.lineCount / max(1, anchor.count)
 		}
+		return max(0, entry.lineStart+min(row, max(0, entry.lineCount-1))+anchor.gap)
 	}
 	return fallback
 }
 
-func (m *Model) indexViewportEntries() int {
+func (m *Model) viewportEntriesHeight() int {
+	if len(m.viewportRenderEntries) == 0 {
+		return 0
+	}
+	last := &m.viewportRenderEntries[len(m.viewportRenderEntries)-1]
+	return last.lineStart + last.lineCount
+}
+
+func (m *Model) indexViewportEntries() {
 	line := 0
 	var previous *viewportRenderEntry
 	for index := range m.viewportRenderEntries {
@@ -97,7 +116,6 @@ func (m *Model) indexViewportEntries() int {
 			previous = entry
 		}
 	}
-	return line
 }
 
 func (m *Model) viewportDemandRange(total int, anchor viewportRowAnchor) (int, int, int) {
@@ -122,12 +140,16 @@ func (m *Model) materializeViewportEntries(ctx BlockRenderContext, anchor viewpo
 	selected := m.selecting || m.hasSelectionRange()
 	selectionStart := m.viewportAnchorAt(m.selectionStart.line)
 	selectionEnd := m.viewportAnchorAt(m.selectionEnd.line)
-	total := m.indexViewportEntries()
 	for {
+		total := m.viewportEntriesHeight()
 		start, end, offset := m.viewportDemandRange(total, anchor)
 		candidate, distance := -1, int(^uint(0)>>1)
-		for index, entry := range m.viewportRenderEntries {
-			if entry.materialized || entry.lineCount == 0 || entry.lineStart >= end || entry.lineStart+entry.lineCount <= start {
+		for index := m.firstViewportEntryAfter(start); index < len(m.viewportRenderEntries); index++ {
+			entry := &m.viewportRenderEntries[index]
+			if entry.lineStart >= end {
+				break
+			}
+			if entry.materialized || entry.lineCount == 0 {
 				continue
 			}
 			d := max(0, max(entry.lineStart-offset, offset-entry.lineStart-entry.lineCount+1))
@@ -147,9 +169,13 @@ func (m *Model) materializeViewportEntries(ctx BlockRenderContext, anchor viewpo
 			return changed, offset
 		}
 		next := m.renderViewportEntry(block, ctx, old.viewportRowCache, old.compact)
+		next.lineStart = old.lineStart
 		m.viewportRenderEntries[candidate] = next
+		m.viewportMaterialized = append(m.viewportMaterialized, candidate)
 		changed = true
-		total = m.indexViewportEntries()
+		if next.lineCount != old.lineCount || next.visible != old.visible || next.rhythm != old.rhythm {
+			m.indexViewportEntries()
+		}
 		if selected {
 			m.selectionStart.line = m.viewportAnchorLine(selectionStart, m.selectionStart.line)
 			m.selectionEnd.line = m.viewportAnchorLine(selectionEnd, m.selectionEnd.line)
@@ -166,9 +192,11 @@ func (m *Model) evictOffscreenViewportEntries(offset int) bool {
 	height := max(1, m.viewport.Height())
 	start, end := max(0, offset-2*height), offset+3*height
 	changed := false
-	for index := range m.viewportRenderEntries {
+	retained := m.viewportMaterialized[:0]
+	for _, index := range m.viewportMaterialized {
 		entry := &m.viewportRenderEntries[index]
-		if !entry.materialized || entry.lineCount == 0 || (entry.lineStart < end && entry.lineStart+entry.lineCount > start) {
+		if entry.lineCount == 0 || (entry.lineStart < end && entry.lineStart+entry.lineCount > start) {
+			retained = append(retained, index)
 			continue
 		}
 		entry.viewportRowCache = viewportRowCache{blockID: entry.blockID}
@@ -176,6 +204,7 @@ func (m *Model) evictOffscreenViewportEntries(offset int) bool {
 		m.reclaimOffscreenBlockCaches(entry.blockID)
 		changed = true
 	}
+	m.viewportMaterialized = retained
 	return changed
 }
 

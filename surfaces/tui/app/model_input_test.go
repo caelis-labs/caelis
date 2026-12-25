@@ -1001,6 +1001,7 @@ func TestCtrlUInActivePromptNoOpWithoutUpdateOffered(t *testing.T) {
 
 func TestTerminalResponseFragmentsDoNotPolluteComposer(t *testing.T) {
 	cases := []string{
+		"\x1b[0c", "\u009b0c", "\u009d11;rgb:", "\x9b0c", "\x9d11;rgb:",
 		"0c",
 		"0c0c",
 		"?0c",
@@ -1056,10 +1057,11 @@ func TestTerminalResponseGuardDoesNotBlockNormalInput(t *testing.T) {
 	model := NewModel(Config{})
 	model.terminalResponseGuardUntil = time.Now().Add(time.Second)
 
-	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Text: "hello"}))
+	const text = "hello中昛文昝曠"
+	updated, _ := model.handleKey(tea.KeyPressMsg(tea.Key{Text: text}))
 	m := updated.(*Model)
-	if got := m.textarea.Value(); got != "hello" {
-		t.Fatalf("textarea value inside guard = %q, want hello", got)
+	if got := m.textarea.Value(); got != text {
+		t.Fatalf("textarea value inside guard = %q, want %q", got, text)
 	}
 
 	model = NewModel(Config{})

@@ -88,19 +88,22 @@ func PaintCodeBlock(block string, width int, background, edge color.Color) strin
 
 const maxPooledSurfaceCells = 512 * 128
 
-var surfaceBufferPool = sync.Pool{
-	New: func() any {
-		screen := uv.NewScreenBuffer(1, 1)
-		screen.Method = ansi.GraphemeWidth
-		return &screen
-	},
-}
+var surfaceBufferPool sync.Pool
 
 func acquireSurfaceBuffer(width, height int) *uv.ScreenBuffer {
-	screen := surfaceBufferPool.Get().(*uv.ScreenBuffer)
-	screen.Resize(width, height)
-	screen.Method = ansi.GraphemeWidth
-	return screen
+	screen, _ := surfaceBufferPool.Get().(*uv.ScreenBuffer)
+	return surfaceBufferForSize(screen, width, height)
+}
+
+func surfaceBufferForSize(screen *uv.ScreenBuffer, width, height int) *uv.ScreenBuffer {
+	// Resize widens every old row before shrinking the height and retains
+	// the discarded rows. Exact dimensions keep the pool's cell bound real.
+	if screen != nil && screen.Width() == width && screen.Height() == height {
+		return screen
+	}
+	fresh := uv.NewScreenBuffer(width, height)
+	fresh.Method = ansi.GraphemeWidth
+	return &fresh
 }
 
 func releaseSurfaceBuffer(screen *uv.ScreenBuffer) {

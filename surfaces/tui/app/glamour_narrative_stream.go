@@ -1,6 +1,7 @@
 package tuiapp
 
 import (
+	"bytes"
 	"iter"
 	"regexp"
 	"strings"
@@ -225,7 +226,7 @@ func extendStreamingNarrativePrefixRows(
 		})
 		return prev.renderedRows, 0, true, true
 	}
-	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList {
+	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList || prev.unsafeEnd {
 		return nil, 0, false, false
 	}
 	if startsWithDefinitionListMarker(deltaRaw) {
@@ -238,7 +239,7 @@ func extendStreamingNarrativePrefixRows(
 		return nil, 0, false, false
 	}
 	deltaMeta := analyzeStreamingMarkdownChunk(deltaRaw)
-	if deltaMeta.hasLinkRefDef {
+	if deltaMeta.hasLinkRefDef || deltaMeta.unsafeStart {
 		return nil, 0, false, false
 	}
 	if observeGlamour != nil {
@@ -277,6 +278,8 @@ func extendStreamingNarrativePrefixRows(
 }
 
 type streamingMarkdownMeta struct {
+	unsafeStart           bool
+	unsafeEnd             bool
 	hasLinkRefDef         bool
 	endsWithList          bool
 	trailingBlankRows     int
@@ -418,8 +421,11 @@ func streamingMarkdownEndsInsideOpenBlock(raw string) bool {
 
 func analyzeStreamingMarkdownChunk(raw string) streamingMarkdownMeta {
 	pc := parser.NewContext()
-	doc := markdownLinkRefParser.Parse(text.NewReader([]byte(raw)), parser.WithContext(pc))
+	source := []byte(raw)
+	doc := markdownLinkRefParser.Parse(text.NewReader(source), parser.WithContext(pc))
 	meta := streamingMarkdownMeta{
+		unsafeStart:           ambiguousMarkdownSpacing(doc.FirstChild(), source),
+		unsafeEnd:             ambiguousMarkdownSpacing(doc.LastChild(), source),
 		hasLinkRefDef:         len(pc.References()) > 0,
 		endsWithUnclosedBlock: streamingMarkdownEndsInsideOpenBlock(raw),
 	}
@@ -436,6 +442,25 @@ func analyzeStreamingMarkdownChunk(raw string) streamingMarkdownMeta {
 		meta.endsWithIndentedCode = true
 	}
 	return meta
+}
+
+// Glamour can join HTML directly to adjacent text or render a blank block
+// entirely as padding. Trimming a standalone chunk loses that spacing.
+func ambiguousMarkdownSpacing(node ast.Node, source []byte) bool {
+	switch node.(type) {
+	case nil, *ast.HTMLBlock:
+		return true
+	case *ast.Heading, *ast.FencedCodeBlock, *ast.CodeBlock:
+		lines := node.Lines()
+		for i := range lines.Len() {
+			segment := lines.At(i)
+			if len(bytes.TrimSpace(segment.Value(source))) > 0 {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func containsMarkdownLinkRefDefinition(raw string) bool {

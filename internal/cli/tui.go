@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -92,7 +93,7 @@ func runTUI(
 		Commands:            tuiapp.DefaultCommands(),
 		Wizards:             tuiapp.DefaultWizards(),
 		PromptRouterFactory: controlprompt.New,
-		RenderFPS:           envInt("CAELIS_TUI_RENDER_FPS", 0),
+		RenderFPS:           tuiRenderFPS(),
 		NoAnimation:         options.NoAnimation,
 		SubagentInputs:      clients.SubagentInputs, UIPreferences: clients.UIPreferences,
 		Experimental: clients.Experimental, ExperimentalInitialize: clients.Sessions.Initialize,
@@ -143,6 +144,17 @@ func startTUIUpdateCheck(ctx context.Context, storeDir string, sender *tuiapp.Pr
 			Eligible:      manager.HintEligible(result),
 		})
 	}()
+}
+
+func tuiRenderFPS() int {
+	// A 60 Hz cap can cost a second Windows timer tick on consecutive
+	// ConPTY keystrokes. Keep the model's submission yield and renderer
+	// on the same cap, including an explicit user override.
+	fallback := 0
+	if runtime.GOOS == "windows" {
+		fallback = 120
+	}
+	return envInt("CAELIS_TUI_RENDER_FPS", fallback)
 }
 
 func tuiProgramOptions(stdin io.Reader, stdout io.Writer, ctx context.Context, fps int) []tea.ProgramOption {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -913,11 +914,6 @@ func (m *Model) handleTerminalResponseGuardKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		m.flushTerminalResponsePending()
 		return false, nil
 	}
-	if containsControlByte(text) {
-		m.clearTerminalResponsePending()
-		return true, nil
-	}
-
 	if m.terminalResponsePending != "" {
 		candidate := m.terminalResponsePending + text
 		switch terminalResponseFragmentState(candidate) {
@@ -983,13 +979,17 @@ func (m *Model) clearTerminalResponsePending() {
 	m.terminalResponsePendingSeq++
 }
 
-// containsControlByte reports whether s contains ESC (0x1B), CSI (0x9B), or OSC (0x9D).
-// These are terminal control-introducing bytes; checking bytes avoids invalid-UTF-8 lint warnings.
-func containsControlByte(s string) bool {
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
+// Accept both UTF-8 and single-byte terminal controls. Continuation bytes
+// inside printable runes such as 昛 must never introduce a CSI or OSC.
+func containsTerminalControl(s string) bool {
+	for i, r := range s {
+		switch r {
 		case 0x1b, 0x9b, 0x9d:
 			return true
+		case utf8.RuneError:
+			if s[i] == 0x9b || s[i] == 0x9d {
+				return true
+			}
 		}
 	}
 	return false
@@ -1000,7 +1000,7 @@ func terminalResponseFragmentState(text string) terminalResponseFragmentMatch {
 	if text == "" {
 		return terminalResponseNoMatch
 	}
-	if containsControlByte(text) {
+	if containsTerminalControl(text) {
 		return terminalResponseComplete
 	}
 	if isRepeatedDAZeroTail(text) {

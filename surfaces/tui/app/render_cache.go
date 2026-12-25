@@ -44,12 +44,16 @@ func (m *Model) rebuildViewportRenderCache(ctx BlockRenderContext) {
 	contextKey := viewportRenderContextKey(ctx)
 	sameContext := m.lastViewportRenderContextKey == contextKey
 	nextEntries := make([]viewportRenderEntry, 0, len(blocks))
+	m.viewportMaterialized = m.viewportMaterialized[:0]
 	for _, block := range blocks {
 		compact := compactBlocks[block.BlockID()]
 		cached, ok := oldEntries[block.BlockID()]
 		if ok && cached.compact == compact && sameContext {
 			_, dirty := m.dirtyViewportBlocks[block.BlockID()]
 			if !dirty && (!cached.materialized || cached.cacheKey == viewportEntryRenderKey(block, ctx, compact)) {
+				if cached.materialized {
+					m.viewportMaterialized = append(m.viewportMaterialized, len(nextEntries))
+				}
 				nextEntries = append(nextEntries, cached)
 				continue
 			}
@@ -69,29 +73,25 @@ func (m *Model) rebuildViewportRenderCache(ctx BlockRenderContext) {
 		})
 	}
 	m.viewportRenderEntries = nextEntries
+	m.viewportDocument = m.doc
+	m.viewportDocumentRevision = m.doc.revision
+	m.indexViewportEntries()
 }
 
 // Dirtying a previous Turn and appending a new user block can happen
 // together. Incremental updates are valid only for the same block sequence.
 func (m *Model) viewportEntryOrderMatchesDocument() bool {
-	if m == nil || m.doc == nil || len(m.viewportRenderEntries) != m.doc.Len() {
-		return false
-	}
-	for i, b := range m.doc.Blocks() {
-		if b == nil || m.viewportRenderEntries[i].blockID != b.BlockID() {
-			return false
-		}
-	}
-	return true
+	return m != nil && m.doc != nil && m.viewportDocument == m.doc &&
+		m.viewportDocumentRevision == m.doc.revision && len(m.viewportRenderEntries) == m.doc.Len()
 }
 
 func (m *Model) viewportRenderCacheMatchesDocument(ctx BlockRenderContext) bool {
 	if !m.viewportEntryOrderMatchesDocument() {
 		return false
 	}
-	for i, block := range m.doc.Blocks() {
+	for _, i := range m.viewportMaterialized {
 		entry := m.viewportRenderEntries[i]
-		if entry.materialized && entry.cacheKey != viewportEntryRenderKey(block, ctx, entry.compact) {
+		if entry.cacheKey != viewportEntryRenderKey(m.doc.Blocks()[i], ctx, entry.compact) {
 			return false
 		}
 	}
@@ -467,7 +467,7 @@ func splitACPTranscriptHeaderPrefix(plain string) (prefix string, detail string,
 func (m *Model) rebuildViewportLineCaches(ctx BlockRenderContext) {
 	// The Model owns the flattened rows. Bubbles receives a detached copy.
 	// Reserve the complete height once, including the offscreen placeholders.
-	total := m.indexViewportEntries()
+	total := m.viewportEntriesHeight()
 	styledLines := slices.Grow(m.viewportStyledLines[:0], total)
 	plainLines := slices.Grow(m.viewportPlainLines[:0], total)
 	selectionIndents := slices.Grow(m.viewportSelectionIndents[:0], total)
@@ -656,13 +656,11 @@ func viewportRenderContextKey(ctx BlockRenderContext) string {
 
 func (m *Model) viewportRenderEntryIndex(blockID string) int {
 	blockID = strings.TrimSpace(blockID)
-	if m == nil || blockID == "" {
+	if m == nil || m.doc == nil || blockID == "" {
 		return -1
 	}
-	for i := range m.viewportRenderEntries {
-		if m.viewportRenderEntries[i].blockID == blockID {
-			return i
-		}
+	if i, ok := m.doc.index[blockID]; ok && i < len(m.viewportRenderEntries) && m.viewportRenderEntries[i].blockID == blockID {
+		return i
 	}
 	return -1
 }
@@ -671,10 +669,8 @@ func (m *Model) shiftViewportEntryLineStartsAfter(changedIndex int, delta int) {
 	if m == nil {
 		return
 	}
-	for i := range m.viewportRenderEntries {
-		if i > changedIndex {
-			m.viewportRenderEntries[i].lineStart += delta
-		}
+	for i := changedIndex + 1; i < len(m.viewportRenderEntries); i++ {
+		m.viewportRenderEntries[i].lineStart += delta
 	}
 }
 

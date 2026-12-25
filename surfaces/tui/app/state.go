@@ -544,6 +544,9 @@ type Model struct {
 	scrollbarTickScheduled         bool
 	streamPlayback                 streamPlaybackMetrics
 	viewportRenderEntries          []viewportRenderEntry
+	viewportDocument               *Document
+	viewportDocumentRevision       uint64
+	viewportMaterialized           []int
 	lastViewportRenderContextKey   string
 	lastViewportRenderHeight       int
 	dirtyViewportBlocks            map[string]struct{}

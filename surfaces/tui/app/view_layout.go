@@ -144,11 +144,8 @@ func (m *Model) markPulseDirtyViewportBlocks() bool {
 		return false
 	}
 	marked := false
-	for i := range m.viewportRenderEntries {
+	for _, i := range m.viewportMaterialized {
 		entry := &m.viewportRenderEntries[i]
-		if !entry.materialized {
-			continue
-		}
 		switch block := m.doc.Find(entry.blockID).(type) {
 		case *MainACPTurnBlock:
 			if acpTranscriptEventsHaveRunningTool(block.Events) {
