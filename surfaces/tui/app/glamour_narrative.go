@@ -25,7 +25,8 @@ const narrativeBlockquoteRail = "│ "
 // the caller should fall back to the last compatible rendered prefix plus raw
 // source text for the remaining suffix.
 func glamourRenderNarrative(raw string, width int, theme tuikit.Theme, roleStyle tuikit.LineStyle) string {
-	return glamourRenderNarrativeWithThemeKey(raw, width, theme, themeRenderCacheKey(theme), roleStyle)
+	rendered := glamourRenderNarrativeWithThemeKey(raw, width, theme, themeRenderCacheKey(theme), roleStyle)
+	return strings.TrimRight(rendered, "\n")
 }
 
 func glamourRenderNarrativeWithThemeKey(raw string, width int, theme tuikit.Theme, themeKey string, roleStyle tuikit.LineStyle) string {
@@ -43,8 +44,7 @@ func glamourRenderNarrativeWithThemeKey(raw string, width int, theme tuikit.Them
 	if err != nil {
 		return ""
 	}
-	// Glamour appends trailing newlines; trim them.
-	return strings.TrimRight(rendered, "\n")
+	return rendered
 }
 
 // glamourNarrativeRows renders a finalized narrative block into RenderedRows
@@ -55,34 +55,43 @@ func glamourNarrativeRows(blockID, raw, rolePrefix string, roleStyle tuikit.Line
 	return glamourNarrativeRowsWithThemeKey(blockID, raw, rolePrefix, roleStyle, width, theme, themeRenderCacheKey(theme))
 }
 
+func narrativeWrapWidth(width int, rolePrefix string) int {
+	return maxInt(1, width-maxInt(graphemeWidth(rolePrefix), 0))
+}
+
 func glamourNarrativeRowsWithThemeKey(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme, themeKey string) []RenderedRow {
-	// Compute available width after accounting for the role prefix.
-	prefixWidth := maxInt(graphemeWidth(rolePrefix), 0)
-	glamourWidth := maxInt(1, width-prefixWidth)
-	return glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix, roleStyle, glamourWidth, theme, themeKey)
+	glamourWidth := narrativeWrapWidth(width, rolePrefix)
+	rows, _ := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix, roleStyle, glamourWidth, theme, themeKey)
+	return rows
 }
 
 func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, wrapWidth int, theme tuikit.Theme) []RenderedRow {
-	return glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix, roleStyle, wrapWidth, theme, themeRenderCacheKey(theme))
+	rows, _ := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix, roleStyle, wrapWidth, theme, themeRenderCacheKey(theme))
+	return rows
 }
 
-func glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, wrapWidth int, theme tuikit.Theme, themeKey string) []RenderedRow {
+// Return the blank rows hidden at EOF as well as the visible rows. A list's
+// final nested block can leave spacing that becomes visible on the next append.
+func glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, wrapWidth int, theme tuikit.Theme, themeKey string) ([]RenderedRow, int) {
 	rendered := glamourRenderNarrativeWithThemeKey(raw, wrapWidth, theme, themeKey, roleStyle)
 	if rendered == "" {
-		return nil
+		return nil, 0
 	}
 
-	styledLines := splitStyledPhysicalLines(rendered)
+	// Exclude the line terminator when counting trailing blank rows.
+	styledLines := splitStyledPhysicalLines(strings.TrimSuffix(rendered, "\n"))
 
 	// Trim leading/trailing blank lines that glamour may add.
 	for len(styledLines) > 0 && strings.TrimSpace(tuikit.SanitizeLogText(styledLines[0])) == "" {
 		styledLines = styledLines[1:]
 	}
+	trailingBlankRows := 0
 	for len(styledLines) > 0 && strings.TrimSpace(tuikit.SanitizeLogText(styledLines[len(styledLines)-1])) == "" {
 		styledLines = styledLines[:len(styledLines)-1]
+		trailingBlankRows++
 	}
 	if len(styledLines) == 0 {
-		return nil
+		return nil, 0
 	}
 
 	rows := make([]RenderedRow, 0, len(styledLines))
@@ -118,7 +127,7 @@ func glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix strin
 		}
 	}
 
-	return rows
+	return rows, trailingBlankRows
 }
 
 func trimStyledTrailingPadding(styled string) string {

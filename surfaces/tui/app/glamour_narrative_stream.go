@@ -154,11 +154,13 @@ func cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(streamKey, blockID, st
 	if observeGlamour != nil {
 		observeGlamour()
 	}
-	rows := glamourNarrativeRowsWithThemeKey(blockID, stableRaw, rolePrefix, roleStyle, width, theme, themeKey)
+	wrapWidth := narrativeWrapWidth(width, rolePrefix)
+	rows, trailing := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, stableRaw, rolePrefix, roleStyle, wrapWidth, theme, themeKey)
 	if len(rows) == 0 {
 		return nil, 1, false
 	}
 	meta := analyzeStreamingMarkdownChunk(stableRaw)
+	meta.trailingBlankRows = trailing
 	storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
 		blockID:               blockID,
 		width:                 width,
@@ -223,7 +225,7 @@ func extendStreamingNarrativePrefixRows(
 		})
 		return prev.renderedRows, 0, true, true
 	}
-	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList || prev.endsWithComplexList {
+	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList {
 		return nil, 0, false, false
 	}
 	if startsWithDefinitionListMarker(deltaRaw) {
@@ -242,22 +244,24 @@ func extendStreamingNarrativePrefixRows(
 	if observeGlamour != nil {
 		observeGlamour()
 	}
-	prefixWidth := maxInt(graphemeWidth(rolePrefix), 0)
-	glamourWidth := maxInt(1, width-prefixWidth)
-	deltaRows := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, deltaRaw, "", roleStyle, glamourWidth, theme, themeKey)
+	glamourWidth := narrativeWrapWidth(width, rolePrefix)
+	deltaRows, trailing := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, deltaRaw, "", roleStyle, glamourWidth, theme, themeKey)
 	if len(deltaRows) == 0 {
 		return nil, 0, false, false
 	}
-	rows := make([]RenderedRow, 0, len(prev.renderedRows)+1+len(deltaRows))
+	// Preserve the list's actual trailing layout in addition to the normal
+	// block separator. A later plain item can consume all nested block spacing.
+	separators := 1
+	if prev.endsWithList {
+		separators += prev.trailingBlankRows
+	}
+	rows := make([]RenderedRow, 0, len(prev.renderedRows)+separators+len(deltaRows))
 	rows = append(rows, prev.renderedRows...)
-	rows = append(rows, RenderedRow{
-		Styled:     "",
-		Plain:      "",
-		BlockID:    blockID,
-		PreWrapped: true,
-	})
+	for range separators {
+		rows = append(rows, RenderedRow{BlockID: blockID, PreWrapped: true})
+	}
 	rows = append(rows, deltaRows...)
-	deltaMeta.hasLinkRefDef = false
+	deltaMeta.trailingBlankRows = trailing
 	storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
 		blockID:               blockID,
 		width:                 width,
@@ -275,7 +279,7 @@ func extendStreamingNarrativePrefixRows(
 type streamingMarkdownMeta struct {
 	hasLinkRefDef         bool
 	endsWithList          bool
-	endsWithComplexList   bool
+	trailingBlankRows     int
 	endsWithDefList       bool
 	endsWithIndentedCode  bool
 	endsWithUnclosedBlock bool
@@ -423,42 +427,15 @@ func analyzeStreamingMarkdownChunk(raw string) streamingMarkdownMeta {
 	if last == nil {
 		return meta
 	}
-	switch typed := last.(type) {
+	switch last.(type) {
 	case *ast.List:
 		meta.endsWithList = true
-		meta.endsWithComplexList = astListHasComplexBlock(typed)
 	case *extast.DefinitionList:
 		meta.endsWithDefList = true
 	case *ast.CodeBlock:
 		meta.endsWithIndentedCode = true
 	}
 	return meta
-}
-
-// astListHasComplexBlock reports whether root contains any block node beyond
-// plain list-item text (TextBlock / Paragraph), such as a nested list,
-// blockquote, table, heading, code block, thematic break, or definition list.
-// Glamour emits extra trailing spacing for those blocks that gets trimmed at
-// EOF when rendered standalone, so incremental concatenation would drop a blank
-// line before the following block.
-func astListHasComplexBlock(root *ast.List) bool {
-	complex := false
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering || node == root {
-			return ast.WalkContinue, nil
-		}
-		switch node.(type) {
-		case *ast.ListItem, *ast.TextBlock, *ast.Paragraph:
-			return ast.WalkContinue, nil
-		default:
-			if node.Type() == ast.TypeBlock {
-				complex = true
-				return ast.WalkStop, nil
-			}
-			return ast.WalkContinue, nil
-		}
-	})
-	return complex
 }
 
 func containsMarkdownLinkRefDefinition(raw string) bool {

@@ -496,6 +496,10 @@ func TestStreamingMarkdownIncrementalPrefixMatchesFreshRenderAcrossConstructs(t 
 		{"olist", "1. first\n2. second\n\n"},
 		{"task", "- [x] done\n- [ ] todo\n\n"},
 		{"quote", "> quoted text\n\n"},
+		{"list_quote", "- one\n\n  > quoted text\n\n"},
+		{"list_fence", "- one\n\n  ~~~text\n  code\n  ~~~\n\n"},
+		{"list_plain_end", "- one\n\n  > quoted text\n\n- two\n\n"},
+		{"list_nested", "- one\n  - two\n    - three\n\n"},
 		{"table", "| Col1 | Col2 |\n|---|---|\n| a | b |\n\n"},
 		{"hr", "---\n\n"},
 	}
@@ -1127,19 +1131,19 @@ func TestProductionStreamingMarkdownLeadingSpaceParagraphsPromoteIncrementally(t
 	glamourStreamingCache.Lock()
 	entry := glamourStreamingCache.entries[key]
 	glamourStreamingCache.Unlock()
-	if entry.endsWithList || entry.endsWithComplexList || entry.endsWithDefList || entry.endsWithIndentedCode || entry.endsWithUnclosedBlock {
+	if entry.endsWithList || entry.trailingBlankRows != 0 || entry.endsWithDefList || entry.endsWithIndentedCode || entry.endsWithUnclosedBlock {
 		t.Fatalf("leading-space ordinary paragraphs set conservative fallback flags: %#v", entry.streamingMarkdownMeta)
 	}
 
 	// Verify simple tight lists keep incremental reuse when followed by an
-	// ordinary paragraph (only complex list containers fall back).
+	// ordinary paragraph without adding any extra spacing.
 	tightKey := "tight-list-keeps-incremental"
 	_, _, _ = cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(tightKey, "blk", "- one\n- two\n\n", "· ", tuikit.LineStyleAssistant, 104, theme, themeKey, nil)
 	glamourStreamingCache.Lock()
 	tightEntry := glamourStreamingCache.entries[tightKey]
 	glamourStreamingCache.Unlock()
-	if !tightEntry.endsWithList || tightEntry.endsWithComplexList {
-		t.Fatalf("simple tight list meta = %#v, want endsWithList=true endsWithComplexList=false", tightEntry.streamingMarkdownMeta)
+	if !tightEntry.endsWithList || tightEntry.trailingBlankRows != 0 {
+		t.Fatalf("simple tight list meta = %#v, want endsWithList=true trailingBlankRows=0", tightEntry.streamingMarkdownMeta)
 	}
 }
 
@@ -1253,6 +1257,44 @@ func TestProductionStreamingMarkdownComplexListContainersMatchFullPrefixView(t *
 			if gotView != wantView {
 				t.Fatalf("batched View() diverged from full prefix:\n--- got ---\n%s\n--- want ---\n%s",
 					ansi.Strip(gotView), ansi.Strip(wantView))
+			}
+		})
+	}
+}
+
+func TestStreamingMarkdownAlternatingComplexListsReusePrefix(t *testing.T) {
+	const width = 72
+	theme := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	themeKey := themeRenderCacheKey(theme)
+	for _, tc := range []struct{ name, nested string }{
+		{"quote", "  > quote"},
+		{"fence", "  ~~~text\n  code\n  ~~~"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearGlamourCache()
+			const prefix = "· "
+			raw := "Earlier **stable** paragraph.\n\n"
+			render := func() []RenderedRow {
+				rows, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(t.Name(), "blk", raw, prefix, tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+				return rows
+			}
+			render()
+			for i := range 6 {
+				for _, chunk := range []string{fmt.Sprintf("- item %d\n\n%s\n\n", i, tc.nested), fmt.Sprintf("Outside paragraph %d.\n\n", i)} {
+					raw += chunk
+					got := render()
+					// Inspect the actual render input before the full-render oracle
+					// populates its own cache entry for this prefix.
+					wrapWidth := width - graphemeWidth(prefix)
+					if _, full := defaultGlamourOutputCache.lookup(raw, wrapWidth, themeKey, tuikit.LineStyleAssistant); full {
+						t.Fatalf("rendered all %d bytes after appending %q", len(raw), chunk)
+					}
+					if _, delta := defaultGlamourOutputCache.lookup(chunk, wrapWidth, themeKey, tuikit.LineStyleAssistant); !delta {
+						t.Fatalf("missing incremental render for %q", chunk)
+					}
+					want := glamourNarrativeRowsWithThemeKey("blk", raw, prefix, tuikit.LineStyleAssistant, width, theme, themeKey)
+					assertRenderedRowsVisuallyEqual(t, width, got, want)
+				}
 			}
 		})
 	}
