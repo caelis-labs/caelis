@@ -10,8 +10,8 @@ import (
 
 const geminiGoogleSearchToolName = "google_search"
 const geminiReplayProvider = "gemini"
-const geminiReplayKindServerToolCall = "server_tool_call"
-const geminiReplayKindServerToolResponse = "server_tool_response"
+const geminiReplayKindServerToolCall = model.ReplayKindGeminiServerToolCall
+const geminiReplayKindServerToolResponse = model.ReplayKindGeminiServerToolResponse
 const geminiProviderDetailPart = "part"
 
 var geminiGoogleSearchMatcher = providerExecutedToolMatcher{

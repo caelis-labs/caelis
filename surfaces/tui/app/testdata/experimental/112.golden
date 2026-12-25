@@ -5,6 +5,5 @@
    Current Runtime: all off.
 
    > [x] Async compact    Prepare a context checkpoint in the background.
-     [ ] Idle compact     Compact completed context while idle.
 
    ↑↓ move   Space toggle   Esc discard and close                                [Save ↵]

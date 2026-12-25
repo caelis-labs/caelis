@@ -54,7 +54,6 @@ type runtimeHostAuthorities struct {
 	guardianScreens         *slog.Logger
 	configMigration         configstore.MigrationReport
 	fenceOwnerID            string
-	idleGeneration          chan struct{}
 	taskStore               task.Store
 	taskOutput              task.OutputBinder
 	taskOutputLifecycle     taskOutputLifecycle

@@ -190,6 +190,29 @@ type ReplayMeta struct {
 	Token    string `json:"token,omitempty"`
 }
 
+// Replay kinds for provider-executed tool blocks carried in ReasoningPart.Replay.
+// Provider adapters and compaction projection share these definitions.
+const (
+	ReplayKindAnthropicServerToolUse       = "server_tool_use"
+	ReplayKindAnthropicWebSearchToolResult = "web_search_tool_result"
+	ReplayKindGeminiServerToolCall         = "server_tool_call"
+	ReplayKindGeminiServerToolResponse     = "server_tool_response"
+)
+
+// IsServerToolReplayKind reports whether kind identifies a provider-executed
+// tool replay block that must be preserved when stripping stale reasoning.
+func IsServerToolReplayKind(kind string) bool {
+	switch strings.TrimSpace(kind) {
+	case ReplayKindAnthropicServerToolUse,
+		ReplayKindAnthropicWebSearchToolResult,
+		ReplayKindGeminiServerToolCall,
+		ReplayKindGeminiServerToolResponse:
+		return true
+	default:
+		return false
+	}
+}
+
 // MessageOrigin records provider/model metadata about one message.
 type MessageOrigin struct {
 	Provider        string `json:"provider,omitempty"`

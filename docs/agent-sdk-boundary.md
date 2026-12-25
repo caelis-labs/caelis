@@ -611,7 +611,7 @@ Summary contract 1 remains readable; unsupported event or checkpoint versions
 fail closed. Context replacement may increase the model view within its budget;
 it does not relax the smaller-prefix and ordered-tail rules for compaction.
 
-Candidate readiness is not a commit. Synchronous, async and idle paths use the
+Candidate readiness is not a commit. Synchronous and async paths use the
 same guarded checkpoint writer, with revision CAS and original-ID readback after
 an uncertain write. Only the confirmed canonical compact event changes model
 context. Compaction does not retire MCP tools or synchronize an exposure registry.
@@ -626,62 +626,50 @@ An async candidate stays inside its originating Turn. A nested Turn can inherit
 cancellation, but never owns or drains the parent candidate, including when
 speculation is disabled in the nested Turn. Stop, Turn completion and
 synchronous recovery drain the owning Turn's candidate before Runner completion.
-At a pre-dispatch hard watermark, a matching in-flight candidate gets up to one
-second to finish. This also applies before a local overflow rejection when a
-correction follows large tool results. Only a validated, committed checkpoint
-causes a rebuild. The assembled request must still fit the effective input
-budget before dispatch.
+At a pre-dispatch hard watermark, a matching in-flight candidate is waited on
+with a cancelable, bounded wait capped at 15 seconds by default (or a shorter
+`Async.GenerationTimeout`, provider request timeout, or remaining candidate
+deadline) so a healthy candidate is reused instead of triggering duplicate
+synchronous generation, while keeping background generation timeouts independent
+of foreground `Async.FallbackTimeout`. This also applies before a local overflow
+rejection when a correction follows large tool results. Only a validated,
+committed checkpoint causes a rebuild. The assembled request must still fit the
+effective input budget before dispatch.
 An unsuccessful or expired candidate is cancelled and drained before fallback.
+At normal Turn completion, an already-finished candidate may be adopted
+non-blockingly under the owning Turn's original fence and notified through the
+live event stream without waiting on in-flight work or creating a second
+background lifecycle; any still-running candidate is cancelled and drained before
+canonical final reply commit.
+When projecting history after a summary checkpoint, events recorded between the
+checkpoint's covered sequence and the checkpoint event itself retain visible
+text, tool pairs, required tool signatures, and provider server-tool replay
+blocks while omitting stale pre-checkpoint reasoning and encrypted replay tokens;
+persisted records remain unmodified and post-checkpoint reasoning is preserved.
 The Host retains its work reference and fence through completion. Dynamic
 model snapshot leases are retained until drain. A provider that ignores
 cancellation delays completion rather than accessing released resources.
 Foreground recovery bounds each actual model generation at 600 seconds by
 default through `Async.FallbackTimeout`; retry waiting does not consume the next
 generation budget. Speculative candidates retain a finite 600-second owner
-deadline through `Async.GenerationTimeout`. Idle candidates use the shared
-generation allowance, shortened by the original Store window, and retain their
-two-attempt limit. Successful independent cycles have no
+deadline through `Async.GenerationTimeout`. Successful independent cycles have no
 Turn-wide quota; the existing durable-progress check stops empty recovery. A ready checkpoint restarts
 request assembly from durable truth, so the ordinary budget gate checks the full
 summary plus tail and current tool definitions before dispatch. Background usage
 receipts never become the foreground context gauge. Uncommitted candidates are
-memory-only and are not resumed or inherited by a fork.
+memory-only and are not resumed or inherited by a fork. Request-only
+`model.Request.Source` is excluded from provider JSON.
 
-Idle compaction has an independent default-off configuration. The Host consumes
-an eligible completed request at fence release and owns its one-shot timer and
-work reference; the SDK owns source validation, generation and shared adoption.
-Idle work acquires an independent resolver lease and admits requests by JobID,
-without carrying a completed Turn's admission closure or attributing usage to it.
-The dispatch prefix remains immutable. Exactly one canonical final answer may
-extend the summarized source; unrelated appends cannot be silently incorporated.
-Request-only `model.Request.Source` is excluded from provider JSON.
-
-Session owns checkpoint coverage encoding and validates the frozen handoff proof;
-Runtime retains prompt projection and raw-tail selection. The narrow
-`IdleCompactionStore` atomically issues a 180-second window with fence release,
-then a two-second grant for one fixed checkpoint. Store validation checks the
-source stamp, epoch, coverage, fixed payload and revision at the actual commit
-point. This capability cannot authorize arbitrary transcript/state writes or
-survive foreground acquisition. Unknown writes are read back by original identity.
-
-`IdleCompactionState.Invalidate` clears an existing window and advances its
-epoch. Stores that persist conditionally must save this change even though
-`Window` is now nil. Compare `Epoch` before and after invalidation. Older v2
-records with a revoked window still deny the grant. Pending attempt receipts
-remain independently recoverable.
+Historical v2 rollout documents may contain `idle_compaction` metadata from
+earlier builds. Ordinary Store mutations call `IdleCompactionState.Invalidate`
+to clear any historical window and advance `Epoch` without dropping pending
+accounting records. At Host startup, the exclusive
+`PriorHostCompactionReceiptRecovery` capability settles any remaining sealed or
+unsealed prior-Host compaction receipts into journal events without replaying
+provider requests; ordinary Store callers cannot declare a Host dead.
 
 The Anthropic adapter disables SDK-internal retries; Core owns each attempt so
-admission, timing, receipts and idle attempt limits cannot be bypassed.
-
-`CompactionReceiptStore` reserves bounded per-Session accounting before dispatch,
-seals a terminal payload and appends only a Store-constructed journal receipt.
-Receipt settlement survives foreground revocation and never grants checkpoint
-authority. A rejected start-hook reservation is cancelled without inventing an
-attempt. An exclusive prior-Host capability can recover sealed receipts or mark
-unsealed prior attempts unknown; ordinary Store callers cannot declare a Host
-dead. Shutdown retains dependencies if producer drain or settlement is incomplete.
-See [experimental features](experimental-features.md) for eligibility and cache
-assumptions; these timing constants are not provider-hit or cost evidence.
+admission, timing and receipts cannot be bypassed.
 
 Historical responses without a matching receipt remain readable until the supported
 upgrade floor requires receipts; equal token values alone never prove duplicate calls.

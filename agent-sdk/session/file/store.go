@@ -170,7 +170,7 @@ func (s *Store) prepareAppendTransactionForDocument(
 ) (persistedDocument, session.PreparedAppendTransaction, error) {
 	knownExistingEvents := req.ExistingEvents
 	if knownExistingEvents != nil {
-		// Recovery and idle compaction already hold the full locked history.
+		// Recovery paths already hold the full locked history.
 		var index storetx.Index[*session.Event]
 		for _, e := range knownExistingEvents {
 			index.Add(e, e)

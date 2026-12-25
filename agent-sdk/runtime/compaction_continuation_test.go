@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	agent "github.com/caelis-labs/caelis/agent-sdk"
@@ -247,33 +248,37 @@ func TestCompactionKeepsMailOutsideSampledRequest(t *testing.T) {
 }
 
 func TestAsyncCompactionWatermarkWaitFallsBack(t *testing.T) {
-	h := newAsyncHarness(t, "")
-	run := h.run(t)
-	next := h.startCandidate(t)
-	job := next.scope.job
-	second := asyncToolResponse("second")
-	second.response.Usage = model.Usage{Reported: true, PromptTokens: 9600, TotalTokens: 9600}
-	h.llm.responses <- second
-	receiveSnapshotValue(t, h.secondTool)
-	close(h.releaseSecond)
-	// The speculative generator is still blocked. Only a new synchronous
-	// request can appear on this channel after its bounded wait and drain.
-	fallback := receiveSnapshotValue(t, h.llm.background)
-	if msgs := fallback.request.Messages; msgs[len(msgs)-1].TextContent() != syncCompactionPrompt {
-		t.Fatal("expected foreground recovery")
-	}
-	receiveSnapshotValue(t, job.done)
-	if !errors.Is(job.err, context.Canceled) {
-		t.Fatalf("speculative generation ended with %v", job.err)
-	}
-	h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 2100)
-	receiveSnapshotValue(t, h.llm.foreground)
-	h.llm.responses <- asyncTextResponse("done", 500)
-	if err := run.Handle.WaitCompletion(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	_, data, _ := compact.LatestCompactEvent(h.load(t).Events)
-	if data.Revision != 1 || data.Trigger != "model_request_context_limit" {
-		t.Fatalf("unexpected fallback checkpoint: %+v", data)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newAsyncHarness(t, "")
+		run := h.run(t)
+		next := h.startCandidate(t)
+		job := next.scope.job
+		second := asyncToolResponse("second")
+		second.response.Usage = model.Usage{Reported: true, PromptTokens: 9600, TotalTokens: 9600}
+		h.llm.responses <- second
+		receiveSnapshotValue(t, h.secondTool)
+		close(h.releaseSecond)
+		// Advance virtual time past the 15s default hard-watermark wait cap while
+		// the speculative generator remains blocked.
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		fallback := receiveSnapshotValue(t, h.llm.background)
+		if msgs := fallback.request.Messages; msgs[len(msgs)-1].TextContent() != syncCompactionPrompt {
+			t.Fatal("expected foreground recovery")
+		}
+		receiveSnapshotValue(t, job.done)
+		if !errors.Is(job.err, context.Canceled) {
+			t.Fatalf("speculative generation ended with %v", job.err)
+		}
+		h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 2100)
+		receiveSnapshotValue(t, h.llm.foreground)
+		h.llm.responses <- asyncTextResponse("done", 500)
+		if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		_, data, _ := compact.LatestCompactEvent(h.load(t).Events)
+		if data.Revision != 1 || data.Trigger != "model_request_context_limit" {
+			t.Fatalf("unexpected fallback checkpoint: %+v", data)
+		}
+	})
 }

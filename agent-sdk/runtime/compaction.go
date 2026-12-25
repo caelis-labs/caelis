@@ -15,9 +15,7 @@ import (
 // CompactionConfig controls codex-style checkpoint compaction.
 type CompactionConfig struct {
 	// Async opts into turn-scoped speculative compaction. The zero value is off.
-	Async AsyncCompactionConfig
-	// Idle opts into Host-coordinated compaction after successful Turn completion.
-	Idle                        IdleCompactionConfig
+	Async                       AsyncCompactionConfig
 	Enabled                     bool
 	WatermarkRatio              float64
 	ForceWatermarkRatio         float64
@@ -194,11 +192,7 @@ func (c *codexStyleCompactor) compact(ctx context.Context, req compact.Request, 
 		limit = len(compact.EventsAfterLatestCompact(source.Events))
 	}
 	covered := compact.EventsAfterLatestCompact(source.Events)
-	var retained []*session.Event
-	// Idle handoff already verifies the completed foreground dispatch and answer.
-	if req.Coverage == nil || trigger != "idle_candidate" {
-		retained = retainedCompactionInputs(source.Events, lifecycleScopeFromContext(ctx).turnID)
-	}
+	retained := retainedCompactionInputs(source.Events, lifecycleScopeFromContext(ctx).turnID)
 	var retainedIDs []string
 	for _, input := range retained {
 		retainedIDs = append(retainedIDs, input.ID)

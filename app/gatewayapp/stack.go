@@ -410,15 +410,11 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		sessionStore = sessionfile.NewStore(sessionStoreConfig)
 	}
 	sessions := sessionStore
-	idleGeneration := make(chan struct{}, 1)
 	recoveryCtx, recoveryCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	recoveryErr := recoverIdleCompactionAccounting(recoveryCtx, sessions, priorHostFenceCapability, fenceOwnerID)
+	recoveryErr := recoverCompactionReceipts(recoveryCtx, sessions, priorHostFenceCapability, fenceOwnerID)
 	recoveryCancel()
-	if recoveryErr != nil {
-		idleGeneration = nil
-		if runtimeDiagnostics != nil {
-			runtimeDiagnostics.Warn("idle compaction paused after accounting recovery failed", "error", recoveryErr)
-		}
+	if recoveryErr != nil && runtimeDiagnostics != nil {
+		runtimeDiagnostics.Warn("prior-host compaction receipt recovery failed", "error", recoveryErr)
 	}
 	taskStore := sessionfile.NewTaskStore(sessionStore)
 	var priorHostFences appserver.PriorHostFenceReplacer
@@ -569,7 +565,6 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 				guardianScreens:         newGuardianScreenLogger(storeDir),
 				configMigration:         configStore.MigrationReport(),
 				fenceOwnerID:            fenceOwnerID,
-				idleGeneration:          idleGeneration,
 				taskStore:               taskStore,
 				streamSpool:             controlSpool,
 				controlFeeds:            controlFeeds,
@@ -867,16 +862,7 @@ func (s *runtimeComposition) closeWorkspaceResources() error {
 	}
 	s.workspaceCloseMu.Lock()
 	defer s.workspaceCloseMu.Unlock()
-	if s.idleCompaction != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := s.idleCompaction.drain(ctx)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("idle compaction dependencies retained: %w", err)
-		}
-	}
 	if s.engine != nil {
-		s.engine.DiscardIdleCompactionSources()
 		if err := s.engine.ReleaseCodeModeEnvironments(); err != nil {
 			return err
 		}

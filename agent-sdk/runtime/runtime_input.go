@@ -230,6 +230,7 @@ func (r *Runtime) appendInputEvents(ctx context.Context, ref session.SessionRef,
 // with the producing Runtime, without exposing a Session writer to the Agent.
 type localInputContext struct {
 	agent.Context
+	runtime       *Runtime
 	runner        *runner
 	contextSource func() (hook.ContextSource, error)
 	contextEdit   func(string, string, hook.ContextEdit, func(context.Context) (func(), error)) ([]*session.Event, error)
@@ -242,7 +243,7 @@ func (c *localInputContext) DrainFinalSubmissions() ([]agent.Submission, error) 
 		return c.runner.drainSubmissions(), nil
 	}
 	if scope := asyncScope(c.Context); scope != nil {
-		if err := scope.drain(); err != nil {
+		if err := scope.drainInFlight(c.runtime); err != nil {
 			return nil, err
 		}
 	}

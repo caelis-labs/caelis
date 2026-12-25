@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -627,7 +628,11 @@ func TestAsyncCompactionDefaultOffAndThresholds(t *testing.T) {
 func TestAsyncCompactionPendingHardGateCancelsThenFallsBack(t *testing.T) {
 	t.Parallel()
 	t.Run("provider rejection", func(t *testing.T) { testPendingHardGate(t, 1000, true) })
-	t.Run("assembled over budget", func(t *testing.T) { testPendingHardGate(t, 2800, false) })
+	t.Run("assembled over budget", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			testPendingHardGate(t, 2800, false)
+		})
+	})
 }
 
 func testPendingHardGate(t *testing.T, repeats int, reject bool) {
@@ -646,6 +651,9 @@ func testPendingHardGate(t *testing.T, repeats int, reject bool) {
 		// This request fits locally. Exercise an independent provider rejection.
 		receiveSnapshotValue(t, h.llm.foreground)
 		h.llm.responses <- snapshotResponse{err: &model.ContextOverflowError{Cause: errors.New("fixture overflow")}}
+	} else {
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
 	}
 	receiveSnapshotValue(t, job.done)
 	if !errors.Is(job.err, context.Canceled) {
@@ -892,7 +900,7 @@ func TestAsyncCompactionRejectsLostFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := &autoCompactGatedLLM{runtime: h.rt, inner: h.llm, sessionRef: h.active.SessionRef}
-	if adopted, err := h.rt.adoptAsyncCompaction(h.ctx, l, next.scope.job); adopted != nil || !errors.Is(err, session.ErrFenceConflict) {
+	if adopted, err := h.rt.adoptAsyncCompaction(h.ctx, l, next.scope.job, "pre_dispatch"); adopted != nil || !errors.Is(err, session.ErrFenceConflict) {
 		t.Fatalf("adopted=%v error=%v", adopted, err)
 	}
 	h.llm.responses <- asyncTextResponse("done", 500)
@@ -1018,7 +1026,7 @@ func TestAsyncCompactionCoverageContractCannotAdvanceOrRegress(t *testing.T) {
 		changed := data
 		mutation(&changed)
 		next.scope.job.result.CompactEvent = buildCompactEvent(h.active, asyncFixtureSummary, changed)
-		if adopted, err := h.rt.adoptAsyncCompaction(h.ctx, l, next.scope.job); adopted != nil || err != nil {
+		if adopted, err := h.rt.adoptAsyncCompaction(h.ctx, l, next.scope.job, "pre_dispatch"); adopted != nil || err != nil {
 			t.Fatalf("bad coverage adopted=%v err=%v", adopted, err)
 		}
 	}

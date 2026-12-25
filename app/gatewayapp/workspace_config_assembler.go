@@ -29,11 +29,9 @@ type workspaceConfigAssembler struct {
 }
 
 type sessionRuntimeActivity struct {
-	retainWork     func(session.SessionRef) func()
-	retainIdleWork func(session.SessionRef) (func(), bool)
-	idleQuiet      func(context.Context, session.SessionRef) (bool, error)
-	taskChanged    func(session.SessionRef)
-	taskCommitted  func(*task.Entry)
+	retainWork    func(session.SessionRef) func()
+	taskChanged   func(session.SessionRef)
+	taskCommitted func(*task.Entry)
 }
 
 func newWorkspaceConfigAssembler(deps sessionRuntimeAssemblyDeps) (*workspaceConfigAssembler, error) {
@@ -91,6 +89,12 @@ func (a *workspaceConfigAssembler) activate(ctx context.Context, active session.
 	process := deps.processConfig.snapshot()
 	runtimeConfig := process.runtime
 	runtimeConfig.Experimental = experimental.Complete(doc.Experimental)
+	// Async compaction currently applies only to main Sessions (including
+	// explicit-profile and explicit-model main Sessions). Subagents and
+	// system-managed Sessions keep synchronous fallback compaction.
+	if binding.Child != nil || sessionvisibility.IsSystemManagedSession(active) {
+		runtimeConfig.Experimental[experimental.AsyncCompact] = false
+	}
 	sandboxConfig := sandboxpolicy.MergeConfig(doc.Sandbox, process.sandboxOverride)
 	explicit := binding.SessionID != ""
 	if explicit {
@@ -134,12 +138,11 @@ func (a *workspaceConfigAssembler) activate(ctx context.Context, active session.
 				childControlURL:       process.childControlURL,
 				childControlTokenFile: process.childControlTokenFile,
 			},
-			placementCache:    placement,
-			activeRuntime:     runtimeConfig,
-			sandbox:           sandboxConfig,
-			executionConfig:   sandbox.CloneExecutionConfig(active.ExecutionConfig),
-			retainRuntimeWork: activity.retainWork,
-			retainIdleWork:    activity.retainIdleWork, idleQuiet: activity.idleQuiet,
+			placementCache:     placement,
+			activeRuntime:      runtimeConfig,
+			sandbox:            sandboxConfig,
+			executionConfig:    sandbox.CloneExecutionConfig(active.ExecutionConfig),
+			retainRuntimeWork:  activity.retainWork,
 			runtimeTaskChanged: activity.taskChanged,
 			taskCommitted:      activity.taskCommitted,
 		},

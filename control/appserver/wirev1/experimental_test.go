@@ -75,10 +75,10 @@ func TestExperimentalCatalogMatchesWireProperties(t *testing.T) {
 	}
 	properties := spec.Components.Schemas["ExperimentalValues"].Properties
 	definitions := experimental.Definitions()
-	if len(properties) != len(definitions)+2 {
+	if len(properties) != len(definitions)+3 {
 		t.Fatal("wire and catalog feature sets differ")
 	}
-	for _, id := range []string{experimental.MCPRefresh, experimental.ToolRetirement} {
+	for _, id := range []string{experimental.IdleCompact, experimental.MCPRefresh, experimental.ToolRetirement} {
 		property := properties[id]
 		if property.Type != "boolean" || !property.Deprecated || !strings.Contains(property.Description, "ignored") {
 			t.Fatalf("legacy property %q = %+v", id, property)

@@ -6,13 +6,20 @@ import (
 	anthropic "github.com/anthropics/anthropic-sdk-go"
 )
 
-// Preserve both the previous assistant's input boundary and the frozen request
-// boundary when several user messages (including a compact instruction) follow
-// it. Breakpoints belong to the encoded request, never canonical history.
-func applyAnthropicCacheBreakpoints(params *anthropic.MessageNewParams) {
+// Preserve the reusable prefix boundaries while omitting breakpoints on
+// one-shot trailing messages (such as compaction instructions appended via
+// sdkctx.RequestMessageTail). Breakpoints belong to the encoded request, never
+// canonical history.
+func applyAnthropicCacheBreakpoints(params *anthropic.MessageNewParams, prefixLen int) {
+	if prefixLen < 0 {
+		prefixLen = 0
+	}
+	if prefixLen > len(params.Messages) {
+		prefixLen = len(params.Messages)
+	}
 	var users []int
 	lastAssistant := -1
-	for i, message := range params.Messages {
+	for i, message := range params.Messages[:prefixLen] {
 		switch message.Role {
 		case anthropic.MessageParamRoleUser:
 			users = append(users, i)

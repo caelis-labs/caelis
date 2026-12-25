@@ -82,10 +82,6 @@ type Runtime struct {
 	compaction             CompactionConfig
 	compactor              compact.Engine
 	diagnostics            *slog.Logger
-	compactionRequestMu    sync.RWMutex
-	compactionRequests     map[string]compactionRequestSnapshot
-	idleCandidateMu        sync.Mutex
-	idleCandidates         map[string]*idleCompactionCandidate
 	defaultPolicyMode      string
 	sandboxPolicy          sandbox.PolicySnapshot
 	defaultApprovalMode    approval.Mode
@@ -148,8 +144,6 @@ func New(cfg Config) (*Runtime, error) {
 		clock:                    cfg.Clock,
 		compaction:               normalizeCompactionConfig(cfg.Compaction),
 		diagnostics:              cfg.Diagnostics,
-		compactionRequests:       map[string]compactionRequestSnapshot{},
-		idleCandidates:           map[string]*idleCompactionCandidate{},
 		defaultPolicyMode:        strings.TrimSpace(cfg.DefaultPolicyMode),
 		sandboxPolicy:            sandbox.ClonePolicySnapshot(cfg.SandboxPolicy),
 		defaultApprovalMode:      approval.NormalizeMode(cfg.DefaultApprovalMode),

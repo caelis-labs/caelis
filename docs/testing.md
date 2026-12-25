@@ -577,14 +577,17 @@ GOWORK=off go test -race ./agent-sdk/runtime ./agent-sdk/tool/mcp ./control/sess
 
 Catalog fixtures use loopback HTTP and cover notifications,
 pagination, failed refresh, schema replacement, disconnects and pinned handles.
-Generic asynchronous and idle compaction retain their own coverage/CAS,
-cancellation, embedding-validator and uncertain-write regressions. MCP catalog
-failure cannot block unrelated compaction.
+Async compaction retains its own coverage/CAS, wait-timeout/fallback, turn-end
+reuse, stale tail-reasoning projection, cancellation, embedding-validator and
+uncertain-write regressions. MCP catalog failure cannot block unrelated
+compaction.
 
 TUI tests render the real tool name and arguments through the standard Control
-projector. Product experimental settings tests retain independent async/idle
-choices and ignored legacy refresh/retirement configuration keys. These fixtures
-do not prove live model selection, external service availability, provider cache
-hits or billing. Real-model MCP acceptance is separately opt-in, uses an explicitly
-supplied private profile and read-only tasks, and must retain original model
-behavior and distinguish external service failures.
+projector. Product experimental settings tests verify `async_compact` scope
+(main Sessions vs. synchronous subagents/Guardian), ignored legacy
+`idle_compact`/refresh/retirement configuration keys, and startup recovery of
+pre-unification pending compaction receipts. These fixtures do not prove live
+model selection, external service availability, provider cache hits or billing.
+Real-model MCP acceptance is separately opt-in, uses an explicitly supplied
+private profile and read-only tasks, and must retain original model behavior and
+distinguish external service failures.

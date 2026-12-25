@@ -97,7 +97,7 @@ func (r *Runtime) runWithOverflowRecovery(
 	if r.compaction.Enabled && r.compaction.Async.Enabled {
 		scope := &asyncCompactScope{ctx: ctx}
 		ctx = context.WithValue(ctx, asyncCompactScopeKey{}, scope)
-		defer func() { runErr = errors.Join(runErr, scope.drain()) }()
+		defer func() { runErr = errors.Join(runErr, scope.drain(r)) }()
 	} else if asyncScope(ctx) != nil {
 		// A nested Turn inherits cancellation, not ownership of the parent's
 		// candidate. Shadow it even when this Turn does not speculate.
@@ -115,7 +115,7 @@ func (r *Runtime) runWithOverflowRecovery(
 			pendingInputs = nil
 		}
 		if err == nil {
-			return nil
+			return asyncScope(ctx).adoptCompletedAtTurnEnd(ctx, r, ref, sink)
 		}
 		var adopted *asyncCompactAdoptedError
 		if errors.As(err, &adopted) {
@@ -140,7 +140,7 @@ func (r *Runtime) runWithOverflowRecovery(
 					return noCompactionPrefix("overflow recovery limit reached")
 				}
 			}
-			if err := asyncScope(ctx).beforeRecovery(); err != nil {
+			if err := asyncScope(ctx).beforeRecovery(r); err != nil {
 				if recovery.decision.Release != nil {
 					recovery.decision.Release()
 				}
@@ -194,7 +194,7 @@ func (r *Runtime) runAttempt(
 	ctx, planResults := toolbinding.WithPlanResults(ctx)
 	var source *requestmeta.Tracker
 	trackMail := r.compaction.Enabled && (slices.ContainsFunc(invocation.PromptEvents, compactionMail) || slices.ContainsFunc(pendingInputs, compactionMail))
-	if r.compaction.Async.Enabled || r.compaction.Idle.Enabled || len(r.hooks.ModelPrepare) > 0 || trackMail {
+	if r.compaction.Async.Enabled || len(r.hooks.ModelPrepare) > 0 || trackMail {
 		ctx, source = requestmeta.WithTracker(ctx, invocation.SourceEvents, invocation.Prefix)
 	}
 	// Publish the confirmed checkpoint before appending pending input. The
@@ -233,7 +233,7 @@ func (r *Runtime) runAttempt(
 
 	var pendingCalls []*session.Event
 	pendingCount := 0
-	runCtx := &localInputContext{Context: baseCtx, runner: sink,
+	runCtx := &localInputContext{Context: baseCtx, runtime: r, runner: sink,
 		contextSource: func() (hook.ContextSource, error) { return r.contextEditSource(ctx, ref, source.Events()) },
 		contextEdit: func(logical, name string, edit hook.ContextEdit, validate func(context.Context) (func(), error)) ([]*session.Event, error) {
 			events, err := r.commitContextEdit(ctx, ref, turnID, runID, logical, name, edit, source.Events(), validate)

@@ -118,13 +118,6 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 		}
 		release := l.requestAuthority.retain()
 		defer release()
-		if adopted, err := l.adoptReadyIdleCandidate(ctx, req); err != nil {
-			yield(nil, err)
-			return
-		} else if adopted != nil {
-			yield(nil, &asyncCompactAdoptedError{checkpoint: adopted})
-			return
-		}
 		decision, err := l.runtime.autoCompactDecisionBeforeModelRequest(ctx, l.sessionRef, l.inner, req)
 		// A local budget rejection applies to this assembly. An existing
 		// candidate may already cover large tool results before a correction.
@@ -154,21 +147,12 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 			yield(nil, l.compactionRequired(decision, cause))
 			return
 		}
-		// A new assembly invalidates old completed eligibility even if admission fails.
-		l.runtime.clearCompactionRequest(l.sessionRef)
-		dispatched := req
-		ctx = model.WithInvocationStart(ctx, func(attempt context.Context, in model.Invocation, prepared *model.Request) error {
-			dispatched = model.CloneRequest(prepared)
-			l.runtime.rememberCompactionRequest(l.sessionRef, l.inner, prepared)
-			l.runtime.bindIdleCompactionAttempt(l.sessionRef, in, l.requestAuthority, lifecycleScopeFromContext(attempt).turnID)
+		ctx = model.WithInvocationStart(ctx, func(attempt context.Context, _ model.Invocation, prepared *model.Request) error {
 			_, err := l.asyncCompactionBoundary(attempt, prepared, false, true)
 			return err
 		})
-		var final *model.Response
-		failed := false
 		for event, err := range model.Generate(ctx, l.inner, req) {
 			if err != nil {
-				failed = true
 				if model.IsContextOverflow(err) {
 					yield(nil, l.compactionRequired(autoCompactDecision{
 						Kind: compactionRecoveryKindOverflow, Reason: "model_request_context_overflow",
@@ -184,20 +168,9 @@ func (l *autoCompactGatedLLM) Generate(ctx context.Context, req *model.Request) 
 					return
 				}
 			}
-			if event != nil {
-				response := event.Response
-				if response != nil && response.TurnComplete {
-					cloned := *response
-					cloned.Message = model.CloneMessage(response.Message)
-					final = &cloned
-				}
-			}
 			if !yield(event, err) {
 				return
 			}
-		}
-		if !failed && final != nil {
-			l.runtime.completeCompactionRequest(l.sessionRef, l.inner, dispatched, final)
 		}
 	}
 }

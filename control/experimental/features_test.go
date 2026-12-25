@@ -29,15 +29,15 @@ func TestValuesRejectUnknownAndNullWithoutLosingFalse(t *testing.T) {
 
 func TestCatalogOmitsLegacyFeatures(t *testing.T) {
 	definitions := Definitions()
-	if len(definitions) != 2 || definitions[0].ID != AsyncCompact || definitions[1].ID != IdleCompact {
+	if len(definitions) != 1 || definitions[0].ID != AsyncCompact {
 		t.Fatalf("catalog = %+v", definitions)
 	}
 	for _, enabled := range []bool{false, true} {
-		legacy := Values{MCPRefresh: enabled, ToolRetirement: enabled}
+		legacy := Values{IdleCompact: enabled, MCPRefresh: enabled, ToolRetirement: enabled}
 		if err := Validate(legacy); err != nil {
 			t.Fatal(err)
 		}
-		if got := Complete(legacy); !maps.Equal(got, Values{AsyncCompact: false, IdleCompact: false}) {
+		if got := Complete(legacy); !maps.Equal(got, Values{AsyncCompact: false}) {
 			t.Fatalf("complete = %v", got)
 		}
 	}

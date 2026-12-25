@@ -486,40 +486,27 @@ func TestCompactionPreparedImageSource(t *testing.T) {
 			t.Fatal("expected prepared image and omitted audio in the foreground request")
 		}
 	}
-	for _, mode := range []string{"async", "idle"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode == "idle" {
-				h, actual := completedIdleSource(t, event)
-				checkMedia(t, actual)
-				job := prepareIdleJob(t, h)
-				if !reflect.DeepEqual(job.candidate.frozen.Messages[:len(actual.Messages)], actual.Messages) {
-					t.Fatal("idle lost prepared prefix")
-				}
-				return
-			}
-			h := newAsyncHarness(t, "")
-			h.llm.imageInput = true
-			appendTestEventWithGuard(t, h, event)
-			run := h.run(t)
-			receiveSnapshotValue(t, h.llm.foreground)
-			h.llm.responses <- asyncToolResponse("first")
-			next := receiveSnapshotValue(t, h.llm.foreground)
-			checkMedia(t, next.request)
-			hash, err := requestmeta.Fingerprint(next.request.Messages)
-			if err != nil || next.request.Source == nil || next.request.Source.MessagesHash != hash || next.scope == nil || next.scope.job == nil {
-				t.Fatal("image normalization invalidated bound dispatch source")
-			}
-			background := receiveSnapshotValue(t, h.llm.background)
-			want := model.CloneRequest(next.request)
-			want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, backgroundCompactionPrompt))
-			if !reflect.DeepEqual(background.request, want) {
-				t.Fatal("summary changed prepared foreground prefix")
-			}
-			h.completeCandidate(t, next.scope)
-			h.llm.responses <- asyncTextResponse("done", 500)
-			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-		})
+	h := newAsyncHarness(t, "")
+	h.llm.imageInput = true
+	appendTestEventWithGuard(t, h, event)
+	run := h.run(t)
+	receiveSnapshotValue(t, h.llm.foreground)
+	h.llm.responses <- asyncToolResponse("first")
+	next := receiveSnapshotValue(t, h.llm.foreground)
+	checkMedia(t, next.request)
+	hash, err := requestmeta.Fingerprint(next.request.Messages)
+	if err != nil || next.request.Source == nil || next.request.Source.MessagesHash != hash || next.scope == nil || next.scope.job == nil {
+		t.Fatal("image normalization invalidated bound dispatch source")
+	}
+	background := receiveSnapshotValue(t, h.llm.background)
+	want := model.CloneRequest(next.request)
+	want.Messages = append(want.Messages, model.NewTextMessage(model.RoleUser, backgroundCompactionPrompt))
+	if !reflect.DeepEqual(background.request, want) {
+		t.Fatal("summary changed prepared foreground prefix")
+	}
+	h.completeCandidate(t, next.scope)
+	h.llm.responses <- asyncTextResponse("done", 500)
+	if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

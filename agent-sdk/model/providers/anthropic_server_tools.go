@@ -16,8 +16,8 @@ const (
 	anthropicWebSearchToolName       = "web_search"
 	anthropicWebSearchTool20250305   = "web_search_20250305"
 	anthropicWebSearchTool20260209   = "web_search_20260209"
-	anthropicReplayKindServerToolUse = "server_tool_use"
-	anthropicReplayKindWebSearch     = "web_search_tool_result"
+	anthropicReplayKindServerToolUse = model.ReplayKindAnthropicServerToolUse
+	anthropicReplayKindWebSearch     = model.ReplayKindAnthropicWebSearchToolResult
 	anthropicReplayProviderDetailKey = "block"
 )
 
