@@ -153,6 +153,33 @@ func (m *acpTaskStreamMux) Events() <-chan eventstream.Envelope {
 	return m.events
 }
 
+// commandObservationSettled returns the active observation's settlement signal
+// when envelope is a terminal update for a mounted RunCommand whose TaskStream
+// is still resolving or draining. Callers can drain that finite stream briefly
+// before Observe cancels it so fast commands do not lose live terminal output
+// or their sparse terminal exit when the parent result arrives first.
+func (m *acpTaskStreamMux) commandObservationSettled(envelope eventstream.Envelope) <-chan struct{} {
+	if m == nil {
+		return nil
+	}
+	anchor, ok := acpTaskStreamAnchorFromEnvelope(envelope)
+	if !ok || anchor.kind != task.KindCommand || !anchor.parentTerminal {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	observation := m.observations[anchor.callID]
+	if observation == nil || observation.generation == nil {
+		return nil
+	}
+	switch observation.phase {
+	case acpTaskStreamObservationResolving, acpTaskStreamObservationAttached, acpTaskStreamObservationResuming:
+		return observation.generation.settled
+	default:
+		return nil
+	}
+}
+
 func (m *acpTaskStreamMux) Observe(envelope eventstream.Envelope) {
 	if m == nil {
 		return

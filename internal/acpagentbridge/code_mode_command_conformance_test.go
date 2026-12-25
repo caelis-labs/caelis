@@ -51,16 +51,18 @@ func TestRuntimeAgentCodeModeRunCommandOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name       string
-		taskStream bool
+		name               string
+		taskStream         bool
+		delayUntilComplete bool
 	}{
 		{name: "without_task_stream"},
 		{name: "with_task_stream", taskStream: true},
+		{name: "with_delayed_task_stream", taskStream: true, delayUntilComplete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
 			llm := &codeModeCommandModel{script: "await RunCommand(" + string(args) + ");"}
-			acpAgent := newCodeModeCommandAgent(t, cwd, llm, tc.taskStream)
+			acpAgent := newCodeModeCommandAgentWithDelay(t, cwd, llm, tc.taskStream, tc.delayUntilComplete)
 			recorder := &codeModeCommandStreamRecorder{promptRecorder: newPromptRecorder(allowOncePermissionResponse())}
 			if tc.taskStream {
 				recorder.terminalClosed = make(chan string, 1)
@@ -113,6 +115,10 @@ func TestRuntimeAgentCodeModeRunCommandTaskStream(t *testing.T) {
 }
 
 func newCodeModeCommandAgent(t *testing.T, cwd string, llm model.LLM, stream bool) *runtimeacp.RuntimeAgent {
+	return newCodeModeCommandAgentWithDelay(t, cwd, llm, stream, false)
+}
+
+func newCodeModeCommandAgentWithDelay(t *testing.T, cwd string, llm model.LLM, stream bool, delayUntilComplete bool) *runtimeacp.RuntimeAgent {
 	t.Helper()
 	backend, err := host.New(host.Config{CWD: cwd})
 	if err != nil {
@@ -156,7 +162,11 @@ func newCodeModeCommandAgent(t *testing.T, cwd string, llm model.LLM, stream boo
 		if err != nil {
 			t.Fatal(err)
 		}
-		acpConfig.TaskStreams = &codeModeCommandStreamGate{Service: apptaskstream.New(service), path: filepath.Join(cwd, "release-command")}
+		acpConfig.TaskStreams = &codeModeCommandStreamGate{
+			Service:            apptaskstream.New(service),
+			path:               filepath.Join(cwd, "release-command"),
+			delayUntilComplete: delayUntilComplete,
+		}
 		acpConfig.TaskStreamPrincipal = apptaskstream.Principal{ID: "user-1"}
 	}
 	rt, err := sdkruntime.New(runtimeConfig)
@@ -222,10 +232,56 @@ func codeModeCommandCallID(t *testing.T, notifications []eventstream.SessionNoti
 
 type codeModeCommandStreamGate struct {
 	apptaskstream.Service
-	path string
+	path               string
+	delayUntilComplete bool
 }
 
 func (s *codeModeCommandStreamGate) Subscribe(ctx context.Context, p apptaskstream.Principal, req apptaskstream.SubscribeRequest) (apptaskstream.SubscribeResult, error) {
+	if s.delayUntilComplete {
+		// Hold subscription until after the command finishes and its terminal
+		// parent ToolResult has had a chance to reach emitRunEvents, proving
+		// fast commands do not cancel their own TaskStream before draining.
+		deadline := time.NewTimer(2 * time.Second)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		for {
+			list, err := s.List(ctx, p, apptaskstream.ListRequest{SessionID: req.SessionID})
+			done := false
+			if err == nil {
+				for _, desc := range list.Tasks {
+					if desc.TaskID == req.TaskID && !desc.Running {
+						done = true
+						break
+					}
+				}
+			}
+			if done {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				deadline.Stop()
+				ticker.Stop()
+				return apptaskstream.SubscribeResult{}, ctx.Err()
+			case <-deadline.C:
+				deadline.Stop()
+				ticker.Stop()
+				done = true
+			case <-ticker.C:
+			}
+			if done {
+				break
+			}
+		}
+		deadline.Stop()
+		ticker.Stop()
+		grace := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			grace.Stop()
+			return apptaskstream.SubscribeResult{}, ctx.Err()
+		case <-grace.C:
+		}
+	}
 	result, err := s.Service.Subscribe(ctx, p, req)
 	if err != nil {
 		return result, err
