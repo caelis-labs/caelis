@@ -130,6 +130,7 @@ func (l *chatGPTLLM) buildRequest(ctx context.Context, req *model.Request) (chat
 	if l.baseURL == defaultChatGPTBaseURL {
 		placement = responsesOrderedInstructions
 	}
+	// ChatGPT subscription sharing rejects inline audio input on /v1/responses.
 	instructions, input, err := openAIResponsesRequestInputs(ctx, req, chatGPTReplayProvider, placement, false)
 	if err != nil {
 		return chatGPTRequest{}, err

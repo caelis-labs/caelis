@@ -905,6 +905,15 @@ func TestResponsesAudioInUserAndToolInputs(t *testing.T) {
 	if _, err := (&chatGPTLLM{}).buildRequest(t.Context(), req); err == nil {
 		t.Fatal("ChatGPT preview accepted audio")
 	}
+	if llm, err := New(Config{
+		Provider: "chatgpt", API: model.APIChatGPT, Model: "gpt-6.3-astra",
+		HTTPClient: &http.Client{}, AudioInput: true, ImageInput: true,
+		Auth: AuthConfig{Type: model.AuthOAuthToken},
+	}); err != nil {
+		t.Fatal(err)
+	} else if caps, ok := model.CapabilitiesOf(llm); !ok || caps.AudioInput || !caps.ImageInput {
+		t.Fatalf("ChatGPT capabilities = %+v (ok=%v), want AudioInput=false and ImageInput=true", caps, ok)
+	}
 	gateway, err := (&openAIResponsesLLM{audioInput: true}).buildRequest(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -920,6 +929,43 @@ func TestResponsesAudioInUserAndToolInputs(t *testing.T) {
 		audio.Media.Source = src
 		if _, err := responsesMedia(audio, true); err == nil {
 			t.Fatalf("accepted %#v", src)
+		}
+	}
+}
+
+func TestSupportsAudioInputMatchesBuiltProviderCapabilities(t *testing.T) {
+	t.Parallel()
+	for api := range supportedAPITypes {
+		cfg := Config{
+			Provider:   string(api),
+			API:        api,
+			Model:      "audio-probe",
+			BaseURL:    "https://example.invalid/v1",
+			HTTPClient: &http.Client{},
+			AudioInput: true,
+			Auth:       AuthConfig{Type: defaultAuthType(api), Token: "fixture-token"},
+		}
+		if cfg.Auth.Type == model.AuthNone {
+			cfg.Auth.Token = ""
+		}
+		llm, err := New(cfg)
+		if err != nil {
+			t.Fatalf("New(%s) error = %v", api, err)
+		}
+		caps, declared := model.CapabilitiesOf(llm)
+		if !declared {
+			t.Fatalf("%s did not declare capabilities", api)
+		}
+		if want := SupportsAudioInput(api); caps.AudioInput != want {
+			t.Errorf("%s AudioInput=%v, SupportsAudioInput=%v", api, caps.AudioInput, want)
+		}
+		cfg.AudioInput = false
+		llmOff, err := New(cfg)
+		if err != nil {
+			t.Fatalf("New(%s, AudioInput=false) error = %v", api, err)
+		}
+		if capsOff, _ := model.CapabilitiesOf(llmOff); capsOff.AudioInput {
+			t.Errorf("%s declared AudioInput=true when configured false", api)
 		}
 	}
 }

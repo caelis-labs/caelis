@@ -53,6 +53,7 @@ type ModelSelection struct {
 	ReasoningEffort     string
 	ReasoningLevels     []string
 	ImageInput          *bool
+	AudioInput          *bool
 }
 
 // ConnectRequest is the transport-neutral input used to authenticate one
@@ -103,6 +104,9 @@ type ModelDefaults struct {
 	// ImageInput is non-nil when the selected endpoint or native preset declares
 	// image-input support or non-support for this model.
 	ImageInput *bool
+	// AudioInput is non-nil when the selected endpoint or native preset declares
+	// audio-input support or non-support for this model.
+	AudioInput *bool
 	SpeedModes []modelcatalog.SpeedMode
 }
 
@@ -131,18 +135,21 @@ func ResolveModelDefaultsForEndpoint(provider string, baseURL string, modelName 
 		return ModelDefaults{}, fmt.Errorf("modelconfig: provider %q is not supported", strings.TrimSpace(provider))
 	}
 	if judgmentAPI(template.API) {
-		return ModelDefaults{ContextWindowTokens: 32000, MaxOutputTokens: 4096, DefaultReasoningEffort: "none", ImageInput: boolPointer(false)}, nil
+		return ModelDefaults{ContextWindowTokens: 32000, MaxOutputTokens: 4096, DefaultReasoningEffort: "none", ImageInput: boolPointer(false), AudioInput: boolPointer(false)}, nil
 	}
 	catalogProvider := catalogProviderFor(template.Provider)
 	caps, known := modelcatalog.LookupModelCapabilities(catalogProvider, modelName)
 	var imageInput *bool
+	var audioInput *bool
 	if known {
 		imageInput = boolPointer(caps.SupportsImages)
+		audioInput = boolPointer(caps.SupportsAudio)
 	}
 	if !known {
 		caps = modelcatalog.DefaultModelCapabilities()
 		if template.API == model.APIChatGPT {
 			imageInput = boolPointer(false)
+			audioInput = boolPointer(false)
 		}
 		if template.DefaultContextWindowTokens > 0 {
 			caps.ContextWindowTokens = template.DefaultContextWindowTokens
@@ -185,6 +192,7 @@ func ResolveModelDefaultsForEndpoint(provider string, baseURL string, modelName 
 		ReasoningMode:          reasoningMode,
 		DefaultReasoningEffort: modelcatalog.NormalizeReasoningEffort(caps.DefaultReasoningEffort),
 		ImageInput:             imageInput,
+		AudioInput:             audioInput,
 		SpeedModes:             caps.SpeedModes,
 	}, nil
 }
@@ -374,6 +382,10 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		if imageInput == nil {
 			imageInput = defaults.ImageInput
 		}
+		audioInput := selection.AudioInput
+		if audioInput == nil {
+			audioInput = defaults.AudioInput
+		}
 
 		out = append(out, NormalizeConfig(Config{
 			Provider:                template.Provider,
@@ -393,6 +405,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			ReasoningLevels:         reasoningLevels,
 			ReasoningMode:           reasoningMode,
 			ImageInput:              imageInput,
+			AudioInput:              audioInput,
 			SpeedModes:              defaults.SpeedModes,
 			MaxOutputTok:            maxOutput,
 			Timeout:                 timeout,
@@ -540,6 +553,7 @@ func normalizeModelSelections(selections []ModelSelection) []ModelSelection {
 			selection.ReasoningLevels = append([]string{}, selection.ReasoningLevels...)
 		}
 		selection.ImageInput = cloneBoolPointer(selection.ImageInput)
+		selection.AudioInput = cloneBoolPointer(selection.AudioInput)
 		out = append(out, selection)
 	}
 	return out

@@ -86,7 +86,8 @@ func (entry chatGPTModel) defaults(name string) ModelDefaults {
 		d.MaxOutputTokens = max(1, d.ContextWindowTokens/4)
 	}
 	if entry.Modalities != nil {
-		d.ImageInput = boolPointer(slices.Contains(entry.Modalities, "image"))
+		d.ImageInput = boolPointer(containsModality(entry.Modalities, "image"))
+		d.AudioInput = boolPointer(containsModality(entry.Modalities, "audio"))
 	}
 	if entry.Efforts != nil {
 		var levels []string

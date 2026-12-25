@@ -12,6 +12,17 @@ var (
 	_ model.CapabilityProvider = (*ollamaLLM)(nil)
 )
 
+// SupportsAudioInput reports whether the wire adapter for api transports
+// inline audio input when the configured model declares audio support.
+func SupportsAudioInput(api model.APIType) bool {
+	switch api {
+	case model.APIOpenAI, model.APIOpenAIResponses:
+		return true
+	default:
+		return false
+	}
+}
+
 func (l *xAIResponsesLLM) Capabilities() model.Capabilities {
 	if l == nil {
 		return model.Capabilities{}
@@ -29,6 +40,9 @@ func (l *chatGPTLLM) Capabilities() model.Capabilities {
 	if l == nil {
 		return model.Capabilities{}
 	}
+	// ChatGPT subscription sharing (/v1/responses) rejects audio input with
+	// subscription_sharing_unsupported_capability even when a model's account
+	// catalog lists "audio" in input_modalities.
 	return model.Capabilities{
 		ToolCalls:             true,
 		Streaming:             true,

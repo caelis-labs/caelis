@@ -112,4 +112,59 @@ func TestDiscoverOpenRouterModels_ParsesOpenRouterShapeAndConfiguredHeaders(t *t
 	if len(got[0].Capabilities) == 0 {
 		t.Fatalf("expected capabilities parsed, got %+v", got[0])
 	}
+	if got[0].ImageInput == nil || !*got[0].ImageInput {
+		t.Fatalf("expected ImageInput=true from architecture.input_modalities, got %v", got[0].ImageInput)
+	}
+	if got[0].AudioInput == nil || *got[0].AudioInput {
+		t.Fatalf("expected AudioInput=false from architecture.input_modalities, got %v", got[0].AudioInput)
+	}
+}
+
+func TestDiscoverOpenAIModelsParsesInputModalities(t *testing.T) {
+	server := newProviderTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"m-modalities-audio","modalities":{"input":["text","image","audio"]}},
+			{"id":"m-top-level-audio","input_modalities":["text","AUDIO"]},
+			{"id":"m-arch-audio","architecture":{"input_modalities":["text","audio"]}},
+			{"id":"m-text-image","modalities":{"input":["text","image"]}},
+			{"id":"m-unknown"}
+		]}`)
+	}))
+	defer server.Close()
+
+	models, err := DiscoverModels(t.Context(), Config{
+		API: model.APIOpenAIResponses, BaseURL: server.URL + "/v1", HTTPClient: server.Client(),
+		Auth: AuthConfig{Type: model.AuthAPIKey, Token: "token"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]RemoteModel{}
+	for _, m := range models {
+		byName[m.Name] = m
+	}
+	yes, no := true, false
+	for _, tc := range []struct {
+		name  string
+		image *bool
+		audio *bool
+	}{
+		{"m-modalities-audio", &yes, &yes},
+		{"m-top-level-audio", &no, &yes},
+		{"m-arch-audio", &no, &yes},
+		{"m-text-image", &yes, &no},
+		{"m-unknown", nil, nil},
+	} {
+		got, ok := byName[tc.name]
+		if !ok {
+			t.Fatalf("missing model %q", tc.name)
+		}
+		if (got.ImageInput == nil) != (tc.image == nil) || (got.ImageInput != nil && *got.ImageInput != *tc.image) {
+			t.Errorf("%s ImageInput = %v, want %v", tc.name, got.ImageInput, tc.image)
+		}
+		if (got.AudioInput == nil) != (tc.audio == nil) || (got.AudioInput != nil && *got.AudioInput != *tc.audio) {
+			t.Errorf("%s AudioInput = %v, want %v", tc.name, got.AudioInput, tc.audio)
+		}
+	}
 }

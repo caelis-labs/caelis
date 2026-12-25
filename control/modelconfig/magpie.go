@@ -64,7 +64,7 @@ func selectableMagpieModels(ctx context.Context, template ProviderTemplate, base
 		if judgmentOnly && !judgment || !judgmentOnly && judgment && !includeJudgments {
 			continue
 		}
-		defaults := ModelDefaults{ContextWindowTokens: entry.ContextWindowTokens, ImageInput: entry.ImageInput, ReasoningMode: modelcatalog.ReasoningModeNone}
+		defaults := ModelDefaults{ContextWindowTokens: entry.ContextWindowTokens, ImageInput: entry.ImageInput, AudioInput: entry.AudioInput, ReasoningMode: modelcatalog.ReasoningModeNone}
 		if defaults.ContextWindowTokens <= 0 {
 			defaults.ContextWindowTokens = template.DefaultContextWindowTokens
 		}

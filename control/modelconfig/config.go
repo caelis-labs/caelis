@@ -43,6 +43,9 @@ type Config struct {
 	// ImageInput pins the accepted model's image capability. Nil is reserved for
 	// incomplete or older configurations and is distinct from explicit false.
 	ImageInput *bool `json:"image_input,omitempty"`
+	// AudioInput pins the accepted model's audio capability. Nil is reserved for
+	// incomplete or older configurations and is distinct from explicit false.
+	AudioInput *bool `json:"audio_input,omitempty"`
 	// SpeedModes is the accepted endpoint's request-speed capability snapshot.
 	SpeedModes              []modelcatalog.SpeedMode `json:"speed_modes,omitempty"`
 	MaxOutputTok            int                      `json:"max_output_tokens,omitempty"`
@@ -148,6 +151,10 @@ func NormalizeConfig(cfg Config) Config {
 		value := *cfg.ImageInput
 		cfg.ImageInput = &value
 	}
+	if cfg.AudioInput != nil {
+		value := *cfg.AudioInput
+		cfg.AudioInput = &value
+	}
 	cfg.ID = strings.ToLower(strings.TrimSpace(cfg.ID))
 	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
 	cfg.Model = strings.TrimSpace(cfg.Model)
@@ -175,7 +182,7 @@ func NormalizeConfig(cfg Config) Config {
 	}
 	if cfg.ReasoningMode == "" && cfg.Provider != "" && cfg.Model != "" {
 		restored := RestoreSavedCapabilities(cfg)
-		cfg.ImageInput, cfg.SpeedModes = restored.ImageInput, restored.SpeedModes
+		cfg.ImageInput, cfg.AudioInput, cfg.SpeedModes = restored.ImageInput, restored.AudioInput, restored.SpeedModes
 		cfg.ReasoningLevels, cfg.DefaultReasoningEffort = restored.ReasoningLevels, restored.DefaultReasoningEffort
 		cfg.ReasoningMode = restored.ReasoningMode
 		if cfg.ReasoningMode == "" {

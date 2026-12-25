@@ -23,6 +23,7 @@ type RemoteModel struct {
 	// Kind distinguishes non-conversational models when the endpoint declares it.
 	Kind            string
 	ImageInput      *bool
+	AudioInput      *bool
 	Reasoning       *bool
 	ReasoningLevels []string
 }
@@ -92,17 +93,18 @@ func discoverOpenAIModels(ctx context.Context, client *http.Client, cfg Config, 
 			Modalities struct {
 				Input []string `json:"input"`
 			} `json:"modalities"`
-			ContextWindow       any `json:"context_window"`
-			MaxOutputTokens     any `json:"max_output_tokens"`
-			InputTokenLimit     any `json:"input_token_limit"`
-			OutputTokenLimit    any `json:"output_token_limit"`
-			ContextLength       any `json:"context_length"`
-			MaxCompletionTokens any `json:"max_completion_tokens"`
-			Capabilities        any `json:"capabilities"`
-			SupportedMethods    any `json:"supported_generation_methods"`
-			SupportedParameters any `json:"supported_parameters"`
-			SupportsReasoning   any `json:"supports_reasoning"`
-			ReasoningSupported  any `json:"reasoning_supported"`
+			InputModalities     []string `json:"input_modalities"`
+			ContextWindow       any      `json:"context_window"`
+			MaxOutputTokens     any      `json:"max_output_tokens"`
+			InputTokenLimit     any      `json:"input_token_limit"`
+			OutputTokenLimit    any      `json:"output_token_limit"`
+			ContextLength       any      `json:"context_length"`
+			MaxCompletionTokens any      `json:"max_completion_tokens"`
+			Capabilities        any      `json:"capabilities"`
+			SupportedMethods    any      `json:"supported_generation_methods"`
+			SupportedParameters any      `json:"supported_parameters"`
+			SupportsReasoning   any      `json:"supports_reasoning"`
+			ReasoningSupported  any      `json:"reasoning_supported"`
 			Architecture        struct {
 				InputModalities  any `json:"input_modalities"`
 				OutputModalities any `json:"output_modalities"`
@@ -145,16 +147,11 @@ func discoverOpenAIModels(ctx context.Context, client *http.Client, cfg Config, 
 		if supportsReasoningParameter(item.SupportedParameters) {
 			caps = appendUniqueStrings(caps, "reasoning")
 		}
-		var imageInput *bool
-		if item.Modalities.Input != nil {
-			value := false
-			for _, modality := range item.Modalities.Input {
-				if modality == "image" {
-					value = true
-				}
-			}
-			imageInput = &value
-		}
+		imageInput, audioInput := parseInputModalities(
+			item.Modalities.Input,
+			item.InputModalities,
+			item.Architecture.InputModalities,
+		)
 		var levels []string
 		for _, level := range item.ReasoningLevels {
 			levels = appendUniqueStrings(levels, level.Effort)
@@ -164,8 +161,11 @@ func discoverOpenAIModels(ctx context.Context, client *http.Client, cfg Config, 
 			ContextWindowTokens: ctxWindow,
 			MaxOutputTokens:     maxOutput,
 			Capabilities:        caps,
-			Kind:                item.Kind, ImageInput: imageInput, Reasoning: item.Reasoning,
-			ReasoningLevels: levels,
+			Kind:                item.Kind,
+			ImageInput:          imageInput,
+			AudioInput:          audioInput,
+			Reasoning:           item.Reasoning,
+			ReasoningLevels:     levels,
 		})
 	}
 	return normalizeRemoteModels(models), nil
@@ -440,6 +440,14 @@ func normalizeRemoteModels(in []RemoteModel) []RemoteModel {
 		if existing.MaxOutputTokens <= 0 && item.MaxOutputTokens > 0 {
 			existing.MaxOutputTokens = item.MaxOutputTokens
 		}
+		if existing.ImageInput == nil && item.ImageInput != nil {
+			value := *item.ImageInput
+			existing.ImageInput = &value
+		}
+		if existing.AudioInput == nil && item.AudioInput != nil {
+			value := *item.AudioInput
+			existing.AudioInput = &value
+		}
 		existing.Capabilities = appendUniqueStrings(existing.Capabilities, item.Capabilities...)
 		seen[name] = existing
 	}
@@ -554,6 +562,52 @@ func toBool(raw any) bool {
 		return value != 0
 	default:
 		return false
+	}
+}
+
+func parseInputModalities(modalitiesInput []string, topLevelInput []string, archInput any) (imageInput *bool, audioInput *bool) {
+	var modalities []string
+	switch {
+	case modalitiesInput != nil:
+		modalities = modalitiesInput
+	case topLevelInput != nil:
+		modalities = topLevelInput
+	default:
+		var ok bool
+		modalities, ok = inputModalitySlice(archInput)
+		if !ok {
+			return nil, nil
+		}
+	}
+	hasImage, hasAudio := false, false
+	for _, modality := range modalities {
+		switch strings.ToLower(strings.TrimSpace(modality)) {
+		case "image":
+			hasImage = true
+		case "audio":
+			hasAudio = true
+		}
+	}
+	return &hasImage, &hasAudio
+}
+
+func inputModalitySlice(raw any) ([]string, bool) {
+	switch value := raw.(type) {
+	case []string:
+		if value == nil {
+			return nil, false
+		}
+		return value, true
+	case []any:
+		out := make([]string, 0, len(value))
+		for _, one := range value {
+			if text, ok := one.(string); ok {
+				out = append(out, text)
+			}
+		}
+		return out, true
+	default:
+		return nil, false
 	}
 }
 
