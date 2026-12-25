@@ -7,6 +7,10 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
 
@@ -441,4 +445,177 @@ func TestWindowHeightResizePreservesLogicalSelections(t *testing.T) {
 	if state := model.subagentOutputOverlay; state.selectStart.line >= 0 || state.selectEnd.line >= 0 {
 		t.Fatalf("height-only resize retained overlay selection: start=%#v end=%#v", state.selectStart, state.selectEnd)
 	}
+}
+
+func assertRenderedRowsVisuallyEqual(t *testing.T, width int, got, want []RenderedRow) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("row count mismatch: got=%d want=%d\n--- got ---\n%s\n--- want ---\n%s", len(got), len(want), joinRenderedPlain(got), joinRenderedPlain(want))
+	}
+	for i := range want {
+		if got[i].Plain != want[i].Plain || got[i].BlockID != want[i].BlockID || got[i].PreWrapped != want[i].PreWrapped || got[i].activeTail != want[i].activeTail {
+			t.Fatalf("row %d metadata/plain mismatch:\n got=%#v\nwant=%#v", i, got[i], want[i])
+		}
+		gotBuf := uv.NewScreenBuffer(width, 1)
+		gotBuf.Method = ansi.GraphemeWidth
+		uv.NewStyledString(got[i].Styled).Draw(gotBuf, gotBuf.Bounds())
+
+		wantBuf := uv.NewScreenBuffer(width, 1)
+		wantBuf.Method = ansi.GraphemeWidth
+		uv.NewStyledString(want[i].Styled).Draw(wantBuf, wantBuf.Bounds())
+
+		for x := range width {
+			gc := gotBuf.CellAt(x, 0)
+			wc := wantBuf.CellAt(x, 0)
+			if (gc == nil) != (wc == nil) {
+				t.Fatalf("row %d col %d nil mismatch: got=%v want=%v", i, x, gc, wc)
+			}
+			if gc != nil && !gc.Equal(wc) {
+				t.Fatalf("row %d col %d cell mismatch:\n got=%#v\nwant=%#v\n gotStyled=%q\nwantStyled=%q", i, x, *gc, *wc, got[i].Styled, want[i].Styled)
+			}
+		}
+	}
+}
+
+func TestStreamingMarkdownIncrementalPrefixMatchesFreshRenderAcrossConstructs(t *testing.T) {
+	clearGlamourCache()
+	theme := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	themeKey := themeRenderCacheKey(theme)
+	const width = 104
+
+	blocks := []struct {
+		name string
+		raw  string
+	}{
+		{"para", "Paragraph text with **bold** and `code` and 中文.\n\n"},
+		{"heading", "## Section Heading 标题\n\n"},
+		{"gocode", "```go\nfunc f(x int) int { return x + 1 }\n```\n\n"},
+		{"plaincode", "```text\n[not-a-ref]: ignored\n- not-a-list\n```\n\n"},
+		{"ulist", "- item one\n- item two\n\n"},
+		{"olist", "1. first\n2. second\n\n"},
+		{"task", "- [x] done\n- [ ] todo\n\n"},
+		{"quote", "> quoted text\n\n"},
+		{"table", "| Col1 | Col2 |\n|---|---|\n| a | b |\n\n"},
+		{"hr", "---\n\n"},
+	}
+
+	for _, first := range blocks {
+		for _, second := range blocks {
+			key := "pair-" + first.name + "-" + second.name
+			t.Run(key, func(t *testing.T) {
+				seed, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", first.raw, "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+				if len(seed) == 0 {
+					t.Fatal("seed prefix empty")
+				}
+				combined := first.raw + second.raw
+				got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", combined, "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+				want := glamourNarrativeRowsWithThemeKey("blk", combined, "· ", tuikit.LineStyleAssistant, width, theme, themeKey)
+				assertRenderedRowsVisuallyEqual(t, width, got, want)
+			})
+		}
+	}
+
+	crossBlockCases := []struct {
+		name   string
+		chunks []string
+	}{
+		{
+			name:   "loose_ordered_list",
+			chunks: []string{"1. alpha\n\n", "1. beta\n\n", "1. gamma\n\n"},
+		},
+		{
+			name:   "indented_list_continuation",
+			chunks: []string{"- item one\n\n", "  continued paragraph\n\n", "  - nested bullet\n\n", "after list paragraph\n\n"},
+		},
+		{
+			name:   "definition_list",
+			chunks: []string{"Term\n\n", ": Definition body\n\n"},
+		},
+		{
+			name:   "backward_link_ref_definition",
+			chunks: []string{"See [the docs][ref] now.\n\n", "Middle paragraph.\n\n", "[ref]: https://example.com/docs\n\n"},
+		},
+		{
+			name:   "forward_link_ref_definition",
+			chunks: []string{"[ref]: https://example.com/docs\n\n", "See [the docs][ref] later.\n\n"},
+		},
+	}
+	for _, tc := range crossBlockCases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := "cross-" + tc.name
+			var acc strings.Builder
+			for i, chunk := range tc.chunks {
+				acc.WriteString(chunk)
+				got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
+				want := glamourNarrativeRowsWithThemeKey("blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey)
+				if len(got) == 0 && len(want) == 0 {
+					continue
+				}
+				assertRenderedRowsVisuallyEqual(t, width, got, want)
+				_ = i
+			}
+		})
+	}
+}
+
+func TestStreamingMarkdownIncrementalInvalidatesWidthThemeAndClipping(t *testing.T) {
+	clearGlamourCache()
+	mocha := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	latte := tuikit.ResolveSelectedTheme("catppuccin-latte", nil, false, false, colorprofile.TrueColor)
+	key := "invalidate-width-theme-clip"
+
+	p1 := "## First 标题\n\nParagraph one with **bold** and `inline`.\n\n"
+	p2 := "```go\nfunc hello() { fmt.Println(\"world\") }\n```\n\n"
+	_, _, _ = cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", p1, "· ", tuikit.LineStyleAssistant, 100, mocha, themeRenderCacheKey(mocha), nil)
+	_, _, _ = cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", p1+p2, "· ", tuikit.LineStyleAssistant, 100, mocha, themeRenderCacheKey(mocha), nil)
+
+	// Width change invalidates and matches fresh render at narrow width.
+	gotNarrow, _, hit := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", p1+p2, "· ", tuikit.LineStyleAssistant, 52, mocha, themeRenderCacheKey(mocha), nil)
+	if hit {
+		t.Fatal("width change returned cached hit")
+	}
+	wantNarrow := glamourNarrativeRowsWithThemeKey("blk", p1+p2, "· ", tuikit.LineStyleAssistant, 52, mocha, themeRenderCacheKey(mocha))
+	assertRenderedRowsVisuallyEqual(t, 52, gotNarrow, wantNarrow)
+
+	// Theme change invalidates and matches fresh render in light theme.
+	gotLatte, _, hit := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", p1+p2, "· ", tuikit.LineStyleAssistant, 52, latte, themeRenderCacheKey(latte), nil)
+	if hit {
+		t.Fatal("theme change returned cached hit")
+	}
+	wantLatte := glamourNarrativeRowsWithThemeKey("blk", p1+p2, "· ", tuikit.LineStyleAssistant, 52, latte, themeRenderCacheKey(latte))
+	assertRenderedRowsVisuallyEqual(t, 52, gotLatte, wantLatte)
+
+	// Clipping past activeNarrativeDisplayBytes (256 KiB) invalidates prefix cache cleanly.
+	buf := &activeNarrativeBuffer{}
+	ctx := BlockRenderContext{Width: 96, Theme: mocha, ThemeKey: themeRenderCacheKey(mocha)}
+	blockUnit := "## Clipping Block\n\n" + strings.Repeat("streaming content line with words ", 20) + "\n\n"
+	for len(buf.Text()) < activeNarrativeDisplayBytes-4096 {
+		buf.Append(blockUnit)
+	}
+	_ = buf.RenderRowsAtWidth("clip-blk", "· ", tuikit.LineStyleAssistant, ctx.Width, ctx)
+	for range 20 {
+		buf.Append(blockUnit)
+	}
+	gotClipped := buf.RenderRowsAtWidth("clip-blk", "· ", tuikit.LineStyleAssistant, ctx.Width, ctx)
+	if !strings.HasPrefix(buf.Text(), narrativeOmissionMarker) {
+		t.Fatal("expected narrative buffer to clip past 256 KiB")
+	}
+	wantClipped := RenderTextWithContext(ctx, TextRenderRequest{
+		Kind:            TextAssistant,
+		Mode:            RenderStream,
+		MarkdownPolicy:  MarkdownStableTail,
+		Raw:             buf.Text(),
+		Prefix:          "· ",
+		Width:           ctx.Width,
+		BlockID:         "clip-blk",
+		StreamKey:       "fresh-clip-blk",
+		LineStyle:       tuikit.LineStyleAssistant,
+		StablePrefixRaw: buf.stablePrefixRaw,
+		TailRaw:         buf.tailRaw,
+	}).Rows
+	assertRenderedRowsVisuallyEqual(t, ctx.Width, gotClipped, wantClipped)
+	buf.Seal()
+	gotSealed := buf.RenderRowsAtWidth("clip-blk", "· ", tuikit.LineStyleAssistant, ctx.Width, ctx)
+	wantSealed := glamourNarrativeRowsWithThemeKey("clip-blk", buf.Text(), "· ", tuikit.LineStyleAssistant, ctx.Width, mocha, ctx.ThemeKey)
+	assertRenderedRowsVisuallyEqual(t, ctx.Width, gotSealed, wantSealed)
 }

@@ -3,6 +3,7 @@ package tuikit
 import (
 	"image/color"
 	"strings"
+	"sync"
 	"testing"
 
 	"charm.land/lipgloss/v2"
@@ -218,4 +219,77 @@ func sameColor(left color.Color, right color.Color) bool {
 	leftR, leftG, leftB, leftA := left.RGBA()
 	rightR, rightG, rightB, rightA := right.RGBA()
 	return leftR == rightR && leftG == rightG && leftB == rightB && leftA == rightA
+}
+
+func TestBackgroundFramePainterMatchesPaintLineBackground(t *testing.T) {
+	var painter BackgroundFramePainter
+	fg := lipgloss.NewStyle().Foreground(lipgloss.Color("#cdd6f4"))
+	sel := lipgloss.NewStyle().Foreground(lipgloss.Color("#1e1e2e")).Background(lipgloss.Color("#89b4fa"))
+	bgDark := lipgloss.Color("#1e1e2e")
+	bgLight := lipgloss.Color("#eff1f5")
+
+	baseLines := []string{
+		fg.Render("· 标题 👩‍💻 ") + sel.Render("selected") + fg.Render(" tail"),
+		fg.Render("  line two with link " + ansi.SetHyperlink("https://example.com") + "docs" + ansi.ResetHyperlink()),
+		strings.Repeat(" ", 48),
+		fg.Render("> typing draft"),
+	}
+	editedLines := append([]string(nil), baseLines...)
+	editedLines[3] = fg.Render("> typing draft!")
+	scrolledLines := []string{baseLines[1], baseLines[2], editedLines[3], fg.Render("status footer")}
+
+	cases := []struct {
+		name  string
+		block string
+		width int
+		bg    color.Color
+	}{
+		{"initial_dark", strings.Join(baseLines, "\n"), 48, bgDark},
+		{"single_line_edit", strings.Join(editedLines, "\n"), 48, bgDark},
+		{"scrolled_frame", strings.Join(scrolledLines, "\n"), 48, bgDark},
+		{"width_change", strings.Join(scrolledLines, "\n"), 64, bgDark},
+		{"theme_bg_change", strings.Join(scrolledLines, "\n"), 64, bgLight},
+		{"no_color_bg", strings.Join(scrolledLines, "\n"), 64, lipgloss.NoColor{}},
+		{"unclosed_ansi_fallback", "\x1b[38;2;243;139;168munclosed line 1\ncontinues line 2\x1b[0m", 48, bgDark},
+		{"recover_after_fallback", strings.Join(baseLines, "\n"), 48, bgDark},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := painter.PaintFrame(tc.block, tc.width, tc.bg)
+			want := PaintLineBackground(tc.block, tc.width, tc.bg)
+			if got != want {
+				t.Fatalf("PaintFrame diverged from PaintLineBackground:\n got=%q\nwant=%q", got, want)
+			}
+			lineCount := strings.Count(tc.block, "\n") + 1
+			if len(painter.prev) > lineCount {
+				t.Fatalf("line cache grew past frame height: cached=%d lines=%d", len(painter.prev), lineCount)
+			}
+		})
+	}
+}
+
+func TestPaintSurfacePoolConcurrentSafety(t *testing.T) {
+	bg := lipgloss.Color("#1e1e2e")
+	edge := lipgloss.Color("#89b4fa")
+	block := lipgloss.NewStyle().Foreground(lipgloss.Color("#cdd6f4")).Render("func main() {\n\tprintln(\"中文\")\n}")
+	wantBg := PaintLineBackground(block, 40, bg)
+	wantCode := PaintCodeBlock(block, 40, bg, edge)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 40 {
+				if got := PaintLineBackground(block, 40, bg); got != wantBg {
+					t.Errorf("concurrent PaintLineBackground mismatch")
+				}
+				if got := PaintCodeBlock(block, 40, bg, edge); got != wantCode {
+					t.Errorf("concurrent PaintCodeBlock mismatch")
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

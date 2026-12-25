@@ -14,6 +14,10 @@ import (
 // second, incomplete Markdown implementation while retaining the existing
 // bounded repaint and viewport-row contracts.
 func glamourStreamingNarrativeRowsObservedForKey(streamKey, blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme, observeGlamour func()) ([]RenderedRow, int, bool) {
+	return glamourStreamingNarrativeRowsObservedForKeyWithThemeKey(streamKey, blockID, raw, rolePrefix, roleStyle, width, theme, themeRenderCacheKey(theme), observeGlamour)
+}
+
+func glamourStreamingNarrativeRowsObservedForKeyWithThemeKey(streamKey, blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme, themeKey string, observeGlamour func()) ([]RenderedRow, int, bool) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, 0, false
 	}
@@ -24,7 +28,7 @@ func glamourStreamingNarrativeRowsObservedForKey(streamKey, blockID, raw, rolePr
 	if strings.TrimSpace(stableRaw) == "" {
 		return renderPlainStreamingNarrativeTailRows(blockID, raw, rolePrefix, roleStyle, bodyWidth, theme, true), 0, false
 	}
-	prefixRows, glamourCalls, cacheHit := cachedStreamingNarrativePrefixRowsForKey(streamKey, blockID, stableRaw, rolePrefix, roleStyle, width, theme, observeGlamour)
+	prefixRows, glamourCalls, cacheHit := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(streamKey, blockID, stableRaw, rolePrefix, roleStyle, width, theme, themeKey, observeGlamour)
 	if len(prefixRows) == 0 {
 		return renderPlainStreamingNarrativeTailRows(blockID, raw, rolePrefix, roleStyle, bodyWidth, theme, true), glamourCalls, cacheHit
 	}
@@ -104,45 +108,298 @@ func joinStreamingNarrativeRows(blockID, stableRaw string, prefixRows, tailRows 
 }
 
 func cachedStreamingNarrativePrefixRowsForKey(streamKey, blockID, stableRaw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme, observeGlamour func()) ([]RenderedRow, int, bool) {
+	return cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(streamKey, blockID, stableRaw, rolePrefix, roleStyle, width, theme, themeRenderCacheKey(theme), observeGlamour)
+}
+
+func cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(streamKey, blockID, stableRaw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme, themeKey string, observeGlamour func()) ([]RenderedRow, int, bool) {
 	if streamKey == "" || blockID == "" || strings.TrimSpace(stableRaw) == "" {
 		return nil, 0, false
 	}
-	themeKey := themeRenderCacheKey(theme)
+	if themeKey == "" {
+		themeKey = themeRenderCacheKey(theme)
+	}
+	var prevEntry streamingNarrativeCacheEntry
+	var hasExtendablePrev bool
 	glamourStreamingCache.Lock()
-	if entry, ok := glamourStreamingCache.entries[streamKey]; ok && streamingNarrativeCacheEntryMatches(entry, stableRaw, rolePrefix, roleStyle, width, themeKey) {
-		touchStreamingNarrativeCacheKeyLocked(streamKey)
-		rows := cloneRenderedRows(entry.renderedRows)
-		glamourStreamingCache.Unlock()
-		return rows, 0, true
+	if entry, ok := glamourStreamingCache.entries[streamKey]; ok {
+		if streamingNarrativeCacheEntryMatches(entry, blockID, stableRaw, rolePrefix, roleStyle, width, themeKey) {
+			touchStreamingNarrativeCacheKeyLocked(streamKey)
+			rows := cloneRenderedRows(entry.renderedRows)
+			glamourStreamingCache.Unlock()
+			return rows, 0, true
+		}
+		if streamingNarrativeCacheEntryCanExtend(entry, blockID, stableRaw, rolePrefix, roleStyle, width, themeKey) {
+			prevEntry = entry
+			prevEntry.renderedRows = cloneRenderedRows(entry.renderedRows)
+			hasExtendablePrev = true
+		}
 	}
 	glamourStreamingCache.Unlock()
+
+	if hasExtendablePrev {
+		deltaRaw := stableRaw[len(prevEntry.stableRaw):]
+		if rows, calls, hit, ok := extendStreamingNarrativePrefixRows(streamKey, blockID, prevEntry, stableRaw, deltaRaw, rolePrefix, roleStyle, width, theme, themeKey, observeGlamour); ok {
+			return rows, calls, hit
+		}
+	}
 
 	if observeGlamour != nil {
 		observeGlamour()
 	}
-	rows := glamourNarrativeRows(blockID, stableRaw, rolePrefix, roleStyle, width, theme)
+	rows := glamourNarrativeRowsWithThemeKey(blockID, stableRaw, rolePrefix, roleStyle, width, theme, themeKey)
 	if len(rows) == 0 {
 		return nil, 1, false
 	}
+	endsWithList, endsWithNestedList := streamingMarkdownTrailingListState(stableRaw)
 	storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
-		width:           width,
-		themeKey:        themeKey,
-		role:            roleStyle,
-		rendererVersion: streamingNarrativeRendererVersion,
-		stableRaw:       stableRaw,
-		rolePrefix:      rolePrefix,
-		renderedRows:    cloneRenderedRows(rows),
+		blockID:            blockID,
+		width:              width,
+		themeKey:           themeKey,
+		role:               roleStyle,
+		rendererVersion:    streamingNarrativeRendererVersion,
+		stableRaw:          stableRaw,
+		rolePrefix:         rolePrefix,
+		renderedRows:       cloneRenderedRows(rows),
+		hasLinkRefDef:      containsMarkdownLinkRefDefinition(stableRaw),
+		endsWithList:       endsWithList,
+		endsWithNestedList: endsWithNestedList,
 	})
 	return rows, 1, false
 }
 
-func streamingNarrativeCacheEntryMatches(entry streamingNarrativeCacheEntry, stableRaw, rolePrefix string, roleStyle tuikit.LineStyle, width int, themeKey string) bool {
-	return entry.width == width &&
+func streamingNarrativeCacheEntryMatches(entry streamingNarrativeCacheEntry, blockID, stableRaw, rolePrefix string, roleStyle tuikit.LineStyle, width int, themeKey string) bool {
+	return entry.blockID == blockID &&
+		entry.width == width &&
 		entry.themeKey == themeKey &&
 		entry.role == roleStyle &&
 		entry.rendererVersion == streamingNarrativeRendererVersion &&
 		entry.stableRaw == stableRaw &&
 		entry.rolePrefix == rolePrefix
+}
+
+func streamingNarrativeCacheEntryCanExtend(entry streamingNarrativeCacheEntry, blockID, stableRaw, rolePrefix string, roleStyle tuikit.LineStyle, width int, themeKey string) bool {
+	return entry.blockID == blockID &&
+		entry.width == width &&
+		entry.themeKey == themeKey &&
+		entry.role == roleStyle &&
+		entry.rendererVersion == streamingNarrativeRendererVersion &&
+		entry.rolePrefix == rolePrefix &&
+		entry.stableRaw != "" &&
+		len(entry.renderedRows) > 0 &&
+		len(stableRaw) > len(entry.stableRaw) &&
+		strings.HasPrefix(stableRaw, entry.stableRaw)
+}
+
+func extendStreamingNarrativePrefixRows(
+	streamKey, blockID string,
+	prev streamingNarrativeCacheEntry,
+	stableRaw, deltaRaw, rolePrefix string,
+	roleStyle tuikit.LineStyle,
+	width int,
+	theme tuikit.Theme,
+	themeKey string,
+	observeGlamour func(),
+) ([]RenderedRow, int, bool, bool) {
+	if !hasStreamingParagraphBoundary(prev.stableRaw) {
+		return nil, 0, false, false
+	}
+	if strings.TrimSpace(deltaRaw) == "" {
+		storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
+			blockID:            blockID,
+			width:              width,
+			themeKey:           themeKey,
+			role:               roleStyle,
+			rendererVersion:    streamingNarrativeRendererVersion,
+			stableRaw:          stableRaw,
+			rolePrefix:         rolePrefix,
+			renderedRows:       cloneRenderedRows(prev.renderedRows),
+			hasLinkRefDef:      prev.hasLinkRefDef,
+			endsWithList:       prev.endsWithList,
+			endsWithNestedList: prev.endsWithNestedList,
+		})
+		return prev.renderedRows, 0, true, true
+	}
+	if prev.hasLinkRefDef || containsMarkdownLinkRefDefinition(deltaRaw) {
+		return nil, 0, false, false
+	}
+	if startsWithDefinitionListMarker(deltaRaw) {
+		return nil, 0, false, false
+	}
+	if prev.endsWithNestedList || (prev.endsWithList && startsWithListOrIndentedContinuation(deltaRaw)) {
+		return nil, 0, false, false
+	}
+	if observeGlamour != nil {
+		observeGlamour()
+	}
+	prefixWidth := maxInt(graphemeWidth(rolePrefix), 0)
+	glamourWidth := maxInt(1, width-prefixWidth)
+	deltaRows := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, deltaRaw, "", roleStyle, glamourWidth, theme, themeKey)
+	if len(deltaRows) == 0 {
+		return nil, 0, false, false
+	}
+	rows := make([]RenderedRow, 0, len(prev.renderedRows)+1+len(deltaRows))
+	rows = append(rows, prev.renderedRows...)
+	rows = append(rows, RenderedRow{
+		Styled:     "",
+		Plain:      "",
+		BlockID:    blockID,
+		PreWrapped: true,
+	})
+	rows = append(rows, deltaRows...)
+	endsWithList, endsWithNestedList := streamingMarkdownTrailingListState(deltaRaw)
+	storeStreamingNarrativeCacheEntry(streamKey, streamingNarrativeCacheEntry{
+		blockID:            blockID,
+		width:              width,
+		themeKey:           themeKey,
+		role:               roleStyle,
+		rendererVersion:    streamingNarrativeRendererVersion,
+		stableRaw:          stableRaw,
+		rolePrefix:         rolePrefix,
+		renderedRows:       cloneRenderedRows(rows),
+		hasLinkRefDef:      false,
+		endsWithList:       endsWithList,
+		endsWithNestedList: endsWithNestedList,
+	})
+	return rows, 1, false, true
+}
+
+func markdownFenceUpdate(line string, fenceChar byte, fenceLen int) (byte, int, bool) {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return fenceChar, fenceLen, false
+	}
+	ch := trimmed[0]
+	count := 1
+	for count < len(trimmed) && trimmed[count] == ch {
+		count++
+	}
+	if count < 3 {
+		return fenceChar, fenceLen, false
+	}
+	if fenceChar == 0 {
+		return ch, count, true
+	}
+	if ch == fenceChar && count >= fenceLen && strings.TrimSpace(trimmed[count:]) == "" {
+		return 0, 0, true
+	}
+	return fenceChar, fenceLen, false
+}
+
+func containsMarkdownLinkRefDefinition(raw string) bool {
+	fenceChar := byte(0)
+	fenceLen := 0
+	for segment := range strings.Lines(raw) {
+		var toggled bool
+		fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, fenceChar, fenceLen)
+		if toggled || fenceChar != 0 {
+			continue
+		}
+		trimmed := strings.TrimLeft(segment, " ")
+		if len(segment)-len(trimmed) > 3 {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") && strings.Contains(trimmed, "]:") {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonEmptyLine(raw string) string {
+	for segment := range strings.Lines(raw) {
+		if strings.TrimSpace(segment) != "" {
+			return segment
+		}
+	}
+	return ""
+}
+
+func startsWithDefinitionListMarker(raw string) bool {
+	line := firstNonEmptyLine(raw)
+	if line == "" {
+		return false
+	}
+	trimmed := strings.TrimLeft(line, " ")
+	return len(line)-len(trimmed) <= 3 && strings.HasPrefix(trimmed, ":")
+}
+
+func isMarkdownIndentedLine(line string) bool {
+	return strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "  ")
+}
+
+func isMarkdownListMarkerLine(line string) bool {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || len(trimmed) < 2 {
+		return false
+	}
+	switch trimmed[0] {
+	case '-', '*', '+':
+		return trimmed[1] == ' ' || trimmed[1] == '\t'
+	}
+	if trimmed[0] >= '0' && trimmed[0] <= '9' {
+		i := 0
+		for i < len(trimmed) && i < 9 && trimmed[i] >= '0' && trimmed[i] <= '9' {
+			i++
+		}
+		if i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && (trimmed[i+1] == ' ' || trimmed[i+1] == '\t') {
+			return true
+		}
+	}
+	return false
+}
+
+func startsWithListOrIndentedContinuation(raw string) bool {
+	line := firstNonEmptyLine(raw)
+	if line == "" {
+		return false
+	}
+	return isMarkdownIndentedLine(line) || isMarkdownListMarkerLine(line)
+}
+
+func streamingMarkdownTrailingListState(raw string) (endsWithList bool, endsWithNestedList bool) {
+	fenceChar := byte(0)
+	fenceLen := 0
+	atBlockStart := true
+	for segment := range strings.Lines(raw) {
+		trimmed := strings.TrimSpace(segment)
+		if fenceChar == 0 && trimmed == "" {
+			atBlockStart = true
+			continue
+		}
+		prevFence := fenceChar
+		var toggled bool
+		fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, fenceChar, fenceLen)
+		if toggled {
+			if prevFence == 0 && atBlockStart && !isMarkdownIndentedLine(segment) {
+				endsWithList = false
+				endsWithNestedList = false
+			}
+			atBlockStart = false
+			continue
+		}
+		if fenceChar != 0 {
+			continue
+		}
+		if atBlockStart {
+			if isMarkdownListMarkerLine(segment) {
+				if isMarkdownIndentedLine(segment) && endsWithList {
+					endsWithNestedList = true
+				} else {
+					endsWithList = true
+					endsWithNestedList = false
+				}
+			} else if endsWithList && isMarkdownIndentedLine(segment) {
+				endsWithNestedList = true
+			} else {
+				endsWithList = false
+				endsWithNestedList = false
+			}
+			atBlockStart = false
+		} else if endsWithList && isMarkdownIndentedLine(segment) && isMarkdownListMarkerLine(segment) {
+			endsWithNestedList = true
+		}
+	}
+	return endsWithList, endsWithNestedList
 }
 
 func storeStreamingNarrativeCacheEntry(streamKey string, entry streamingNarrativeCacheEntry) {

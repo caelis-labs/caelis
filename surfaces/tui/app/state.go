@@ -357,6 +357,7 @@ type Model struct {
 	themeName            string
 	terminalBg           color.Color
 	backgroundOwned      bool
+	backgroundPainter    *tuikit.BackgroundFramePainter
 	terminalDark         bool
 	themePicker          *themePickerState
 	noColor              bool
