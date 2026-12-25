@@ -223,7 +223,7 @@ func extendStreamingNarrativePrefixRows(
 		})
 		return prev.renderedRows, 0, true, true
 	}
-	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList || prev.endsWithNestedList {
+	if prev.hasLinkRefDef || prev.endsWithUnclosedBlock || prev.endsWithDefList || prev.endsWithComplexList {
 		return nil, 0, false, false
 	}
 	if startsWithDefinitionListMarker(deltaRaw) {
@@ -232,7 +232,7 @@ func extendStreamingNarrativePrefixRows(
 	if prev.endsWithList && startsWithListOrIndentedContinuation(deltaRaw) {
 		return nil, 0, false, false
 	}
-	if prev.endsWithIndentedCode && isMarkdownIndentedLine(firstNonEmptyLine(deltaRaw)) {
+	if prev.endsWithIndentedCode && isMarkdownIndentedCodeLine(firstNonEmptyLine(deltaRaw)) {
 		return nil, 0, false, false
 	}
 	deltaMeta := analyzeStreamingMarkdownChunk(deltaRaw)
@@ -275,7 +275,7 @@ func extendStreamingNarrativePrefixRows(
 type streamingMarkdownMeta struct {
 	hasLinkRefDef         bool
 	endsWithList          bool
-	endsWithNestedList    bool
+	endsWithComplexList   bool
 	endsWithDefList       bool
 	endsWithIndentedCode  bool
 	endsWithUnclosedBlock bool
@@ -426,7 +426,7 @@ func analyzeStreamingMarkdownChunk(raw string) streamingMarkdownMeta {
 	switch typed := last.(type) {
 	case *ast.List:
 		meta.endsWithList = true
-		meta.endsWithNestedList = astNodeContainsNestedList(typed)
+		meta.endsWithComplexList = astListHasComplexBlock(typed)
 	case *extast.DefinitionList:
 		meta.endsWithDefList = true
 	case *ast.CodeBlock:
@@ -435,19 +435,30 @@ func analyzeStreamingMarkdownChunk(raw string) streamingMarkdownMeta {
 	return meta
 }
 
-func astNodeContainsNestedList(root *ast.List) bool {
-	nested := false
+// astListHasComplexBlock reports whether root contains any block node beyond
+// plain list-item text (TextBlock / Paragraph), such as a nested list,
+// blockquote, table, heading, code block, thematic break, or definition list.
+// Glamour emits extra trailing spacing for those blocks that gets trimmed at
+// EOF when rendered standalone, so incremental concatenation would drop a blank
+// line before the following block.
+func astListHasComplexBlock(root *ast.List) bool {
+	complex := false
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering || node == root {
 			return ast.WalkContinue, nil
 		}
-		if _, ok := node.(*ast.List); ok {
-			nested = true
-			return ast.WalkStop, nil
+		switch node.(type) {
+		case *ast.ListItem, *ast.TextBlock, *ast.Paragraph:
+			return ast.WalkContinue, nil
+		default:
+			if node.Type() == ast.TypeBlock {
+				complex = true
+				return ast.WalkStop, nil
+			}
+			return ast.WalkContinue, nil
 		}
-		return ast.WalkContinue, nil
 	})
-	return nested
+	return complex
 }
 
 func containsMarkdownLinkRefDefinition(raw string) bool {
@@ -477,9 +488,9 @@ func startsWithDefinitionListMarker(raw string) bool {
 	return len(line)-len(trimmed) <= 3 && strings.HasPrefix(trimmed, ":")
 }
 
-func isMarkdownIndentedLine(line string) bool {
+func isMarkdownIndentedCodeLine(line string) bool {
 	cols, _ := markdownIndentColumns(line)
-	return cols >= 1
+	return cols >= 4
 }
 
 func isMarkdownListMarkerLine(line string) bool {
@@ -515,7 +526,8 @@ func startsWithListOrIndentedContinuation(raw string) bool {
 	if line == "" {
 		return false
 	}
-	return isMarkdownIndentedLine(line) || isMarkdownListMarkerLine(line)
+	cols, _ := markdownIndentColumns(line)
+	return cols >= 2 || isMarkdownListMarkerLine(line)
 }
 
 func storeStreamingNarrativeCacheEntry(streamKey string, entry streamingNarrativeCacheEntry) {
@@ -635,9 +647,18 @@ func splitStableStreamingMarkdownContinuation(raw string, hasStablePrefix bool) 
 	return raw[:lastBoundary], raw[lastBoundary:]
 }
 
+type streamingBoundaryContainer uint8
+
+const (
+	streamingBoundaryPlain streamingBoundaryContainer = iota
+	streamingBoundaryList
+	streamingBoundaryDefList
+	streamingBoundaryIndentedCode
+)
+
 // streamingMarkdownBoundaries yields complete blank-line ends outside fenced
 // code blocks and multi-line HTML blocks (Types 1-5) where the next non-blank
-// line does not continue an indented construct or definition list.
+// line does not continue an open list, definition list, or indented code block.
 func streamingMarkdownBoundaries(raw string) iter.Seq[int] {
 	return streamingMarkdownBoundariesBefore(raw, len(raw))
 }
@@ -651,8 +672,12 @@ func streamingMarkdownBoundariesBefore(raw string, limit int) iter.Seq[int] {
 		fenceChar := byte(0)
 		fenceLen := 0
 		htmlBlockType := 0
+		container := streamingBoundaryPlain
+		atBlockStart := true
 		cachedLookaheadEnd := -1
-		cachedLookaheadSafe := true
+		cachedLookaheadCols := 0
+		cachedLookaheadDefMarker := false
+		cachedLookaheadHasNext := false
 		for segment := range strings.Lines(raw[:limit]) {
 			if !strings.HasSuffix(segment, "\n") {
 				return
@@ -662,16 +687,35 @@ func streamingMarkdownBoundariesBefore(raw string, limit int) iter.Seq[int] {
 				htmlBlockType = markdownHTMLBlockUpdate(segment, htmlBlockType)
 			} else if fenceChar != 0 {
 				fenceChar, fenceLen, _ = markdownFenceUpdate(segment, fenceChar, fenceLen)
-			} else if trimmed != "" {
+			} else if trimmed == "" {
+				atBlockStart = true
+			} else {
+				cols, _ := markdownIndentColumns(segment)
 				var toggled bool
 				fenceChar, fenceLen, toggled = markdownFenceUpdate(segment, 0, 0)
 				if !toggled {
 					htmlBlockType = markdownHTMLBlockUpdate(segment, 0)
 				}
+				if toggled || htmlBlockType != 0 {
+					if cols < 2 {
+						container = streamingBoundaryPlain
+					}
+				} else {
+					container = updateStreamingBoundaryContainer(container, atBlockStart, cols, segment)
+				}
+				atBlockStart = false
 			}
 			offset += len(segment)
 			if fenceChar == 0 && htmlBlockType == 0 && trimmed == "" {
-				if !streamingMarkdownBoundarySafeBeforeNextBlock(raw, offset, &cachedLookaheadEnd, &cachedLookaheadSafe) {
+				nextCols, nextDefMarker, hasNext := streamingMarkdownNextBlockProperties(
+					raw,
+					offset,
+					&cachedLookaheadEnd,
+					&cachedLookaheadCols,
+					&cachedLookaheadDefMarker,
+					&cachedLookaheadHasNext,
+				)
+				if !streamingMarkdownBoundarySafe(container, nextCols, nextDefMarker, hasNext) {
 					continue
 				}
 				if !yield(offset) {
@@ -682,9 +726,45 @@ func streamingMarkdownBoundariesBefore(raw string, limit int) iter.Seq[int] {
 	}
 }
 
-func streamingMarkdownBoundarySafeBeforeNextBlock(raw string, offset int, cachedEnd *int, cachedSafe *bool) bool {
+func updateStreamingBoundaryContainer(prev streamingBoundaryContainer, atBlockStart bool, cols int, line string) streamingBoundaryContainer {
+	if isMarkdownListMarkerLine(line) {
+		return streamingBoundaryList
+	}
+	if startsWithDefinitionListMarker(line) {
+		return streamingBoundaryDefList
+	}
+	if !atBlockStart {
+		return prev
+	}
+	if (prev == streamingBoundaryList || prev == streamingBoundaryDefList) && cols >= 2 {
+		return prev
+	}
+	if cols >= 4 {
+		return streamingBoundaryIndentedCode
+	}
+	return streamingBoundaryPlain
+}
+
+func streamingMarkdownBoundarySafe(container streamingBoundaryContainer, nextCols int, nextDefMarker bool, hasNext bool) bool {
+	if !hasNext {
+		return true
+	}
+	if nextDefMarker {
+		return false
+	}
+	switch container {
+	case streamingBoundaryList, streamingBoundaryDefList:
+		return nextCols < 2
+	case streamingBoundaryIndentedCode:
+		return nextCols < 4
+	default:
+		return true
+	}
+}
+
+func streamingMarkdownNextBlockProperties(raw string, offset int, cachedEnd *int, cachedCols *int, cachedDefMarker *bool, cachedHasNext *bool) (int, bool, bool) {
 	if offset < *cachedEnd {
-		return *cachedSafe
+		return *cachedCols, *cachedDefMarker, *cachedHasNext
 	}
 	pos := offset
 	for pos < len(raw) {
@@ -694,15 +774,20 @@ func streamingMarkdownBoundarySafeBeforeNextBlock(raw string, offset int, cached
 		}
 		line := raw[pos:end]
 		if strings.TrimSpace(line) != "" {
+			cols, _ := markdownIndentColumns(line)
 			*cachedEnd = end
-			*cachedSafe = !isMarkdownIndentedLine(line) && !startsWithDefinitionListMarker(line)
-			return *cachedSafe
+			*cachedCols = cols
+			*cachedDefMarker = startsWithDefinitionListMarker(line)
+			*cachedHasNext = true
+			return *cachedCols, *cachedDefMarker, true
 		}
 		pos = end
 	}
 	*cachedEnd = len(raw)
-	*cachedSafe = true
-	return true
+	*cachedCols = 0
+	*cachedDefMarker = false
+	*cachedHasNext = false
+	return 0, false, false
 }
 
 // A cut can leave enough non-leading tail runes only at or before this point.

@@ -1,6 +1,7 @@
 package tuiapp
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -1065,6 +1066,193 @@ func TestStreamingMarkdownDirectCacheExtensionFallsBackOnInterruptingListsAndOpe
 				got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey, nil)
 				want := glamourNarrativeRowsWithThemeKey("blk", acc.String(), "· ", tuikit.LineStyleAssistant, width, theme, themeKey)
 				assertRenderedRowsVisuallyEqual(t, width, got, want)
+			}
+		})
+	}
+}
+
+func TestProductionStreamingMarkdownLeadingSpaceParagraphsPromoteIncrementally(t *testing.T) {
+	for _, indent := range []string{" ", "  ", "   "} {
+		t.Run(fmt.Sprintf("indent_%d", len(indent)), func(t *testing.T) {
+			const count = 128
+			chunks := make([]string, 0, count)
+			for i := range count {
+				chunks = append(chunks, fmt.Sprintf("%s**Section %03d** ordinary body text describing streaming progress for paragraph %03d.\n\n", indent, i, i))
+			}
+
+			clearGlamourCache()
+			gotView, gotPlain, gotStable := runProductionStreamingMarkdownPipeline(t, chunks)
+			clearGlamourCache()
+			wantView, wantPlain, wantStable := runProductionStreamingMarkdownPipeline(t, []string{strings.Join(chunks, "")})
+
+			if len(gotStable) == 0 {
+				t.Fatalf("leading-space paragraphs failed to promote any stable prefix (stable=0 bytes)")
+			}
+			if !strings.Contains(gotStable, "**Section 124**") {
+				t.Fatalf("expected **Section 124** in stable prefix, len(stable)=%d", len(gotStable))
+			}
+			if gotStable != wantStable {
+				t.Fatalf("stable prefix diverged: len(got)=%d len(want)=%d", len(gotStable), len(wantStable))
+			}
+			if !slices.Equal(gotPlain, wantPlain) {
+				t.Fatalf("batched plain lines diverged from full prefix:\n--- got ---\n%s\n--- want ---\n%s",
+					strings.Join(gotPlain, "\n"), strings.Join(wantPlain, "\n"))
+			}
+			if gotView != wantView {
+				t.Fatalf("batched View() diverged from full prefix")
+			}
+			joined := strings.Join(gotPlain, "\n")
+			if strings.Contains(joined, "**Section 124**") {
+				t.Fatalf("promoted paragraph 124 still rendered raw Markdown source")
+			}
+			if !strings.Contains(joined, "Section 124") {
+				t.Fatalf("promoted paragraph 124 missing formatted text")
+			}
+		})
+	}
+
+	// Verify incremental prefix extension is actually used (not bypassed by
+	// full re-rendering) across leading-space ordinary paragraphs.
+	clearGlamourCache()
+	theme := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	themeKey := themeRenderCacheKey(theme)
+	key := "leading-space-incremental-reuse"
+	var acc strings.Builder
+	for i := range 8 {
+		fmt.Fprintf(&acc, " **Section %03d** ordinary body text for incremental reuse.\n\n", i)
+		got, _, _ := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(key, "blk", acc.String(), "· ", tuikit.LineStyleAssistant, 104, theme, themeKey, nil)
+		want := glamourNarrativeRowsWithThemeKey("blk", acc.String(), "· ", tuikit.LineStyleAssistant, 104, theme, themeKey)
+		assertRenderedRowsVisuallyEqual(t, 104, got, want)
+	}
+	glamourStreamingCache.Lock()
+	entry := glamourStreamingCache.entries[key]
+	glamourStreamingCache.Unlock()
+	if entry.endsWithList || entry.endsWithComplexList || entry.endsWithDefList || entry.endsWithIndentedCode || entry.endsWithUnclosedBlock {
+		t.Fatalf("leading-space ordinary paragraphs set conservative fallback flags: %#v", entry.streamingMarkdownMeta)
+	}
+
+	// Verify simple tight lists keep incremental reuse when followed by an
+	// ordinary paragraph (only complex list containers fall back).
+	tightKey := "tight-list-keeps-incremental"
+	_, _, _ = cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(tightKey, "blk", "- one\n- two\n\n", "· ", tuikit.LineStyleAssistant, 104, theme, themeKey, nil)
+	glamourStreamingCache.Lock()
+	tightEntry := glamourStreamingCache.entries[tightKey]
+	glamourStreamingCache.Unlock()
+	if !tightEntry.endsWithList || tightEntry.endsWithComplexList {
+		t.Fatalf("simple tight list meta = %#v, want endsWithList=true endsWithComplexList=false", tightEntry.streamingMarkdownMeta)
+	}
+}
+
+func TestProductionStreamingMarkdownComplexListContainersMatchFullPrefixView(t *testing.T) {
+	const longTail = "Trailing unpromoted raw tail text with enough ordinary words so that preceding Markdown blocks definitely cross the ninety-six rune stable promotion cutoff and exceed initial two-tail promotion threshold easily."
+	const midTail = "Ordinary paragraph following the complex container with enough ordinary characters and words so that batch one exceeds two hundred runes and promotes the container prefix cleanly before batch two arrives."
+
+	cases := []struct {
+		name            string
+		batches         []string
+		wantFirstStable string
+		wantSecondSub   string
+	}{
+		{
+			name: "list_with_blockquote_then_paragraph",
+			batches: []string{
+				"- one\n\n  > quote\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "> quote",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "list_with_table_then_paragraph",
+			batches: []string{
+				"- one\n\n  | Col1 | Col2 |\n  |---|---|\n  | a | b |\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "| a | b |",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "list_with_indented_code_then_paragraph",
+			batches: []string{
+				"- one\n\n      indented_code()\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "indented_code()",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "list_with_heading_then_paragraph",
+			batches: []string{
+				"- one\n\n  ## Nested Heading\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "## Nested Heading",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "list_with_4space_fenced_code_then_paragraph",
+			batches: []string{
+				"1. one\n\n    ```text\n    fenced inside ordered list\n    ```\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "fenced inside ordered list",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "list_with_2space_fenced_code_then_paragraph",
+			batches: []string{
+				"- one\n\n  ```text\n  fenced inside bullet\n  ```\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "fenced inside bullet",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "list_with_loose_paragraph_then_paragraph",
+			batches: []string{
+				"- one\n\n  second paragraph in item\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "second paragraph in item",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+		{
+			name: "blockquote_with_nested_blocks_then_paragraph",
+			batches: []string{
+				"> - one\n>\n> ```go\n> x := 1\n> ```\n\n" + midTail,
+				"\n\nSecond ordinary paragraph.\n\n" + longTail,
+			},
+			wantFirstStable: "x := 1",
+			wantSecondSub:   "Second ordinary paragraph.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearGlamourCache()
+			_, _, firstStable := runProductionStreamingMarkdownPipeline(t, tc.batches[:1])
+			if !strings.Contains(firstStable, tc.wantFirstStable) {
+				t.Fatalf("batch 1 did not promote %q into stable prefix: stable=%q", tc.wantFirstStable, firstStable)
+			}
+
+			clearGlamourCache()
+			gotView, gotPlain, gotStable := runProductionStreamingMarkdownPipeline(t, tc.batches)
+			clearGlamourCache()
+			wantView, wantPlain, wantStable := runProductionStreamingMarkdownPipeline(t, []string{strings.Join(tc.batches, "")})
+
+			if !strings.Contains(gotStable, tc.wantSecondSub) {
+				t.Fatalf("batch 2 did not promote %q into stable prefix: stable=%q", tc.wantSecondSub, gotStable)
+			}
+			if gotStable != wantStable {
+				t.Fatalf("stable prefix diverged:\n got=%q\nwant=%q", gotStable, wantStable)
+			}
+			if !slices.Equal(gotPlain, wantPlain) {
+				t.Fatalf("batched plain lines diverged from full prefix:\n--- got ---\n%s\n--- want ---\n%s",
+					strings.Join(gotPlain, "\n"), strings.Join(wantPlain, "\n"))
+			}
+			if gotView != wantView {
+				t.Fatalf("batched View() diverged from full prefix:\n--- got ---\n%s\n--- want ---\n%s",
+					ansi.Strip(gotView), ansi.Strip(wantView))
 			}
 		})
 	}

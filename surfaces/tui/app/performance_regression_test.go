@@ -193,6 +193,43 @@ func BenchmarkStreamingMarkdownPrefixGrowth(b *testing.B) {
 	}
 }
 
+func BenchmarkStreamingMarkdownLeadingSpaceParagraphs(b *testing.B) {
+	theme := tuikit.ResolveSelectedTheme("catppuccin-mocha", nil, true, false, colorprofile.TrueColor)
+	themeKey := themeRenderCacheKey(theme)
+	for _, paragraphs := range []int{128, 256} {
+		chunks := make([]string, 0, paragraphs)
+		for i := range paragraphs {
+			chunks = append(chunks, fmt.Sprintf(" **Section %03d** ordinary body text describing streaming progress for paragraph %03d.\n\n", i, i))
+		}
+		b.Run(fmt.Sprintf("paragraphs=%d", paragraphs), func(b *testing.B) {
+			var glamourTotal int
+			var lastStableBytes int
+			ctx := BlockRenderContext{
+				Width:                104,
+				Theme:                theme,
+				ThemeKey:             themeKey,
+				ObserveGlamourRender: func() { glamourTotal++ },
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				clearGlamourCache()
+				buf := &activeNarrativeBuffer{}
+				var last []RenderedRow
+				for _, chunk := range chunks {
+					buf.Append(chunk)
+					last = buf.RenderRowsAtWidth("stream-leading-space", "· ", tuikit.LineStyleAssistant, ctx.Width, ctx)
+				}
+				lastStableBytes = len(buf.stablePrefixRaw)
+				if len(last) > 0 {
+					perfRegressionFrameSink = last[len(last)-1].Styled
+				}
+			}
+			b.ReportMetric(float64(lastStableBytes), "stableBytes")
+			b.ReportMetric(float64(glamourTotal)/float64(max(1, b.N)), "glamour/op")
+		})
+	}
+}
+
 func BenchmarkNamedThemeTypingFrame(b *testing.B) {
 	for _, themeName := range []string{"auto", "catppuccin-mocha"} {
 		for _, turns := range []int{16, 256, 512} {
