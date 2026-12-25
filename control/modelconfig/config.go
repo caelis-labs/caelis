@@ -51,9 +51,9 @@ type Config struct {
 	// ImageInput pins the accepted model's image capability. Nil is reserved for
 	// unknown capabilities and is distinct from explicit false.
 	ImageInput *bool `json:"image_input,omitempty"`
-	// ImageInputUnknown pins the absence of a declaration at connection time.
-	// Older records without either field can still hydrate from an offline catalog.
-	ImageInputUnknown bool `json:"image_input_unknown,omitempty"`
+	// CapabilitiesPinned marks a complete connection snapshot. Missing limits
+	// and modalities are unknown until reconnect, even after catalog refresh.
+	CapabilitiesPinned bool `json:"capabilities_pinned,omitempty"`
 	// AudioInput pins the accepted model's audio capability. Nil is reserved for
 	// incomplete or older configurations and is distinct from explicit false.
 	AudioInput *bool `json:"audio_input,omitempty"`
@@ -126,7 +126,7 @@ func SpeedModesForConfigWithCatalog(catalog *modelcatalog.Store, cfg Config) []m
 	if !isOfficialOpenAIOrChatGPTEndpoint(cfg.Provider, cfg.API, cfg.BaseURL) {
 		return nil
 	}
-	if cfg.SpeedModes != nil {
+	if cfg.SpeedModes != nil || cfg.CapabilitiesPinned {
 		return slices.Clone(cfg.SpeedModes)
 	}
 	if caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok && len(caps.SpeedModes) > 0 {
@@ -176,7 +176,6 @@ func normalizeConfigWithCatalog(catalog *modelcatalog.Store, cfg Config, endpoin
 
 	cfg.SpeedModes = slices.Clone(cfg.SpeedModes)
 	if cfg.ImageInput != nil {
-		cfg.ImageInputUnknown = false
 		value := *cfg.ImageInput
 		cfg.ImageInput = &value
 	}
@@ -371,7 +370,6 @@ func ApplyProviderEndpoint(cfg Config, endpoint ProviderEndpointConfig) Config {
 	endpoint = NormalizeProviderEndpoint(endpoint)
 	cfg.SpeedModes = slices.Clone(cfg.SpeedModes)
 	if cfg.ImageInput != nil {
-		cfg.ImageInputUnknown = false
 		value := *cfg.ImageInput
 		cfg.ImageInput = &value
 	}

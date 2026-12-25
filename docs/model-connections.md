@@ -232,10 +232,10 @@ their negotiated selectors and wire values.
   remain distinct from missing capabilities. Older snapshots with a saved
   window or reasoning mode and no request budget retain 4,096 output tokens.
   A bare model reference still uses offline catalog defaults.
-- When a new connection has no image declaration, `image_input_unknown`
-  keeps it unknown. A late catalog refresh cannot add `ViewImage` between
-  Sessions. Reconnecting can adopt a new declaration.
-- Other omitted fields on saved connections are hydrated offline from the
+- New connections store `capabilities_pinned: true`. Missing limits and
+  modalities stay unknown until reconnect. A catalog refresh cannot change a
+  frozen child placement or add tools between requests.
+- Older records without the marker hydrate omitted capabilities from the
   already-loaded local catalog without network I/O, subject to the same channel
   and transport constraints (omitted `audio_input` on proxy connections never
   auto-enables Listen; omitted `max_input_tokens` is filled only when the saved

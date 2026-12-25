@@ -44,7 +44,7 @@ func RestoreSavedCapabilities(cfg Config) Config {
 // strictly enforced.
 func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config) Config {
 	api := FirstNonEmptyAPI(cfg.API, defaultAPIForEndpoint(cfg.Provider, cfg.BaseURL))
-	if api == "" || judgmentAPI(api) {
+	if cfg.CapabilitiesPinned || api == "" || judgmentAPI(api) {
 		return cfg
 	}
 	caps, known := lookupCatalogCapabilities(catalog, cfg.Provider, api, cfg.BaseURL, cfg.Model)
@@ -108,7 +108,7 @@ func RestoreSavedCapabilitiesWithCatalog(catalog *modelcatalog.Store, cfg Config
 			cfg.MaxOutputTok = 4096
 		}
 	}
-	if cfg.ImageInput == nil && !cfg.ImageInputUnknown {
+	if cfg.ImageInput == nil {
 		if known && caps.ImageInputKnown {
 			cfg.ImageInput = boolPointer(caps.SupportsImages)
 		} else {

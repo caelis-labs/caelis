@@ -52,7 +52,7 @@ func BuildModel(cfg Config, opts ModelBuildOptions) (ModelResolution, error) {
 		effectiveContextWindow = cfg.ContextWindowTokens
 		if cfg.MaxInputTokens > 0 && cfg.MaxInputTokens <= effectiveContextWindow {
 			effectiveMaxInput = cfg.MaxInputTokens
-		} else if opts.Catalog != nil {
+		} else if !cfg.CapabilitiesPinned && opts.Catalog != nil {
 			if caps, ok := lookupCatalogCapabilities(opts.Catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model); ok &&
 				caps.MaxInputTokens > 0 && caps.ContextWindowTokens == effectiveContextWindow && caps.MaxInputTokens <= effectiveContextWindow {
 				effectiveMaxInput = caps.MaxInputTokens

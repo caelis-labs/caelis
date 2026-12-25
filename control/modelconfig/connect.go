@@ -399,7 +399,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			Timeout:                 timeout,
 			StreamFirstEventTimeout: time.Duration(req.StreamFirstEventTimeoutSeconds) * time.Second,
 		})
-		configured.ImageInputUnknown = configured.ImageInput == nil
+		configured.CapabilitiesPinned = true
 		out = append(out, configured)
 	}
 	return out, nil

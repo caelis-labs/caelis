@@ -315,7 +315,7 @@ func ReasoningLevelsForConfigWithCatalog(catalog *modelcatalog.Store, cfg Config
 	if cfg.ReasoningMode == modelcatalog.ReasoningModeNone {
 		return nil
 	}
-	if cfg.ReasoningLevels != nil {
+	if cfg.ReasoningLevels != nil || cfg.CapabilitiesPinned {
 		return NormalizeReasoningLevels(cfg.ReasoningLevels)
 	}
 	caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model)
@@ -337,7 +337,7 @@ func DefaultReasoningEffortForConfigWithCatalog(catalog *modelcatalog.Store, cfg
 	if cfg.ReasoningMode == modelcatalog.ReasoningModeNone {
 		return ""
 	}
-	if cfg.DefaultReasoningEffort != "" || cfg.ReasoningEffort != "" {
+	if cfg.CapabilitiesPinned || cfg.DefaultReasoningEffort != "" || cfg.ReasoningEffort != "" {
 		return modelcatalog.NormalizeReasoningEffort(firstNonEmpty(cfg.DefaultReasoningEffort, cfg.ReasoningEffort))
 	}
 	caps, ok := lookupCatalogCapabilities(catalog, cfg.Provider, cfg.API, cfg.BaseURL, cfg.Model)
@@ -374,7 +374,7 @@ func ModelImageInputWithCatalog(catalog *modelcatalog.Store, cfg Config) *bool {
 		value := *cfg.ImageInput
 		return &value
 	}
-	if cfg.ImageInputUnknown {
+	if cfg.CapabilitiesPinned {
 		return nil
 	}
 	if IsJudgment(cfg) {
@@ -435,6 +435,9 @@ func ModelAudioInputWithCatalog(catalog *modelcatalog.Store, cfg Config) *bool {
 	if cfg.AudioInput != nil {
 		value := *cfg.AudioInput
 		return &value
+	}
+	if cfg.CapabilitiesPinned {
+		return nil
 	}
 	if IsJudgment(cfg) {
 		return boolPointer(false)
