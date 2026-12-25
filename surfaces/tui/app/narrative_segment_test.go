@@ -116,14 +116,23 @@ func TestProductionMainACPTurnUsesActiveTailViewportPathUntilToolBoundary(t *tes
 	if _, ok := model.doc.Find(block.BlockID()).(*MainACPTurnBlock); !ok {
 		t.Fatalf("production transcript block = %T, want *MainACPTurnBlock", model.doc.Find(block.BlockID()))
 	}
-	if !model.dirtyViewportBlocksOnlyActiveNarrative() {
-		t.Fatal("active MainACPTurnBlock tail did not use the direct viewport path")
+	if !narrativeEventsHaveActiveTail(block.Events, block.Status) || !model.dirtyViewportBlocksCanDeferSetContent() {
+		t.Fatal("active MainACPTurnBlock tail did not use the deferred viewport path")
 	}
 
 	block.UpdateToolWithMeta("call-active-tail", "Read", "file.go", "", false, false, ToolUpdateMeta{})
 	model.markViewportBlockDirty(block.BlockID())
-	if model.dirtyViewportBlocksOnlyActiveNarrative() {
-		t.Fatal("tool boundary incorrectly retained the active-tail viewport path")
+	if narrativeEventsHaveActiveTail(block.Events, block.Status) {
+		t.Fatal("tool boundary did not seal the preceding active narrative tail")
+	}
+	if !model.dirtyViewportBlocksCanDeferSetContent() {
+		t.Fatal("running tool update did not retain the deferred viewport path")
+	}
+
+	block.UpdateToolWithMeta("call-active-tail", "Read", "file.go", "done", true, false, ToolUpdateMeta{})
+	model.markViewportBlockDirty(block.BlockID())
+	if model.dirtyViewportBlocksCanDeferSetContent() {
+		t.Fatal("settled tool without active narrative incorrectly retained the deferred viewport path")
 	}
 }
 

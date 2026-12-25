@@ -3,9 +3,25 @@ package cli
 import (
 	"context"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestTUIRenderFPS(t *testing.T) {
+	t.Setenv("CAELIS_TUI_RENDER_FPS", "")
+	want := 0
+	if runtime.GOOS == "windows" {
+		want = 120
+	}
+	if got := tuiRenderFPS(); got != want {
+		t.Fatalf("default cap = %d, want %d", got, want)
+	}
+	t.Setenv("CAELIS_TUI_RENDER_FPS", "30")
+	if got := tuiRenderFPS(); got != 30 {
+		t.Fatalf("explicit cap = %d, want 30", got)
+	}
+}
 
 func TestTUIProgramOptionsOnlyAddsFPSWhenConfigured(t *testing.T) {
 	defaultOptions := tuiProgramOptions(strings.NewReader(""), io.Discard, context.Background(), 0)

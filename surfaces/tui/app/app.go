@@ -625,7 +625,9 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, command tea.Cmd) {
 				m.spinnerTickScheduled = true
 			}
 			if prevDim != subagentOutputPulseDim(m.spinner.View()) && m.turnRunning() {
-				m.syncViewportContent()
+				if m.markPulseDirtyViewportBlocks() {
+					m.syncViewportContent()
+				}
 			}
 			return m, cmd
 		}

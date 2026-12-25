@@ -168,7 +168,9 @@ func renderAssistantText(req TextRenderRequest, policy MarkdownPolicy) TextRende
 		if req.ObserveGlamourRender != nil {
 			req.ObserveGlamourRender()
 		}
-		rows := renderCompletedAssistantRows(req, glamourNarrativeRows)
+		rows := renderCompletedAssistantRows(req, func(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme) []RenderedRow {
+			return glamourNarrativeRowsWithThemeKey(blockID, raw, rolePrefix, roleStyle, width, theme, req.ThemeKey)
+		})
 		return TextRenderResult{Rows: rows, GlamourCalls: 1}
 	}
 }
@@ -213,7 +215,7 @@ func renderAssistantStableTailRows(req TextRenderRequest) ([]RenderedRow, int, b
 		return nil, 0, false
 	}
 	if strings.TrimSpace(req.StablePrefixRaw) == "" && strings.TrimSpace(req.TailRaw) == "" {
-		return glamourStreamingNarrativeRowsObservedForKey(assistantStreamingCacheKey(req), req.BlockID, req.Raw, req.Prefix, req.LineStyle, req.Width, req.Theme, req.ObserveGlamourRender)
+		return glamourStreamingNarrativeRowsObservedForKeyWithThemeKey(assistantStreamingCacheKey(req), req.BlockID, req.Raw, req.Prefix, req.LineStyle, req.Width, req.Theme, req.ThemeKey, req.ObserveGlamourRender)
 	}
 	return renderSplitAssistantStableTailRows(req)
 }
@@ -226,7 +228,7 @@ func renderSplitAssistantStableTailRows(req TextRenderRequest) ([]RenderedRow, i
 		prefixWidth := maxInt(graphemeWidth(req.Prefix), 0)
 		return renderPlainStreamingNarrativeTailRows(req.BlockID, raw, req.Prefix, req.LineStyle, maxInt(1, req.Width-prefixWidth), req.Theme, true), 0, false
 	}
-	prefixRows, glamourCalls, cacheHit := cachedStreamingNarrativePrefixRowsForKey(assistantStreamingCacheKey(req), req.BlockID, stableRaw, req.Prefix, req.LineStyle, req.Width, req.Theme, req.ObserveGlamourRender)
+	prefixRows, glamourCalls, cacheHit := cachedStreamingNarrativePrefixRowsForKeyWithThemeKey(assistantStreamingCacheKey(req), req.BlockID, stableRaw, req.Prefix, req.LineStyle, req.Width, req.Theme, req.ThemeKey, req.ObserveGlamourRender)
 	if len(prefixRows) == 0 {
 		prefixWidth := maxInt(graphemeWidth(req.Prefix), 0)
 		return renderPlainStreamingNarrativeTailRows(req.BlockID, raw, req.Prefix, req.LineStyle, maxInt(1, req.Width-prefixWidth), req.Theme, true), glamourCalls, cacheHit

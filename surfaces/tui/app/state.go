@@ -357,6 +357,7 @@ type Model struct {
 	themeName            string
 	terminalBg           color.Color
 	backgroundOwned      bool
+	backgroundPainter    *tuikit.BackgroundFramePainter
 	terminalDark         bool
 	themePicker          *themePickerState
 	noColor              bool
@@ -543,6 +544,9 @@ type Model struct {
 	scrollbarTickScheduled         bool
 	streamPlayback                 streamPlaybackMetrics
 	viewportRenderEntries          []viewportRenderEntry
+	viewportDocument               *Document
+	viewportDocumentRevision       uint64
+	viewportMaterialized           []int
 	lastViewportRenderContextKey   string
 	lastViewportRenderHeight       int
 	dirtyViewportBlocks            map[string]struct{}
@@ -552,6 +556,8 @@ type Model struct {
 	viewportSelectionVersion       uint64
 	lastViewportContent            string
 	viewportContentStale           bool
+	viewportUsingPlaceholders      bool
+	viewportPlaceholderLines       []string
 	lastViewportStreamLine         string
 	lastViewportViewKey            string
 	lastViewportViewRendered       string

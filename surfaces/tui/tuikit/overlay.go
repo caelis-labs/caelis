@@ -3,6 +3,7 @@ package tuikit
 import (
 	"image/color"
 	"strings"
+	"sync"
 
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -85,6 +86,35 @@ func PaintCodeBlock(block string, width int, background, edge color.Color) strin
 	return paintSurface(block, width, background, edge)
 }
 
+const maxPooledSurfaceCells = 512 * 128
+
+var surfaceBufferPool sync.Pool
+
+func acquireSurfaceBuffer(width, height int) *uv.ScreenBuffer {
+	screen, _ := surfaceBufferPool.Get().(*uv.ScreenBuffer)
+	return surfaceBufferForSize(screen, width, height)
+}
+
+func surfaceBufferForSize(screen *uv.ScreenBuffer, width, height int) *uv.ScreenBuffer {
+	// Resize widens every old row before shrinking the height and retains
+	// the discarded rows. Exact dimensions keep the pool's cell bound real.
+	if screen != nil && screen.Width() == width && screen.Height() == height {
+		return screen
+	}
+	fresh := uv.NewScreenBuffer(width, height)
+	fresh.Method = ansi.GraphemeWidth
+	return &fresh
+}
+
+func releaseSurfaceBuffer(screen *uv.ScreenBuffer) {
+	if screen == nil {
+		return
+	}
+	if screen.Width()*screen.Height() <= maxPooledSurfaceCells {
+		surfaceBufferPool.Put(screen)
+	}
+}
+
 func paintSurface(block string, width int, background, edge color.Color) string {
 	if width <= 0 || background == nil {
 		return block
@@ -95,8 +125,8 @@ func paintSurface(block string, width int, background, edge color.Color) string 
 		return block
 	}
 	lines := strings.Split(block, "\n")
-	screen := uv.NewScreenBuffer(width, len(lines))
-	screen.Method = ansi.GraphemeWidth
+	screen := acquireSurfaceBuffer(width, len(lines))
+	defer releaseSurfaceBuffer(screen)
 	uv.NewStyledString(block).Draw(screen, screen.Bounds())
 	for y := range len(lines) {
 		for x := 0; x < width; x++ {
@@ -113,6 +143,85 @@ func paintSurface(block string, width int, background, edge color.Color) string 
 		lines[y] = screen.Line(y).Render()
 	}
 	return strings.Join(lines, "\n")
+}
+
+// BackgroundFramePainter paints full-screen named-theme backgrounds while
+// reusing a single-row cell buffer and a bounded previous-frame line cache.
+// Lines that leave ANSI SGR or OSC 8 state open fall back to full-surface
+// painting so cross-line escape state matches PaintLineBackground exactly.
+type BackgroundFramePainter struct {
+	width   int
+	hasBg   bool
+	bgRGBA  [4]uint32
+	lineBuf uv.ScreenBuffer
+	prev    map[string]string
+	next    map[string]string
+}
+
+// PaintFrame paints background onto transparent cells across every line of a
+// fullscreen frame. It is not safe for concurrent use without external locking.
+func (p *BackgroundFramePainter) PaintFrame(block string, width int, background color.Color) string {
+	if p == nil || width <= 0 || background == nil {
+		return PaintLineBackground(block, width, background)
+	}
+	if _, ok := background.(lipgloss.NoColor); ok {
+		return block
+	}
+	r, g, b, a := background.RGBA()
+	rgba := [4]uint32{r, g, b, a}
+	if p.width != width || !p.hasBg || p.bgRGBA != rgba {
+		p.width = width
+		p.hasBg = true
+		p.bgRGBA = rgba
+		clear(p.prev)
+		clear(p.next)
+	}
+	lines := strings.Split(block, "\n")
+	if p.prev == nil {
+		p.prev = make(map[string]string, len(lines))
+	}
+	if p.next == nil {
+		p.next = make(map[string]string, len(lines))
+	} else {
+		clear(p.next)
+	}
+	if p.lineBuf.RenderBuffer == nil || p.lineBuf.Width() != width || p.lineBuf.Height() != 1 {
+		p.lineBuf = uv.NewScreenBuffer(width, 1)
+		p.lineBuf.Method = ansi.GraphemeWidth
+	}
+	paintedLines := make([]string, len(lines))
+	for i, line := range lines {
+		if painted, ok := p.prev[line]; ok {
+			paintedLines[i] = painted
+			p.next[line] = painted
+			continue
+		}
+		if painted, ok := p.next[line]; ok {
+			paintedLines[i] = painted
+			continue
+		}
+		if !uv.IndependentLine(ansi.GraphemeWidth, line, false) {
+			clear(p.prev)
+			clear(p.next)
+			return PaintLineBackground(block, width, background)
+		}
+		painted := paintSingleLineWithBuffer(&p.lineBuf, line, width, background)
+		paintedLines[i] = painted
+		p.next[line] = painted
+	}
+	p.prev, p.next = p.next, p.prev
+	return strings.Join(paintedLines, "\n")
+}
+
+func paintSingleLineWithBuffer(screen *uv.ScreenBuffer, line string, width int, background color.Color) string {
+	uv.NewStyledString(line).Draw(screen, screen.Bounds())
+	for x := 0; x < width; x++ {
+		cell := screen.CellAt(x, 0)
+		if cell != nil && cell.Style.Bg == nil {
+			cell.Style.Bg = background
+		}
+	}
+	return screen.Line(0).Render()
 }
 
 // ---------------------------------------------------------------------------

@@ -633,7 +633,7 @@ func (m *Model) viewportViewCacheKey(showScrollbar bool) string {
 		strconv.FormatUint(m.viewportSelectionVersion, 10),
 		strconv.Itoa(m.viewport.Width()),
 		strconv.Itoa(m.viewport.Height()),
-		strconv.Itoa(m.viewport.YOffset()),
+		strconv.Itoa(m.viewportVisibleOffset()),
 		strconv.Itoa(m.viewport.XOffset()),
 		strconv.Itoa(len(m.viewportStyledLines)),
 		strconv.FormatBool(m.viewportContentStale),
@@ -658,7 +658,7 @@ func (m *Model) renderViewportView() string {
 	} else if cachedView, ok := m.renderCachedViewportLinesView(showScrollbar); ok {
 		vpView = cachedView
 		scrollbarRendered = showScrollbar
-	} else if m.viewportContentStale {
+	} else if m.viewportContentStale || m.viewportUsingPlaceholders {
 		vpView = strings.TrimRight(m.renderViewportLinesView(false), "\n")
 	} else {
 		vpView = strings.TrimRight(m.viewport.View(), "\n")

@@ -29,6 +29,8 @@ func (m *Model) resetConversationView() {
 	m.viewportStyledLines = m.viewportStyledLines[:0]
 	m.viewportPlainLines = m.viewportPlainLines[:0]
 	m.viewportSelectionIndents = m.viewportSelectionIndents[:0]
+	m.viewportUsingPlaceholders = false
+	m.viewportPlaceholderLines = nil
 	m.hasCommittedLine = false
 	m.lastCommittedStyle = tuikit.LineStyleDefault
 	m.lastCommittedRaw = ""

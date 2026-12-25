@@ -36,7 +36,7 @@ func narrativeTailStart(text string, displayBytes int) int {
 func activeNarrativeTailStart(raw string) int {
 	start := narrativeTailStart(raw, activeNarrativeDisplayBytes-activeNarrativeRetentionSlack)
 	searchEnd := min(len(raw), start+activeNarrativeRetentionSlack/2)
-	for boundary := range streamingMarkdownBoundaries(raw[:searchEnd]) {
+	for boundary := range streamingMarkdownBoundariesBefore(raw, searchEnd) {
 		if boundary >= start {
 			return boundary
 		}
@@ -124,6 +124,20 @@ func (b *activeNarrativeBuffer) Seal() bool {
 	b.tailRaw = ""
 	b.version++
 	return true
+}
+
+func (b *activeNarrativeBuffer) clearCachedRows() {
+	if b == nil {
+		return
+	}
+	b.cachedVersion = 0
+	b.cachedBlockID = ""
+	b.cachedAligned = false
+	b.cachedWidth = 0
+	b.cachedThemeKey = ""
+	b.cachedRolePrefix = ""
+	b.cachedRoleStyle = tuikit.LineStyleDefault
+	b.cachedRows = nil
 }
 
 func (b *activeNarrativeBuffer) HasTail() bool {

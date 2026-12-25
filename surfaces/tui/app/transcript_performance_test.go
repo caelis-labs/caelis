@@ -2,6 +2,7 @@ package tuiapp
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +211,55 @@ func BenchmarkMainTranscriptManyTurns(b *testing.B) {
 			}
 			b.ReportMetric(float64(len(m.viewportStyledLines)), "rows")
 		})
+	}
+}
+
+// Measure one full Update through View per chunk, excluding timer waits.
+// Report the mean of per-stream P95s and budget overruns without timing gates.
+func BenchmarkMainTranscriptAlternatingComplexLists(b *testing.B) {
+	for _, tc := range []struct{ name, nested string }{
+		{"quote", "  > quoted text %03d\n\n"},
+		{"fence", "  ~~~text\n  code %03d\n  ~~~\n\n"},
+	} {
+		for _, groups := range []int{64, 128} {
+			b.Run(fmt.Sprintf("%s/groups=%d", tc.name, groups), func(b *testing.B) {
+				var chunks []string
+				for i := range groups {
+					chunks = append(chunks, fmt.Sprintf("- **Item %03d**\n\n", i), fmt.Sprintf(tc.nested, i),
+						fmt.Sprintf("Outside paragraph %03d explaining the preceding list item.\n\n", i))
+				}
+				frames := make([]time.Duration, len(chunks))
+				var p95 time.Duration
+				var overBudget int
+				b.ReportAllocs()
+				for b.Loop() {
+					clearGlamourCache()
+					m := NewModel(Config{
+						NoAnimation: true, ColorProfile: colorprofile.TrueColor,
+						StreamTickInterval: streamSmoothingTickIntervalDefault,
+					})
+					m.Update(tea.WindowSizeMsg{Width: 104, Height: 40})
+					m.liveTurn.Active = true
+					before := m.diag.BlockRenderCallsByKind[BlockMainACPTurn]
+					for i, chunk := range chunks {
+						start := time.Now()
+						appendMainTranscriptPerformanceDelta(m, chunk)
+						stableViewportScrollBenchmarkSink = m.View().Content
+						frames[i] = time.Since(start)
+						if frames[i] > 16*time.Millisecond {
+							overBudget++
+						}
+					}
+					if got := m.diag.BlockRenderCallsByKind[BlockMainACPTurn] - before; got != uint64(len(chunks)) {
+						b.Fatalf("rendered %d blocks for %d chunks", got, len(chunks))
+					}
+					slices.Sort(frames)
+					p95 += frames[(len(frames)*95-1)/100]
+				}
+				b.ReportMetric(float64(len(chunks)), "frames/op")
+				b.ReportMetric(float64(p95.Microseconds())/float64(b.N), "p95-us")
+				b.ReportMetric(float64(overBudget)/float64(b.N), "over16ms/op")
+			})
+		}
 	}
 }

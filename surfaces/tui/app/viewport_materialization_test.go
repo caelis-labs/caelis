@@ -51,6 +51,18 @@ func demandRenderCount(blocks []*demandTestBlock) int {
 
 func assertVisibleViewportMaterialized(t *testing.T, m *Model) {
 	t.Helper()
+	indexed := make(map[int]bool, len(m.viewportMaterialized))
+	for _, i := range m.viewportMaterialized {
+		if indexed[i] || i < 0 || i >= len(m.viewportRenderEntries) {
+			t.Fatalf("invalid materialized viewport position %d", i)
+		}
+		indexed[i] = true
+	}
+	for i := range m.viewportRenderEntries {
+		if m.viewportRenderEntries[i].materialized != indexed[i] {
+			t.Fatalf("materialized index out of sync at block %d", i)
+		}
+	}
 	start := m.viewportVisibleOffset()
 	end := min(len(m.viewportPlainLines), start+m.viewport.Height())
 	for row := start; row < end; row++ {
@@ -67,6 +79,35 @@ func assertVisibleViewportMaterialized(t *testing.T, m *Model) {
 			t.Fatalf("visible row %d contains a placeholder", row)
 		}
 	}
+}
+
+func TestViewportDirtyUpdateAfterSameLengthDocumentChanges(t *testing.T) {
+	m, blocks := newViewportDemandTestModel(t, 32)
+	last := blocks[len(blocks)-1]
+	check := func() {
+		t.Helper()
+		m.markViewportBlockDirty(last.id)
+		m.syncViewportContent()
+		for i, b := range m.doc.Blocks() {
+			if m.viewportRenderEntries[i].blockID != b.BlockID() {
+				t.Fatalf("stale viewport order at %d", i)
+			}
+		}
+		assertVisibleViewportMaterialized(t, m)
+	}
+	if _, ok := m.doc.MoveAfter(blocks[0].id, blocks[5].id); !ok {
+		t.Fatal("move failed")
+	}
+	check()
+	if !m.doc.Replace(blocks[5].id, &demandTestBlock{id: "new", lines: 7}) {
+		t.Fatal("replace failed")
+	}
+	check()
+	m.doc.Clear()
+	for _, b := range blocks {
+		m.doc.Append(b)
+	}
+	check()
 }
 
 func TestViewportDemandBoundsColdHistoryAndWidthReflow(t *testing.T) {

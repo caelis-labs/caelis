@@ -152,8 +152,9 @@ func nextBlockID() string {
 }
 
 type Document struct {
-	blocks []Block
-	index  map[string]int // blockID → position
+	blocks   []Block
+	index    map[string]int // blockID → position
+	revision uint64         // membership and order only, not changes inside blocks
 }
 
 func NewDocument() *Document {
@@ -167,6 +168,7 @@ func (d *Document) Len() int {
 }
 
 func (d *Document) Append(b Block) {
+	d.revision++
 	d.index[b.BlockID()] = len(d.blocks)
 	d.blocks = append(d.blocks, b)
 }
@@ -292,10 +294,13 @@ func (d *Document) FindByKind(kind BlockKind) []Block {
 }
 
 func (d *Document) Clear() {
+	d.revision++
 	d.blocks = d.blocks[:0]
 	d.index = make(map[string]int)
 }
 
+// Blocks returns a borrowed, read-only view. Structural changes must go
+// through Document to keep positions and the revision in sync.
 func (d *Document) Blocks() []Block {
 	return d.blocks
 }
@@ -310,6 +315,7 @@ func (d *Document) RenderAll(ctx BlockRenderContext) []RenderedRow {
 }
 
 func (d *Document) rebuildIndex() {
+	d.revision++
 	d.index = make(map[string]int, len(d.blocks))
 	for i, b := range d.blocks {
 		d.index[b.BlockID()] = i

@@ -25,6 +25,11 @@ const narrativeBlockquoteRail = "│ "
 // the caller should fall back to the last compatible rendered prefix plus raw
 // source text for the remaining suffix.
 func glamourRenderNarrative(raw string, width int, theme tuikit.Theme, roleStyle tuikit.LineStyle) string {
+	rendered := glamourRenderNarrativeWithThemeKey(raw, width, theme, themeRenderCacheKey(theme), roleStyle)
+	return strings.TrimRight(rendered, "\n")
+}
+
+func glamourRenderNarrativeWithThemeKey(raw string, width int, theme tuikit.Theme, themeKey string, roleStyle tuikit.LineStyle) string {
 	raw = normalizeTextRenderRaw(raw)
 	if strings.TrimSpace(raw) == "" {
 		return ""
@@ -32,12 +37,14 @@ func glamourRenderNarrative(raw string, width int, theme tuikit.Theme, roleStyle
 	if width <= 0 {
 		width = 80
 	}
-	rendered, err := renderGlamourMarkdown(raw, width, theme, roleStyle)
+	if themeKey == "" {
+		themeKey = themeRenderCacheKey(theme)
+	}
+	rendered, err := renderGlamourMarkdownWithThemeKey(raw, width, theme, themeKey, roleStyle)
 	if err != nil {
 		return ""
 	}
-	// Glamour appends trailing newlines; trim them.
-	return strings.TrimRight(rendered, "\n")
+	return rendered
 }
 
 // glamourNarrativeRows renders a finalized narrative block into RenderedRows
@@ -45,29 +52,46 @@ func glamourRenderNarrative(raw string, width int, theme tuikit.Theme, roleStyle
 // output, ensuring perfect line-by-line correspondence for selection/copy.
 // rolePrefix (e.g. "* ") is prepended to the first line of both channels.
 func glamourNarrativeRows(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme) []RenderedRow {
-	// Compute available width after accounting for the role prefix.
-	prefixWidth := maxInt(graphemeWidth(rolePrefix), 0)
-	glamourWidth := maxInt(1, width-prefixWidth)
-	return glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix, roleStyle, glamourWidth, theme)
+	return glamourNarrativeRowsWithThemeKey(blockID, raw, rolePrefix, roleStyle, width, theme, themeRenderCacheKey(theme))
+}
+
+func narrativeWrapWidth(width int, rolePrefix string) int {
+	return maxInt(1, width-maxInt(graphemeWidth(rolePrefix), 0))
+}
+
+func glamourNarrativeRowsWithThemeKey(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, width int, theme tuikit.Theme, themeKey string) []RenderedRow {
+	glamourWidth := narrativeWrapWidth(width, rolePrefix)
+	rows, _ := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix, roleStyle, glamourWidth, theme, themeKey)
+	return rows
 }
 
 func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, wrapWidth int, theme tuikit.Theme) []RenderedRow {
-	rendered := glamourRenderNarrative(raw, wrapWidth, theme, roleStyle)
+	rows, _ := glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix, roleStyle, wrapWidth, theme, themeRenderCacheKey(theme))
+	return rows
+}
+
+// Return the blank rows hidden at EOF as well as the visible rows. A list's
+// final nested block can leave spacing that becomes visible on the next append.
+func glamourNarrativeRowsWithWrapWidthAndThemeKey(blockID, raw, rolePrefix string, roleStyle tuikit.LineStyle, wrapWidth int, theme tuikit.Theme, themeKey string) ([]RenderedRow, int) {
+	rendered := glamourRenderNarrativeWithThemeKey(raw, wrapWidth, theme, themeKey, roleStyle)
 	if rendered == "" {
-		return nil
+		return nil, 0
 	}
 
-	styledLines := splitStyledPhysicalLines(rendered)
+	// Exclude the line terminator when counting trailing blank rows.
+	styledLines := splitStyledPhysicalLines(strings.TrimSuffix(rendered, "\n"))
 
 	// Trim leading/trailing blank lines that glamour may add.
 	for len(styledLines) > 0 && strings.TrimSpace(tuikit.SanitizeLogText(styledLines[0])) == "" {
 		styledLines = styledLines[1:]
 	}
+	trailingBlankRows := 0
 	for len(styledLines) > 0 && strings.TrimSpace(tuikit.SanitizeLogText(styledLines[len(styledLines)-1])) == "" {
 		styledLines = styledLines[:len(styledLines)-1]
+		trailingBlankRows++
 	}
 	if len(styledLines) == 0 {
-		return nil
+		return nil, 0
 	}
 
 	rows := make([]RenderedRow, 0, len(styledLines))
@@ -103,7 +127,7 @@ func glamourNarrativeRowsWithWrapWidth(blockID, raw, rolePrefix string, roleStyl
 		}
 	}
 
-	return rows
+	return rows, trailingBlankRows
 }
 
 func trimStyledTrailingPadding(styled string) string {
@@ -148,6 +172,7 @@ var glamourCache struct {
 }
 
 type streamingNarrativeCacheEntry struct {
+	blockID         string
 	width           int
 	themeKey        string
 	role            tuikit.LineStyle
@@ -155,6 +180,7 @@ type streamingNarrativeCacheEntry struct {
 	stableRaw       string
 	rolePrefix      string
 	renderedRows    []RenderedRow
+	streamingMarkdownMeta
 }
 
 var glamourStreamingCache struct {
@@ -164,7 +190,13 @@ var glamourStreamingCache struct {
 }
 
 func getGlamourRendererLocked(width int, theme tuikit.Theme, roleStyle tuikit.LineStyle) *narrativeMarkdown {
-	themeKey := themeRenderCacheKey(theme)
+	return getGlamourRendererWithThemeKeyLocked(width, theme, themeRenderCacheKey(theme), roleStyle)
+}
+
+func getGlamourRendererWithThemeKeyLocked(width int, theme tuikit.Theme, themeKey string, roleStyle tuikit.LineStyle) *narrativeMarkdown {
+	if themeKey == "" {
+		themeKey = themeRenderCacheKey(theme)
+	}
 	key := glamourRendererKey{width: width, themeKey: themeKey, role: roleStyle}
 	if renderer := glamourCache.entries[key]; renderer != nil {
 		touchGlamourRendererCacheKey(key)
@@ -190,10 +222,17 @@ func getGlamourRendererLocked(width int, theme tuikit.Theme, roleStyle tuikit.Li
 }
 
 func renderGlamourMarkdown(raw string, width int, theme tuikit.Theme, roleStyle tuikit.LineStyle) (string, error) {
-	rendered, _, err := defaultGlamourOutputCache.getOrRender(raw, width, themeRenderCacheKey(theme), roleStyle, func() (string, error) {
+	return renderGlamourMarkdownWithThemeKey(raw, width, theme, themeRenderCacheKey(theme), roleStyle)
+}
+
+func renderGlamourMarkdownWithThemeKey(raw string, width int, theme tuikit.Theme, themeKey string, roleStyle tuikit.LineStyle) (string, error) {
+	if themeKey == "" {
+		themeKey = themeRenderCacheKey(theme)
+	}
+	rendered, _, err := defaultGlamourOutputCache.getOrRender(raw, width, themeKey, roleStyle, func() (string, error) {
 		glamourCache.Lock()
 		defer glamourCache.Unlock()
-		return getGlamourRendererLocked(width, theme, roleStyle).Render(raw)
+		return getGlamourRendererWithThemeKeyLocked(width, theme, themeKey, roleStyle).Render(raw)
 	})
 	return rendered, err
 }

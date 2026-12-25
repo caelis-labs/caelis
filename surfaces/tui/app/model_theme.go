@@ -195,7 +195,10 @@ func (m *Model) backgroundView(content string) tea.View {
 			frame.BackgroundColor = m.terminalBg
 		}
 		if bg != nil && !m.theme.CanInheritBackground() {
-			frame.Content = tuikit.PaintLineBackground(content, m.width, bg)
+			if m.backgroundPainter == nil {
+				m.backgroundPainter = &tuikit.BackgroundFramePainter{}
+			}
+			frame.Content = m.backgroundPainter.PaintFrame(content, m.width, bg)
 		}
 	}
 	return frame
