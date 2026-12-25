@@ -558,7 +558,6 @@ func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
 		m.lastViewportRenderContextKey != viewportRenderContextKey(ctx) {
 		return false
 	}
-	compactBlocks := historicalTurnBlocks(m.doc.Blocks())
 	entryIndexes := make([]int, 0, len(m.dirtyViewportBlocks))
 	seen := make(map[int]struct{}, len(m.dirtyViewportBlocks))
 	for blockID := range m.dirtyViewportBlocks {
@@ -575,13 +574,26 @@ func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
 	slices.SortFunc(entryIndexes, func(a, b int) int {
 		return m.viewportRenderEntries[b].lineStart - m.viewportRenderEntries[a].lineStart
 	})
+	var compactBlocks map[string]bool
+	compactComputed := false
 	for _, idx := range entryIndexes {
 		old := m.viewportRenderEntries[idx]
-		if !old.materialized || old.compact != compactBlocks[old.blockID] {
+		if !old.materialized {
 			return false
 		}
 		block := m.doc.Find(old.blockID)
 		if block == nil {
+			return false
+		}
+		wantCompact := false
+		if old.compact || blockUsesHistoricalFolding(block) {
+			if !compactComputed {
+				compactBlocks = historicalTurnBlocks(m.doc.Blocks())
+				compactComputed = true
+			}
+			wantCompact = compactBlocks[old.blockID]
+		}
+		if old.compact != wantCompact {
 			return false
 		}
 		next := m.renderViewportEntry(block, ctx, old.viewportRowCache, old.compact)
@@ -617,6 +629,17 @@ func (m *Model) syncDirtyViewportRenderEntries(ctx BlockRenderContext) bool {
 		m.rebuildViewportLineCaches(ctx)
 	}
 	return true
+}
+
+func blockUsesHistoricalFolding(block Block) bool {
+	switch b := block.(type) {
+	case *MainACPTurnBlock:
+		return b != nil && b.Historical
+	case *ParticipantTurnBlock:
+		return b != nil && b.Historical
+	default:
+		return false
+	}
 }
 
 func viewportEntryRenderKey(block Block, ctx BlockRenderContext, compact bool) string {

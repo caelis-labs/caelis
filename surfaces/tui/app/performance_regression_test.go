@@ -2,6 +2,7 @@ package tuiapp
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 )
@@ -291,5 +293,144 @@ func BenchmarkHistoryScrollCrossBlock(b *testing.B) {
 				b.ReportMetric(float64(len(m.viewportStyledLines)), "rows")
 			})
 		}
+	}
+}
+
+func TestHighFreqToolOutputAndScrollAvoidFullHistorySetContent(t *testing.T) {
+	m := newPerfHistoryModel(t, 256, "auto", true, true)
+	appendPerfRunningToolTurn(m, "active-tool-check", "call-active-tool-check")
+	setBefore := m.diag.ViewportSetContentLines
+	for i := range 20 {
+		updated, _ := m.Update(TranscriptEventsMsg{Events: []TranscriptEvent{{
+			Kind:               TranscriptEventTool,
+			Scope:              ACPProjectionMain,
+			TurnID:             "active-tool-check",
+			ToolCallID:         "call-active-tool-check",
+			ToolName:           surfaceToolRunCommand,
+			ToolArgs:           "go test -v ./...",
+			ToolOutput:         fmt.Sprintf("line %03d ok\n", i),
+			ToolTerminal:       true,
+			ToolOutputTerminal: true,
+			ToolOutputExact:    true,
+		}}})
+		m = updated.(*Model)
+		m.Update(frameTickMsg{kind: frameTickRenderDrain, at: time.Now()})
+		m.Update(frameTickMsg{kind: frameTickViewportSync, at: time.Now()})
+		frame := m.View().Content
+		if !strings.Contains(frame, fmt.Sprintf("line %03d ok", i)) {
+			t.Fatalf("live tool output line %03d missing from visible frame", i)
+		}
+	}
+	if setDelta := m.diag.ViewportSetContentLines - setBefore; setDelta != 0 {
+		t.Fatalf("20 follow-tail tool updates called SetContentLines %d times, want 0", setDelta)
+	}
+
+	// Scrolling up must still reveal history, keep anchor stable, and avoid
+	// copying full-history ANSI bytes into Bubbles viewport.
+	bytesBefore := m.diag.ViewportSetContentBytes
+	for range 8 {
+		updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		m = updated.(*Model)
+		_ = m.View()
+		assertVisibleViewportMaterialized(t, m)
+	}
+	if m.isViewportFollowTail() {
+		t.Fatal("PgUp stayed in follow-tail mode")
+	}
+	if byteDelta := m.diag.ViewportSetContentBytes - bytesBefore; byteDelta != 0 {
+		t.Fatalf("cross-block PgUp copied %d styled bytes into Bubbles viewport, want 0", byteDelta)
+	}
+
+	// End key must return cleanly to the live tail and keep the running output visible.
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	m = updated.(*Model)
+	if !m.isViewportFollowTail() || m.viewportVisibleOffset() != m.viewportMaxOffset() {
+		t.Fatalf("End failed to return to tail: follow=%v offset=%d max=%d", m.isViewportFollowTail(), m.viewportVisibleOffset(), m.viewportMaxOffset())
+	}
+	if !strings.Contains(m.View().Content, "line 019 ok") {
+		t.Fatal("End lost live tool output at tail")
+	}
+}
+
+func TestSustainedLiveSessionReclaimsOffscreenRebuildableCaches(t *testing.T) {
+	m := NewModel(Config{NoAnimation: true, ColorProfile: colorprofile.TrueColor})
+	m.Update(tea.WindowSizeMsg{Width: 180, Height: 60})
+	m.resetConversationView()
+
+	const totalTurns = 200
+	for turn := range totalTurns {
+		id := fmt.Sprintf("live-turn-%04d", turn)
+		m.doc.Append(NewUserNarrativeBlock(fmt.Sprintf("第 %d 轮实时交互请求", turn)))
+		block := NewMainACPTurnBlock(id)
+		block.Status = "completed"
+		var body strings.Builder
+		fmt.Fprintf(&body, "## 实时结论 %d\n\n- 检查 `surfaces/tui/app` 第 %d 轮结果\n\n```go\nfunc live%d() int { return %d }\n```\n", turn, turn, turn, turn)
+		block.ReplaceFinalStreamEvent(SEAssistant, body.String(), narrativeSourceIdentity{})
+		for toolIdx := range 2 {
+			callID := fmt.Sprintf("live-call-%04d-%d", turn, toolIdx)
+			block.UpdateToolWithMeta(
+				callID,
+				surfaceToolRunCommand,
+				fmt.Sprintf("echo live-%d-%d", turn, toolIdx),
+				fmt.Sprintf("live output %d-%d\n", turn, toolIdx),
+				true,
+				false,
+				ToolUpdateMeta{Terminal: true, OutputTerminal: true},
+			)
+		}
+		m.doc.Append(block)
+		m.markViewportStructureDirty()
+		m.syncViewportContent()
+		_ = m.View()
+	}
+
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+
+	var retainedToolCaches, retainedNarrativeCaches, materializedBlocks, totalBlocks int
+	for i, raw := range m.doc.Blocks() {
+		b, ok := raw.(*MainACPTurnBlock)
+		if !ok {
+			continue
+		}
+		totalBlocks++
+		if idx := m.viewportRenderEntryIndex(b.BlockID()); idx >= 0 && m.viewportRenderEntries[idx].materialized {
+			materializedBlocks++
+		}
+		retainedToolCaches += len(b.toolPanelRenderCache)
+		for _, ev := range b.Events {
+			if ev.ActiveBuffer != nil && len(ev.ActiveBuffer.cachedRows) > 0 {
+				retainedNarrativeCaches++
+			}
+		}
+		_ = i
+	}
+	t.Logf("turns=%d blocks=%d materialized=%d retainedToolCaches=%d retainedNarrativeCaches=%d heapMB=%.2f",
+		totalTurns, totalBlocks, materializedBlocks, retainedToolCaches, retainedNarrativeCaches, float64(stats.HeapAlloc)/(1024*1024))
+
+	if totalBlocks != totalTurns {
+		t.Fatalf("live history blocks = %d, want %d (must never delete history)", totalBlocks, totalTurns)
+	}
+	if retainedToolCaches > materializedBlocks*2+4 {
+		t.Fatalf("offscreen toolPanelRenderCache not reclaimed: retained=%d materializedBlocks=%d", retainedToolCaches, materializedBlocks)
+	}
+	if retainedNarrativeCaches > materializedBlocks+4 {
+		t.Fatalf("offscreen ActiveBuffer.cachedRows not reclaimed: retained=%d materializedBlocks=%d", retainedNarrativeCaches, materializedBlocks)
+	}
+
+	// Scrolling all the way back to Turn 0 must rebuild its full narrative and
+	// tool output cleanly (no history lost) and support selection copy.
+	m.viewport.SetYOffset(0)
+	m.refreshViewportFollowStateFromOffset()
+	topPlain := ansi.Strip(m.View().Content)
+	assertVisibleViewportMaterialized(t, m)
+	if !strings.Contains(topPlain, "第 0 轮实时交互请求") || !strings.Contains(topPlain, "实时结论 0") || !strings.Contains(topPlain, "live output 0-0") {
+		t.Fatalf("scrolling back to turn 0 lost rebuilt history content:\n%s", topPlain)
+	}
+	m.selectionStart = textSelectionPoint{line: 0, col: 0}
+	m.selectionEnd = textSelectionPoint{line: 6, col: 40}
+	if sel := m.selectionText(); !strings.Contains(sel, "第 0 轮实时交互请求") {
+		t.Fatalf("selection copy on rebuilt historical block failed: %q", sel)
 	}
 }

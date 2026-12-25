@@ -553,6 +553,8 @@ type Model struct {
 	viewportSelectionVersion       uint64
 	lastViewportContent            string
 	viewportContentStale           bool
+	viewportUsingPlaceholders      bool
+	viewportPlaceholderLines       []string
 	lastViewportStreamLine         string
 	lastViewportViewKey            string
 	lastViewportViewRendered       string

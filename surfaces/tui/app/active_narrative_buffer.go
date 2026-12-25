@@ -126,6 +126,20 @@ func (b *activeNarrativeBuffer) Seal() bool {
 	return true
 }
 
+func (b *activeNarrativeBuffer) clearCachedRows() {
+	if b == nil {
+		return
+	}
+	b.cachedVersion = 0
+	b.cachedBlockID = ""
+	b.cachedAligned = false
+	b.cachedWidth = 0
+	b.cachedThemeKey = ""
+	b.cachedRolePrefix = ""
+	b.cachedRoleStyle = tuikit.LineStyleDefault
+	b.cachedRows = nil
+}
+
 func (b *activeNarrativeBuffer) HasTail() bool {
 	return b != nil && b.tailRaw != ""
 }

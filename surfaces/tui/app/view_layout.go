@@ -88,7 +88,7 @@ func (m *Model) syncViewportContent() {
 		m.markCompactHeightBudgetBlocksDirty()
 	}
 	contextKey := viewportRenderContextKey(ctx)
-	activeTailOnly := m.dirtyViewportBlocksOnlyActiveNarrative()
+	deferSetContent := m.dirtyViewportBlocksCanDeferSetContent()
 	incremental := false
 	if len(m.dirtyViewportBlocks) == 0 &&
 		!m.viewportStructureDirty &&
@@ -125,7 +125,7 @@ func (m *Model) syncViewportContent() {
 	m.viewportContentVersion++
 	m.lastViewportStreamLine = m.streamLine
 
-	m.renderViewportContent(syncReason, activeTailOnly)
+	m.renderViewportContent(syncReason, deferSetContent)
 	if !m.isViewportFollowTail() {
 		m.viewport.SetYOffset(m.viewportAnchorLine(anchor, m.viewport.YOffset()))
 	}
@@ -187,6 +187,37 @@ func (m *Model) dirtyViewportBlocksOnlyActiveNarrative() bool {
 		}
 	}
 	return true
+}
+
+func (m *Model) dirtyViewportBlocksCanDeferSetContent() bool {
+	if m == nil || len(m.dirtyViewportBlocks) == 0 || m.viewportStructureDirty {
+		return false
+	}
+	if m.streamLine != m.lastViewportStreamLine || m.viewport.XOffset() != 0 {
+		return false
+	}
+	for blockID := range m.dirtyViewportBlocks {
+		switch block := m.doc.Find(blockID).(type) {
+		case *MainACPTurnBlock:
+			if !activeTurnBlockCanDeferSetContent(block.Events, block.Status) {
+				return false
+			}
+		case *ParticipantTurnBlock:
+			if !activeTurnBlockCanDeferSetContent(block.Events, block.Status) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func activeTurnBlockCanDeferSetContent(events []SubagentEvent, status string) bool {
+	if isTerminalACPTranscriptStatus(status) {
+		return false
+	}
+	return narrativeEventsHaveActiveTail(events, status) || acpTranscriptEventsHaveRunningTool(events)
 }
 
 func narrativeEventsHaveActiveTail(events []SubagentEvent, status string) bool {
@@ -302,19 +333,58 @@ func truncateMiddleDisplay(text string, width int) string {
 	return prefix + ellipsis + suffix
 }
 
+func (m *Model) hasUnmaterializedViewportEntries() bool {
+	if m == nil {
+		return false
+	}
+	for i := range m.viewportRenderEntries {
+		if !m.viewportRenderEntries[i].materialized && m.viewportRenderEntries[i].lineCount > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// syncViewportPlaceholderLength keeps Bubbles' scroll bounds aligned with
+// m.viewportStyledLines without copying or ANSI-measuring full-history rows.
+// Visible rows are rendered directly from m.viewportStyledLines[offset:end].
+func (m *Model) syncViewportPlaceholderLength(targetLen int, reason string) {
+	if m == nil || targetLen < 2 {
+		return
+	}
+	if m.viewportUsingPlaceholders && m.viewport.TotalLineCount() == targetLen {
+		m.viewportContentStale = false
+		m.lastViewportViewKey = ""
+		return
+	}
+	if len(m.viewportPlaceholderLines) < targetLen {
+		m.viewportPlaceholderLines = make([]string, targetLen)
+	}
+	placeholders := m.viewportPlaceholderLines[:targetLen]
+	m.observeViewportSetContent(placeholders, reason)
+	m.viewport.SetContentLines(placeholders)
+	m.viewportUsingPlaceholders = true
+	m.viewportContentStale = false
+	m.lastViewportContent = ""
+	m.lastViewportViewKey = ""
+}
+
 func (m *Model) renderViewportContent(reason string, activeTailOnly bool) {
 	start := time.Now()
 	lines := m.viewportStyledLines
 	if m.lastViewportContentVersion != m.viewportContentVersion {
-		if activeTailOnly && m.isViewportFollowTail() {
+		if activeTailOnly && m.isViewportFollowTail() && m.viewport.XOffset() == 0 {
 			m.viewportContentStale = true
 			m.lastViewportViewKey = ""
+		} else if m.hasUnmaterializedViewportEntries() && m.viewport.XOffset() == 0 && len(lines) >= 2 {
+			m.syncViewportPlaceholderLength(len(lines), reason)
 		} else {
 			fingerprint := viewportLinesFingerprint(lines)
-			if fingerprint != m.lastViewportContent {
+			if m.viewportUsingPlaceholders || fingerprint != m.lastViewportContent {
 				m.observeViewportSetContent(lines, reason)
 				m.viewport.SetContentLines(append([]string(nil), lines...))
 				m.lastViewportContent = fingerprint
+				m.viewportUsingPlaceholders = false
 				m.viewportContentStale = false
 				m.lastViewportViewKey = ""
 			}
@@ -339,6 +409,14 @@ func (m *Model) materializeViewportContentIfStale() {
 		return
 	}
 	offset := m.viewportVisibleOffset()
+	if m.hasUnmaterializedViewportEntries() && m.viewport.XOffset() == 0 && len(m.viewportStyledLines) >= 2 {
+		m.syncViewportPlaceholderLength(len(m.viewportStyledLines), "stale_materialize")
+		if maxOffset := m.viewportMaxOffset(); offset > maxOffset {
+			offset = maxOffset
+		}
+		m.viewport.SetYOffset(offset)
+		return
+	}
 	lines := append([]string(nil), m.viewportStyledLines...)
 	m.observeViewportSetContent(lines, "stale_materialize")
 	m.viewport.SetContentLines(lines)
@@ -347,6 +425,7 @@ func (m *Model) materializeViewportContentIfStale() {
 	}
 	m.viewport.SetYOffset(offset)
 	m.lastViewportContent = viewportLinesFingerprint(lines)
+	m.viewportUsingPlaceholders = false
 	m.viewportContentStale = false
 	m.lastViewportViewKey = ""
 }

@@ -173,9 +173,38 @@ func (m *Model) evictOffscreenViewportEntries(offset int) bool {
 		}
 		entry.viewportRowCache = viewportRowCache{blockID: entry.blockID}
 		entry.materialized = false
+		m.reclaimOffscreenBlockCaches(entry.blockID)
 		changed = true
 	}
 	return changed
+}
+
+// reclaimOffscreenBlockCaches drops only rebuildable presentation caches when a
+// block leaves the viewport margin. Source events, tool output, expanded flags,
+// and scroll states stay intact so scrolling back reproduces the exact block.
+func (m *Model) reclaimOffscreenBlockCaches(blockID string) {
+	if m == nil || m.doc == nil {
+		return
+	}
+	switch b := m.doc.Find(blockID).(type) {
+	case *MainACPTurnBlock:
+		b.toolPanelRenderCache = nil
+		b.scriptPreviews = nil
+		reclaimSettledNarrativeRowCaches(b.Events)
+	case *ParticipantTurnBlock:
+		b.toolPanelRenderCache = nil
+		b.scriptPreviews = nil
+		reclaimSettledNarrativeRowCaches(b.Events)
+	}
+}
+
+func reclaimSettledNarrativeRowCaches(events []SubagentEvent) {
+	for i := range events {
+		buf := events[i].ActiveBuffer
+		if buf != nil && !buf.HasTail() {
+			buf.clearCachedRows()
+		}
+	}
 }
 
 // materializeVisibleViewport runs after scroll movement, before hit testing or
@@ -195,7 +224,7 @@ func (m *Model) materializeVisibleViewport() {
 	}
 	m.rebuildViewportLineCaches(ctx)
 	m.viewportContentVersion++
-	m.renderViewportContent("visible_layout", false)
+	m.renderViewportContent("visible_layout", m.isViewportFollowTail() && m.viewportContentStale)
 	if !m.isViewportFollowTail() {
 		m.viewport.SetYOffset(offset)
 	}

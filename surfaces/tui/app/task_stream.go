@@ -197,8 +197,9 @@ func (m *Model) taskStreamPanelExpanded(callID, handle string) bool {
 		return false
 	}
 	handle = normalizeTaskStreamHandle(handle)
-	for _, block := range m.doc.Blocks() {
-		switch typed := block.(type) {
+	blocks := m.doc.Blocks()
+	for i := len(blocks) - 1; i >= 0; i-- {
+		switch typed := blocks[i].(type) {
 		case *MainACPTurnBlock:
 			if taskStreamPanelHandle(typed.Events, callID) == handle {
 				return scriptTaskOwner(typed.Events, callID) || typed.toolPanelExpanded(callID)

@@ -280,11 +280,7 @@ const (
 // Control remains the stream owner; this prevents a slow/reconnecting TUI from
 // retaining the complete stdout history in its event model.
 func boundedToolTerminalOutput(output string) string {
-	if output == "" {
-		return ""
-	}
-	raw := []byte(output)
-	if len(raw) <= toolTerminalOutputBytes {
+	if len(output) <= toolTerminalOutputBytes {
 		return output
 	}
 	lines := strings.Split(output, "\n")
@@ -292,15 +288,14 @@ func boundedToolTerminalOutput(output string) string {
 		lines = lines[len(lines)-(toolTerminalOutputLines+1):]
 	}
 	output = strings.Join(lines, "\n")
-	raw = []byte(output)
-	start := len(raw) - toolTerminalOutputBytes
+	start := len(output) - toolTerminalOutputBytes
 	if start < 0 {
 		start = 0
 	}
-	for start < len(raw) && !utf8.RuneStart(raw[start]) {
+	for start < len(output) && !utf8.RuneStart(output[start]) {
 		start++
 	}
-	return "[Earlier output omitted]\n" + string(raw[start:])
+	return "[Earlier output omitted]\n" + output[start:]
 }
 
 func normalizeToolEventOutput(output string, effectiveName string, terminal, exact bool) string {

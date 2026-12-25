@@ -658,7 +658,7 @@ func (m *Model) renderViewportView() string {
 	} else if cachedView, ok := m.renderCachedViewportLinesView(showScrollbar); ok {
 		vpView = cachedView
 		scrollbarRendered = showScrollbar
-	} else if m.viewportContentStale {
+	} else if m.viewportContentStale || m.viewportUsingPlaceholders {
 		vpView = strings.TrimRight(m.renderViewportLinesView(false), "\n")
 	} else {
 		vpView = strings.TrimRight(m.viewport.View(), "\n")
