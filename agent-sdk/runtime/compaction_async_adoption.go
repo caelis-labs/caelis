@@ -12,37 +12,36 @@ import (
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 )
 
-func (r *Runtime) adoptAsyncCompaction(ctx context.Context, l *autoCompactGatedLLM, job *asyncCompactJob, boundary ...string) (*session.Event, error) {
-	stage := "pre_dispatch"
-	if len(boundary) > 0 && boundary[0] != "" {
-		stage = boundary[0]
+func (r *Runtime) adoptAsyncCompaction(ctx context.Context, l *autoCompactGatedLLM, job *asyncCompactJob, boundary string) (*session.Event, error) {
+	if boundary == "" {
+		boundary = "pre_dispatch"
 	}
 	if ctx.Err() != nil {
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "cancelled", classifyAsyncCancelReason(ctx), stage)
+		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "cancelled", classifyAsyncCancelReason(ctx), boundary)
 		return nil, ctx.Err()
 	}
 	if job.guard != session.RuntimeMutationGuard(ctx) {
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "guard_mismatch", stage)
+		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "guard_mismatch", boundary)
 		return nil, nil
 	}
 	validator, ok := r.sessions.(session.MutationGuardValidator)
 	if !ok {
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "missing_guard_validator", stage)
+		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "missing_guard_validator", boundary)
 		return nil, nil
 	}
 	if err := validator.ValidateMutationGuard(ctx, l.sessionRef, job.guard); err != nil {
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "cancelled", "guard_invalid", stage)
+		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "cancelled", "guard_invalid", boundary)
 		return nil, err
 	}
 
-	adopted, err := r.adoptCompactionCandidate(ctx, l, job, lifecycleScopeFromContext(ctx).turnID, stage)
+	adopted, err := r.adoptCompactionCandidate(ctx, l, job, lifecycleScopeFromContext(ctx).turnID, boundary)
 	if err != nil || adopted == nil {
 		return adopted, err
 	}
 	if err := validator.ValidateMutationGuard(ctx, l.sessionRef, job.guard); err != nil {
 		return nil, err
 	}
-	r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "adopted", "candidate_ready", stage)
+	r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "adopted", "candidate_ready", boundary)
 	return adopted, nil
 }
 

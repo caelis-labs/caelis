@@ -89,13 +89,11 @@ func TestAsyncCompactionWaitRespectsConfiguredAndProviderTimeoutThenFallsBack(t 
 	for _, tc := range []struct {
 		name              string
 		generationTimeout time.Duration
-		fallbackTimeout   time.Duration
 		providerTimeout   time.Duration
 		beforeExpiry      time.Duration
 		afterExpiry       time.Duration
 	}{
 		{name: "generation_timeout", generationTimeout: 4 * time.Second, beforeExpiry: 3 * time.Second, afterExpiry: 2 * time.Second},
-		{name: "fallback_timeout", generationTimeout: 30 * time.Second, fallbackTimeout: 3 * time.Second, beforeExpiry: 2 * time.Second, afterExpiry: 2 * time.Second},
 		{name: "provider_request_timeout", providerTimeout: 3 * time.Second, beforeExpiry: 2 * time.Second, afterExpiry: 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,7 +101,6 @@ func TestAsyncCompactionWaitRespectsConfiguredAndProviderTimeoutThenFallsBack(t 
 			synctest.Test(t, func(t *testing.T) {
 				h := newAsyncHarness(t, "")
 				h.rt.compaction.Async.GenerationTimeout = tc.generationTimeout
-				h.rt.compaction.Async.FallbackTimeout = tc.fallbackTimeout
 				if tc.providerTimeout > 0 {
 					wrapped := &providerTimeoutLLM{asyncProbeModel: h.llm, timeout: tc.providerTimeout}
 					h.source.set(agent.ModelRequestSnapshot{Revision: "epoch-1", Model: wrapped, Tools: []tool.Tool{h.tool}})
@@ -496,4 +493,358 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buf.Write(p)
+}
+
+func TestAsyncCompactionWaitDefault15sCapIndependentFallbackAndRemainingDeadline(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default_15s_cap_limits_long_generation_timeout", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			h := newAsyncHarness(t, "")
+			h.rt.compaction.Async.GenerationTimeout = 60 * time.Second
+			run := h.run(t)
+			next := h.startCandidate(t)
+			job := next.scope.job
+			second := asyncToolResponse("second")
+			second.response.Usage = model.Usage{Reported: true, PromptTokens: 9600, TotalTokens: 9600}
+			h.llm.responses <- second
+			receiveSnapshotValue(t, h.secondTool)
+			close(h.releaseSecond)
+
+			time.Sleep(14 * time.Second)
+			synctest.Wait()
+			select {
+			case <-h.llm.background:
+				t.Fatal("fell back before 15s default wait cap")
+			default:
+			}
+
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			receiveSnapshotValue(t, job.done)
+			if !errors.Is(job.err, context.Canceled) {
+				t.Fatalf("job.err = %v, want context.Canceled after 15s cap", job.err)
+			}
+			fallback := receiveSnapshotValue(t, h.llm.background)
+			if msgs := fallback.request.Messages; msgs[len(msgs)-1].TextContent() != syncCompactionPrompt {
+				t.Fatalf("expected synchronous fallback prompt, got %q", msgs[len(msgs)-1].TextContent())
+			}
+			h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 2100)
+			receiveSnapshotValue(t, h.llm.foreground)
+			h.llm.responses <- asyncTextResponse("done", 500)
+			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("short_fallback_timeout_does_not_truncate_wait_and_preserves_5s_reuse", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			h := newAsyncHarness(t, "")
+			h.rt.compaction.Async.GenerationTimeout = 60 * time.Second
+			h.rt.compaction.Async.FallbackTimeout = 2 * time.Second
+			run := h.run(t)
+			next := h.startCandidate(t)
+			second := asyncToolResponse("second")
+			second.response.Usage = model.Usage{Reported: true, PromptTokens: 9600, TotalTokens: 9600}
+			h.llm.responses <- second
+			receiveSnapshotValue(t, h.secondTool)
+			close(h.releaseSecond)
+
+			// 5s > FallbackTimeout(2s) but < default 15s cap: must still reuse candidate.
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+			select {
+			case <-h.llm.background:
+				t.Fatal("FallbackTimeout prematurely truncated candidate wait")
+			default:
+			}
+			h.completeCandidate(t, next.scope)
+			resumed := receiveSnapshotValue(t, h.llm.foreground)
+			if !strings.Contains(resumed.request.Messages[0].TextContent(), "CONTEXT CHECKPOINT") {
+				t.Fatal("did not reuse 5s candidate when FallbackTimeout=2s")
+			}
+			h.llm.responses <- asyncTextResponse("done", 500)
+			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("respects_remaining_candidate_deadline", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			h := newAsyncHarness(t, "")
+			h.rt.compaction.Async.GenerationTimeout = 10 * time.Second
+			run := h.run(t)
+			next := h.startCandidate(t)
+			job := next.scope.job
+
+			// Consume 7s of the 10s generation deadline before reaching the hard watermark.
+			time.Sleep(7 * time.Second)
+			synctest.Wait()
+
+			second := asyncToolResponse("second")
+			second.response.Usage = model.Usage{Reported: true, PromptTokens: 9600, TotalTokens: 9600}
+			h.llm.responses <- second
+			receiveSnapshotValue(t, h.secondTool)
+			close(h.releaseSecond)
+
+			// 2s later (9s total) still waiting; 2s after that (11s total > 10s deadline) must fall back.
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			select {
+			case <-h.llm.background:
+				t.Fatal("fell back before remaining deadline expired")
+			default:
+			}
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			receiveSnapshotValue(t, job.done)
+			fallback := receiveSnapshotValue(t, h.llm.background)
+			if msgs := fallback.request.Messages; msgs[len(msgs)-1].TextContent() != syncCompactionPrompt {
+				t.Fatalf("expected synchronous fallback prompt, got %q", msgs[len(msgs)-1].TextContent())
+			}
+			h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 2100)
+			receiveSnapshotValue(t, h.llm.foreground)
+			h.llm.responses <- asyncTextResponse("done", 500)
+			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("timeout_drains_noncooperative_producer_before_fallback", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			h := newAsyncHarness(t, "")
+			h.rt.compaction.Async.GenerationTimeout = 4 * time.Second
+			h.llm.ignoreStop = true
+			h.llm.cancelObserved = make(chan struct{})
+			run := h.run(t)
+			next := h.startCandidate(t)
+			job := next.scope.job
+
+			second := asyncToolResponse("second")
+			second.response.Usage = model.Usage{Reported: true, PromptTokens: 9600, TotalTokens: 9600}
+			h.llm.responses <- second
+			receiveSnapshotValue(t, h.secondTool)
+			close(h.releaseSecond)
+
+			// Wait timeout triggers cancellation, but fallback must NOT start until
+			// the non-cooperative background producer and its receipt have drained.
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+			receiveSnapshotValue(t, h.llm.cancelObserved)
+			select {
+			case <-h.llm.background:
+				t.Fatal("synchronous fallback started before timed-out candidate drained")
+			default:
+			}
+
+			// Let the cancelled producer finish and persist its usage receipt.
+			h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 2100)
+			receiveSnapshotValue(t, job.done)
+			fallback := receiveSnapshotValue(t, h.llm.background)
+			if msgs := fallback.request.Messages; msgs[len(msgs)-1].TextContent() != syncCompactionPrompt {
+				t.Fatalf("expected synchronous fallback after drain, got %q", msgs[len(msgs)-1].TextContent())
+			}
+			h.llm.summaries <- asyncTextResponse(asyncFixtureSummary, 2100)
+			receiveSnapshotValue(t, h.llm.foreground)
+			h.llm.responses <- asyncTextResponse("done", 500)
+			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+func TestAsyncCompactionAdoptionReleasesScopeLockDuringPersistenceAndCoordinatesDrain(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"boundary", "turn_end"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			h := newAsyncHarness(t, "")
+			var releases atomic.Int64
+			h.source.set(agent.ModelRequestSnapshot{
+				Revision: "epoch-1", Model: h.llm, Tools: []tool.Tool{h.tool},
+				Release: func() { releases.Add(1) },
+			})
+
+			entered := make(chan struct{})
+			proceed := make(chan struct{})
+			releaseWrite := sync.OnceFunc(func() { close(proceed) })
+			defer releaseWrite()
+			var lockFreeDuringPersist atomic.Bool
+			var scopeRef atomic.Pointer[asyncCompactScope]
+			h.store.beforeCheckpoint = func() {
+				if s := scopeRef.Load(); s != nil && s.mu.TryLock() {
+					lockFreeDuringPersist.Store(true)
+					s.mu.Unlock()
+				}
+				close(entered)
+				<-proceed
+			}
+
+			run := h.run(t)
+			next := h.startCandidate(t)
+			scopeRef.Store(next.scope)
+			h.completeCandidate(t, next.scope)
+
+			if path == "boundary" {
+				h.llm.responses <- asyncToolResponse("second")
+				receiveSnapshotValue(t, h.secondTool)
+				close(h.releaseSecond)
+			} else {
+				h.llm.responses <- asyncTextResponse("final answer", 500)
+			}
+
+			receiveSnapshotValue(t, entered)
+			if !lockFreeDuringPersist.Load() {
+				releaseWrite()
+				t.Fatalf("%s held scope.mu during durable checkpoint persistence", path)
+			}
+
+			// Concurrent duplicate adoption attempt must be a single-adoption no-op,
+			// and concurrent drain must wait for in-flight persistence without releasing
+			// the candidate authority prematurely.
+			if err := next.scope.adoptCompletedAtTurnEnd(h.ctx, h.rt, h.active.SessionRef, nil); err != nil {
+				releaseWrite()
+				t.Fatalf("concurrent duplicate adopt returned error: %v", err)
+			}
+			releasesBeforeDrain := releases.Load()
+			drainDone := make(chan error, 1)
+			go func() {
+				drainDone <- next.scope.drain(h.rt)
+			}()
+			select {
+			case err := <-drainDone:
+				releaseWrite()
+				t.Fatalf("drain returned while lock-free persistence was still in progress: err=%v", err)
+			case <-time.After(30 * time.Millisecond):
+			}
+			if releases.Load() != releasesBeforeDrain {
+				releaseWrite()
+				t.Fatalf("authority released while persistence was still in progress: before=%d now=%d", releasesBeforeDrain, releases.Load())
+			}
+
+			releaseWrite()
+			if err := receiveSnapshotValue(t, drainDone); err != nil {
+				t.Fatalf("concurrent drain error: %v", err)
+			}
+
+			if path == "boundary" {
+				receiveSnapshotValue(t, h.llm.foreground)
+				h.llm.responses <- asyncTextResponse("done", 500)
+			}
+			if err := run.Handle.WaitCompletion(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			checkpoints := 0
+			for _, ev := range h.load(t).Events {
+				if compact.IsCompactEvent(ev) {
+					checkpoints++
+				}
+			}
+			if checkpoints != 1 {
+				t.Fatalf("checkpoints = %d, want exactly 1", checkpoints)
+			}
+		})
+	}
+}
+
+func TestAsyncCompactionDrainDoesNotMisreportCompletedFailureAsCancelled(t *testing.T) {
+	t.Parallel()
+	var logMu sync.Mutex
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&lockedWriter{mu: &logMu, buf: &logBuf}, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	h := newAsyncHarness(t, "")
+	h.rt.diagnostics = logger
+	run := h.run(t)
+	next := h.startCandidate(t)
+
+	// Fail the background candidate before the Turn exits on a foreground error,
+	// so scope.drain runs directly without adoptCompletedAtTurnEnd.
+	h.llm.summaries <- snapshotResponse{err: errors.New("provider boom")}
+	receiveSnapshotValue(t, next.scope.job.done)
+
+	h.llm.responses <- snapshotResponse{err: errors.New("foreground terminal failure")}
+	if err := run.Handle.WaitCompletion(t.Context()); err == nil {
+		t.Fatal("expected foreground error")
+	}
+
+	logMu.Lock()
+	raw := logBuf.String()
+	logMu.Unlock()
+
+	var sawSkippedFailure bool
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("invalid diagnostic JSON %q: %v", line, err)
+		}
+		if entry["component"] != "async_compaction" {
+			continue
+		}
+		if entry["outcome"] == "cancelled" {
+			t.Fatalf("completed failure was misreported as cancelled: %v\nfull logs:\n%s", entry, raw)
+		}
+		if entry["outcome"] == "skipped" && entry["reason"] == "generation_failed" {
+			sawSkippedFailure = true
+		}
+	}
+	if !sawSkippedFailure {
+		t.Fatalf("expected skipped/generation_failed diagnostic for completed failed candidate, got:\n%s", raw)
+	}
+
+	t.Run("unadopted_completed_candidate_is_skipped_not_cancelled", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var buf bytes.Buffer
+		l := slog.New(slog.NewJSONHandler(&lockedWriter{mu: &mu, buf: &buf}, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		h2 := newAsyncHarness(t, "")
+		h2.rt.diagnostics = l
+		run2 := h2.run(t)
+		next2 := h2.startCandidate(t)
+		h2.completeCandidate(t, next2.scope)
+
+		// End Turn with foreground error so adoptCompletedAtTurnEnd is skipped
+		// and drain handles the already-completed candidate.
+		h2.llm.responses <- snapshotResponse{err: errors.New("foreground error after candidate finished")}
+		if err := run2.Handle.WaitCompletion(t.Context()); err == nil {
+			t.Fatal("expected foreground error")
+		}
+		mu.Lock()
+		logs := buf.String()
+		mu.Unlock()
+		var sawUnadopted bool
+		for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry["component"] != "async_compaction" {
+				continue
+			}
+			if entry["outcome"] == "cancelled" {
+				t.Fatalf("completed unadopted candidate misreported as cancelled: %v", entry)
+			}
+			if entry["outcome"] == "skipped" && entry["reason"] == "turn_drain_unadopted" {
+				sawUnadopted = true
+			}
+		}
+		if !sawUnadopted {
+			t.Fatalf("expected skipped/turn_drain_unadopted diagnostic, got:\n%s", logs)
+		}
+	})
 }

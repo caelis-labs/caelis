@@ -627,13 +627,14 @@ cancellation, but never owns or drains the parent candidate, including when
 speculation is disabled in the nested Turn. Stop, Turn completion and
 synchronous recovery drain the owning Turn's candidate before Runner completion.
 At a pre-dispatch hard watermark, a matching in-flight candidate is waited on
-with a cancelable, bounded wait derived from `Async.GenerationTimeout`,
-`Async.FallbackTimeout`, or the provider's request timeout (default 600 seconds)
-so a healthy candidate is reused instead of triggering duplicate synchronous
-generation. This also applies before a local overflow rejection when a
-correction follows large tool results. Only a validated, committed checkpoint
-causes a rebuild. The assembled request must still fit the effective input
-budget before dispatch.
+with a cancelable, bounded wait capped at 15 seconds by default (or a shorter
+`Async.GenerationTimeout`, provider request timeout, or remaining candidate
+deadline) so a healthy candidate is reused instead of triggering duplicate
+synchronous generation, while keeping background generation timeouts independent
+of foreground `Async.FallbackTimeout`. This also applies before a local overflow
+rejection when a correction follows large tool results. Only a validated,
+committed checkpoint causes a rebuild. The assembled request must still fit the
+effective input budget before dispatch.
 An unsuccessful or expired candidate is cancelled and drained before fallback.
 At normal Turn completion, an already-finished candidate may be adopted
 non-blockingly under the owning Turn's original fence and notified through the

@@ -221,19 +221,19 @@ func TestPromptEventsStripStalePreCheckpointTailReasoningAndKeepRequiredReplay(t
 			}},
 			{Kind: model.PartKindReasoning, Reasoning: &model.ReasoningPart{
 				Visibility: model.ReasoningVisibilityTokenOnly,
-				Replay:     &model.ReplayMeta{Provider: "anthropic", Kind: "server_tool_use", Token: `{"type":"server_tool_use","id":"srv_1"}`},
+				Replay:     &model.ReplayMeta{Provider: "anthropic", Kind: model.ReplayKindAnthropicServerToolUse, Token: `{"type":"server_tool_use","id":"srv_1"}`},
 			}},
 			{Kind: model.PartKindReasoning, Reasoning: &model.ReasoningPart{
 				Visibility: model.ReasoningVisibilityTokenOnly,
-				Replay:     &model.ReplayMeta{Provider: "anthropic", Kind: "web_search_tool_result", Token: `{"type":"web_search_tool_result","tool_use_id":"srv_1"}`},
+				Replay:     &model.ReplayMeta{Provider: "anthropic", Kind: model.ReplayKindAnthropicWebSearchToolResult, Token: `{"type":"web_search_tool_result","tool_use_id":"srv_1"}`},
 			}},
 			{Kind: model.PartKindReasoning, Reasoning: &model.ReasoningPart{
 				Visibility: model.ReasoningVisibilityTokenOnly,
-				Replay:     &model.ReplayMeta{Provider: "gemini", Kind: "server_tool_call", Token: `{"call":"gem_1"}`},
+				Replay:     &model.ReplayMeta{Provider: "gemini", Kind: model.ReplayKindGeminiServerToolCall, Token: `{"call":"gem_1"}`},
 			}},
 			{Kind: model.PartKindReasoning, Reasoning: &model.ReasoningPart{
 				Visibility: model.ReasoningVisibilityTokenOnly,
-				Replay:     &model.ReplayMeta{Provider: "gemini", Kind: "server_tool_response", Token: `{"resp":"gem_1"}`},
+				Replay:     &model.ReplayMeta{Provider: "gemini", Kind: model.ReplayKindGeminiServerToolResponse, Token: `{"resp":"gem_1"}`},
 			}},
 			{Kind: model.PartKindToolUse, ToolUse: &model.ToolUsePart{
 				ID: "call-1", Name: "lookup", Input: json.RawMessage(`{"q":"ok"}`),
@@ -287,13 +287,8 @@ func TestPromptEventsStripStalePreCheckpointTailReasoningAndKeepRequiredReplay(t
 	}
 	for _, p := range parts {
 		if p.Kind == model.PartKindReasoning {
-			if p.Reasoning == nil || p.Reasoning.Replay == nil {
-				t.Fatalf("unexpected non-server reasoning survived: %+v", p)
-			}
-			switch p.Reasoning.Replay.Kind {
-			case "server_tool_use", "web_search_tool_result", "server_tool_call", "server_tool_response":
-			default:
-				t.Fatalf("stale reasoning replay kind survived: %q", p.Reasoning.Replay.Kind)
+			if p.Reasoning == nil || p.Reasoning.Replay == nil || !model.IsServerToolReplayKind(p.Reasoning.Replay.Kind) {
+				t.Fatalf("stale or non-server reasoning survived: %+v", p)
 			}
 		}
 		if p.Kind == model.PartKindToolUse {

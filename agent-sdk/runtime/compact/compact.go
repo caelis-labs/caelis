@@ -278,14 +278,11 @@ func isStalePreCheckpointReasoningPart(part model.Part) bool {
 	if part.Kind != model.PartKindReasoning {
 		return false
 	}
-	if part.Reasoning != nil && part.Reasoning.Replay != nil {
-		switch strings.TrimSpace(part.Reasoning.Replay.Kind) {
-		case "server_tool_use", "web_search_tool_result",
-			"server_tool_call", "server_tool_response":
-			// Provider-executed tool blocks reuse PartKindReasoning for wire
-			// replay (including Gemini's required server-tool thoughtSignature).
-			return false
-		}
+	if part.Reasoning != nil && part.Reasoning.Replay != nil &&
+		model.IsServerToolReplayKind(part.Reasoning.Replay.Kind) {
+		// Provider-executed tool blocks reuse PartKindReasoning for wire
+		// replay (including Gemini's required server-tool thoughtSignature).
+		return false
 	}
 	return true
 }

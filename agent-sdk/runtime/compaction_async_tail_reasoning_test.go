@@ -41,14 +41,14 @@ func TestAsyncCompactionTailStripsStaleReasoningAcrossProtocols(t *testing.T) {
 	}
 	makeAnthropicServerUse := func(id string) model.Part {
 		part := model.NewReasoningPart("", model.ReasoningVisibilityTokenOnly)
-		part.Reasoning.Replay = &model.ReplayMeta{Provider: "anthropic", Kind: "server_tool_use"}
+		part.Reasoning.Replay = &model.ReplayMeta{Provider: "anthropic", Kind: model.ReplayKindAnthropicServerToolUse}
 		raw, _ := json.Marshal(map[string]any{"type": "server_tool_use", "id": id, "name": "web_search", "input": map[string]any{"query": "keep"}})
 		part.Reasoning.ProviderDetails = map[string]json.RawMessage{"block": raw}
 		return part
 	}
 	makeAnthropicServerResult := func(id string) model.Part {
 		part := model.NewReasoningPart("", model.ReasoningVisibilityTokenOnly)
-		part.Reasoning.Replay = &model.ReplayMeta{Provider: "anthropic", Kind: "web_search_tool_result"}
+		part.Reasoning.Replay = &model.ReplayMeta{Provider: "anthropic", Kind: model.ReplayKindAnthropicWebSearchToolResult}
 		raw, _ := json.Marshal(map[string]any{"type": "web_search_tool_result", "tool_use_id": id, "content": []map[string]any{{"type": "web_search_result", "title": "Doc", "url": "https://example.test", "encrypted_content": "srv-enc"}}})
 		part.Reasoning.ProviderDetails = map[string]json.RawMessage{"block": raw}
 		return part
@@ -58,13 +58,13 @@ func TestAsyncCompactionTailStripsStaleReasoningAcrossProtocols(t *testing.T) {
 	}
 	makeGeminiServerCall := func(id, sig string) model.Part {
 		part := model.NewReasoningPart("", model.ReasoningVisibilityTokenOnly)
-		part.Reasoning.Replay = &model.ReplayMeta{Provider: "gemini", Kind: "server_tool_call", Token: geminiSig(sig)}
+		part.Reasoning.Replay = &model.ReplayMeta{Provider: "gemini", Kind: model.ReplayKindGeminiServerToolCall, Token: geminiSig(sig)}
 		part.Reasoning.ProviderDetails = map[string]json.RawMessage{"part": json.RawMessage(`{"id":"` + id + `","call_type":"GOOGLE_SEARCH","args":{"query":"keep"}}`)}
 		return part
 	}
 	makeGeminiServerResp := func(id string) model.Part {
 		part := model.NewReasoningPart("", model.ReasoningVisibilityTokenOnly)
-		part.Reasoning.Replay = &model.ReplayMeta{Provider: "gemini", Kind: "server_tool_response"}
+		part.Reasoning.Replay = &model.ReplayMeta{Provider: "gemini", Kind: model.ReplayKindGeminiServerToolResponse}
 		part.Reasoning.ProviderDetails = map[string]json.RawMessage{"part": json.RawMessage(`{"id":"` + id + `","response":{"result":"ok"}}`)}
 		return part
 	}

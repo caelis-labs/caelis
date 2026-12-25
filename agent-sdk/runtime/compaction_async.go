@@ -35,13 +35,18 @@ type AsyncCompactionConfig struct {
 
 type asyncCompactScopeKey struct{}
 
+const defaultAsyncCompactionWaitTimeout = 15 * time.Second
+
 // Only the foreground accesses scope fields. The producer publishes its result
 // and accounting error by closing done; it never installs a checkpoint.
 type asyncCompactScope struct {
-	mu      sync.Mutex
-	ctx     context.Context
-	job     *asyncCompactJob
-	release func()
+	mu           sync.Mutex
+	ctx          context.Context
+	job          *asyncCompactJob
+	release      func()
+	draining     bool
+	adopting     int
+	adoptingDone chan struct{}
 }
 
 type asyncCompactJob struct {
@@ -69,16 +74,90 @@ func asyncScope(ctx context.Context) *asyncCompactScope {
 	return s
 }
 
-func (s *asyncCompactScope) drain(r *Runtime) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.job != nil && !s.job.discarded {
-		r.recordAsyncCompactionDiagnostic(s.ctx, slog.LevelWarn, "cancelled", "turn_drain", "turn_end")
+func (s *asyncCompactScope) beginAdoptLocked() {
+	if s.adopting == 0 {
+		s.adoptingDone = make(chan struct{})
 	}
-	err := s.cancelCandidate()
-	if s.release != nil {
-		s.release()
-		s.release = nil
+	s.adopting++
+}
+
+func (s *asyncCompactScope) endAdopt() {
+	s.mu.Lock()
+	s.adopting--
+	if s.adopting == 0 && s.adoptingDone != nil {
+		close(s.adoptingDone)
+		s.adoptingDone = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *asyncCompactScope) waitAdoptions() {
+	for {
+		s.mu.Lock()
+		done := s.adoptingDone
+		s.mu.Unlock()
+		if done == nil {
+			return
+		}
+		<-done
+	}
+}
+
+// recordDrainedCandidateLocked classifies a non-discarded candidate during drain
+// or recovery without misreporting an already-finished failure as cancelled.
+// Returns true if the candidate is still running (or already discarded) and
+// requires cancel+drain before reading receiptErr.
+func (s *asyncCompactScope) recordDrainedCandidateLocked(r *Runtime, boundary, cancelReason, unadoptedReason string) bool {
+	job := s.job
+	if job == nil {
+		return false
+	}
+	if job.discarded {
+		return true
+	}
+	select {
+	case <-job.done:
+		job.discarded = true
+		if job.err != nil {
+			if errors.Is(job.err, context.Canceled) {
+				r.recordAsyncCompactionDiagnostic(s.ctx, slog.LevelWarn, "cancelled", "generation_canceled", boundary)
+			} else {
+				r.recordAsyncCompactionDiagnostic(s.ctx, slog.LevelInfo, "skipped", classifyCompactionErrorReason(job.err), boundary)
+			}
+		} else {
+			r.recordAsyncCompactionDiagnostic(s.ctx, slog.LevelInfo, "skipped", unadoptedReason, boundary)
+		}
+		return false
+	default:
+		job.discarded = true
+		r.recordAsyncCompactionDiagnostic(s.ctx, slog.LevelWarn, "cancelled", cancelReason, boundary)
+		return true
+	}
+}
+
+func (s *asyncCompactScope) drain(r *Runtime) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	s.draining = true
+	job := s.job
+	shouldCancel := s.recordDrainedCandidateLocked(r, "turn_end", "turn_drain", "turn_drain_unadopted")
+	release := s.release
+	s.release = nil
+	s.mu.Unlock()
+
+	var err error
+	if job != nil {
+		if shouldCancel {
+			job.cancel()
+		}
+		<-job.done
+		err = job.receiptErr
+	}
+	s.waitAdoptions()
+	if release != nil {
+		release()
 	}
 	return err
 }
@@ -87,6 +166,9 @@ func (s *asyncCompactScope) drain(r *Runtime) error {
 // drained before canonical final reply commit. An already-completed candidate
 // has no live producer and is retained for turn-end or late-steering adoption.
 func (s *asyncCompactScope) drainInFlight(r *Runtime) error {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.job == nil {
@@ -103,46 +185,59 @@ func (s *asyncCompactScope) drainInFlight(r *Runtime) error {
 	return s.cancelCandidate()
 }
 
-// adoptCompletedAtTurnEnd non-blockingly adopts an already-finished candidate
-// under the owning Turn's original fence before final drain. It never waits on
-// an in-flight generation, never starts new work, and never fails a completed
-// Turn merely because configuration advanced while the final reply finished.
+// adoptCompletedAtTurnEnd non-blockingly claims an already-finished candidate
+// under s.mu, then persists and publishes outside the lock under the owning
+// Turn's original fence before final drain. It never waits on an in-flight
+// generation, never starts new work, and never fails a completed Turn merely
+// because configuration advanced while the final reply finished.
 func (s *asyncCompactScope) adoptCompletedAtTurnEnd(ctx context.Context, r *Runtime, ref session.SessionRef, sink *runner) error {
 	if s == nil {
 		return nil
 	}
+	var (
+		claimed          *asyncCompactJob
+		releaseAuthority func()
+		receiptErr       error
+	)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	job := s.job
-	if job == nil || job.discarded {
+	if !s.draining && job != nil && !job.discarded {
+		select {
+		case <-job.done:
+			switch {
+			case job.receiptErr != nil:
+				job.discarded = true
+				receiptErr = job.receiptErr
+			case job.err != nil:
+				job.discarded = true
+				r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", classifyCompactionErrorReason(job.err), "turn_end")
+			case ctx.Err() != nil:
+				r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "cancelled", classifyAsyncCancelReason(ctx), "turn_end")
+			case job.guard != session.RuntimeMutationGuard(ctx):
+				job.discarded = true
+				r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "guard_mismatch", "turn_end")
+			default:
+				job.discarded = true
+				claimed = job
+				releaseAuthority = job.authority.retain()
+				s.beginAdoptLocked()
+			}
+		default:
+			r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "turn_end_pending", "turn_end")
+		}
+	}
+	s.mu.Unlock()
+	if receiptErr != nil {
+		return receiptErr
+	}
+	if claimed == nil {
 		return nil
 	}
-	select {
-	case <-job.done:
-	default:
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "turn_end_pending", "turn_end")
-		return nil
-	}
-	if job.receiptErr != nil {
-		return job.receiptErr
-	}
-	if job.err != nil {
-		job.discarded = true
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", classifyCompactionErrorReason(job.err), "turn_end")
-		return nil
-	}
-	if ctx.Err() != nil {
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "cancelled", classifyAsyncCancelReason(ctx), "turn_end")
-		return nil
-	}
-	if job.guard != session.RuntimeMutationGuard(ctx) {
-		job.discarded = true
-		r.recordAsyncCompactionDiagnostic(ctx, slog.LevelInfo, "skipped", "guard_mismatch", "turn_end")
-		return nil
-	}
-	job.discarded = true
-	l := &autoCompactGatedLLM{runtime: r, sessionRef: ref, inner: job.llm, requestAuthority: job.authority}
-	adopted, err := r.adoptAsyncCompaction(ctx, l, job, "turn_end")
+	defer s.endAdopt()
+	defer releaseAuthority()
+
+	l := &autoCompactGatedLLM{runtime: r, sessionRef: ref, inner: claimed.llm, requestAuthority: claimed.authority}
+	adopted, err := r.adoptAsyncCompaction(ctx, l, claimed, "turn_end")
 	if err != nil {
 		switch {
 		case errors.Is(err, agent.ErrModelRequestSnapshotStale):
@@ -191,7 +286,17 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 		return nil, nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			s.mu.Unlock()
+		}
+	}
+	defer unlock()
+	if s.draining {
+		return nil, nil
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -237,7 +342,8 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 			case job.guard != session.RuntimeMutationGuard(ctx):
 				fallbackReason = "guard_mismatch"
 			default:
-				// Wait within existing generation/fallback/provider timeouts so a
+				// Wait up to defaultAsyncCompactionWaitTimeout (or a shorter
+				// generation/provider timeout or remaining deadline) so a
 				// healthy candidate is reused instead of triggering duplicate
 				// synchronous compaction, while remaining immediately cancelable.
 				if timedOut, waitErr := r.waitForAsyncCandidate(ctx, job, l.inner); waitErr != nil {
@@ -255,18 +361,20 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 				}
 			}
 		}
+		var (
+			claimed          *asyncCompactJob
+			releaseAuthority func()
+		)
 		select {
 		case <-job.done:
 			if job.receiptErr != nil {
 				return nil, job.receiptErr
 			}
 			if !job.discarded && job.err == nil {
-				job.discarded = true // exactly one adoption attempt
-				adopted, err := r.adoptAsyncCompaction(ctx, l, job, boundary)
-				if err != nil || adopted != nil {
-					return adopted, err
-				}
-				fallbackReason = "adoption_skipped"
+				job.discarded = true // exactly one adoption claim
+				claimed = job
+				releaseAuthority = job.authority.retain()
+				s.beginAdoptLocked()
 			} else if !job.discarded && job.err != nil {
 				job.discarded = true
 				reason := classifyCompactionErrorReason(job.err)
@@ -274,6 +382,25 @@ func (l *autoCompactGatedLLM) asyncCompactionBoundary(ctx context.Context, req *
 				r.recordAsyncCompactionDiagnostic(ctx, slog.LevelWarn, "skipped", reason, boundary)
 			}
 		default:
+		}
+		if claimed != nil {
+			// Persist outside s.mu while holding the claimed authority lease
+			// and preventing concurrent drain from releasing before commit ends.
+			unlock()
+			adopted, adoptErr := func() (*session.Event, error) {
+				defer s.endAdopt()
+				defer releaseAuthority()
+				return r.adoptAsyncCompaction(ctx, l, claimed, boundary)
+			}()
+			if adoptErr != nil || adopted != nil {
+				return adopted, adoptErr
+			}
+			if !hard {
+				return nil, nil
+			}
+			s.mu.Lock()
+			locked = true
+			fallbackReason = "adoption_skipped"
 		}
 	}
 	if hard {
@@ -483,9 +610,9 @@ func (r *Runtime) asyncCompactionGenerationTimeout(llm model.LLM) time.Duration 
 }
 
 func (r *Runtime) asyncCompactionWaitTimeout(job *asyncCompactJob, llm model.LLM) time.Duration {
-	timeout := r.asyncCompactionGenerationTimeout(llm)
-	if r.compaction.Async.FallbackTimeout > 0 && r.compaction.Async.FallbackTimeout < timeout {
-		timeout = r.compaction.Async.FallbackTimeout
+	timeout := defaultAsyncCompactionWaitTimeout
+	if genTimeout := r.asyncCompactionGenerationTimeout(llm); genTimeout > 0 && genTimeout < timeout {
+		timeout = genTimeout
 	}
 	if job != nil && !job.deadline.IsZero() {
 		remaining := time.Until(job.deadline)
@@ -504,11 +631,20 @@ func (s *asyncCompactScope) beforeRecovery(r *Runtime) error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.job != nil && !s.job.discarded {
-		r.recordAsyncCompactionDiagnostic(s.ctx, slog.LevelWarn, "cancelled", "before_recovery", "recovery")
+	job := s.job
+	shouldCancel := s.recordDrainedCandidateLocked(r, "recovery", "before_recovery", "before_recovery_unadopted")
+	s.mu.Unlock()
+
+	var err error
+	if job != nil {
+		if shouldCancel {
+			job.cancel()
+		}
+		<-job.done
+		err = job.receiptErr
 	}
-	return s.cancelCandidate()
+	s.waitAdoptions()
+	return err
 }
 
 // recordAsyncCompactionDiagnostic emits fixed, content-free classifications
