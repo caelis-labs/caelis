@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/caelis-labs/caelis/control/agents"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 )
 
-func providerSpeedCapability(cfg modelconfig.Config) modelprofile.SpeedCapability {
-	if !modelconfig.SupportsSpeedMode(cfg, "fast") {
+func providerSpeedCapability(catalog *modelcatalog.Store, cfg modelconfig.Config) modelprofile.SpeedCapability {
+	if !modelconfig.SupportsSpeedModeWithCatalog(catalog, cfg, "fast") {
 		return modelprofile.SpeedCapability{}
 	}
 	return modelprofile.SpeedCapability{DefaultSpeed: "standard", Choices: []modelprofile.SpeedChoice{

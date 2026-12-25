@@ -129,11 +129,17 @@ func (r *sessionModelRecovery) repairSessionModelSelection(
 				currentConfig, currentConfigured = retained, true
 			}
 		}
+		var catalogStore *modelcatalog.Store
+		if catalog != nil {
+			catalog.mu.RLock()
+			catalogStore = catalog.catalogStore
+			catalog.mu.RUnlock()
+		}
 		currentEffort := modelcatalog.NormalizeReasoningEffort(kernel.CurrentReasoningEffort(state))
 		currentFastMode, fastModePresent := kernel.CurrentModelFastMode(state)
 		if currentConfigured && fastModePresent &&
 			(currentEffort == "" || modelconfig.SupportsReasoningEffort(currentConfig, currentEffort)) &&
-			(!currentFastMode || modelconfig.SupportsSpeedMode(currentConfig, "fast")) {
+			(!currentFastMode || modelconfig.SupportsSpeedModeWithCatalog(catalogStore, currentConfig, "fast")) {
 			return active, nil
 		}
 
@@ -165,7 +171,7 @@ func (r *sessionModelRecovery) repairSessionModelSelection(
 				if effort != "" && !modelconfig.SupportsReasoningEffort(fallback, effort) {
 					effort = ""
 				}
-				fast := currentConfigured && currentFastMode && modelconfig.SupportsSpeedMode(currentConfig, "fast")
+				fast := currentConfigured && currentFastMode && modelconfig.SupportsSpeedModeWithCatalog(catalogStore, currentConfig, "fast")
 				return withSessionModel(current, fallback.ID, effort, fast), nil
 			},
 		})
@@ -190,12 +196,14 @@ func (r *sessionModelRecovery) loadModelCatalog(ctx context.Context) (*modelLook
 		return nil, err
 	}
 	contextWindow := 0
+	var catalogStore *modelcatalog.Store
 	if r.lookup != nil {
 		r.lookup.mu.RLock()
 		contextWindow = r.lookup.contextWindow
+		catalogStore = r.lookup.catalogStore
 		r.lookup.mu.RUnlock()
 	}
-	catalog, err := newModelLookupFromDocument(doc, contextWindow)
+	catalog, err := newModelLookupFromDocumentWithCatalog(doc, contextWindow, catalogStore)
 	if err == nil && r.pins != nil {
 		r.pins.syncConfiguredModels(catalog.configs)
 	}

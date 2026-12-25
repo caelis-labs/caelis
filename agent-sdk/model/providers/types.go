@@ -36,6 +36,7 @@ type Config struct {
 	StreamIdleTimeout   time.Duration
 	MaxOutputTok        int
 	ContextWindowTokens int
+	MaxInputTokens      int
 	ImageInput          bool
 	AudioInput          bool
 	ReasoningLevels     []string

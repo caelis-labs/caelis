@@ -18,6 +18,7 @@ import (
 type RemoteModel struct {
 	Name                string
 	ContextWindowTokens int
+	MaxInputTokens      int
 	MaxOutputTokens     int
 	Capabilities        []string
 	// Kind distinguishes non-conversational models when the endpoint declares it.
@@ -130,6 +131,10 @@ func discoverOpenAIModels(ctx context.Context, client *http.Client, cfg Config, 
 			toInt(item.InputTokenLimit),
 			toInt(item.TopProvider.ContextLength),
 		)
+		maxInput := 0
+		if inputLim := toInt(item.InputTokenLimit); inputLim > 0 && ctxWindow > 0 && inputLim < ctxWindow {
+			maxInput = inputLim
+		}
 		maxOutput := firstPositiveInt(
 			toInt(item.MaxOutputTokens),
 			toInt(item.MaxCompletionTokens),
@@ -159,6 +164,7 @@ func discoverOpenAIModels(ctx context.Context, client *http.Client, cfg Config, 
 		models = append(models, RemoteModel{
 			Name:                name,
 			ContextWindowTokens: ctxWindow,
+			MaxInputTokens:      maxInput,
 			MaxOutputTokens:     maxOutput,
 			Capabilities:        caps,
 			Kind:                item.Kind,
@@ -436,6 +442,9 @@ func normalizeRemoteModels(in []RemoteModel) []RemoteModel {
 		}
 		if existing.ContextWindowTokens <= 0 && item.ContextWindowTokens > 0 {
 			existing.ContextWindowTokens = item.ContextWindowTokens
+		}
+		if existing.MaxInputTokens <= 0 && item.MaxInputTokens > 0 {
+			existing.MaxInputTokens = item.MaxInputTokens
 		}
 		if existing.MaxOutputTokens <= 0 && item.MaxOutputTokens > 0 {
 			existing.MaxOutputTokens = item.MaxOutputTokens

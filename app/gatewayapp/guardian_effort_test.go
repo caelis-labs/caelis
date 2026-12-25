@@ -152,7 +152,7 @@ func TestGuardianOnlyFallsBackForUnsupportedEffort(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := &guardianEffortTransport{status: tc.status, failure: tc.payload}
-			main, err := resolveModelFromConfig(t.Context(), ModelConfig{Provider: "openai", API: model.APIOpenAI, Model: "probe", Token: "synthetic", ReasoningMode: "effort", ReasoningLevels: tc.levels, ReasoningEffort: "high", HTTPClient: &http.Client{Transport: probe}}, 0, 0, nil, nil, nil)
+			main, err := resolveModelFromConfig(t.Context(), ModelConfig{Provider: "openai", API: model.APIOpenAI, Model: "probe", Token: "synthetic", ReasoningMode: "effort", ReasoningLevels: tc.levels, ReasoningEffort: "high", HTTPClient: &http.Client{Transport: probe}}, 0, 0, nil, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,7 +182,7 @@ func TestGuardianCatalogWireEfforts(t *testing.T) {
 			probe := &guardianEffortTransport{status: 403}
 			cfg := ModelConfig{Provider: tc.provider, Model: tc.name, API: tc.api, Token: "synthetic", HTTPClient: &http.Client{Transport: probe},
 				ReasoningEffort: "high", ReasoningLevels: defaults.ReasoningLevels, ReasoningMode: defaults.ReasoningMode}
-			main, err := resolveModelFromConfig(t.Context(), cfg, 0, 0, nil, nil, nil)
+			main, err := resolveModelFromConfig(t.Context(), cfg, 0, 0, nil, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +212,7 @@ func TestGuardianStreamFallbackBeforeOutputOnly(t *testing.T) {
 			probe := &guardianEffortTransport{status: 200, failure: tc.stream}
 			cfg := ModelConfig{Provider: "openai", API: model.APIOpenAI, Model: "probe", Token: "synthetic", HTTPClient: &http.Client{Transport: probe},
 				ReasoningMode: "effort", ReasoningLevels: []string{"high", "low"}, ReasoningEffort: "high"}
-			main, err := resolveModelFromConfig(t.Context(), cfg, 0, 0, nil, nil, nil)
+			main, err := resolveModelFromConfig(t.Context(), cfg, 0, 0, nil, nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

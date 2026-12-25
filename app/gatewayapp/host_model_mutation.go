@@ -56,7 +56,7 @@ func (s *controlCommandBackend) connectModelsAtRevision(ctx context.Context, con
 		if !ok {
 			return result, fmt.Errorf("gatewayapp: connected model %q is unavailable", modelID)
 		}
-		profile, profileErr := modelprofilebuilder.FromProvider(configured)
+		profile, profileErr := modelprofilebuilder.FromProviderWithCatalog(s.composition.authorities.modelCatalog, configured)
 		if profileErr != nil {
 			return result, fmt.Errorf("gatewayapp: build model profile for %q: %w", modelID, profileErr)
 		}
@@ -133,7 +133,7 @@ func (s *controlCommandBackend) useHostModelAtRevision(ctx context.Context, alia
 			return result, errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("gatewayapp: model profile %q does not support fast mode", profile.ID))
 		}
 		configured, ok := candidate.Config(profile.Backend.Provider.ModelConfigID)
-		if !ok || !modelconfig.SupportsSpeedMode(configured, "fast") {
+		if !ok || !modelconfig.SupportsSpeedModeWithCatalog(s.composition.authorities.modelCatalog, configured, "fast") {
 			return result, errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("gatewayapp: model profile %q does not support fast mode", profile.ID))
 		}
 	}
@@ -171,7 +171,7 @@ func (s *controlCommandBackend) loadModelConfigurationCandidate(ctx context.Cont
 	s.composition.lookup.mu.RLock()
 	contextWindow := s.composition.lookup.contextWindow
 	s.composition.lookup.mu.RUnlock()
-	candidate, err := newModelLookupFromDocument(doc, contextWindow)
+	candidate, err := newModelLookupFromDocumentWithCatalog(doc, contextWindow, s.composition.authorities.modelCatalog)
 	if err != nil {
 		return doc, nil, err
 	}
@@ -213,7 +213,7 @@ func (s *runtimeComposition) canonicalModelLookup(doc AppConfig) (*modelLookup, 
 	s.lookup.mu.RLock()
 	contextWindow := s.lookup.contextWindow
 	s.lookup.mu.RUnlock()
-	candidate, err := newModelLookupFromDocument(doc, contextWindow)
+	candidate, err := newModelLookupFromDocumentWithCatalog(doc, contextWindow, s.authorities.modelCatalog)
 	if err != nil {
 		return nil, fmt.Errorf("gatewayapp: rebuild committed model lookup: %w", err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/control/adapterhost"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/collaboration"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelconfig/grokauth"
@@ -65,6 +66,8 @@ type runtimeHostAuthorities struct {
 	grokAuth                *grokauth.Manager
 	apiKeyCredentials       *credentialstore.Store
 	providerUsage           *providerusage.Registry
+	modelCatalog            *modelcatalog.Store
+	ownsModelCatalog        bool
 	adapterHost             interface {
 		RequireAvailable(context.Context, string) (adapterhost.Descriptor, error)
 	}

@@ -40,6 +40,7 @@ type anthropicSDKLLM struct {
 	requestTimeout      time.Duration
 	maxOutputTok        int
 	contextWindowTokens int
+	maxInputTokens      int
 	imageInput          bool
 	deepSeek            bool
 	promptCache         bool
@@ -101,6 +102,7 @@ func newAnthropicWithDefaults(cfg Config, token string, defaults anthropicProvid
 		requestTimeout:      cfg.Timeout,
 		maxOutputTok:        maxTok,
 		contextWindowTokens: cfg.ContextWindowTokens,
+		maxInputTokens:      cfg.MaxInputTokens,
 		imageInput:          cfg.ImageInput,
 		deepSeek:            defaults.deepSeek,
 		promptCache:         defaults.promptCache,
@@ -117,6 +119,10 @@ func (l *anthropicSDKLLM) ProviderName() string {
 
 func (l *anthropicSDKLLM) ContextWindowTokens() int {
 	return l.contextWindowTokens
+}
+
+func (l *anthropicSDKLLM) MaxInputTokens() int {
+	return l.maxInputTokens
 }
 
 func (l *anthropicSDKLLM) UsesProviderExecutedTools(req *model.Request) bool {

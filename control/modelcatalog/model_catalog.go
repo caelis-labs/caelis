@@ -11,35 +11,45 @@ type SpeedMode struct {
 	Description string `json:"description"`
 }
 
-// ModelCapabilities describes known capabilities and limits for a specific model.
+// ModelCapabilities describes known capabilities and limits for one canonical model.
 type ModelCapabilities struct {
-	// ContextWindowTokens is the maximum input context window size.
+	// ContextWindowTokens is the model's total context window (input + output).
 	ContextWindowTokens int `json:"context_window"`
-	// MaxOutputTokens is the maximum output tokens the model can generate.
-	MaxOutputTokens int `json:"max_output"`
-	// DefaultMaxOutputTokens is the default output token limit if not explicitly set.
-	// API providers may use their own default if this is 0.
-	DefaultMaxOutputTokens int `json:"default_max_output"`
+	// MaxInputTokens is the hard input token limit when distinct from
+	// ContextWindowTokens (for example, 922000 within a 1050000 context window).
+	// Zero means no separate input limit below ContextWindowTokens is declared.
+	MaxInputTokens int `json:"max_input,omitempty"`
+	// MaxOutputTokens is the hard maximum output token ceiling the model supports.
+	MaxOutputTokens int `json:"max_output,omitempty"`
+	// DefaultMaxOutputTokens is an explicit conservative default output budget
+	// when distinct from MaxOutputTokens. Zero lets callers derive a budget via
+	// SuggestedDefaultMaxOutputTokens.
+	DefaultMaxOutputTokens int `json:"default_max_output,omitempty"`
 	// SupportsImages indicates whether the model accepts image inputs.
 	SupportsImages bool `json:"images"`
-	// SupportsAudio indicates whether the model accepts inline audio.
+	// ImageInputKnown distinguishes an explicit image-modality declaration
+	// (true or false) from omitted modality metadata.
+	ImageInputKnown bool `json:"images_known,omitempty"`
+	// SupportsAudio indicates whether the model accepts inline audio inputs.
 	SupportsAudio bool `json:"audio"`
+	// AudioInputKnown distinguishes an explicit audio-modality declaration
+	// (true or false) from omitted modality metadata.
+	AudioInputKnown bool `json:"audio_known,omitempty"`
 	// SupportsToolCalls indicates whether the model supports function/tool calling.
 	SupportsToolCalls bool `json:"tool_calls"`
 	// SupportsReasoning indicates whether the model supports thinking/reasoning mode.
 	SupportsReasoning bool `json:"reasoning"`
 	// ReasoningMode describes how reasoning is controlled: none|toggle|effort|fixed.
-	ReasoningMode string `json:"reasoning_mode"`
+	ReasoningMode string `json:"reasoning_mode,omitempty"`
 	// ReasoningEfforts lists supported reasoning effort levels (for example:
-	// low|medium|high|xhigh). Empty means the model uses toggle/budget-only
-	// reasoning or the effort set is unknown.
-	ReasoningEfforts []string `json:"reasoning_efforts"`
+	// low|medium|high|xhigh). Empty means toggle-only or no declared effort list.
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
 	// DefaultReasoningEffort is the recommended default effort when the model
 	// uses effort-based reasoning.
-	DefaultReasoningEffort string `json:"default_reasoning_effort"`
+	DefaultReasoningEffort string `json:"default_reasoning_effort,omitempty"`
 	// SpeedModes lists non-default request-speed levels and their user-facing
-	// tradeoffs. An empty list means no speed selector should be offered.
-	SpeedModes []SpeedMode `json:"speed_modes"`
+	// tradeoffs. Channel gating restricts these to verified official endpoints.
+	SpeedModes []SpeedMode `json:"speed_modes,omitempty"`
 	// SupportsJSONOutput indicates whether the model supports structured JSON output.
 	SupportsJSONOutput bool `json:"json_output"`
 }
@@ -51,11 +61,11 @@ const (
 	ReasoningModeFixed  = "fixed"
 )
 
-// DefaultModelCapabilities returns conservative defaults for unknown models.
+// DefaultModelCapabilities returns conservative safe defaults for unknown models.
 func DefaultModelCapabilities() ModelCapabilities {
 	return ModelCapabilities{
 		ContextWindowTokens:    128000,
-		MaxOutputTokens:        32768,
+		MaxOutputTokens:        0,
 		DefaultMaxOutputTokens: conservativeDefaultMaxOutputTokens(128000, false),
 		SupportsToolCalls:      true,
 		ReasoningMode:          ReasoningModeNone,
@@ -75,25 +85,55 @@ func capSuggestedDefaultMaxOutput(contextWindow int, suggested int, reasoning bo
 	if suggested <= 0 {
 		return suggested
 	}
-	if reasoning || contextWindow <= 0 {
+	if contextWindow <= 0 {
 		return suggested
 	}
-	contextCap := contextWindow / 8
-	if contextCap > 0 && contextCap < suggested {
-		return contextCap
+	if !reasoning {
+		contextCap := contextWindow / 8
+		if contextCap > 0 && contextCap < suggested {
+			return contextCap
+		}
+	}
+	if suggested >= contextWindow {
+		return max(1, contextWindow/4)
 	}
 	return suggested
 }
 
-func RecommendedFallbackMaxOutputTokens(contextWindow int, suggested int, reasoning bool) int {
-	conservative := conservativeDefaultMaxOutputTokens(contextWindow, reasoning)
-	if suggested <= 0 {
-		return conservative
+// SuggestedDefaultMaxOutputTokens selects a default per-request output budget
+// distinct from a model's hard output ceiling:
+//   - When the model partitions input and output within contextWindow
+//     (maxInput > 0 && maxInput + maxOutput <= contextWindow, such as GPT-6.3
+//     Astra 922000 + 128000 = 1050000), the dedicated maxOutput does not reduce
+//     the input window and is used directly without forcing a 32k cap.
+//   - When maxOutput shares the context window (no separate partitioned input
+//     ceiling, such as Grok 4.7 500k/500k or MiMo 1M/131k), a conservative
+//     default budget bounded by maxOutput and contextWindow is selected while
+//     preserving maxOutput as the separate hard ceiling.
+//   - When maxOutput is unknown (<= 0), conservative safe defaults apply.
+func SuggestedDefaultMaxOutputTokens(contextWindow, maxInput, maxOutput int, reasoning bool) int {
+	if maxOutput <= 0 {
+		return conservativeDefaultMaxOutputTokens(contextWindow, reasoning)
 	}
-	if suggested < conservative {
-		return suggested
+	if maxInput > 0 && contextWindow > 0 && maxInput+maxOutput <= contextWindow {
+		return maxOutput
+	}
+	if maxOutput <= 4096 && (contextWindow <= 0 || maxOutput <= contextWindow/4) {
+		return maxOutput
+	}
+	conservative := conservativeDefaultMaxOutputTokens(contextWindow, reasoning)
+	if maxOutput < conservative {
+		return maxOutput
 	}
 	return conservative
+}
+
+// CloneCapabilities returns a detached copy of caps so callers cannot mutate
+// catalog-owned slices.
+func CloneCapabilities(caps ModelCapabilities) ModelCapabilities {
+	caps.ReasoningEfforts = append([]string(nil), caps.ReasoningEfforts...)
+	caps.SpeedModes = append([]SpeedMode(nil), caps.SpeedModes...)
+	return caps
 }
 
 // NormalizeReasoningEffort canonicalizes one reasoning effort value.
@@ -272,7 +312,13 @@ func normalizeModelCapabilitiesReasoning(caps *ModelCapabilities) {
 	case len(caps.ReasoningEfforts) > 0:
 		caps.ReasoningMode = ReasoningModeEffort
 	default:
-		caps.ReasoningMode = ReasoningModeToggle
+		// A reasoning-capable model without selectable toggle or effort
+		// options keeps SupportsReasoning=true (for budget defaults) while
+		// leaving ReasoningMode=ReasoningModeNone so callers never fabricate
+		// ReasoningModeFixed or synthetic effort selectors.
+		caps.ReasoningMode = ReasoningModeNone
+		caps.DefaultReasoningEffort = ""
+		return
 	}
 	if caps.ReasoningMode != ReasoningModeEffort && caps.ReasoningMode != ReasoningModeToggle {
 		caps.ReasoningEfforts = nil
@@ -301,6 +347,12 @@ func SupportsReasoningEffortList(levels []string, effort string) bool {
 	return false
 }
 
+// ReasoningLevelsFromCapabilities expands a model's reasoning mode and efforts
+// into the selectable canonical effort list.
+func ReasoningLevelsFromCapabilities(caps ModelCapabilities) []string {
+	return reasoningLevelsFromCapabilities(caps)
+}
+
 func reasoningLevelsFromCapabilities(caps ModelCapabilities) []string {
 	normalizeModelCapabilitiesReasoning(&caps)
 	switch caps.ReasoningMode {
@@ -310,7 +362,11 @@ func reasoningLevelsFromCapabilities(caps ModelCapabilities) []string {
 		if len(caps.ReasoningEfforts) > 0 {
 			out := make([]string, 0, len(caps.ReasoningEfforts)+1)
 			out = append(out, "none")
-			out = append(out, caps.ReasoningEfforts...)
+			for _, effort := range caps.ReasoningEfforts {
+				if effort != "none" {
+					out = append(out, effort)
+				}
+			}
 			return out
 		}
 		return []string{"none", "high"}

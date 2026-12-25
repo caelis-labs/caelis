@@ -406,11 +406,7 @@ func TestResolveChatGPTOAuthModelDefaultsUseSubscriptionCatalog(t *testing.T) {
 			if name == "gpt-6.1-sol" || name == "gpt-6.1-terra" {
 				defaultEffort = "low"
 			}
-			contextWindow := 258400
-			if name == "gpt-6.1-terra" {
-				contextWindow = 475000
-			}
-			if managed.ContextWindowTokens != contextWindow || managed.MaxOutputTokens != 32768 ||
+			if managed.ContextWindowTokens != 1050000 || managed.MaxInputTokens != 922000 || managed.MaxOutputLimit != 128000 || managed.MaxOutputTokens != 128000 ||
 				managed.ReasoningMode != modelcatalog.ReasoningModeEffort || managed.DefaultReasoningEffort != defaultEffort ||
 				!slices.Equal(managed.ReasoningLevels, levels) {
 				t.Fatalf("ChatGPT subscription defaults = %#v", managed)
@@ -573,29 +569,22 @@ func TestBuildModelPropagatesMaintainedImageInputCapability(t *testing.T) {
 	}
 }
 
-func TestCompatibleEndpointsDoNotInheritVendorImageCapabilities(t *testing.T) {
+func TestCompatibleEndpointsDoNotInheritUnknownOrUntrustedCapabilities(t *testing.T) {
 	t.Parallel()
 
-	if ModelSupportsImages(Config{
-		Provider: "custom-chat",
-		Model:    "gpt-4o-mini",
-		BaseURL:  "https://proxy.example/v1",
-	}) {
-		t.Fatal("generic OpenAI-compatible endpoint inherited OpenAI image capability")
-	}
-	if ModelSupportsImages(Config{
-		Provider: "openai-responses-compatible",
-		Model:    "gpt-4o-mini",
-		BaseURL:  "https://proxy.example/v1",
-	}) {
-		t.Fatal("generic OpenAI Responses-compatible endpoint inherited OpenAI image capability")
-	}
-	if ModelSupportsImages(Config{
-		Provider: "anthropic-compatible",
-		Model:    "claude-sonnet-4",
-		BaseURL:  "https://proxy.example/anthropic",
-	}) {
-		t.Fatal("generic Anthropic-compatible endpoint inherited Anthropic image capability")
+	for _, cfg := range []Config{
+		{Provider: "custom-chat", Model: "gpt-6.3-astra-unknown", BaseURL: "https://proxy.example/v1"},
+		{Provider: "openai-responses-compatible", Model: "gpt-6-luna-variant", BaseURL: "https://proxy.example/v1"},
+		{Provider: "custom-responses", Model: "acme/gpt-6.3-astra", BaseURL: "https://proxy.example/v1"},
+		{Provider: "magpie", Model: "auto/gpt-6.3-astra", BaseURL: "http://127.0.0.1:3425/v1"},
+		{Provider: "anthropic-compatible", Model: "claude-sonnet-4-custom", BaseURL: "https://proxy.example/anthropic"},
+	} {
+		if ModelSupportsImages(cfg) {
+			t.Fatalf("untrusted/unknown model %+v inherited image capability", cfg)
+		}
+		if ModelSupportsAudio(cfg) {
+			t.Fatalf("untrusted/unknown model %+v inherited audio capability", cfg)
+		}
 	}
 }
 

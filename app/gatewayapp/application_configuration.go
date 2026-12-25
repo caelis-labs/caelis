@@ -7,6 +7,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelprofile/builder"
 	"github.com/caelis-labs/caelis/control/sessionprofile"
@@ -27,7 +28,13 @@ func selectedModelConfig(lookup *modelLookup, profile sessionprofile.Profile) (M
 	if !present {
 		return ModelConfig{}, errorcode.New(errorcode.InvalidArgument, fmt.Sprintf("application model %q is not configured on this Host", profile.Model))
 	}
-	capability, err := builder.FromProvider(configured)
+	var catalog *modelcatalog.Store
+	if lookup != nil {
+		lookup.mu.RLock()
+		catalog = lookup.catalogStore
+		lookup.mu.RUnlock()
+	}
+	capability, err := builder.FromProviderWithCatalog(catalog, configured)
 	if err != nil {
 		return ModelConfig{}, err
 	}
@@ -42,7 +49,7 @@ func selectedModelConfig(lookup *modelLookup, profile sessionprofile.Profile) (M
 	switch profile.ServiceTier {
 	case "":
 	case string(model.ServiceTierPriority):
-		if !modelconfig.SupportsSpeedMode(configured, "fast") {
+		if !modelconfig.SupportsSpeedModeWithCatalog(catalog, configured, "fast") {
 			return ModelConfig{}, errorcode.Wrap(errorcode.Unsupported, fmt.Sprintf("application model %q does not support service_tier %q", profile.Model, profile.ServiceTier), sessionprofile.ErrUnsupported)
 		}
 	default:
@@ -122,7 +129,7 @@ func (s *runtimeComposition) applicationModelImageInput(ctx context.Context, pro
 	if err != nil {
 		return nil, err
 	}
-	lookup, err := newModelLookupFromDocument(doc, 0)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, 0, s.authorities.modelCatalog)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +137,7 @@ func (s *runtimeComposition) applicationModelImageInput(ctx context.Context, pro
 	if err != nil {
 		return nil, err
 	}
-	return modelconfig.ModelImageInput(configured), nil
+	return modelconfig.ModelImageInputWithCatalog(s.authorities.modelCatalog, configured), nil
 }
 
 // sessionPolicyMode is the creation-bound policy selection shared by

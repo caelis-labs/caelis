@@ -27,6 +27,7 @@ import (
 	appserver "github.com/caelis-labs/caelis/control/appserver"
 	acptaskstream "github.com/caelis-labs/caelis/control/appserver/taskstream"
 	"github.com/caelis-labs/caelis/control/memorybinding"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/chatgptauth"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
@@ -45,9 +46,12 @@ import (
 type Config struct {
 	// BuiltinPackage supplies this Host's fixed plugin. Nil uses the embedded release.
 	BuiltinPackage plugin.BuiltinPackage
-	AppName        string
-	UserID         string
-	StoreDir       string
+	// ModelCatalog optionally supplies the shared canonical model catalog store
+	// (models.dev sync + cache). Nil constructs one persisted under StoreDir.
+	ModelCatalog *modelcatalog.Store
+	AppName      string
+	UserID       string
+	StoreDir     string
 	// SandboxHostAuthorityDir optionally injects a writable Host-user authority
 	// base for platform sandbox coordination. Production normally uses the
 	// platform default; tests and restricted embeddings may provide one.
@@ -363,7 +367,21 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	if cfg.HostOwnership != nil && !cfg.HostOwnership.Authorizes(storeDir) {
 		return nil, fmt.Errorf("gatewayapp: Host ownership does not authorize StoreDir")
 	}
-	configStore := configstore.New(storeDir)
+	modelCatalog := cfg.ModelCatalog
+	ownsModelCatalog := false
+	if modelCatalog == nil {
+		modelCatalog = modelcatalog.NewStore(modelcatalog.StoreOptions{
+			CachePath: modelcatalog.DefaultCachePath(storeDir),
+		})
+		ownsModelCatalog = true
+	}
+	catalogOwned := ownsModelCatalog
+	defer func() {
+		if catalogOwned && modelCatalog != nil {
+			_ = modelCatalog.Close()
+		}
+	}()
+	configStore := configstore.NewWithCatalog(storeDir, modelCatalog)
 	runtimeDiagnostics := newRuntimeDiagnosticsLogger(storeDir)
 	probeNativeSandboxHost(runtimeDiagnostics)
 	doc, err := configStore.Load()
@@ -482,7 +500,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 	providerUsage := providerusage.NewRegistry(map[string]providerusage.Reader{
 		"xai": grokAuth,
 	})
-	lookup, err := newModelLookupFromDocument(doc, cfg.ContextWindow)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, cfg.ContextWindow, modelCatalog)
 	if err != nil {
 		return nil, err
 	}
@@ -554,7 +572,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 			authorities: runtimeHostAuthorities{
 				imageCache:              model.NewImagePreparationCache(),
 				productDefaults:         cfg.BuiltinPackage,
-				mcp:                     newHostMCP(configstore.New(storeDir), doc, runtimeDiagnostics),
+				mcp:                     newHostMCP(configstore.NewWithCatalog(storeDir, modelCatalog), doc, runtimeDiagnostics),
 				applicationChildClients: &applicationChildClientFactory{},
 				appName:                 appName,
 				userID:                  userID,
@@ -574,6 +592,8 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 				grokAuth:                grokAuth,
 				apiKeyCredentials:       apiKeyCredentials,
 				providerUsage:           providerUsage,
+				modelCatalog:            modelCatalog,
+				ownsModelCatalog:        ownsModelCatalog,
 				sessionModelPins:        sessionModelPins,
 			},
 			sessions:  sessions,
@@ -587,6 +607,8 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 			sandbox: sandboxCfg,
 		},
 	}
+	// Ownership of modelCatalog transfers to stack.Close() once stack exists.
+	catalogOwned = false
 	stack.adapterHost, err = newHostedAdapterManager()
 	if err != nil {
 		_ = stack.Close()
@@ -614,7 +636,7 @@ func NewLocalStack(cfg Config) (*Stack, error) {
 		_ = stack.Close()
 		return nil, err
 	}
-	stack.composition.placementCache = newPlacementSnapshot(doc)
+	stack.composition.placementCache = newPlacementSnapshotWithCatalog(doc, modelCatalog)
 	configStore.AfterSave = stack.composition.invalidateOwnPlacementSnapshot
 	controlAssembly, err := assembleHostControlServices(stack, cfg, storeDir, cursorSecret, sessionStore)
 	if err != nil {
@@ -771,6 +793,11 @@ func (s *Stack) closeWithQuiesceTimeout(timeout time.Duration) error {
 	}
 	if cache := s.composition.authorities.imageCache; cache != nil {
 		cache.Close()
+	}
+	if s.composition.authorities.ownsModelCatalog && s.composition.authorities.modelCatalog != nil {
+		_ = s.composition.authorities.modelCatalog.Close()
+		s.composition.authorities.modelCatalog = nil
+		s.composition.authorities.ownsModelCatalog = false
 	}
 	if s.composition.authorities.approvalRecovery != nil {
 		s.composition.authorities.approvalRecovery.Close()

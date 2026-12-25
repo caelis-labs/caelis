@@ -32,6 +32,7 @@ type chatGPTLLM struct {
 	firstEventTimeout     time.Duration
 	idleTimeout           time.Duration
 	contextWindowTokens   int
+	maxInputTokens        int
 	imageInput            bool
 	reasoningMode         string
 }
@@ -53,6 +54,7 @@ func newChatGPT(cfg Config) *chatGPTLLM {
 		firstEventTimeout:     normalizeStreamFirstEventTimeout(cfg.StreamFirstEventTimeout),
 		idleTimeout:           normalizeStreamIdleTimeout(cfg.StreamIdleTimeout),
 		contextWindowTokens:   cfg.ContextWindowTokens,
+		maxInputTokens:        cfg.MaxInputTokens,
 		imageInput:            cfg.ImageInput, reasoningMode: cfg.ReasoningMode,
 	}
 }
@@ -76,6 +78,13 @@ func (l *chatGPTLLM) ContextWindowTokens() int {
 		return 0
 	}
 	return l.contextWindowTokens
+}
+
+func (l *chatGPTLLM) MaxInputTokens() int {
+	if l == nil {
+		return 0
+	}
+	return l.maxInputTokens
 }
 
 func (l *chatGPTLLM) ResetConnectionsForRetry(cause error) {

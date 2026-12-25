@@ -41,6 +41,7 @@ type xAIResponsesLLM struct {
 	idleTimeout           time.Duration
 	maxOutputTok          int
 	contextWindowTokens   int
+	maxInputTokens        int
 	imageInput            bool
 }
 
@@ -62,6 +63,7 @@ func newXAIResponses(cfg Config) *xAIResponsesLLM {
 		idleTimeout:           normalizeStreamIdleTimeout(cfg.StreamIdleTimeout),
 		maxOutputTok:          cfg.MaxOutputTok,
 		contextWindowTokens:   cfg.ContextWindowTokens,
+		maxInputTokens:        cfg.MaxInputTokens,
 		imageInput:            cfg.ImageInput,
 	}
 }
@@ -85,6 +87,13 @@ func (l *xAIResponsesLLM) ContextWindowTokens() int {
 		return 0
 	}
 	return l.contextWindowTokens
+}
+
+func (l *xAIResponsesLLM) MaxInputTokens() int {
+	if l == nil {
+		return 0
+	}
+	return l.maxInputTokens
 }
 
 func (l *xAIResponsesLLM) ResetConnectionsForRetry(cause error) {

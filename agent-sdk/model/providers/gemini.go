@@ -31,6 +31,7 @@ type geminiLLM struct {
 	requestTimeout      time.Duration
 	maxOutputTok        int
 	contextWindowTokens int
+	maxInputTokens      int
 	imageInput          bool
 }
 
@@ -50,6 +51,7 @@ func newGemini(cfg Config, token string) model.LLM {
 		requestTimeout:      cfg.Timeout,
 		maxOutputTok:        cfg.MaxOutputTok,
 		contextWindowTokens: cfg.ContextWindowTokens,
+		maxInputTokens:      cfg.MaxInputTokens,
 		imageInput:          cfg.ImageInput,
 	}
 }
@@ -64,6 +66,10 @@ func (l *geminiLLM) ProviderName() string {
 
 func (l *geminiLLM) ContextWindowTokens() int {
 	return l.contextWindowTokens
+}
+
+func (l *geminiLLM) MaxInputTokens() int {
+	return l.maxInputTokens
 }
 
 func (l *geminiLLM) Generate(ctx context.Context, req *model.Request) iter.Seq2[*model.StreamEvent, error] {

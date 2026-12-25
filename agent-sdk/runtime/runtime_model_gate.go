@@ -78,6 +78,16 @@ func (l *autoCompactGatedLLM) ContextWindowTokens() int {
 	return 0
 }
 
+func (l *autoCompactGatedLLM) MaxInputTokens() int {
+	if l == nil || l.inner == nil {
+		return 0
+	}
+	if provider, ok := l.inner.(interface{ MaxInputTokens() int }); ok {
+		return provider.MaxInputTokens()
+	}
+	return 0
+}
+
 func (l *autoCompactGatedLLM) Capabilities() model.Capabilities {
 	capabilities, _ := model.CapabilitiesOf(l.inner)
 	return capabilities

@@ -35,6 +35,7 @@ type openAIResponsesLLM struct {
 	idleTimeout           time.Duration
 	maxOutputTok          int
 	contextWindowTokens   int
+	maxInputTokens        int
 	imageInput            bool
 	audioInput            bool
 	reasoningMode         string
@@ -60,6 +61,7 @@ func newOpenAIResponses(cfg Config, token string) *openAIResponsesLLM {
 		idleTimeout:           normalizeStreamIdleTimeout(cfg.StreamIdleTimeout),
 		maxOutputTok:          cfg.MaxOutputTok,
 		contextWindowTokens:   cfg.ContextWindowTokens,
+		maxInputTokens:        cfg.MaxInputTokens,
 		imageInput:            cfg.ImageInput,
 		audioInput:            cfg.AudioInput,
 		reasoningMode:         cfg.ReasoningMode,
@@ -69,6 +71,7 @@ func newOpenAIResponses(cfg Config, token string) *openAIResponsesLLM {
 func (l *openAIResponsesLLM) Name() string             { return l.name }
 func (l *openAIResponsesLLM) ProviderName() string     { return l.provider }
 func (l *openAIResponsesLLM) ContextWindowTokens() int { return l.contextWindowTokens }
+func (l *openAIResponsesLLM) MaxInputTokens() int      { return l.maxInputTokens }
 func (l *openAIResponsesLLM) ResetConnectionsForRetry(cause error) {
 	resetHTTPConnectionsForRetry(l.client, cause)
 }

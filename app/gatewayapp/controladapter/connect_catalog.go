@@ -493,5 +493,8 @@ func connectModelDefaults(ctx context.Context, driver *assembler, payload connec
 	if payload.Provider == "chatgpt" {
 		return modelconfig.ModelDefaults{}, fmt.Errorf("model is not in the ChatGPT account catalog")
 	}
+	if driver != nil && driver.deps != nil && driver.deps.Model.ResolveModelDefaultsFn != nil {
+		return driver.deps.Model.ResolveModelDefaultsFn(ctx, payload.Provider, payload.BaseURL, payload.Model)
+	}
 	return modelconfig.ResolveModelDefaultsForEndpoint(payload.Provider, payload.BaseURL, payload.Model)
 }

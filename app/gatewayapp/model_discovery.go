@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/internal/version"
 )
@@ -13,6 +14,9 @@ import (
 // a presentation client or saved as new connection input.
 func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.ConnectRequest) ([]modelconfig.SelectableModel, error) {
 	req.ClientVersion = version.String()
+	if req.Catalog == nil && s.composition != nil {
+		req.Catalog = s.composition.authorities.modelCatalog
+	}
 	template, ok := modelconfig.LookupProvider(req.Provider)
 	if ok && template.AuthFlow == modelconfig.AuthFlowChatGPTOAuth {
 		if s.composition == nil || s.composition.authorities.chatGPTAuth == nil {
@@ -27,7 +31,7 @@ func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.Conn
 	if err != nil {
 		return nil, err
 	}
-	lookup, err := newModelLookupFromDocument(doc, 0)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, 0, s.composition.authorities.modelCatalog)
 	if err != nil {
 		return nil, err
 	}
@@ -42,6 +46,25 @@ func (s ModelService) ConnectionModels(ctx context.Context, req modelconfig.Conn
 	return modelconfig.SelectableModels(ctx, req)
 }
 
+// ResolveModelDefaults triggers bounded on-demand models.dev sync on this Host
+// and returns resolved defaults for one onboarding endpoint/model selection.
+func (s ModelService) ResolveModelDefaults(ctx context.Context, provider, baseURL, modelName string) (modelconfig.ModelDefaults, error) {
+	var catalog *modelcatalog.Store
+	if s.composition != nil {
+		catalog = s.composition.authorities.modelCatalog
+	}
+	return modelconfig.ResolveModelDefaultsForConnect(ctx, catalog, provider, baseURL, modelName)
+}
+
+// RefreshModelCatalog forces one conditional models.dev refresh on the Host's
+// shared catalog store without altering already-persisted model configurations.
+func (s ModelService) RefreshModelCatalog(ctx context.Context) (modelcatalog.RefreshResult, error) {
+	if s.composition == nil || s.composition.authorities.modelCatalog == nil {
+		return modelcatalog.RefreshResult{Status: modelcatalog.RefreshDisabled}, nil
+	}
+	return s.composition.authorities.modelCatalog.Refresh(ctx)
+}
+
 func (s *runtimeComposition) chatGPTModels(ctx context.Context) ([]modelconfig.SelectableModel, error) {
-	return s.authorities.chatGPTAuth.Models(ctx)
+	return s.authorities.chatGPTAuth.ModelsWithCatalog(ctx, s.authorities.modelCatalog)
 }

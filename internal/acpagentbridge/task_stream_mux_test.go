@@ -934,3 +934,148 @@ func TestACPTaskStreamMuxKeepsHardResolutionReasonsExplicit(t *testing.T) {
 		})
 	}
 }
+
+func TestEmitTaskAwareControlEnvelopeDrainsCommandStreamBeforeTerminalClose(t *testing.T) {
+	t.Parallel()
+
+	t.Run("drains delayed command stream before parent terminal", func(t *testing.T) {
+		t.Parallel()
+
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		cancelled := make(chan struct{}, 1)
+		sub := &acpMuxTestSubscription{events: make(chan eventstream.Envelope, 2)}
+		service := newACPMuxReconnectService([]acpMuxSubscribeStep{{
+			sub:       sub,
+			started:   started,
+			release:   release,
+			cancelled: cancelled,
+		}})
+		mux := newACPTaskStreamMux(context.Background(), service, taskstream.Principal{ID: "user-1"}, "session-1")
+		defer mux.Close()
+		taskEvents := mux.Events()
+		callbacks := &acpMuxPromptCallbacks{updates: make(chan eventstream.SessionNotification, 8)}
+		agent := &RuntimeAgent{}
+		filter := newACPNarrativeFilter(false)
+
+		if err := agent.emitTaskAwareControlEnvelopeWithCommandDrain(
+			context.Background(), callbacks, "session-1", nil, mux, &taskEvents, acpMuxCommandAnchor("command"), filter, time.Second,
+		); err != nil {
+			t.Fatalf("emit non-terminal anchor: %v", err)
+		}
+		_ = receiveACPTaskStreamRequest(t, service.requests)
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("Subscribe did not start")
+		}
+
+		emitDone := make(chan error, 1)
+		go func() {
+			emitDone <- agent.emitTaskAwareControlEnvelopeWithCommandDrain(
+				context.Background(), callbacks, "session-1", nil, mux, &taskEvents, acpMuxTerminalCommandAnchor("command"), filter, time.Second,
+			)
+		}()
+
+		select {
+		case <-cancelled:
+			t.Fatal("parent terminal cancelled command Subscribe before drain window settled")
+		case <-time.After(30 * time.Millisecond):
+		}
+
+		exitCode := 0
+		sub.events <- acpMuxCommandOutputEnvelope("cursor-1", "delayed output")
+		sub.events <- eventstream.Envelope{
+			Kind: eventstream.KindSessionUpdate, SessionID: "session-1", Scope: eventstream.ScopeMain,
+			Cursor: "cursor-2",
+			Update: eventstream.ToolCallUpdate{
+				SessionUpdate: eventstream.UpdateToolCallInfo,
+				ToolCallID:    "command-1",
+				Meta:          acpmeta.WithTerminalExit(nil, "command-1", &exitCode, nil),
+			},
+		}
+		sub.finish(nil)
+		close(release)
+
+		select {
+		case err := <-emitDone:
+			if err != nil {
+				t.Fatalf("emit terminal anchor: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("emitTaskAwareControlEnvelope did not finish after TaskStream settled")
+		}
+
+		var gotOutput string
+		sawSparseExit := false
+		sawParentTerminal := false
+		for len(callbacks.updates) > 0 {
+			n := <-callbacks.updates
+			update, ok := n.Update.(eventstream.ToolCallUpdate)
+			if !ok {
+				continue
+			}
+			if out, ok := acpmeta.ReadTerminalOutput(update.Meta); ok {
+				if sawParentTerminal {
+					t.Fatal("TaskStream terminal output arrived after parent terminal update")
+				}
+				gotOutput += out.Data
+			}
+			if exit, ok := acpmeta.ReadTerminalExit(update.Meta); ok && exit.TerminalID == "command-1" && update.RawOutput == nil {
+				if sawParentTerminal {
+					t.Fatal("TaskStream terminal exit arrived after parent terminal update")
+				}
+				sawSparseExit = true
+			}
+			if update.RawOutput != nil && update.Status != nil && *update.Status == eventstream.ToolStatusCompleted {
+				sawParentTerminal = true
+			}
+		}
+		if gotOutput != "delayed output" || !sawSparseExit || !sawParentTerminal {
+			t.Fatalf("got output=%q sparseExit=%v parentTerminal=%v, want all delivered in order", gotOutput, sawSparseExit, sawParentTerminal)
+		}
+	})
+
+	t.Run("cancels hung command stream after bounded drain timeout", func(t *testing.T) {
+		t.Parallel()
+
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		cancelled := make(chan struct{}, 1)
+		service := newACPMuxReconnectService([]acpMuxSubscribeStep{{
+			sub:       &acpMuxTestSubscription{events: make(chan eventstream.Envelope)},
+			started:   started,
+			release:   release,
+			cancelled: cancelled,
+		}})
+		mux := newACPTaskStreamMux(context.Background(), service, taskstream.Principal{ID: "user-1"}, "session-1")
+		defer mux.Close()
+		taskEvents := mux.Events()
+		callbacks := &acpMuxPromptCallbacks{updates: make(chan eventstream.SessionNotification, 8)}
+		agent := &RuntimeAgent{}
+		filter := newACPNarrativeFilter(false)
+
+		if err := agent.emitTaskAwareControlEnvelopeWithCommandDrain(
+			context.Background(), callbacks, "session-1", nil, mux, &taskEvents, acpMuxCommandAnchor("command"), filter, 30*time.Millisecond,
+		); err != nil {
+			t.Fatalf("emit non-terminal anchor: %v", err)
+		}
+		_ = receiveACPTaskStreamRequest(t, service.requests)
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("Subscribe did not start")
+		}
+
+		if err := agent.emitTaskAwareControlEnvelopeWithCommandDrain(
+			context.Background(), callbacks, "session-1", nil, mux, &taskEvents, acpMuxTerminalCommandAnchor("command"), filter, 30*time.Millisecond,
+		); err != nil {
+			t.Fatalf("emit terminal anchor: %v", err)
+		}
+		select {
+		case <-cancelled:
+		case <-time.After(time.Second):
+			t.Fatal("hung command Subscribe was not cancelled after bounded drain timeout")
+		}
+	})
+}

@@ -11,6 +11,7 @@ import (
 
 	policyapi "github.com/caelis-labs/caelis/agent-sdk/policy"
 	"github.com/caelis-labs/caelis/agent-sdk/sandbox"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/plugin"
 	"github.com/caelis-labs/caelis/platform/atomicfile"
@@ -71,6 +72,7 @@ type PersistedModelConfig struct {
 // Store reads and replaces one config.json. Its path is fixed at construction.
 type Store struct {
 	path           string
+	catalog        *modelcatalog.Store
 	migrationMu    sync.RWMutex
 	migration      MigrationReport
 	backupWriteOps AtomicWriteOps
@@ -84,11 +86,28 @@ type Store struct {
 
 // New opens the configuration location under root. An empty root disables persistence.
 func New(root string) *Store {
+	return NewWithCatalog(root, nil)
+}
+
+// NewWithCatalog opens the configuration location under root and shares catalog
+// for strictly offline restoration of omitted model capabilities during loads
+// and saves. When catalog is nil, Store lazily reads root's local
+// models-dev-cache.json without performing any network I/O.
+func NewWithCatalog(root string, catalog *modelcatalog.Store) *Store {
 	root = strings.TrimSpace(root)
 	if root == "" {
 		return nil
 	}
-	return &Store{path: filepath.Join(root, "config.json")}
+	if catalog == nil {
+		catalog = modelcatalog.NewStore(modelcatalog.StoreOptions{
+			CachePath:     modelcatalog.DefaultCachePath(root),
+			DisableRemote: true,
+		})
+	}
+	return &Store{
+		path:    filepath.Join(root, "config.json"),
+		catalog: catalog,
+	}
 }
 
 // Path returns the configured file path.
@@ -241,6 +260,10 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode, ops AtomicWrite
 // inline records extracted from older model entries. Current-schema input
 // has already been checked for conflicts before this normalization.
 func normalizePersistedModelsForSave(models PersistedModelConfig) PersistedModelConfig {
+	return normalizePersistedModelsForSaveWithCatalog(models, nil)
+}
+
+func normalizePersistedModelsForSaveWithCatalog(models PersistedModelConfig, catalog *modelcatalog.Store) PersistedModelConfig {
 	rawEndpoints, rawConfigs := models.ProviderEndpoints, models.Configs
 	models.ProviderEndpoints = nil
 	models.Configs = nil
@@ -256,7 +279,7 @@ func normalizePersistedModelsForSave(models PersistedModelConfig) PersistedModel
 	}
 	modelIDs := make(map[string]struct{}, len(rawConfigs))
 	for _, raw := range rawConfigs {
-		cfg := restoreSavedModel(raw, rawEndpoints)
+		cfg := restoreSavedModel(raw, rawEndpoints, catalog)
 		if modelconfig.ConfigCarriesProviderEndpointFields(cfg) {
 			addEndpoint(modelconfig.ProviderEndpointFromConfig(cfg))
 		}
@@ -268,23 +291,20 @@ func normalizePersistedModelsForSave(models PersistedModelConfig) PersistedModel
 	return models
 }
 
-// Resolve omitted capabilities against the original endpoint, without
-// copying its connection fields or runtime defaults into the model record.
-func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderEndpointConfig) modelconfig.Config {
+// Resolve omitted capabilities against the original endpoint and optional
+// offline catalog without copying endpoint connection fields into the model
+// record or prematurely treating an unmerged empty BaseURL as official.
+func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderEndpointConfig, catalog *modelcatalog.Store) modelconfig.Config {
 	configured := raw
 	for _, endpoint := range endpoints {
-		if endpoint.ID != raw.ProviderEndpointID {
-			continue
+		if strings.EqualFold(strings.TrimSpace(endpoint.ID), strings.TrimSpace(raw.ProviderEndpointID)) && strings.TrimSpace(endpoint.ID) != "" {
+			configured = modelconfig.ApplyProviderEndpoint(raw, endpoint)
+			break
 		}
-		configured = modelconfig.MergeConfigProviderEndpoint(raw, endpoint)
-		configured.ReasoningMode = raw.ReasoningMode
-		if raw.MaxOutputTok == 0 {
-			configured.MaxOutputTok = 0
-		}
-		break
 	}
-	configured = modelconfig.RestoreSavedCapabilities(configured)
-	raw.ContextWindowTokens, raw.MaxOutputTok = configured.ContextWindowTokens, configured.MaxOutputTok
+	configured = modelconfig.RestoreSavedCapabilitiesWithCatalog(catalog, configured)
+	raw.ContextWindowTokens, raw.MaxInputTokens = configured.ContextWindowTokens, configured.MaxInputTokens
+	raw.MaxOutputTok, raw.MaxOutputLimit = configured.MaxOutputTok, configured.MaxOutputLimit
 	raw.ImageInput, raw.AudioInput, raw.ReasoningMode = configured.ImageInput, configured.AudioInput, configured.ReasoningMode
 	raw.ReasoningLevels, raw.DefaultReasoningEffort, raw.SpeedModes = configured.ReasoningLevels, configured.DefaultReasoningEffort, configured.SpeedModes
 	return raw

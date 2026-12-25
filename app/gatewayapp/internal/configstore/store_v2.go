@@ -13,6 +13,7 @@ import (
 
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/control/modelprofile"
 	"github.com/caelis-labs/caelis/platform/filelock"
@@ -39,7 +40,7 @@ func (s *Store) LoadContext(ctx context.Context) (AppConfig, error) {
 		return AppConfig{}, err
 	}
 	if version == SchemaVersionV2 {
-		return decodeCurrentAppConfig(data)
+		return decodeCurrentAppConfig(data, s.catalog)
 	}
 	// Re-read after locking. A competing process may already have migrated.
 	doc, release, err := s.loadExclusive(ctx)
@@ -89,7 +90,7 @@ func (s *Store) loadExclusive(ctx context.Context) (AppConfig, func() error, err
 	data, version, err := s.readSource(ctx)
 	if err == nil {
 		if version == SchemaVersionV2 {
-			doc, err = decodeCurrentAppConfig(data)
+			doc, err = decodeCurrentAppConfig(data, s.catalog)
 		} else {
 			doc, committed, err = s.migrateLocked(data, version)
 		}
@@ -139,7 +140,7 @@ func (s *Store) migrateLocked(data []byte, version int) (AppConfig, bool, error)
 	return migrated.Document, true, nil
 }
 
-func decodeCurrentAppConfig(data []byte) (AppConfig, error) {
+func decodeCurrentAppConfig(data []byte, catalog *modelcatalog.Store) (AppConfig, error) {
 	if data == nil {
 		return AppConfig{SchemaVersion: SchemaVersionV2}, nil
 	}
@@ -151,8 +152,8 @@ func decodeCurrentAppConfig(data []byte) (AppConfig, error) {
 	if err := validateCurrentRecordIdentities(doc); err != nil {
 		return AppConfig{}, err
 	}
-	doc = Normalize(doc)
-	if err := validateForLoad(doc); err != nil {
+	doc = NormalizeWithCatalog(doc, catalog)
+	if err := validateForLoadWithCatalog(doc, catalog); err != nil {
 		return AppConfig{}, err
 	}
 	return doc, nil
@@ -280,8 +281,8 @@ func (s *Store) saveUnlocked(doc AppConfig, previous []byte, migratingLegacy boo
 	if err := validateCurrentRecordIdentities(doc); err != nil {
 		return err
 	}
-	doc = Normalize(doc)
-	if err := validateForSave(previous, doc); err != nil {
+	doc = NormalizeWithCatalog(doc, s.catalog)
+	if err := validateForSave(previous, doc, s.catalog); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
@@ -328,15 +329,15 @@ func (s *Store) saveUnlocked(doc AppConfig, previous []byte, migratingLegacy boo
 
 // Unrelated Host writes may preserve an already-persisted malformed optional
 // MCP entry. A new or changed MCP catalog must still pass strict validation.
-func validateForSave(data []byte, doc AppConfig) error {
+func validateForSave(data []byte, doc AppConfig, catalog *modelcatalog.Store) error {
 	if data == nil || mcpconfig.Validate(doc.MCPServers) == nil {
-		return Validate(doc)
+		return validateWithCatalog(doc, catalog)
 	}
-	previous, err := decodeCurrentAppConfig(data)
+	previous, err := decodeCurrentAppConfig(data, catalog)
 	if err != nil || !reflect.DeepEqual(previous.MCPServers, doc.MCPServers) {
-		return Validate(doc)
+		return validateWithCatalog(doc, catalog)
 	}
-	return validateForLoad(doc)
+	return validateForLoadWithCatalog(doc, catalog)
 }
 
 type legacyBackupWriteError struct {

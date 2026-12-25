@@ -29,6 +29,7 @@ type openAICompatLLM struct {
 	firstEventTimeout   time.Duration
 	maxOutputTok        int
 	contextWindowTokens int
+	maxInputTokens      int
 	imageInput          bool
 	options             openAICompatOptions
 }
@@ -83,6 +84,7 @@ func newOpenAICompat(cfg Config, token string) *openAICompatLLM {
 		firstEventTimeout:   normalizeStreamFirstEventTimeout(cfg.StreamFirstEventTimeout),
 		maxOutputTok:        cfg.MaxOutputTok,
 		contextWindowTokens: cfg.ContextWindowTokens,
+		maxInputTokens:      cfg.MaxInputTokens,
 		imageInput:          cfg.ImageInput,
 		options:             defaultOpenAICompatOptions(),
 	}
@@ -123,6 +125,10 @@ func (l *openAICompatLLM) ProviderName() string {
 
 func (l *openAICompatLLM) ContextWindowTokens() int {
 	return l.contextWindowTokens
+}
+
+func (l *openAICompatLLM) MaxInputTokens() int {
+	return l.maxInputTokens
 }
 
 func (l *openAICompatLLM) UsesProviderExecutedTools(req *model.Request) bool {

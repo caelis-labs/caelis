@@ -371,6 +371,7 @@ content assets:
 config.json                 canonical product configuration
 control/control.sqlite      Control operations, ACP preparation, pending Agent mail
 control/cursor.key          private cursor-signing secret
+control/models-dev-cache.json  cached public models.dev metadata (on-demand sync)
 sessions/                   Session documents, event JSONL, Session index and durable Tasks
 providers/                  private provider credential material
 bots/<Bot ID>/files/         retained legacy Bot data; not imported or executed

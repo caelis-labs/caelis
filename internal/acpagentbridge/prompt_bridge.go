@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	acpsdk "github.com/caelis-labs/acp-go-sdk"
 	"github.com/caelis-labs/caelis/agent-sdk/model"
@@ -237,9 +238,13 @@ func (a *RuntimeAgent) emitPromptRouterResult(ctx context.Context, activeSession
 	return nil
 }
 
+const acpCommandTerminalDrainTimeout = 2 * time.Second
+
 // emitTaskAwareControlEnvelope is the single parent-envelope delivery order for
-// both Control turns and the direct Runtime runner. It emits the canonical
-// envelope, then discovers and drains any Task stream mounted by that envelope.
+// both Control turns and the direct Runtime runner. For a terminal RunCommand
+// update whose mounted TaskStream is still draining, it pumps ready TaskStream
+// frames until the stream settles (or a bounded safety timeout elapses) before
+// emitting the parent terminal update and closing observation.
 func (a *RuntimeAgent) emitTaskAwareControlEnvelope(
 	ctx context.Context,
 	cb PromptCallbacks,
@@ -250,11 +255,75 @@ func (a *RuntimeAgent) emitTaskAwareControlEnvelope(
 	env eventstream.Envelope,
 	outboundFilter *acpNarrativeFilter,
 ) error {
+	return a.emitTaskAwareControlEnvelopeWithCommandDrain(
+		ctx,
+		cb,
+		sessionID,
+		turn,
+		taskMux,
+		taskEvents,
+		env,
+		outboundFilter,
+		acpCommandTerminalDrainTimeout,
+	)
+}
+
+func (a *RuntimeAgent) emitTaskAwareControlEnvelopeWithCommandDrain(
+	ctx context.Context,
+	cb PromptCallbacks,
+	sessionID string,
+	turn controlApprovalSubmitter,
+	taskMux *acpTaskStreamMux,
+	taskEvents *<-chan eventstream.Envelope,
+	env eventstream.Envelope,
+	outboundFilter *acpNarrativeFilter,
+	commandDrainTimeout time.Duration,
+) error {
+	if settled := taskMux.commandObservationSettled(env); settled != nil {
+		if err := a.drainACPTaskStreamUntilSettled(ctx, cb, sessionID, taskEvents, settled, outboundFilter, commandDrainTimeout); err != nil {
+			return err
+		}
+	}
 	if err := a.emitControlEnvelope(ctx, cb, sessionID, turn, env, outboundFilter); err != nil {
 		return err
 	}
 	taskMux.Observe(env)
 	return a.drainReadyACPTaskStream(ctx, cb, sessionID, taskEvents, outboundFilter)
+}
+
+func (a *RuntimeAgent) drainACPTaskStreamUntilSettled(
+	ctx context.Context,
+	cb PromptCallbacks,
+	sessionID string,
+	taskEvents *<-chan eventstream.Envelope,
+	settled <-chan struct{},
+	outboundFilter *acpNarrativeFilter,
+	timeout time.Duration,
+) error {
+	if settled == nil || taskEvents == nil || *taskEvents == nil || timeout <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for *taskEvents != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-settled:
+			return a.drainReadyACPTaskStream(ctx, cb, sessionID, taskEvents, outboundFilter)
+		case taskEnvelope, open := <-*taskEvents:
+			if !open {
+				*taskEvents = nil
+				return nil
+			}
+			if err := a.emitControlEnvelope(ctx, cb, sessionID, nil, taskEnvelope, outboundFilter); err != nil {
+				return err
+			}
+		case <-timer.C:
+			return nil
+		}
+	}
+	return nil
 }
 
 func (a *RuntimeAgent) drainReadyACPTaskStream(

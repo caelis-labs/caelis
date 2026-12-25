@@ -28,6 +28,7 @@ type ollamaLLM struct {
 	firstEventTimeout   time.Duration
 	maxOutputTok        int
 	contextWindowTokens int
+	maxInputTokens      int
 	reasoningMode       string
 	imageInput          bool
 }
@@ -113,6 +114,7 @@ func newOllama(cfg Config, token string) model.LLM {
 		firstEventTimeout:   normalizeStreamFirstEventTimeout(cfg.StreamFirstEventTimeout),
 		maxOutputTok:        cfg.MaxOutputTok,
 		contextWindowTokens: cfg.ContextWindowTokens,
+		maxInputTokens:      cfg.MaxInputTokens,
 		reasoningMode:       cfg.ReasoningMode,
 		imageInput:          cfg.ImageInput,
 	}
@@ -128,6 +130,10 @@ func (l *ollamaLLM) ProviderName() string {
 
 func (l *ollamaLLM) ContextWindowTokens() int {
 	return l.contextWindowTokens
+}
+
+func (l *ollamaLLM) MaxInputTokens() int {
+	return l.maxInputTokens
 }
 
 func (l *ollamaLLM) Generate(ctx context.Context, req *model.Request) iter.Seq2[*model.StreamEvent, error] {

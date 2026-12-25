@@ -1,9 +1,11 @@
 [
   {
-    "provider": "chatgpt",
+    "provider": "openai",
     "model": "gpt-6.3-astra",
-    "context_window": 258400,
-    "default_max_output": 32768,
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
     "images": true,
     "audio": true,
     "tool_calls": true,
@@ -14,173 +16,46 @@
       "medium",
       "high",
       "xhigh",
-      "max",
-      "ultra",
-      "persistent"
+      "max"
     ],
     "default_reasoning_effort": "medium",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "2x faster, more usage"
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra",
+          "persistent"
+        ],
+        "default_reasoning_effort": "medium",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
       }
-    ]
+    }
   },
   {
-    "provider": "chatgpt",
+    "provider": "openai",
     "model": "gpt-6.2-sol",
-    "context_window": 475000,
-    "default_max_output": 32768,
-    "images": true,
-    "tool_calls": true,
-    "reasoning": true,
-    "reasoning_mode": "effort",
-    "reasoning_efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "ultra"
-    ],
-    "default_reasoning_effort": "low",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "2x faster, more usage"
-      }
-    ]
-  },
-  {
-    "provider": "chatgpt",
-    "model": "gpt-6.2-astra",
-    "context_window": 258400,
-    "default_max_output": 32768,
-    "images": true,
-    "tool_calls": true,
-    "reasoning": true,
-    "reasoning_mode": "effort",
-    "reasoning_efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "ultra"
-    ],
-    "default_reasoning_effort": "low",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "2x faster, more usage"
-      }
-    ]
-  },
-  {
-    "provider": "chatgpt",
-    "model": "gpt-6.1-sol",
-    "context_window": 258400,
-    "default_max_output": 32768,
-    "images": true,
-    "tool_calls": true,
-    "reasoning": true,
-    "reasoning_mode": "effort",
-    "reasoning_efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "ultra"
-    ],
-    "default_reasoning_effort": "low",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "2x faster, more usage"
-      }
-    ]
-  },
-  {
-    "provider": "chatgpt",
-    "model": "gpt-6.1-terra",
-    "context_window": 475000,
-    "default_max_output": 32768,
-    "images": true,
-    "tool_calls": true,
-    "reasoning": true,
-    "reasoning_mode": "effort",
-    "reasoning_efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "ultra"
-    ],
-    "default_reasoning_effort": "low",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "1.5x faster, more usage"
-      }
-    ]
-  },
-  {
-    "provider": "chatgpt",
-    "model": "gpt-6-astra",
-    "context_window": 258400,
-    "default_max_output": 32768,
-    "images": true,
-    "tool_calls": true,
-    "reasoning": true,
-    "reasoning_mode": "effort",
-    "reasoning_efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "ultra"
-    ],
-    "default_reasoning_effort": "low",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "2x faster, more usage"
-      }
-    ]
-  },
-  {
-    "provider": "chatgpt",
-    "model": "gpt-6-sol",
-    "context_window": 258400,
-    "default_max_output": 32768,
-    "images": true,
-    "tool_calls": true,
-    "reasoning": true,
-    "reasoning_mode": "effort",
-    "reasoning_efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "ultra"
-    ],
-    "default_reasoning_effort": "medium",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "1.5x faster, more usage"
-      }
-    ]
-  },
-  {
-    "provider": "chatgpt",
-    "model": "gpt-6-luna",
-    "context_window": 258400,
-    "default_max_output": 32768,
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
     "images": true,
     "tool_calls": true,
     "reasoning": true,
@@ -193,18 +68,331 @@
       "max"
     ],
     "default_reasoning_effort": "medium",
-    "speed_modes": [
-      {
-        "level": "fast",
-        "description": "1.5x faster, more usage"
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default_reasoning_effort": "low",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
       }
-    ]
+    }
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.2-astra",
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
+    "images": true,
+    "tool_calls": true,
+    "reasoning": true,
+    "reasoning_mode": "effort",
+    "reasoning_efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default_reasoning_effort": "medium",
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default_reasoning_effort": "low",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
+    "images": true,
+    "tool_calls": true,
+    "reasoning": true,
+    "reasoning_mode": "effort",
+    "reasoning_efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default_reasoning_effort": "medium",
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default_reasoning_effort": "low",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6.1-terra",
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
+    "images": true,
+    "tool_calls": true,
+    "reasoning": true,
+    "reasoning_mode": "effort",
+    "reasoning_efforts": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default_reasoning_effort": "medium",
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default_reasoning_effort": "low",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "1.5x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "1.5x faster, more usage"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-astra",
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
+    "images": true,
+    "tool_calls": true,
+    "reasoning": true,
+    "reasoning_mode": "effort",
+    "reasoning_efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default_reasoning_effort": "medium",
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default_reasoning_effort": "low",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "2x faster, more usage"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-sol",
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
+    "images": true,
+    "tool_calls": true,
+    "reasoning": true,
+    "reasoning_mode": "effort",
+    "reasoning_efforts": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default_reasoning_effort": "medium",
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+          "ultra"
+        ],
+        "default_reasoning_effort": "medium",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "1.5x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "1.5x faster, more usage"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "provider": "openai",
+    "model": "gpt-6-luna",
+    "recommended_channels": ["chatgpt"],
+    "context_window": 1050000,
+    "max_input": 922000,
+    "max_output": 128000,
+    "images": true,
+    "tool_calls": true,
+    "reasoning": true,
+    "reasoning_mode": "effort",
+    "reasoning_efforts": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default_reasoning_effort": "medium",
+    "json_output": true,
+    "channel_overrides": {
+      "chatgpt": {
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "default_reasoning_effort": "medium",
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "1.5x faster, more usage"
+          }
+        ]
+      },
+      "openai": {
+        "speed_modes": [
+          {
+            "level": "fast",
+            "description": "1.5x faster, more usage"
+          }
+        ]
+      }
+    }
   },
   {
     "provider": "xai",
     "model": "grok-4.7",
+    "recommended_channels": ["xai"],
     "context_window": 500000,
-    "max_output": 0,
+    "max_output": 500000,
     "default_max_output": 32768,
     "images": true,
     "tool_calls": true,
@@ -222,7 +410,8 @@
   {
     "provider": "deepseek",
     "model": "deepseek-flash",
-    "context_window": 1000000,
+    "recommended_channels": ["deepseek"],
+    "context_window": 1048576,
     "max_output": 393216,
     "default_max_output": 256000,
     "images": true,
@@ -240,7 +429,8 @@
   {
     "provider": "deepseek",
     "model": "deepseek-v4-pro",
-    "context_window": 1000000,
+    "recommended_channels": ["deepseek"],
+    "context_window": 1048576,
     "max_output": 393216,
     "default_max_output": 32768,
     "images": false,
@@ -258,10 +448,12 @@
   {
     "provider": "xiaomi",
     "model": "mimo-v2.6-flash",
+    "recommended_channels": ["xiaomi"],
     "context_window": 1048576,
     "max_output": 131072,
     "default_max_output": 32768,
     "images": true,
+    "audio": true,
     "tool_calls": true,
     "reasoning": true,
     "reasoning_mode": "toggle",
@@ -271,10 +463,12 @@
   {
     "provider": "xiaomi",
     "model": "mimo-v2.6-pro",
+    "recommended_channels": ["xiaomi"],
     "context_window": 1048576,
     "max_output": 131072,
     "default_max_output": 32768,
     "images": true,
+    "audio": true,
     "tool_calls": true,
     "reasoning": true,
     "reasoning_mode": "toggle",
@@ -284,7 +478,6 @@
   {
     "provider": "xiaomi",
     "model": "mimo-v2.5",
-    "recommended": false,
     "context_window": 1050000,
     "max_output": 131100,
     "default_max_output": 32768,
@@ -298,7 +491,6 @@
   {
     "provider": "xiaomi",
     "model": "mimo-v2.5-pro",
-    "recommended": false,
     "context_window": 1050000,
     "max_output": 131072,
     "default_max_output": 32768,

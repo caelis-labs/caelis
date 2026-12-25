@@ -51,17 +51,25 @@ type AppConfig struct {
 // Validate checks the current persisted truth without reconstructing legacy
 // Agent or binding projections.
 func Validate(doc AppConfig) error {
-	return validate(doc, true)
+	return validate(doc, true, nil)
+}
+
+func validateWithCatalog(doc AppConfig, catalog *modelcatalog.Store) error {
+	return validate(doc, true, catalog)
 }
 
 // validateForLoad keeps optional, already-persisted MCP entries from making the
 // Host unavailable. Identity, trust, and security configuration stay
 // strict; new writes still use Validate.
 func validateForLoad(doc AppConfig) error {
-	return validate(doc, false)
+	return validate(doc, false, nil)
 }
 
-func validate(doc AppConfig, validateMCP bool) error {
+func validateForLoadWithCatalog(doc AppConfig, catalog *modelcatalog.Store) error {
+	return validate(doc, false, catalog)
+}
+
+func validate(doc AppConfig, validateMCP bool, catalog *modelcatalog.Store) error {
 	if err := toolpolicy.ValidateRules(doc.PolicyRules); err != nil {
 		return fmt.Errorf("gatewayapp: invalid policy rules: %w", err)
 	}
@@ -122,7 +130,19 @@ func validate(doc AppConfig, validateMCP bool) error {
 	}
 	modelConfigs := make(map[string]modelconfig.Config, len(doc.Models.Configs))
 	for _, raw := range doc.Models.Configs {
-		configured := modelconfig.NormalizeConfig(raw)
+		endpointID := strings.ToLower(strings.TrimSpace(raw.ProviderEndpointID))
+		if endpoint, ok := endpointsByID[endpointID]; ok {
+			merged := modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, raw, endpoint)
+			if merged.ID == "" || strings.TrimSpace(merged.Model) == "" {
+				return fmt.Errorf("gatewayapp: provider model requires an ID and model")
+			}
+			if _, exists := modelConfigs[merged.ID]; exists {
+				return fmt.Errorf("gatewayapp: duplicate provider model %q", merged.ID)
+			}
+			modelConfigs[merged.ID] = merged
+			continue
+		}
+		configured := modelconfig.NormalizeConfigWithCatalog(catalog, raw)
 		if configured.ID == "" || strings.TrimSpace(configured.Model) == "" {
 			return fmt.Errorf("gatewayapp: provider model requires an ID and model")
 		}
@@ -137,7 +157,7 @@ func validate(doc AppConfig, validateMCP bool) error {
 				configured.ProviderEndpointID,
 			)
 		}
-		modelConfigs[configured.ID] = modelconfig.MergeConfigProviderEndpoint(configured, endpoint)
+		modelConfigs[configured.ID] = modelconfig.MergeConfigProviderEndpointWithCatalog(catalog, raw, endpoint)
 	}
 	if strings.TrimSpace(doc.Models.DefaultID) != "" || strings.TrimSpace(doc.Models.DefaultAlias) != "" {
 		return fmt.Errorf("gatewayapp: model default must use ModelProfiles.default_profile_id")
@@ -159,7 +179,7 @@ func validate(doc AppConfig, validateMCP bool) error {
 		profile, _ := modelprofile.Lookup(profiles, profiles.DefaultProfileID)
 		supported := profile.SupportsFast()
 		if profile.Backend.Provider != nil {
-			supported = modelconfig.SupportsSpeedMode(modelConfigs[profile.Backend.Provider.ModelConfigID], "fast")
+			supported = modelconfig.SupportsSpeedModeWithCatalog(catalog, modelConfigs[profile.Backend.Provider.ModelConfigID], "fast")
 		}
 		if !supported {
 			return fmt.Errorf("gatewayapp: default model profile %q does not support fast mode", profiles.DefaultProfileID)
@@ -171,12 +191,19 @@ func validate(doc AppConfig, validateMCP bool) error {
 // Normalize returns a detached deterministic current document after its raw
 // current-schema record identities have been checked for conflicts.
 func Normalize(doc AppConfig) AppConfig {
+	return NormalizeWithCatalog(doc, nil)
+}
+
+// NormalizeWithCatalog normalizes doc using an optional offline catalog store
+// so omitted capabilities and limits restore from local models.dev cache before
+// falling back to built-in defaults.
+func NormalizeWithCatalog(doc AppConfig, catalog *modelcatalog.Store) AppConfig {
 	doc.SchemaVersion = SchemaVersionV2
 	doc = promoteLegacyModelDefault(doc)
-	doc.Models = normalizePersistedModelsForSave(doc.Models)
+	doc.Models = normalizePersistedModelsForSaveWithCatalog(doc.Models, catalog)
 	doc.ExternalAgents = controlagents.NormalizeConfiguration(doc.ExternalAgents)
 	doc.ModelProfiles = modelprofile.NormalizeConfiguration(doc.ModelProfiles)
-	refreshProviderProfiles(&doc)
+	refreshProviderProfiles(&doc, catalog)
 	doc.AgentBindings = agentbinding.NormalizeConfiguration(doc.AgentBindings)
 	for i, binding := range doc.AgentBindings.Bindings {
 		doc.AgentBindings.Bindings[i] = agentbinding.WithGuardianDefault(binding, doc.ModelProfiles)

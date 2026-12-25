@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	"github.com/caelis-labs/caelis/internal/testenv/plugintest"
 )
 
@@ -45,6 +46,9 @@ func newGatewayAppTestStack(t *testing.T, cfg Config) (*Stack, error) {
 func newTestLocalStack(cfg Config) (*Stack, error) {
 	if cfg.BuiltinPackage == nil {
 		cfg.BuiltinPackage = plugintest.EmptyPackage
+	}
+	if cfg.ModelCatalog == nil {
+		cfg.ModelCatalog = modelcatalog.NewStore(modelcatalog.StoreOptions{DisableRemote: true})
 	}
 	return NewLocalStack(cfg)
 }

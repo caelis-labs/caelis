@@ -75,7 +75,7 @@ func (s *runtimeComposition) applicationRuntimeState(ctx context.Context, bindin
 	if err != nil {
 		return SessionRuntimeState{}, err
 	}
-	lookup, err := newModelLookupFromDocument(doc, 0)
+	lookup, err := newModelLookupFromDocumentWithCatalog(doc, 0, s.authorities.modelCatalog)
 	if err != nil {
 		return SessionRuntimeState{}, err
 	}
