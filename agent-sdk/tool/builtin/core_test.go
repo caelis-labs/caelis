@@ -198,8 +198,11 @@ func TestCoreToolSchemasExposeGuidanceAndBounds(t *testing.T) {
 	requirePropertyDescriptionContains(t, defs[web.SearchToolName], "query", "Concise keyword query", "site:", "filetype:")
 
 	requireStringMinLength(t, defs[web.FetchToolName], "url", 1)
+	requireStringMinLength(t, defs[web.FetchToolName], "find", 1)
+	requireStringMinLength(t, defs[web.FetchToolName], "cursor", 1)
+	requireIntegerBounds(t, defs[web.FetchToolName], "max_chars", 1, ptrAny(24000))
 	requireIntegerBounds(t, defs[web.FetchToolName], "timeout", 1, ptrAny(120))
-	requireDescriptionContains(t, defs[web.FetchToolName], "specific http or https URL", "cleaned markdown", "does not search")
+	requireDescriptionContains(t, defs[web.FetchToolName], "specific http or https URL", "cleaned markdown", "sanitized HTML", "stale_revision", "does not search")
 }
 
 func TestCoreToolsFitModelContextBudgets(t *testing.T) {
