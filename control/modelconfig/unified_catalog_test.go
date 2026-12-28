@@ -569,3 +569,39 @@ func TestLateCatalogCannotChangeAcceptedImageTools(t *testing.T) {
 		t.Fatal("late refresh changed accepted image capability")
 	}
 }
+
+func TestCatalogFallbackPreservesExplicitAndAccountValues(t *testing.T) {
+	const name = "gpt-6.4-remote"
+	catalog := newFixtureCatalogStore(t, unifiedModelsDevFixture, nil)
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	explicit := ModelSelection{Name: name, ContextWindowTokens: 240000, MaxOutputTokens: 8192, ReasoningLevels: []string{}, ImageInput: boolPointer(false), AudioInput: boolPointer(false)}
+	configs, err := AssembleConnect(t.Context(), ConnectRequest{Provider: "custom-responses", BaseURL: "https://proxy.invalid/v1", APIKey: "fixture", Models: []ModelSelection{explicit}}, ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := CompleteCatalogFallback(catalog, configs[0])
+	if got.ContextWindowTokens != 240000 || got.MaxInputTokens != 0 || got.MaxOutputTok != 8192 || got.MaxOutputLimit != 200000 || got.ReasoningMode != "none" || got.ImageInput == nil || *got.ImageInput || got.AudioInput == nil || *got.AudioInput {
+		t.Fatal("overrode explicit selection or missed output ceiling")
+	}
+	old := configs[0]
+	old.CatalogFallback = CatalogFallback{}
+	if CompleteCatalogFallback(catalog, old).MaxOutputLimit != 0 {
+		t.Fatal("changed an original pin")
+	}
+	client := &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return modelconfigHTTPResponse(r, 200, `{"models":[{"slug":"gpt-6.4-remote","visibility":"list","input_modalities":["text"],"supported_reasoning_levels":[],"context_window":120000,"max_output_tokens":7000}]}`), nil
+	})}
+	account, err := AssembleConnect(t.Context(), ConnectRequest{Provider: "chatgpt", Models: []ModelSelection{{Name: name}}}, ConnectOptions{
+		Authenticate:  func(context.Context, AuthenticateRequest) error { return nil },
+		ChatGPTModels: func(ctx context.Context) ([]SelectableModel, error) { return ChatGPTModels(ctx, client) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = CompleteCatalogFallback(catalog, account[0])
+	if got.ContextWindowTokens != 120000 || got.WorkingWindow() != 114000 || got.MaxInputTokens != 0 || got.MaxOutputLimit != 7000 || got.MaxOutputTok != 7000 || got.ReasoningMode != "none" || got.ImageInput == nil || *got.ImageInput || got.AudioInput == nil || *got.AudioInput {
+		t.Fatal("overrode account declaration")
+	}
+}

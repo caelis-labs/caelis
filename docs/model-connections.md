@@ -148,10 +148,11 @@ Model lists use local capability data only. The Host still asks the account
 or gateway which models are available. A cache miss falls back immediately to
 the built-in catalog and then to conservative defaults.
 
-When a selected model has a canonical key missing from both catalogs, the
+When neither catalog has the exact selected canonical key, the
 Host can refresh `https://models.dev/api.json` in the background for later
 reads. The request contains no model name, account data or credentials.
-Known models and cache hits never trigger a refresh based on age. Inference
+A dated snapshot can use its base model immediately while waiting for an
+exact match. Exact hits never trigger a refresh based on age. Inference
 and configuration reads stay offline.
 
 Concurrent misses share one request. The Host limits automatic refreshes to
@@ -232,9 +233,13 @@ their negotiated selectors and wire values.
   remain distinct from missing capabilities. Older snapshots with a saved
   window or reasoning mode and no request budget retain 4,096 output tokens.
   A bare model reference still uses offline catalog defaults.
-- New connections store `capabilities_pinned: true`. Missing limits and
-  modalities stay unknown until reconnect. A catalog refresh cannot change a
-  frozen child placement or add tools between requests.
+- New connections store `capabilities_pinned: true` to freeze the running
+  snapshot. On an exact miss, `catalog_fallback` marks only inferred fields.
+  When the Host reopens the configuration store, an exact local entry can
+  complete those fields. The next save persists the result and removes the
+  marker. Account declarations and explicit selections take precedence.
+  Refresh alone cannot change a frozen child placement or add tools between
+  requests. Existing pins without provenance remain unchanged.
 - Older records without the marker hydrate omitted capabilities from the
   already-loaded local catalog without network I/O, subject to the same channel
   and transport constraints (omitted `audio_input` on proxy connections never

@@ -150,6 +150,19 @@ func resolveModelDefaults(
 		return judgmentDefaults(), true
 	}
 
+	var fallback CatalogFallback
+	if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), modelName); ok && !catalog.HasExact(key) {
+		fallback = CatalogFallback{
+			Window:    declared.ContextWindowTokens <= 0,
+			Input:     declared.MaxInputTokens <= 0,
+			Output:    declared.MaxOutputTokens <= 0,
+			Limit:     declared.MaxOutputTokens <= 0,
+			Reasoning: declared.ReasoningLevels == nil && declared.Reasoning == nil,
+			Image:     declared.ImageInput == nil,
+			Audio:     declared.AudioInput == nil && isDirectVendorChannel(provider, api, baseURL),
+			Speed:     isOfficialOpenAIOrChatGPTEndpoint(provider, api, baseURL),
+		}
+	}
 	caps, known := lookupCatalogCapabilities(catalog, provider, api, baseURL, modelName)
 
 	// 1. Reasoning controls: connection declaration > catalog > safe none.
@@ -281,6 +294,7 @@ func resolveModelDefaults(
 	}
 
 	return ModelDefaults{
+		fallback:               fallback,
 		ContextWindowTokens:    contextWindow,
 		MaxInputTokens:         maxInput,
 		MaxOutputTokens:        defaultMaxOutput,

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/caelis-labs/caelis/control/modelcatalog"
 	controlstatus "github.com/caelis-labs/caelis/control/status"
 )
 
@@ -89,9 +90,12 @@ func ModelDisplayFromStatus(status controlstatus.StatusModel) ModelDisplay {
 func (d ModelDisplay) Text(fallback string) string {
 	model := firstNonEmpty(strings.TrimSpace(d.Model), strings.TrimSpace(fallback), "not configured")
 	provider := strings.TrimSpace(d.Provider)
-	// ChatGPT is the account route. Control already supplies a vendor-qualified label.
-	qualified := strings.EqualFold(provider, "chatgpt") && strings.Contains(model, "/")
-	if !qualified && provider != "" && provider != "not configured" && !strings.EqualFold(provider, "acp") && !strings.Contains(strings.ToLower(model), strings.ToLower(provider)+"/") {
+	prefix, name, slash := strings.Cut(model, "/")
+	// A route group is not a vendor. Only accept a qualified name that
+	// belongs to this channel or a recognized upstream of a gateway.
+	_, canonical := modelcatalog.ResolveCanonicalKey(provider, "", model)
+	qualified := slash && name != "" && (strings.EqualFold(prefix, provider) || canonical)
+	if !qualified && provider != "" && provider != "not configured" && !strings.EqualFold(provider, "acp") {
 		model = provider + "/" + model
 	}
 	if effort := strings.TrimSpace(d.ReasoningEffort); effort != "" && !strings.Contains(model, "["+effort+"]") {

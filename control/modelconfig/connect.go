@@ -99,6 +99,7 @@ type ConnectOptions struct {
 // ModelDefaults contains Control-selected limits, reasoning behavior, and
 // maintained capability metadata for a model choice.
 type ModelDefaults struct {
+	fallback                CatalogFallback
 	RecommendedWindowTokens int
 	ContextWindowTokens     int
 	MaxInputTokens          int
@@ -158,8 +159,8 @@ func endpointDefaults(ctx context.Context, catalog *modelcatalog.Store, provider
 	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
 		api = endpoint.API
 	}
-	defaults, known := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
-	if refreshMissing && !known {
+	defaults, _ := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
+	if refreshMissing {
 		ensureCatalogForConnect(ctx, catalog, template.Provider, api, modelName)
 	}
 	return defaults, nil
@@ -390,6 +391,7 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 			StreamFirstEventTimeout: time.Duration(req.StreamFirstEventTimeoutSeconds) * time.Second,
 		})
 		configured.CapabilitiesPinned = true
+		configured.CatalogFallback = defaults.fallback.forSelection(selection)
 		out = append(out, configured)
 	}
 	for _, cfg := range out {

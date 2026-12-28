@@ -11,6 +11,7 @@ import (
 	"github.com/caelis-labs/caelis/control/appserver"
 	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/uipreferences"
+	"github.com/caelis-labs/caelis/internal/controlprompt/connectwizard"
 	"github.com/caelis-labs/caelis/surfaces/tui/tuikit"
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -530,7 +531,7 @@ func TestModelPickerMixedEffortStepGaugeHasNoUnreachableSlots(t *testing.T) {
 
 func TestChatGPTAccountLoadProgress(t *testing.T) {
 	const cmd = `connect-models:{"provider":"chatgpt"}`
-	if got := slashArgLoadLabel(cmd); got != "Checking ChatGPT account" || strings.Contains(slashArgLoadFailureLabel(cmd), "sign-in") {
+	if got := slashArgLoadLabel(cmd); got != "Checking ChatGPT account" {
 		t.Fatal(got)
 	}
 	m := &Model{}
@@ -545,6 +546,31 @@ func TestChatGPTAccountLoadProgress(t *testing.T) {
 		m.handleModelAuthProgress(modelAuthProgressMsg{progress: modelconfig.AuthProgress{Provider: "chatgpt", Phase: step.phase}})
 		if m.slashArgLoadLabel != step.want {
 			t.Fatalf("got %q, want %q", m.slashArgLoadLabel, step.want)
+		}
+	}
+}
+
+func TestChatGPTFailureUsesResultStage(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("secret-fixture"), "Could not authenticate ChatGPT account"},
+		{errors.Join(connectwizard.ErrChatGPTModels, errors.New("secret-fixture")), "Could not load ChatGPT models"},
+		{context.Canceled, ""},
+	} {
+		m := NewModel(Config{Context: t.Context(), Wizards: DefaultWizards(), SlashArgComplete: func(_ context.Context, command, _ string, _ int) ([]SlashArgCandidate, error) {
+			if command == "connect-options" {
+				return []SlashArgCandidate{{Value: "chatgpt", Display: "ChatGPT", NoAuth: true}}, nil
+			}
+			return nil, tc.err
+		}})
+		m.width, m.height = 110, 32
+		runConnectTestCmd(m, m.openSlashArgPicker("connect"))
+		_, cmd := m.handleWizardEnter()
+		runConnectTestCmd(m, cmd)
+		if got := m.wizardOverlay.err; got != tc.want {
+			t.Errorf("got %q want %q", got, tc.want)
 		}
 	}
 }

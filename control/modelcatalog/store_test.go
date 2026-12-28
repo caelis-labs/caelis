@@ -681,3 +681,70 @@ func TestParseModelsDevReasoningWithoutOptionsPreservesModeNone(t *testing.T) {
 		t.Fatalf("ReasoningLevelsFromCapabilities() = %v, want empty", levels)
 	}
 }
+
+func TestEnsureDatedFallbackRequiresExactRecord(t *testing.T) {
+	for _, base := range []string{"gpt-6.3-astra", "gpt-5.4-mini"} {
+		t.Run(base, func(t *testing.T) {
+			var calls atomic.Int32
+			dated := base + "-2026-12-01"
+			store := NewStore(StoreOptions{HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return jsonResponse(200, strings.ReplaceAll(sampleModelsDevV1, base, dated), ""), nil
+			})}})
+			defer store.Close()
+			if base == "gpt-5.4-mini" {
+				store.remoteModels = map[string]ModelCapabilities{"openai/" + base: {ContextWindowTokens: 123456}}
+				store.hasRemote = true
+			}
+			exact := CanonicalKey{Provider: "openai", Model: base}
+			key := CanonicalKey{Provider: "openai", Model: dated}
+			if _, known := store.LookupCanonical(key, LookupOptions{}); !known || store.HasExact(key) {
+				t.Fatal("expected base fallback")
+			}
+			store.Ensure(t.Context(), exact)
+			store.wg.Wait()
+			if calls.Load() != 0 {
+				t.Fatal("refreshed exact match")
+			}
+			store.Ensure(t.Context(), exact, key)
+			store.wg.Wait()
+			if calls.Load() != 1 || !store.HasExact(key) {
+				t.Fatal("missing exact refresh")
+			}
+		})
+	}
+}
+
+func TestEnsureDuringManualRefreshDoesNotConsumeCooldown(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	store := NewStore(StoreOptions{HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return jsonResponse(200, sampleModelsDevV1, ""), nil
+	})}})
+	defer store.Close()
+	done := make(chan error, 1)
+	go func() { _, err := store.Refresh(t.Context()); done <- err }()
+	<-started
+	key := CanonicalKey{Provider: "openai", Model: "gpt-unknown"}
+	store.Ensure(t.Context(), key)
+	store.mu.Lock()
+	consumed := !store.lastMissRefreshAt.IsZero()
+	store.mu.Unlock()
+	close(release)
+	if err := <-done; err != nil || consumed {
+		t.Fatalf("refresh error %v, consumed cooldown %v", err, consumed)
+	}
+	store.Ensure(t.Context(), key)
+	store.wg.Wait()
+	if calls.Load() != 2 {
+		t.Fatal("next miss suppressed")
+	}
+}

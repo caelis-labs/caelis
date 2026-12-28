@@ -51,9 +51,11 @@ type Config struct {
 	// ImageInput pins the accepted model's image capability. Nil is reserved for
 	// unknown capabilities and is distinct from explicit false.
 	ImageInput *bool `json:"image_input,omitempty"`
-	// CapabilitiesPinned marks a complete connection snapshot. Missing limits
-	// and modalities are unknown until reconnect, even after catalog refresh.
+	// CapabilitiesPinned freezes the accepted snapshot for runtime use.
 	CapabilitiesPinned bool `json:"capabilities_pinned,omitempty"`
+	// CatalogFallback identifies only inferred fields eligible for a one-time
+	// exact match when the Host reopens the saved configuration.
+	CatalogFallback CatalogFallback `json:"catalog_fallback,omitzero"`
 	// AudioInput pins the accepted model's audio capability. Nil is reserved for
 	// incomplete or older configurations and is distinct from explicit false.
 	AudioInput *bool `json:"audio_input,omitempty"`

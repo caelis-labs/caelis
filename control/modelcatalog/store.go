@@ -21,6 +21,11 @@ import (
 const (
 	// DefaultModelsDevURL is the public models.dev catalog endpoint.
 	DefaultModelsDevURL = "https://models.dev/api.json"
+	// Deprecated: Control retains these constants until the next breaking
+	// release for source compatibility. Cache hits never expire or wait.
+	DefaultCacheTTL = 24 * time.Hour
+	// Deprecated: Ensure never waits for a fetch.
+	DefaultInitialFetchTimeout = 5 * time.Second
 	// DefaultMissRefreshInterval rate-limits on-demand refreshes triggered by a
 	// missing canonical model entry across selections.
 	DefaultMissRefreshInterval = 15 * time.Minute
@@ -48,11 +53,15 @@ func DefaultCachePath(storeDir string) string {
 
 // StoreOptions configures one runtime model catalog store.
 type StoreOptions struct {
-	CachePath           string
-	EndpointURL         string
-	HTTPClient          *http.Client
-	DisableRemote       bool
+	CachePath     string
+	EndpointURL   string
+	HTTPClient    *http.Client
+	DisableRemote bool
+	// Deprecated: ignored until removal at the next breaking release.
+	TTL                 time.Duration
 	MissRefreshInterval time.Duration
+	// Deprecated: ignored. Use RefreshTimeout to bound background requests.
+	InitialFetchTimeout time.Duration
 	RefreshTimeout      time.Duration
 	MinBackoff          time.Duration
 	MaxBackoff          time.Duration
@@ -253,13 +262,39 @@ func (s *Store) LookupCanonical(key CanonicalKey, opts LookupOptions) (ModelCapa
 	}
 }
 
-// Ensure schedules a shared catalog fetch only for an unknown selection.
-// The key stays local. Callers use their offline result even during a refresh.
-func (s *Store) Ensure(ctx context.Context, key CanonicalKey) {
-	if s == nil || s.disableRemote || key.IsZero() || (ctx != nil && ctx.Err() != nil) {
-		return
+// OfflineSnapshot fixes the local catalog at the configuration store's
+// opening boundary. Refresh replaces whole maps, never mutating published entries.
+func (s *Store) OfflineSnapshot() *Store {
+	if s == nil {
+		return nil
 	}
-	if _, _, known := lookupBuiltin(key); known {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadDiskLocked()
+	view := NewStore(StoreOptions{DisableRemote: true})
+	view.diskLoaded, view.remoteModels, view.hasRemote = true, s.remoteModels, s.hasRemote
+	return view
+}
+
+// HasExact distinguishes a model record from a dated snapshot fallback.
+func (s *Store) HasExact(key CanonicalKey) bool {
+	if _, ok := lookupBuiltinExact(key); ok {
+		return true
+	}
+	if s == nil || key.IsZero() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadDiskLocked()
+	_, ok := s.remoteModels[key.String()]
+	return ok
+}
+
+// Ensure schedules one shared catalog fetch for missing exact selections.
+// Keys stay local. Even callers arriving during a refresh return immediately.
+func (s *Store) Ensure(ctx context.Context, keys ...CanonicalKey) {
+	if s == nil || s.disableRemote || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
 	s.mu.Lock()
@@ -267,16 +302,22 @@ func (s *Store) Ensure(ctx context.Context, key CanonicalKey) {
 	if s.closed || s.inFlight != nil {
 		return
 	}
-	s.loadDiskLocked()
-	if _, _, known := s.lookupRemoteLocked(key); known {
-		return
-	}
 	now := s.now()
 	if now.Before(s.backoffUntil) || (!s.lastMissRefreshAt.IsZero() && now.Sub(s.lastMissRefreshAt) < s.missRefreshInterval) {
 		return
 	}
-	s.lastMissRefreshAt = now
-	s.startOrJoinFetchLocked()
+	for _, key := range keys {
+		if _, ok := lookupBuiltinExact(key); ok || key.IsZero() {
+			continue
+		}
+		s.loadDiskLocked()
+		if _, ok := s.remoteModels[key.String()]; ok {
+			continue
+		}
+		s.lastMissRefreshAt = now
+		s.startOrJoinFetchLocked()
+		return
+	}
 }
 
 // Refresh forces one conditional models.dev refresh, bypassing miss

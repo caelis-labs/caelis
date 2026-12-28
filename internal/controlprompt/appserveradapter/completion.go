@@ -68,7 +68,14 @@ func (a *SessionClientAdapter) CompleteSlashArg(ctx context.Context, command, qu
 			return nil, err
 		}
 		modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{Provider: "chatgpt", Phase: modelconfig.AuthProgressAuthenticated})
-		return a.completionClient.CompleteSlashArg(ctx, request)
+		rows, err := a.completionClient.CompleteSlashArg(ctx, request)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil, context.Canceled
+			}
+			return nil, connectwizard.ErrChatGPTModels
+		}
+		return rows, nil
 	}
 	if request.Command == "disconnect-models" {
 		if err := a.requireDeleteModels(ctx); err != nil {
