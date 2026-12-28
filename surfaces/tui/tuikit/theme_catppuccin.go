@@ -28,13 +28,18 @@ func catppuccinAdaptiveThemeVariant(profile colorprofile.Profile, dark bool, _ c
 		removeLine, removeText = .24, .38
 	}
 	c := func(i int) color.Color { return profile.Convert(lipgloss.Color(colors[i])) }
+	composer := c(1)
+	if !dark && profile == colorprofile.ANSI256 {
+		// Latte Base and Mantle both quantize to 255. Use Crust (254) for the composer.
+		composer = profile.Convert(lipgloss.Color("#dce0e8"))
+	}
 	return themeFrom(themePalette{
 		Name: name, IsDark: dark, TextPrimary: c(4), TextSecondary: c(5), Muted: c(6),
 		Info: c(7), Success: c(10), Warning: c(11), Danger: c(12), Accent: c(7), Focus: c(9),
 		UserAccent: c(14), Tool: c(13), Border: c(2), BorderStrong: c(3), DiffHunk: c(9),
 		DiffLineNo: c(6), Cursor: c(14), Scrollbar: c(6), AgentMessageSent: c(7), AgentMessageReceived: c(13),
 	}, themeSurfaces{
-		App: c(0), Base: c(1), Raised: c(2), User: c(2), Composer: c(1),
+		App: c(0), Base: c(1), Raised: c(2), User: c(2), Composer: composer,
 		Selection: c(2), SelectionText: c(4), OnAccent: c(0),
 		DiffAdd:          paletteTint(profile, colors[0], colors[10], addLine),
 		DiffAddStrong:    paletteTint(profile, colors[0], colors[10], addText),
