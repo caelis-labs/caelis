@@ -21,13 +21,9 @@ import (
 const (
 	// DefaultModelsDevURL is the public models.dev catalog endpoint.
 	DefaultModelsDevURL = "https://models.dev/api.json"
-	// DefaultCacheTTL is the freshness window before stale-while-revalidate.
-	DefaultCacheTTL = 24 * time.Hour
 	// DefaultMissRefreshInterval rate-limits on-demand refreshes triggered by a
-	// missing canonical model entry while the cache is otherwise fresh.
+	// missing canonical model entry across selections.
 	DefaultMissRefreshInterval = 15 * time.Minute
-	// DefaultInitialFetchTimeout bounds caller wait on first-use or missing-key sync.
-	DefaultInitialFetchTimeout = 5 * time.Second
 	// DefaultRefreshTimeout bounds the underlying HTTP GET to models.dev.
 	DefaultRefreshTimeout = 15 * time.Second
 	// DefaultMinBackoff is the initial failure backoff duration.
@@ -56,9 +52,7 @@ type StoreOptions struct {
 	EndpointURL         string
 	HTTPClient          *http.Client
 	DisableRemote       bool
-	TTL                 time.Duration
 	MissRefreshInterval time.Duration
-	InitialFetchTimeout time.Duration
 	RefreshTimeout      time.Duration
 	MinBackoff          time.Duration
 	MaxBackoff          time.Duration
@@ -97,21 +91,19 @@ type refreshCall struct {
 }
 
 // Store manages the shared canonical model catalog with on-demand models.dev
-// fetching, atomic disk caching, ETag/304 stale-while-revalidate, singleflight
+// fetching, atomic disk caching, ETag revalidation, singleflight
 // deduplication, rate-limited miss refresh, failure backoff, and lightweight
 // built-in fallback.
 //
 // Lookup is strictly offline (memory + lazy one-time disk load) and safe for
-// the inference hot path. Only Ensure (discovery/connect) and Refresh (manual)
+// the inference hot path. Only Ensure (selected model) and Refresh (manual)
 // perform bounded network requests.
 type Store struct {
 	cachePath           string
 	endpointURL         string
 	httpClient          *http.Client
 	disableRemote       bool
-	ttl                 time.Duration
 	missRefreshInterval time.Duration
-	initialFetchTimeout time.Duration
 	refreshTimeout      time.Duration
 	minBackoff          time.Duration
 	maxBackoff          time.Duration
@@ -145,17 +137,9 @@ func NewStore(opts StoreOptions) *Store {
 	if httpClient == nil {
 		httpClient = &http.Client{}
 	}
-	ttl := opts.TTL
-	if ttl <= 0 {
-		ttl = DefaultCacheTTL
-	}
 	missInterval := opts.MissRefreshInterval
 	if missInterval <= 0 {
 		missInterval = DefaultMissRefreshInterval
-	}
-	initialTimeout := opts.InitialFetchTimeout
-	if initialTimeout <= 0 {
-		initialTimeout = DefaultInitialFetchTimeout
 	}
 	refreshTimeout := opts.RefreshTimeout
 	if refreshTimeout <= 0 {
@@ -182,9 +166,7 @@ func NewStore(opts StoreOptions) *Store {
 		endpointURL:         endpointURL,
 		httpClient:          httpClient,
 		disableRemote:       opts.DisableRemote,
-		ttl:                 ttl,
 		missRefreshInterval: missInterval,
-		initialFetchTimeout: initialTimeout,
 		refreshTimeout:      refreshTimeout,
 		minBackoff:          minBackoff,
 		maxBackoff:          maxBackoff,
@@ -271,92 +253,33 @@ func (s *Store) LookupCanonical(key CanonicalKey, opts LookupOptions) (ModelCapa
 	}
 }
 
-// Ensure triggers on-demand models.dev synchronization for discovery and
-// connection setup paths (never called on the inference hot path):
-//   - Pre-canceled ctx: returns immediately without starting a fetch or
-//     consuming miss-refresh cooldown.
-//   - Empty cache: waits at most once up to InitialFetchTimeout for one shared
-//     fetch (respecting backoff when no fetch is already in flight).
-//   - Stale cache (age >= TTL): returns immediately with stale data and starts
-//     one deduplicated background conditional refresh (ETag/304).
-//   - Fresh cache missing any non-zero key in probeKeys: joins an in-flight
-//     refresh (without consuming miss cooldown) or starts one rate-limited
-//     bounded conditional refresh, waiting at most once for the whole batch.
-func (s *Store) Ensure(ctx context.Context, probeKeys ...CanonicalKey) {
-	if s == nil || s.disableRemote {
+// Ensure schedules a shared catalog fetch only for an unknown selection.
+// The key stays local. Callers use their offline result even during a refresh.
+func (s *Store) Ensure(ctx context.Context, key CanonicalKey) {
+	if s == nil || s.disableRemote || key.IsZero() || (ctx != nil && ctx.Err() != nil) {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if ctx.Err() != nil {
+	if _, _, known := lookupBuiltin(key); known {
 		return
 	}
-
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if s.closed || s.inFlight != nil {
 		return
 	}
 	s.loadDiskLocked()
+	if _, _, known := s.lookupRemoteLocked(key); known {
+		return
+	}
 	now := s.now()
-
-	switch {
-	case !s.hasRemote:
-		if s.inFlight == nil && now.Before(s.backoffUntil) {
-			s.mu.Unlock()
-			return
-		}
-		call, _ := s.startOrJoinFetchLocked()
-		s.mu.Unlock()
-		s.waitBounded(ctx, call, s.initialFetchTimeout)
-
-	case !s.fetchedAt.IsZero() && now.Sub(s.fetchedAt) >= s.ttl:
-		// Stale-while-revalidate: serve stale cache immediately and refresh
-		// once in the background when not in backoff.
-		if !now.Before(s.backoffUntil) && s.inFlight == nil {
-			_, _ = s.startOrJoinFetchLocked()
-		}
-		s.mu.Unlock()
-
-	case s.hasMissingRemoteKeyLocked(probeKeys):
-		if s.inFlight != nil {
-			// Joining an already-running refresh does not consume miss cooldown.
-			call := s.inFlight
-			s.mu.Unlock()
-			s.waitBounded(ctx, call, s.initialFetchTimeout)
-			return
-		}
-		if now.Before(s.backoffUntil) {
-			s.mu.Unlock()
-			return
-		}
-		if !s.lastMissRefreshAt.IsZero() && now.Sub(s.lastMissRefreshAt) < s.missRefreshInterval {
-			s.mu.Unlock()
-			return
-		}
-		call, started := s.startOrJoinFetchLocked()
-		if started {
-			s.lastMissRefreshAt = now
-		}
-		s.mu.Unlock()
-		s.waitBounded(ctx, call, s.initialFetchTimeout)
-
-	default:
-		s.mu.Unlock()
+	if now.Before(s.backoffUntil) || (!s.lastMissRefreshAt.IsZero() && now.Sub(s.lastMissRefreshAt) < s.missRefreshInterval) {
+		return
 	}
+	s.lastMissRefreshAt = now
+	s.startOrJoinFetchLocked()
 }
 
-func (s *Store) hasMissingRemoteKeyLocked(probeKeys []CanonicalKey) bool {
-	for _, key := range probeKeys {
-		if !key.IsZero() && !s.hasRemoteExactLocked(key) {
-			return true
-		}
-	}
-	return false
-}
-
-// Refresh forces one conditional models.dev refresh, bypassing TTL, miss
+// Refresh forces one conditional models.dev refresh, bypassing miss
 // cooldown, and failure backoff while still deduplicating concurrent refreshes.
 func (s *Store) Refresh(ctx context.Context) (RefreshResult, error) {
 	if s == nil || s.disableRemote {
@@ -375,7 +298,7 @@ func (s *Store) Refresh(ctx context.Context) (RefreshResult, error) {
 		return RefreshResult{Status: RefreshFailed}, context.Canceled
 	}
 	s.loadDiskLocked()
-	call, _ := s.startOrJoinFetchLocked()
+	call := s.startOrJoinFetchLocked()
 	s.mu.Unlock()
 
 	select {
@@ -386,23 +309,9 @@ func (s *Store) Refresh(ctx context.Context) (RefreshResult, error) {
 	}
 }
 
-func (s *Store) waitBounded(ctx context.Context, call *refreshCall, maxWait time.Duration) {
-	if call == nil {
-		return
-	}
-	timer := time.NewTimer(maxWait)
-	defer timer.Stop()
-	select {
-	case <-call.done:
-	case <-timer.C:
-	case <-ctx.Done():
-	case <-s.lifecycleCtx.Done():
-	}
-}
-
-func (s *Store) startOrJoinFetchLocked() (*refreshCall, bool) {
+func (s *Store) startOrJoinFetchLocked() *refreshCall {
 	if s.inFlight != nil {
-		return s.inFlight, false
+		return s.inFlight
 	}
 	call := &refreshCall{done: make(chan struct{})}
 	s.inFlight = call
@@ -420,7 +329,7 @@ func (s *Store) startOrJoinFetchLocked() (*refreshCall, bool) {
 		call.err = err
 		close(call.done)
 	}()
-	return call, true
+	return call
 }
 
 func (s *Store) runFetch(etag string) (RefreshResult, error) {
@@ -531,6 +440,7 @@ func (s *Store) recordUpdated(models map[string]ModelCapabilities, etag string) 
 func (s *Store) recordFetchFailure(err error) (RefreshResult, error) {
 	s.mu.Lock()
 	now := s.now()
+	s.lastMissRefreshAt = time.Time{} // Failure backoff governs retries.
 	s.consecutiveFailures++
 	shift := min(s.consecutiveFailures-1, 10)
 	backoff := s.minBackoff << shift
@@ -583,14 +493,6 @@ func (s *Store) loadDiskLocked() {
 	s.hasRemote = true
 	s.etag = strings.TrimSpace(payload.ETag)
 	s.fetchedAt = payload.FetchedAt
-}
-
-func (s *Store) hasRemoteExactLocked(key CanonicalKey) bool {
-	if !s.hasRemote || key.IsZero() {
-		return false
-	}
-	_, ok := s.remoteModels[key.String()]
-	return ok
 }
 
 func (s *Store) lookupRemoteLocked(key CanonicalKey) (ModelCapabilities, bool, bool) {

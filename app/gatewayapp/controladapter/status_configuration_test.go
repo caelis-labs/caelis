@@ -186,3 +186,17 @@ func TestDoctorUnprobedWorkspaceDoesNotInheritStartupSandbox(t *testing.T) {
 		t.Fatalf("unprobed workspace inherited startup status: %+v", got)
 	}
 }
+
+func TestChatGPTStatusUsesConfiguredVendorLabel(t *testing.T) {
+	driver := NewStatusAssemblerForHost(StatusAssemblyDeps{Model: ModelRuntimeDeps{
+		EffectiveAliasFn:  func() string { return "chatgpt/gpt-6.3-astra" },
+		EffectiveEffortFn: func() string { return "medium" },
+		ConfigFn: func(alias string) (ModelConfig, bool) {
+			return ModelConfig{Provider: "chatgpt", Model: "gpt-6.3-astra", Alias: alias}, alias == "chatgpt/gpt-6.3-astra"
+		},
+	}}, "test", "")
+	status, err := driver.LightweightStatus(t.Context())
+	if err != nil || status.ModelStatus.Display != "openai/gpt-6.3-astra [medium]" {
+		t.Fatalf("display = %q, err = %v", status.ModelStatus.Display, err)
+	}
+}

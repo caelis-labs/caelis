@@ -560,6 +560,11 @@ func DisplayName(cfg Config) string {
 	}
 	alias := firstNonEmpty(cfg.Alias, BuildAlias(cfg.Provider, cfg.Model), cfg.ID)
 	if strings.EqualFold(alias, BuildAlias(cfg.Provider, cfg.Model)) {
+		if strings.EqualFold(cfg.Provider, "chatgpt") {
+			if key, ok := modelcatalog.ResolveCanonicalKey(cfg.Provider, string(cfg.API), cfg.Model); ok {
+				return key.String()
+			}
+		}
 		if template, ok := LookupProvider(cfg.Provider); ok {
 			return BuildAlias(template.Label, cfg.Model)
 		}

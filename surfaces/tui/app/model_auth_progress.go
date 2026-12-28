@@ -41,7 +41,7 @@ func (m *Model) handleModelAuthProgress(msg modelAuthProgressMsg) {
 	case modelconfig.AuthProgressWaitingForDevice:
 		m.slashArgLoadLabel = "Finish " + provider + " device-code sign-in"
 	case modelconfig.AuthProgressAuthenticated:
-		m.slashArgLoadLabel = provider + " sign-in complete; loading models"
+		m.slashArgLoadLabel = "Loading " + provider + " models"
 	default:
 		if detail := strings.TrimSpace(progress.Detail); detail != "" {
 			m.slashArgLoadLabel = detail

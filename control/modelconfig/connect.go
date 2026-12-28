@@ -141,21 +141,15 @@ func ResolveModelDefaultsForEndpoint(provider string, baseURL string, modelName 
 // ResolveModelDefaultsWithCatalog resolves metadata for one onboarding endpoint
 // using an optional already-loaded catalog store strictly without network I/O.
 func ResolveModelDefaultsWithCatalog(catalog *modelcatalog.Store, provider string, baseURL string, modelName string) (ModelDefaults, error) {
-	template, ok := LookupProvider(provider)
-	if !ok {
-		return ModelDefaults{}, fmt.Errorf("modelconfig: provider %q is not supported", strings.TrimSpace(provider))
-	}
-	api := template.API
-	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
-		api = endpoint.API
-	}
-	defaults, _ := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
-	return defaults, nil
+	return endpointDefaults(context.Background(), catalog, provider, baseURL, modelName, false)
 }
 
-// ResolveModelDefaultsForConnect triggers bounded on-demand catalog sync when
-// catalog is configured, then resolves defaults for one onboarding endpoint.
+// ResolveModelDefaultsForConnect resolves locally and schedules missing metadata for later reads.
 func ResolveModelDefaultsForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, baseURL string, modelName string) (ModelDefaults, error) {
+	return endpointDefaults(ctx, catalog, provider, baseURL, modelName, true)
+}
+
+func endpointDefaults(ctx context.Context, catalog *modelcatalog.Store, provider, baseURL, modelName string, refreshMissing bool) (ModelDefaults, error) {
 	template, ok := LookupProvider(provider)
 	if !ok {
 		return ModelDefaults{}, fmt.Errorf("modelconfig: provider %q is not supported", strings.TrimSpace(provider))
@@ -164,8 +158,10 @@ func ResolveModelDefaultsForConnect(ctx context.Context, catalog *modelcatalog.S
 	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
 		api = endpoint.API
 	}
-	ensureCatalogForConnect(ctx, catalog, template.Provider, api, baseURL, modelName)
-	defaults, _ := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
+	defaults, known := resolveModelDefaults(catalog, template.Label, api, baseURL, modelName, connectionCapabilityDeclaration{})
+	if refreshMissing && !known {
+		ensureCatalogForConnect(ctx, catalog, template.Provider, api, modelName)
+	}
 	return defaults, nil
 }
 
@@ -259,12 +255,6 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		if err != nil {
 			return nil, err
 		}
-	} else if template.API != model.APIChatGPT && !judgmentAPI(api) && template.API != model.APIOllama {
-		names := make([]string, 0, len(req.Models))
-		for _, sel := range req.Models {
-			names = append(names, sel.Name)
-		}
-		ensureCatalogForConnect(ctx, req.Catalog, template.Provider, api, req.BaseURL, names...)
 	}
 	out := make([]Config, 0, len(req.Models))
 	for _, selection := range req.Models {
@@ -402,6 +392,9 @@ func AssembleConnect(ctx context.Context, req ConnectRequest, opts ConnectOption
 		configured.CapabilitiesPinned = true
 		out = append(out, configured)
 	}
+	for _, cfg := range out {
+		ensureCatalogForConnect(ctx, req.Catalog, cfg.Provider, cfg.API, cfg.Model)
+	}
 	return out, nil
 }
 
@@ -434,9 +427,6 @@ func SelectableModels(ctx context.Context, req ConnectRequest) ([]SelectableMode
 	api := template.API
 	if endpoint, found := EndpointForBaseURL(template, baseURL); found && endpoint.API != "" {
 		api = endpoint.API
-	}
-	if len(maintained) > 0 {
-		ensureCatalogForConnect(ctx, req.Catalog, template.Provider, api, baseURL, maintained...)
 	}
 	return selectableModelsFromMaintained(req.Catalog, template, api, baseURL, maintained), nil
 }

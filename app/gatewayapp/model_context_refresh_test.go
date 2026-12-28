@@ -201,7 +201,10 @@ func TestHostModelCatalogSyncRefreshAndExistingConnectionPolicy(t *testing.T) {
 		t.Fatalf("hot read triggered %d models.dev fetches, want 0", callsAfterHotRead)
 	}
 
-	// On-demand ResolveModelDefaults fetches models.dev once, persists atomic cache, and enforces channel boundaries.
+	// Explicitly seed the cache before checking local channel projections.
+	if _, err := stack.Models().RefreshModelCatalog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	defaultsProxy, err := stack.Models().ResolveModelDefaults(t.Context(), "custom-responses", "https://proxy.example.test/v1", "openai/gpt-6.4-remote")
 	if err != nil {
 		t.Fatalf("ResolveModelDefaults(proxy): %v", err)

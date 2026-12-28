@@ -251,13 +251,7 @@ func (m *Model) renderModelPicker(geometry completionOverlayGeometry, candidates
 	contentWidth := m.completionRowInnerWidth() + 2
 
 	if m.isModelPickerSpeedStep() {
-		candidate := m.modelPicker.speedCandidate
-		draft := m.modelPickerDraft(candidate)
-		title := firstNonEmpty(candidate.Display, candidate.Value)
-		if effort := strings.TrimSpace(draft.effort); effort != "" && effort != "none" {
-			title += " [" + effort + "]"
-		}
-		lines := []string{m.pickerContext(contentWidth, []string{"/model"}, title)}
+		var lines []string
 		speeds := [...]struct{ label, detail string }{
 			{"Standard", "Normal priority"},
 			{"Fast", "Priority speed"},

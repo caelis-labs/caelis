@@ -89,7 +89,9 @@ func ModelDisplayFromStatus(status controlstatus.StatusModel) ModelDisplay {
 func (d ModelDisplay) Text(fallback string) string {
 	model := firstNonEmpty(strings.TrimSpace(d.Model), strings.TrimSpace(fallback), "not configured")
 	provider := strings.TrimSpace(d.Provider)
-	if provider != "" && provider != "not configured" && !strings.EqualFold(provider, "acp") && !strings.Contains(strings.ToLower(model), strings.ToLower(provider)+"/") {
+	// ChatGPT is the account route. Control already supplies a vendor-qualified label.
+	qualified := strings.EqualFold(provider, "chatgpt") && strings.Contains(model, "/")
+	if !qualified && provider != "" && provider != "not configured" && !strings.EqualFold(provider, "acp") && !strings.Contains(strings.ToLower(model), strings.ToLower(provider)+"/") {
 		model = provider + "/" + model
 	}
 	if effort := strings.TrimSpace(d.ReasoningEffort); effort != "" && !strings.Contains(model, "["+effort+"]") {

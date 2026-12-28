@@ -7,6 +7,7 @@ import (
 
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	appserver "github.com/caelis-labs/caelis/control/appserver"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/internal/controlprompt"
 	"github.com/caelis-labs/caelis/internal/controlprompt/connectwizard"
 )
@@ -66,6 +67,7 @@ func (a *SessionClientAdapter) CompleteSlashArg(ctx context.Context, command, qu
 		if err := a.authenticateChatGPT(ctx); err != nil {
 			return nil, err
 		}
+		modelconfig.ReportAuthProgress(ctx, modelconfig.AuthProgress{Provider: "chatgpt", Phase: modelconfig.AuthProgressAuthenticated})
 		return a.completionClient.CompleteSlashArg(ctx, request)
 	}
 	if request.Command == "disconnect-models" {

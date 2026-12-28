@@ -420,6 +420,9 @@ func slashArgLoadLabel(command string) string {
 	}
 	if payload, ok := connectModelPayload(command); ok {
 		provider := strings.TrimSpace(payload.Provider)
+		if provider == "chatgpt" {
+			return "Checking ChatGPT account"
+		}
 		if provider == "" {
 			provider = "model provider"
 		}
@@ -435,7 +438,10 @@ func slashArgLoadLabel(command string) string {
 }
 
 func slashArgLoadFailureLabel(command string) string {
-	if _, ok := connectModelPayload(command); ok {
+	if payload, ok := connectModelPayload(command); ok {
+		if payload.Provider == "chatgpt" {
+			return "Could not load ChatGPT models"
+		}
 		return "Model provider sign-in failed"
 	}
 	return "ACP Agent setup failed"

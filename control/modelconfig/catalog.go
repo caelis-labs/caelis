@@ -94,20 +94,11 @@ func offlineCatalogLookup(modelName string, opts modelcatalog.LookupOptions) (mo
 	return offlineCatalogStore.Lookup(modelName, opts)
 }
 
-// ensureCatalogForConnect triggers at most one bounded on-demand models.dev
-// synchronization pass for the full batch of candidate models on discovery and
-// connection assembly paths. Never call this on the inference hot path.
-func ensureCatalogForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, api model.APIType, baseURL string, modelNames ...string) {
-	if catalog == nil {
-		return
+// Only request enrichment for a selected model with a trusted catalog key.
+func ensureCatalogForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, api model.APIType, name string) {
+	if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), name); ok {
+		catalog.Ensure(ctx, key)
 	}
-	keys := make([]modelcatalog.CanonicalKey, 0, len(modelNames))
-	for _, name := range modelNames {
-		if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), name); ok {
-			keys = append(keys, key)
-		}
-	}
-	catalog.Ensure(ctx, keys...)
 }
 
 // connectionCapabilityDeclaration holds optional metadata reported directly by

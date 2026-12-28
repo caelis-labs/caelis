@@ -187,3 +187,12 @@ func TestWindowsSandboxRecoveryWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestChatGPTStatusUsesVendorOnce(t *testing.T) {
+	for _, provider := range []string{"", "chatgpt"} {
+		display := ModelDisplayFromStatus(controlstatus.StatusModel{Display: "openai/gpt-6.3-astra [medium]", Provider: provider, ReasoningEffort: "medium"})
+		if got := display.Text(""); got != "openai/gpt-6.3-astra [medium]" {
+			t.Errorf("provider %q: %q", provider, got)
+		}
+	}
+}

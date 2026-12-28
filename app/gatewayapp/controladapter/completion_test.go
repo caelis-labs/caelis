@@ -12,6 +12,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/session"
 	"github.com/caelis-labs/caelis/agent-sdk/skill"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/internal/kernel"
 )
 
@@ -330,5 +331,20 @@ func TestSkillCompletionCandidateUsesCanonicalValueAndPluginLabel(t *testing.T) 
 	plain := skillCompletionCandidate(skill.Meta{Name: "plain"})
 	if plain.Value != "plain" || plain.Display != "plain" || plain.Kind != "Skill" || plain.Detail != "" {
 		t.Fatalf("regular completion = %+v", plain)
+	}
+}
+
+func TestChatGPTModelChoiceKeepsDistinctRoutes(t *testing.T) {
+	var choices []ModelChoice
+	for _, provider := range []string{"chatgpt", "openai"} {
+		cfg := modelconfig.NormalizeConfig(modelconfig.Config{Provider: provider, Model: "gpt-6.3-astra"})
+		choices = append(choices, modelconfig.ChoiceFromConfig(cfg))
+	}
+	rows, err := modelChoiceCandidates(choices, "", 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("rows %v: %v", rows, err)
+	}
+	if rows[0].Display != "openai/gpt-6.3-astra" || rows[1].Display != rows[0].Display || rows[0].Value != "chatgpt/gpt-6.3-astra" || rows[0].Value == rows[1].Value || rows[0].ModelConfigID == rows[1].ModelConfigID || rows[0].Detail == rows[1].Detail {
+		t.Fatalf("lost display or route: %+v", rows)
 	}
 }
