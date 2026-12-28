@@ -1089,6 +1089,436 @@ func TestFetchToolRejectsOversizedChunkedResponseAndHonorsCancellation(t *testin
 	})
 }
 
+func TestDecodeBodyHTMLMetaCharsetAndPrecedence(t *testing.T) {
+	t.Parallel()
+
+	// 0xC3 0xA9 is simultaneously valid UTF-8 ("é") and valid Windows-1252 / ISO-8859-1 ("Ã©").
+	dualValidBytes := []byte{0xC3, 0xA9}
+	// Shift_JIS encoding of "日本語".
+	shiftJISJapanese := []byte{0x93, 0xFA, 0x96, 0x7B, 0x8C, 0xEA}
+	longASCIIPad := strings.Repeat("a", 1200)
+
+	cases := []struct {
+		name        string
+		contentType string
+		raw         []byte
+		wantSubstr  string
+		forbid      string
+	}{
+		{
+			name:        "explicit_meta_windows_1252_with_utf8_valid_bytes",
+			contentType: "text/html",
+			raw:         append(append([]byte(`<!doctype html><html><head><meta charset="windows-1252"></head><body><main><p>Val: `), dualValidBytes...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "Val: Ã©",
+			forbid:      "Val: é",
+		},
+		{
+			name:        "explicit_meta_iso_8859_1_with_utf8_valid_bytes",
+			contentType: "text/html",
+			raw:         append(append([]byte(`<!doctype html><html><head><meta charset="iso-8859-1"></head><body><main><p>Val: `), dualValidBytes...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "Val: Ã©",
+			forbid:      "Val: é",
+		},
+		{
+			name:        "explicit_meta_http_equiv_iso_8859_1_with_utf8_valid_bytes",
+			contentType: "text/html",
+			raw:         append(append([]byte(`<!doctype html><html><head><meta http-equiv="Content-Type" content="text/html; charset=ISO-8859-1"></head><body><main><p>Val: `), dualValidBytes...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "Val: Ã©",
+			forbid:      "Val: é",
+		},
+		{
+			name:        "undeclared_html_long_ascii_prefix_preserves_utf8_after_1024",
+			contentType: "text/html",
+			raw:         []byte(`<!doctype html><html><body><main><p>` + longASCIIPad + `</p><p>UTF8: café — 中文🚀</p></main></body></html>`),
+			wantSubstr:  "UTF8: café — 中文🚀",
+		},
+		{
+			name:        "utf8_bom_overrides_http_and_meta_windows_1252",
+			contentType: "text/html; charset=windows-1252",
+			raw:         append(append([]byte{0xEF, 0xBB, 0xBF}, append([]byte(`<!doctype html><html><head><meta charset="windows-1252"></head><body><main><p>BOM: `), dualValidBytes...)...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "BOM: é",
+			forbid:      "BOM: Ã©",
+		},
+		{
+			name:        "http_utf8_overrides_meta_windows_1252",
+			contentType: "text/html; charset=utf-8",
+			raw:         append(append([]byte(`<!doctype html><html><head><meta charset="windows-1252"></head><body><main><p>HTTP: `), dualValidBytes...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "HTTP: é",
+			forbid:      "HTTP: Ã©",
+		},
+		{
+			name:        "http_windows_1252_overrides_meta_utf8",
+			contentType: "text/html; charset=windows-1252",
+			raw:         append(append([]byte(`<!doctype html><html><head><meta charset="utf-8"></head><body><main><p>HTTP1252: `), dualValidBytes...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "HTTP1252: Ã©",
+			forbid:      "HTTP1252: é",
+		},
+		{
+			name:        "meta_shift_jis_decodes_japanese",
+			contentType: "text/html",
+			raw:         append(append([]byte(`<!doctype html><html><head><meta charset="Shift_JIS"></head><body><main><p>SJIS: `), shiftJISJapanese...), []byte(`</p></main></body></html>`)...),
+			wantSubstr:  "SJIS: 日本語",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := newWebTestHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				_, _ = w.Write(tc.raw)
+			}))
+			defer server.Close()
+
+			fetch, err := NewFetch(FetchConfig{Client: server.Client(), AllowPrivateNetwork: true})
+			if err != nil {
+				t.Fatalf("NewFetch() error = %v", err)
+			}
+			res, err := fetch.Call(context.Background(), tool.Call{
+				Input: json.RawMessage(fmt.Sprintf(`{"url":%q}`, server.URL)),
+			})
+			if err != nil {
+				t.Fatalf("Call() error = %v", err)
+			}
+			payload := resultPayload(t, res)
+			content, _ := payload["content"].(string)
+			if !strings.Contains(content, tc.wantSubstr) {
+				t.Fatalf("content = %q, want substring %q", content, tc.wantSubstr)
+			}
+			if tc.forbid != "" && strings.Contains(content, tc.forbid) {
+				t.Fatalf("content = %q, must not contain %q", content, tc.forbid)
+			}
+		})
+	}
+}
+
+func TestHeadingTitlePreservesLiteralHashes(t *testing.T) {
+	t.Parallel()
+
+	atxCases := []struct {
+		line      string
+		wantLevel int
+		wantTitle string
+		wantOK    bool
+	}{
+		{line: "## C#", wantLevel: 2, wantTitle: "C#", wantOK: true},
+		{line: "### F#", wantLevel: 3, wantTitle: "F#", wantOK: true},
+		{line: "## C# ##", wantLevel: 2, wantTitle: "C#", wantOK: true},
+		{line: "## F#\t###", wantLevel: 2, wantTitle: "F#", wantOK: true},
+		{line: "## Topic ###", wantLevel: 2, wantTitle: "Topic", wantOK: true},
+		{line: "## #pragma once", wantLevel: 2, wantTitle: "#pragma once", wantOK: true},
+		{line: "## ###", wantOK: false},
+	}
+	for _, tc := range atxCases {
+		level, title, ok := parseMarkdownATXHeading(tc.line)
+		if ok != tc.wantOK || level != tc.wantLevel || title != tc.wantTitle {
+			t.Fatalf("parseMarkdownATXHeading(%q) = (%d, %q, %v), want (%d, %q, %v)",
+				tc.line, level, title, ok, tc.wantLevel, tc.wantTitle, tc.wantOK)
+		}
+	}
+
+	if got := cleanHeadingTitle("C#"); got != "C#" {
+		t.Fatalf("cleanHeadingTitle(\"C#\") = %q, want \"C#\"", got)
+	}
+	if got := cleanHeadingTitle("F# #"); got != "F#" {
+		t.Fatalf("cleanHeadingTitle(\"F# #\") = %q, want \"F#\"", got)
+	}
+	if got := cleanHeadingTitle("#pragma"); got != "#pragma" {
+		t.Fatalf("cleanHeadingTitle(\"#pragma\") = %q, want \"#pragma\"", got)
+	}
+
+	// End-to-end HTML headings with literal hashes (with and without decorative permalink "#")
+	// across markdown, text, and html formats.
+	htmlDoc := `<!doctype html><html><body><main>
+<h1 id="lang-guide">Language Guide</h1>
+<h2 id="csharp">C#</h2>
+<p>CSHARP_TOKEN is documented under C#.</p>
+<h2 id="fsharp">F# <a class="headerlink" href="#fsharp">#</a></h2>
+<p>FSHARP_TOKEN is documented under F#.</p>
+<h2 id="pragma">#pragma</h2>
+<p>PRAGMA_TOKEN is documented under #pragma.</p>
+</main></body></html>`
+
+	server := newWebTestHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, htmlDoc)
+	}))
+	defer server.Close()
+
+	fetch, err := NewFetch(FetchConfig{Client: server.Client(), AllowPrivateNetwork: true})
+	if err != nil {
+		t.Fatalf("NewFetch() error = %v", err)
+	}
+
+	for _, format := range []string{"markdown", "text", "html"} {
+		for _, tc := range []struct {
+			token      string
+			wantTitle  string
+			wantAnchor string
+		}{
+			{token: "CSHARP_TOKEN", wantTitle: "C#", wantAnchor: "csharp"},
+			{token: "FSHARP_TOKEN", wantTitle: "F#", wantAnchor: "fsharp"},
+			{token: "PRAGMA_TOKEN", wantTitle: "#pragma", wantAnchor: "pragma"},
+		} {
+			res, err := fetch.Call(context.Background(), tool.Call{
+				Input: json.RawMessage(fmt.Sprintf(`{"url":%q,"format":%q,"find":%q}`, server.URL, format, tc.token)),
+			})
+			if err != nil {
+				t.Fatalf("format=%s token=%s Call() error = %v", format, tc.token, err)
+			}
+			matches := resultPayload(t, res)["matches"].([]any)
+			if len(matches) != 1 {
+				t.Fatalf("format=%s token=%s matches=%d, want 1", format, tc.token, len(matches))
+			}
+			m := matches[0].(map[string]any)
+			if m["section"] != tc.wantTitle || m["section_anchor"] != tc.wantAnchor {
+				t.Fatalf("format=%s token=%s section=%#v anchor=%#v, want %q / %q",
+					format, tc.token, m["section"], m["section_anchor"], tc.wantTitle, tc.wantAnchor)
+			}
+		}
+	}
+}
+
+func TestResolveBaseURLRejectsUnsafeSchemesAndMissingHost(t *testing.T) {
+	t.Parallel()
+
+	finalURL := "http://web-fetch.test/api/v2/reference.html"
+	cases := []struct {
+		name     string
+		baseHref string
+		wantLink string
+	}{
+		{
+			name:     "valid_relative_http_base",
+			baseHref: "/docs/v3/",
+			wantLink: "http://web-fetch.test/docs/v3/auth.html",
+		},
+		{
+			name:     "valid_absolute_https_base",
+			baseHref: "https://cdn.web-fetch.test/spec/",
+			wantLink: "https://cdn.web-fetch.test/spec/auth.html",
+		},
+		{
+			name:     "reject_javascript_base",
+			baseHref: "javascript:alert(1)",
+			wantLink: "http://web-fetch.test/api/v2/auth.html",
+		},
+		{
+			name:     "reject_file_base",
+			baseHref: "file:///etc/passwd",
+			wantLink: "http://web-fetch.test/api/v2/auth.html",
+		},
+		{
+			name:     "reject_data_base",
+			baseHref: "data:text/html,ignored",
+			wantLink: "http://web-fetch.test/api/v2/auth.html",
+		},
+		{
+			name:     "reject_http_missing_hostname",
+			baseHref: "http:///no-host/path/",
+			wantLink: "http://web-fetch.test/api/v2/auth.html",
+		},
+		{
+			name:     "reject_mailto_base",
+			baseHref: "mailto:docs@example.com",
+			wantLink: "http://web-fetch.test/api/v2/auth.html",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := fmt.Sprintf(`<!doctype html><html><head><base href=%q></head><body><main><h1>Docs</h1><p>Read <a href="auth.html">Auth</a>.</p></main></body></html>`, tc.baseHref)
+			client := &http.Client{
+				Transport: webRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+						Body:       io.NopCloser(strings.NewReader(body)),
+						Request:    req,
+					}, nil
+				}),
+			}
+			fetch, err := NewFetch(FetchConfig{Client: client, AllowPrivateNetwork: true})
+			if err != nil {
+				t.Fatalf("NewFetch() error = %v", err)
+			}
+			res, err := fetch.Call(context.Background(), tool.Call{
+				Input: json.RawMessage(fmt.Sprintf(`{"url":%q}`, finalURL)),
+			})
+			if err != nil {
+				t.Fatalf("Call() error = %v", err)
+			}
+			content, _ := resultPayload(t, res)["content"].(string)
+			wantMD := fmt.Sprintf("[Auth](%s)", tc.wantLink)
+			if !strings.Contains(content, wantMD) {
+				t.Fatalf("base=%q rendered content = %q, want %q", tc.baseHref, content, wantMD)
+			}
+		})
+	}
+}
+
+func TestExtractHTMLTextSectionsIgnoresTOCAndProseDuplicates(t *testing.T) {
+	t.Parallel()
+
+	// Include TOC links, prose references, comments, and multibyte UTF-8 text before the real <h2> tags.
+	htmlDoc := `<!doctype html><html><body>
+<nav>
+  <ul>
+    <li><a href="#overview">Overview</a></li>
+    <li><a href="#parameters">Parameters</a></li>
+  </ul>
+</nav>
+<main>
+  <p>PRE_HEADING_TOKEN mentions Overview and Parameters in prose（中文说明🚀）before real headings.</p>
+  <!-- <h2>Parameters</h2> -->
+  <h2>Overview</h2>
+  <p>OVERVIEW_BODY_TOKEN belongs to Overview.</p>
+  <h2 id="parameters">Parameters <a href="#parameters">#</a></h2>
+  <p>PARAMS_BODY_TOKEN belongs to Parameters.</p>
+</main>
+</body></html>`
+
+	client := &http.Client{
+		Transport: webRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+				Body:       io.NopCloser(strings.NewReader(htmlDoc)),
+				Request:    req,
+			}, nil
+		}),
+	}
+	fetch, err := NewFetch(FetchConfig{Client: client, AllowPrivateNetwork: true})
+	if err != nil {
+		t.Fatalf("NewFetch() error = %v", err)
+	}
+
+	pageURL := "http://web-fetch.test/docs/ref.html"
+
+	// Render full sanitized HTML and verify extracted section offsets point at real <h2> tags.
+	rendered := renderHTMLDocument(htmlDoc, pageURL, "html", true)
+	if len(rendered.Sections) != 2 {
+		t.Fatalf("sections = %#v, want 2 real headings", rendered.Sections)
+	}
+	for i, wantTag := range []string{"<h2>Overview</h2>", `<h2 id="parameters">`} {
+		gotByte := runeOffsetToByteIndex(rendered.Content, rendered.Sections[i].Offset)
+		if !strings.HasPrefix(rendered.Content[gotByte:], wantTag) {
+			t.Fatalf("section[%d] offset=%d points to %q, want prefix %q",
+				i, rendered.Sections[i].Offset, rendered.Content[gotByte:min(len(rendered.Content), gotByte+40)], wantTag)
+		}
+	}
+
+	// Verify find on format=html with full_page=true attributes matches strictly to actual headings.
+	for _, tc := range []struct {
+		needle     string
+		wantSec    any
+		wantAnchor any
+	}{
+		{needle: "PRE_HEADING_TOKEN", wantSec: nil, wantAnchor: nil},
+		{needle: "OVERVIEW_BODY_TOKEN", wantSec: "Overview", wantAnchor: nil},
+		{needle: "PARAMS_BODY_TOKEN", wantSec: "Parameters", wantAnchor: "parameters"},
+	} {
+		res, err := fetch.Call(context.Background(), tool.Call{
+			Input: json.RawMessage(fmt.Sprintf(`{"url":%q,"format":"html","full_page":true,"find":%q}`, pageURL, tc.needle)),
+		})
+		if err != nil {
+			t.Fatalf("find %s error = %v", tc.needle, err)
+		}
+		matches := resultPayload(t, res)["matches"].([]any)
+		if len(matches) != 1 {
+			t.Fatalf("find %s matches = %d, want 1", tc.needle, len(matches))
+		}
+		m := matches[0].(map[string]any)
+		if m["section"] != tc.wantSec || m["section_anchor"] != tc.wantAnchor {
+			t.Fatalf("find %s got section=%#v anchor=%#v, want %#v / %#v",
+				tc.needle, m["section"], m["section_anchor"], tc.wantSec, tc.wantAnchor)
+		}
+	}
+}
+
+func TestMatchExcerptAndJSONBudgetStrictBounds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("buildMatchExcerpt_strict_maxExcerptRunes_with_ellipses_and_multibyte", func(t *testing.T) {
+		t.Parallel()
+		content := "前导第一行\n前导第二行🚀" + strings.Repeat("甲乙丙丁", 20) + "TARGET_🚀_目标" + strings.Repeat("戊己庚辛", 20) + "\n尾随行"
+		needle := "TARGET_🚀_目标"
+		matchStart := strings.Index(content, needle)
+		matchEnd := matchStart + len(needle)
+		matchRune := utf8.RuneCountInString(content[:matchStart])
+
+		// Test tight and medium budgets including boundary values where dual ellipses matter.
+		for _, limit := range []int{1, 2, 3, 4, 5, 10, 11, 12, 13, 14, 20, 40, 120} {
+			excerpt, _ := buildMatchExcerpt(content, matchStart, matchEnd, matchRune, limit)
+			if !utf8.ValidString(excerpt) {
+				t.Fatalf("limit=%d produced invalid UTF-8: %q", limit, excerpt)
+			}
+			gotRunes := utf8.RuneCountInString(excerpt)
+			if gotRunes > limit {
+				t.Fatalf("limit=%d excerpt rune count = %d (> %d): %q", limit, gotRunes, limit, excerpt)
+			}
+			if limit >= utf8.RuneCountInString(needle)+2 && !strings.Contains(excerpt, needle) {
+				t.Fatalf("limit=%d excerpt lost needle %q: %q", limit, needle, excerpt)
+			}
+		}
+
+		// Also verify match at start and end of content (single ellipsis cases).
+		edgeContent := "MATCH_中" + strings.Repeat("文字", 30)
+		for _, limit := range []int{1, 2, 3, 7, 8, 9, 15} {
+			ex, _ := buildMatchExcerpt(edgeContent, 0, len("MATCH_中"), 0, limit)
+			if got := utf8.RuneCountInString(ex); got > limit || !utf8.ValidString(ex) {
+				t.Fatalf("start-edge limit=%d invalid or exceeded: runes=%d ex=%q", limit, got, ex)
+			}
+		}
+		tailNeedle := "END_🚀"
+		tailContent := strings.Repeat("文字", 30) + tailNeedle
+		tailStart := len(tailContent) - len(tailNeedle)
+		tailRune := utf8.RuneCountInString(tailContent[:tailStart])
+		for _, limit := range []int{1, 2, 3, 5, 6, 7, 15} {
+			ex, _ := buildMatchExcerpt(tailContent, tailStart, len(tailContent), tailRune, limit)
+			if got := utf8.RuneCountInString(ex); got > limit || !utf8.ValidString(ex) {
+				t.Fatalf("end-edge limit=%d invalid or exceeded: runes=%d ex=%q", limit, got, ex)
+			}
+		}
+	})
+
+	t.Run("trimExcerptToJSONBudget_strict_json_byte_ceiling_and_multibyte_escapes", func(t *testing.T) {
+		t.Parallel()
+		needle := `Result<中文🚀, "&">`
+		excerpt := "…前缀<tag>&\"引号\"🚀" + needle + "后缀<tag>&\"引号\"中文🚀…"
+
+		for _, budget := range []int{2, 5, 8, 10, 12, 16, 20, 32, 48, 64, 96, 128} {
+			trimmed := trimExcerptToJSONBudget(excerpt, needle, budget)
+			if !utf8.ValidString(trimmed) {
+				t.Fatalf("budget=%d invalid UTF-8: %q", budget, trimmed)
+			}
+			encoded, err := json.Marshal(trimmed)
+			if err != nil {
+				t.Fatalf("budget=%d json.Marshal error = %v", budget, err)
+			}
+			if len(encoded) > budget {
+				t.Fatalf("budget=%d actual JSON encoded length = %d (> %d): %s", budget, len(encoded), budget, string(encoded))
+			}
+			if got := jsonEncodedStringBytes(trimmed); got != len(encoded) {
+				t.Fatalf("budget=%d jsonEncodedStringBytes=%d != len(json.Marshal)=%d for %q", budget, got, len(encoded), trimmed)
+			}
+		}
+
+		// Fallback path when needle is absent also strictly respects budget.
+		for _, budget := range []int{5, 8, 12, 20, 40} {
+			trimmed := trimExcerptToJSONBudget(excerpt, "NOT_PRESENT", budget)
+			encoded, err := json.Marshal(trimmed)
+			if err != nil {
+				t.Fatalf("fallback budget=%d json.Marshal error = %v", budget, err)
+			}
+			if len(encoded) > budget || !utf8.ValidString(trimmed) {
+				t.Fatalf("fallback budget=%d len=%d (> %d): %s", budget, len(encoded), budget, string(encoded))
+			}
+		}
+	})
+}
+
 type trackingReader struct {
 	data   []byte
 	pos    int

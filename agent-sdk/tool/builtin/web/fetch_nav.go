@@ -362,67 +362,145 @@ func findInDocument(
 // buildMatchExcerpt extracts a bounded window around [matchStart, matchEnd)
 // aligned to nearby line boundaries and returns the excerpt plus a clean
 // continuation rune offset (near the start of the match line) for full reads.
+// The returned excerpt strictly fits within maxExcerptRunes including any
+// leading/trailing ellipses.
 func buildMatchExcerpt(content string, matchStart, matchEnd, matchRune, maxExcerptRunes int) (string, int) {
 	needleRunes := utf8.RuneCountInString(content[matchStart:matchEnd])
 	if maxExcerptRunes <= 0 {
 		maxExcerptRunes = maxMatchExcerptRunes
 	}
 
-	beforeBudget := findContextBeforeRunes
-	afterBudget := findContextAfterRunes
-	if avail := maxExcerptRunes - needleRunes; avail < beforeBudget+afterBudget {
-		if avail <= 0 {
-			beforeBudget = 0
-			afterBudget = 0
-		} else {
-			beforeBudget = avail / 2
-			afterBudget = avail - beforeBudget
-		}
-	}
-
-	winStartByte, winStartRune := stepBackRunes(content, matchStart, matchRune, beforeBudget)
-	if winStartByte > 0 && beforeBudget > 0 {
-		if snappedByte, snappedRune, ok := snapStartToLineBoundary(content, winStartByte, winStartRune, findContextSnapRunes); ok {
-			winStartByte = snappedByte
-			winStartRune = snappedRune
-		}
-	}
-
-	matchEndRune := matchRune + needleRunes
-	winEndByte, _ := stepForwardRunes(content, matchEnd, matchEndRune, afterBudget)
-	if winEndByte < len(content) && afterBudget > 0 {
-		if snappedByte, _, ok := snapEndToLineBoundary(content, winEndByte, matchEndRune+afterBudget, findContextSnapRunes); ok {
-			winEndByte = snappedByte
-		}
-	}
-
-	// If needle itself exceeded maxExcerptRunes, slice safely on rune boundaries.
-	excerpt := content[winStartByte:winEndByte]
-	trimmedStart := winStartByte > 0
-	trimmedEnd := winEndByte < len(content)
-	if utf8.RuneCountInString(excerpt) > maxExcerptRunes && maxExcerptRunes >= 4 {
-		cutByte := runeOffsetToByteIndex(excerpt, maxExcerptRunes-1)
-		excerpt = excerpt[:cutByte]
-		trimmedEnd = true
-	}
-
-	var b strings.Builder
-	if trimmedStart {
-		b.WriteString("…")
-	}
-	b.WriteString(excerpt)
-	if trimmedEnd {
-		b.WriteString("…")
-	}
-
 	// Compute a clean line-aligned start offset slightly before the match so calling
 	// WebFetch with cursor=match.cursor reads the full surrounding declaration/example,
 	// falling back to winStartRune on very long single lines (e.g. minified JSON).
 	readOffset := lineStartOffsetBefore(content, matchStart, matchRune, 2, findContextBeforeRunes+findContextSnapRunes)
+
+	// Very tight budgets (<= 2 runes) cannot meaningfully hold dual ellipses and text:
+	// return up to maxExcerptRunes directly from matchStart.
+	if maxExcerptRunes <= 2 {
+		cutByte, _ := stepForwardRunes(content, matchStart, matchRune, maxExcerptRunes)
+		if readOffset < 0 {
+			readOffset = matchRune
+		}
+		return content[matchStart:cutByte], readOffset
+	}
+
+	// Reserve budget for potential leading/trailing ellipses when sizing context.
+	minStartEllipsis := boolToInt(matchStart > 0)
+	minEndEllipsis := boolToInt(matchEnd < len(content))
+	availForContext := maxExcerptRunes - needleRunes - minStartEllipsis - minEndEllipsis
+
+	beforeBudget := findContextBeforeRunes
+	afterBudget := findContextAfterRunes
+	if availForContext < beforeBudget+afterBudget {
+		if availForContext <= 0 {
+			beforeBudget = 0
+			afterBudget = 0
+		} else {
+			beforeBudget = availForContext / 2
+			afterBudget = availForContext - beforeBudget
+		}
+	}
+
+	winStartByte, winStartRune := stepBackRunes(content, matchStart, matchRune, beforeBudget)
+	matchEndRune := matchRune + needleRunes
+	winEndByte, winEndRune := stepForwardRunes(content, matchEnd, matchEndRune, afterBudget)
+
+	// Only snap to nearby line boundaries within the remaining rune budget (including ellipses).
+	currentBudgetLeft := func() int {
+		used := (winEndRune - winStartRune) + boolToInt(winStartByte > 0) + boolToInt(winEndByte < len(content))
+		return maxExcerptRunes - used
+	}
+	if winStartByte > 0 && beforeBudget > 0 {
+		if maxSnap := min(findContextSnapRunes, currentBudgetLeft()); maxSnap > 0 {
+			if snappedByte, snappedRune, ok := snapStartToLineBoundary(content, winStartByte, winStartRune, maxSnap); ok {
+				winStartByte = snappedByte
+				winStartRune = snappedRune
+			}
+		}
+	}
+	if winEndByte < len(content) && afterBudget > 0 {
+		if maxSnap := min(findContextSnapRunes, currentBudgetLeft()); maxSnap > 0 {
+			if snappedByte, snappedRune, ok := snapEndToLineBoundary(content, winEndByte, winEndRune, maxSnap); ok {
+				winEndByte = snappedByte
+				winEndRune = snappedRune
+			}
+		}
+	}
+
+	// Enforce the strict maxExcerptRunes ceiling including both ellipses.
+	if currentBudgetLeft() < 0 {
+		winStartByte, winStartRune, winEndByte = clampExcerptWindow(content, matchStart, matchEnd, matchRune, needleRunes, maxExcerptRunes)
+	}
+
+	trimmedStart := winStartByte > 0
+	trimmedEnd := winEndByte < len(content)
+	var b strings.Builder
+	if trimmedStart {
+		b.WriteString("…")
+	}
+	b.WriteString(content[winStartByte:winEndByte])
+	if trimmedEnd {
+		b.WriteString("…")
+	}
+
 	if readOffset < 0 {
 		readOffset = winStartRune
 	}
 	return b.String(), readOffset
+}
+
+func clampExcerptWindow(content string, matchStart, matchEnd, matchRune, needleRunes, maxExcerptRunes int) (int, int, int) {
+	leadEllipsis := boolToInt(matchStart > 0)
+	trailEllipsis := boolToInt(matchEnd < len(content))
+	if needleRunes+leadEllipsis+trailEllipsis <= maxExcerptRunes {
+		extra := maxExcerptRunes - needleRunes - leadEllipsis - trailEllipsis
+		leftWant := extra / 2
+		rightWant := extra - leftWant
+		startByte, startRune := stepBackRunes(content, matchStart, matchRune, leftWant)
+		leftUsed := matchRune - startRune
+		rightWant += leftWant - leftUsed
+		if startByte == 0 && leadEllipsis == 1 {
+			// Reached start of document; reclaim the leading ellipsis rune.
+			rightWant++
+		}
+		endByte, endRune := stepForwardRunes(content, matchEnd, matchRune+needleRunes, rightWant)
+		rightUsed := endRune - (matchRune + needleRunes)
+		if leftover := rightWant - rightUsed; leftover > 0 && startByte > 0 {
+			startByte, startRune = stepBackRunes(content, startByte, startRune, leftover)
+		}
+		// Final safeguard in case reclaiming changed truncation state.
+		for (endRune-startRune)+boolToInt(startByte > 0)+boolToInt(endByte < len(content)) > maxExcerptRunes {
+			if endByte > matchEnd {
+				_, w := utf8.DecodeLastRuneInString(content[:endByte])
+				endByte -= w
+				endRune--
+			} else if startByte < matchStart {
+				_, w := utf8.DecodeRuneInString(content[startByte:])
+				startByte += w
+				startRune++
+			} else {
+				break
+			}
+		}
+		return startByte, startRune, endByte
+	}
+
+	// Needle itself (plus ellipses) exceeds maxExcerptRunes: keep as much of needle
+	// from matchStart as fits alongside any required ellipses.
+	keep := maxExcerptRunes - leadEllipsis - 1 // reserve 1 rune for trailing ellipsis
+	if keep < 1 {
+		keep = 1
+	}
+	endByte, _ := stepForwardRunes(content, matchStart, matchRune, keep)
+	return matchStart, matchRune, endByte
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func lineStartOffsetBefore(content string, bytePos int, runePos int, extraLines int, maxBackRunes int) int {
@@ -502,8 +580,13 @@ func snapEndToLineBoundary(s string, bytePos int, runePos int, maxSnap int) (int
 	return 0, 0, false
 }
 
+const (
+	jsonQuoteBytes    = 2
+	ellipsisJSONBytes = 3 // UTF-8 byte length of '…' (U+2026)
+)
+
 func jsonEncodedStringBytes(s string) int {
-	total := 2 // quotes
+	total := jsonQuoteBytes
 	for _, r := range s {
 		total += jsonEncodedRuneBytes(r)
 	}
@@ -514,67 +597,114 @@ func trimExcerptToJSONBudget(excerpt string, needle string, maxJSONBytes int) st
 	if jsonEncodedStringBytes(excerpt) <= maxJSONBytes {
 		return excerpt
 	}
+	if maxJSONBytes <= jsonQuoteBytes {
+		return ""
+	}
 	// Try to keep the needle visible even under very tight budgets.
-	if idx := strings.Index(excerpt, needle); idx >= 0 {
-		start := idx
-		end := idx + len(needle)
-		budget := maxJSONBytes - 8
-		used := jsonEncodedStringBytes(excerpt[start:end])
-		if used > budget {
-			var b strings.Builder
-			for _, r := range excerpt[start:end] {
-				cost := jsonEncodedRuneBytes(r)
-				if b.Len() > 0 && jsonEncodedStringBytes(b.String())+cost > budget {
+	if needle != "" {
+		if idx := strings.Index(excerpt, needle); idx >= 0 {
+			start := idx
+			end := idx + len(needle)
+			used := jsonEncodedStringBytes(excerpt[start:end])
+
+			needLead := func(pos int) bool {
+				return pos > 0 && !strings.HasPrefix(excerpt[pos:], "…")
+			}
+			needTrail := func(pos int) bool {
+				return pos < len(excerpt) && !strings.HasSuffix(excerpt[:pos], "…")
+			}
+			ellipsisCost := func(s, e int) int {
+				return boolToInt(needLead(s))*ellipsisJSONBytes + boolToInt(needTrail(e))*ellipsisJSONBytes
+			}
+
+			if used+ellipsisCost(start, end) > maxJSONBytes {
+				return trimPrefixToJSONBudget(excerpt[start:end], maxJSONBytes, needLead(start), true)
+			}
+
+			for start > 0 || end < len(excerpt) {
+				progressed := false
+				if start > 0 {
+					r, w := utf8.DecodeLastRuneInString(excerpt[:start])
+					cost := jsonEncodedRuneBytes(r)
+					nextStart := start - w
+					if used+cost+ellipsisCost(nextStart, end) <= maxJSONBytes {
+						start = nextStart
+						used += cost
+						progressed = true
+					}
+				}
+				if end < len(excerpt) {
+					r, w := utf8.DecodeRuneInString(excerpt[end:])
+					cost := jsonEncodedRuneBytes(r)
+					nextEnd := end + w
+					if used+cost+ellipsisCost(start, nextEnd) <= maxJSONBytes {
+						end = nextEnd
+						used += cost
+						progressed = true
+					}
+				}
+				if !progressed {
 					break
 				}
-				b.WriteRune(r)
 			}
-			return b.String() + "…"
-		}
-		for used < budget && (start > 0 || end < len(excerpt)) {
-			progressed := false
-			if start > 0 {
-				r, w := utf8.DecodeLastRuneInString(excerpt[:start])
-				cost := jsonEncodedRuneBytes(r)
-				if used+cost <= budget {
-					start -= w
-					used += cost
-					progressed = true
-				}
+			var b strings.Builder
+			if needLead(start) {
+				b.WriteString("…")
 			}
-			if end < len(excerpt) {
-				r, w := utf8.DecodeRuneInString(excerpt[end:])
-				cost := jsonEncodedRuneBytes(r)
-				if used+cost <= budget {
-					end += w
-					used += cost
-					progressed = true
-				}
+			b.WriteString(excerpt[start:end])
+			if needTrail(end) {
+				b.WriteString("…")
 			}
-			if !progressed {
-				break
-			}
+			return b.String()
 		}
-		out := excerpt[start:end]
-		if start > 0 && !strings.HasPrefix(out, "…") {
-			out = "…" + out
-		}
-		if end < len(excerpt) && !strings.HasSuffix(out, "…") {
-			out += "…"
-		}
-		return out
+	}
+	return trimPrefixToJSONBudget(excerpt, maxJSONBytes, false, true)
+}
+
+// trimPrefixToJSONBudget incrementally accumulates JSON-encoded byte costs in a
+// single pass so the output strictly satisfies jsonEncodedStringBytes(out) <= maxJSONBytes.
+func trimPrefixToJSONBudget(s string, maxJSONBytes int, addLead, addTrail bool) string {
+	if maxJSONBytes <= jsonQuoteBytes {
+		return ""
+	}
+	if addLead && strings.HasPrefix(s, "…") {
+		addLead = false
+	}
+	firstRuneCost := 0
+	if len(s) > 0 {
+		firstRune, _ := utf8.DecodeRuneInString(s)
+		firstRuneCost = jsonEncodedRuneBytes(firstRune)
+	}
+	// Prefer preserving at least one content rune over emitting only ellipses under tight budgets.
+	if addLead && jsonQuoteBytes+ellipsisJSONBytes+boolToInt(addTrail)*ellipsisJSONBytes+firstRuneCost > maxJSONBytes {
+		addLead = false
+	}
+	if addTrail && jsonQuoteBytes+boolToInt(addLead)*ellipsisJSONBytes+ellipsisJSONBytes+firstRuneCost > maxJSONBytes {
+		addTrail = false
+	}
+	overhead := jsonQuoteBytes + boolToInt(addLead)*ellipsisJSONBytes + boolToInt(addTrail)*ellipsisJSONBytes
+	if overhead > maxJSONBytes {
+		addLead = false
+		addTrail = false
+		overhead = jsonQuoteBytes
 	}
 	var b strings.Builder
-	used := 4
-	for _, r := range excerpt {
+	if addLead {
+		b.WriteString("…")
+	}
+	used := overhead
+	for _, r := range s {
 		cost := jsonEncodedRuneBytes(r)
-		if b.Len() > 0 && used+cost > maxJSONBytes {
+		if used+cost > maxJSONBytes {
 			break
 		}
-		used += cost
 		b.WriteRune(r)
+		used += cost
 	}
-	return b.String() + "…"
+	if addTrail {
+		b.WriteString("…")
+	}
+	return b.String()
 }
 
 func sectionForOffset(sections []sectionHeading, runeOffset int) (sectionHeading, bool) {

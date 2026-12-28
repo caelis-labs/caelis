@@ -351,7 +351,12 @@ func resolveBaseURL(finalURL string, doc *html.Node) string {
 	if err != nil {
 		return baseParsed.String()
 	}
-	return baseParsed.ResolveReference(href).String()
+	resolved := baseParsed.ResolveReference(href)
+	scheme := strings.ToLower(strings.TrimSpace(resolved.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(resolved.Hostname()) == "" {
+		return baseParsed.String()
+	}
+	return resolved.String()
 }
 
 func extractHTMLTitle(doc *html.Node) string {
@@ -472,7 +477,7 @@ func collectDOMHeadings(root *html.Node) []domHeading {
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
 			if level := htmlHeadingLevel(n.Data); level > 0 {
-				title := cleanHeadingTitle(nodePlainText(n))
+				title := cleanHeadingTitle(headingPlainText(n))
 				if title != "" {
 					headings = append(headings, domHeading{
 						Level:  level,
@@ -489,6 +494,40 @@ func collectDOMHeadings(root *html.Node) []domHeading {
 	}
 	walk(root)
 	return headings
+}
+
+func headingPlainText(root *html.Node) string {
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if cur.Type == html.TextNode {
+			b.WriteString(cur.Data)
+			return
+		}
+		if cur.Type == html.ElementNode {
+			if cur.Data == "script" || cur.Data == "style" {
+				return
+			}
+			// Skip decorative self-anchor links inside headings (e.g. <a href="#id">#</a> or ¶/§).
+			if cur.Data == "a" && isDecorativePermalinkAnchor(cur) {
+				return
+			}
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return b.String()
+}
+
+func isDecorativePermalinkAnchor(a *html.Node) bool {
+	href := strings.TrimSpace(getAttr(a, "href"))
+	if !strings.HasPrefix(href, "#") {
+		return false
+	}
+	label := strings.TrimSpace(nodePlainText(a))
+	return label == "" || label == "#" || label == "¶" || label == "§"
 }
 
 func extractHeadingAnchor(heading *html.Node) string {
@@ -675,9 +714,32 @@ func parseMarkdownATXHeading(trimmed string) (int, string, bool) {
 		return 0, "", false
 	}
 	title := strings.TrimSpace(trimmed[level:])
-	title = strings.TrimRight(title, "#")
-	title = strings.TrimSpace(title)
-	return level, title, title != ""
+	title = stripMarkdownATXClosingHashes(title)
+	if title == "" {
+		return 0, "", false
+	}
+	return level, title, true
+}
+
+// stripMarkdownATXClosingHashes strips an optional CommonMark ATX closing # sequence,
+// which must be preceded by a space or tab (or occupy the entire heading). Literal
+// trailing hashes such as "C#" or "F#" are preserved.
+func stripMarkdownATXClosingHashes(s string) string {
+	s = strings.TrimRight(s, " \t")
+	end := len(s)
+	for end > 0 && s[end-1] == '#' {
+		end--
+	}
+	if end == len(s) {
+		return s
+	}
+	if end == 0 {
+		return ""
+	}
+	if s[end-1] == ' ' || s[end-1] == '\t' {
+		return strings.TrimRight(s[:end], " \t")
+	}
+	return s
 }
 
 func parseMarkdownHeadingTitleAndAnchor(rawTitle string) (string, string) {
@@ -693,6 +755,8 @@ func parseMarkdownHeadingTitleAndAnchor(rawTitle string) (string, string) {
 	if anchor == "" && linkAnchor != "" {
 		anchor = linkAnchor
 	}
+	// Unescape markdown-escaped literal hashes (e.g. html-to-markdown renders <h2>C#</h2> as "## C\#").
+	cleaned = strings.ReplaceAll(cleaned, `\#`, "#")
 	return cleanHeadingTitle(cleaned), anchor
 }
 
@@ -792,43 +856,193 @@ func matchPlainTextSections(content string, domHeadings []domHeading) []sectionH
 }
 
 func extractHTMLTextSections(sanitizedHTML string, domHeadings []domHeading) []sectionHeading {
-	if len(domHeadings) == 0 || sanitizedHTML == "" {
+	if sanitizedHTML == "" {
 		return nil
 	}
 	var sections []sectionHeading
-	searchByte := 0
-	for _, h := range domHeadings {
-		byteIdx := -1
-		if h.Anchor != "" {
-			needle := `id="` + h.Anchor + `"`
-			if rel := strings.Index(sanitizedHTML[searchByte:], needle); rel >= 0 {
-				byteIdx = searchByte + rel
-			}
+	domIdx := 0
+
+	z := html.NewTokenizer(strings.NewReader(sanitizedHTML))
+	runePos := 0
+
+	inHeading := false
+	headingLevel := 0
+	headingStartRune := 0
+	headingAnchor := ""
+	var headingText strings.Builder
+
+	inAnchor := false
+	anchorIsHashHref := false
+	var anchorText strings.Builder
+
+	flushHeading := func() {
+		if !inHeading {
+			return
 		}
-		if byteIdx < 0 && h.Title != "" {
-			if rel := strings.Index(sanitizedHTML[searchByte:], html.EscapeString(h.Title)); rel >= 0 {
-				byteIdx = searchByte + rel
-			} else if rel := strings.Index(sanitizedHTML[searchByte:], h.Title); rel >= 0 {
-				byteIdx = searchByte + rel
+		if inAnchor {
+			if !anchorIsHashHref || !isDecorativePermalinkLabel(anchorText.String()) {
+				headingText.WriteString(anchorText.String())
 			}
+			inAnchor = false
+			anchorIsHashHref = false
+			anchorText.Reset()
 		}
-		if byteIdx >= 0 {
+		title := cleanHeadingTitle(headingText.String())
+		anchor := headingAnchor
+		if anchor == "" && len(domHeadings) > 0 && title != "" {
+			anchor, domIdx = matchDOMHeadingAnchor(title, domHeadings, domIdx)
+		} else if anchor != "" && len(domHeadings) > 0 && title != "" {
+			// Advance domIdx when headings align so subsequent untagged headings stay ordered.
+			_, domIdx = matchDOMHeadingAnchor(title, domHeadings, domIdx)
+		}
+		if title != "" {
 			sections = append(sections, sectionHeading{
-				Offset: utf8.RuneCountInString(sanitizedHTML[:byteIdx]),
-				Level:  h.Level,
-				Title:  h.Title,
-				Anchor: h.Anchor,
+				Offset: headingStartRune,
+				Level:  headingLevel,
+				Title:  title,
+				Anchor: anchor,
 			})
-			searchByte = byteIdx + 1
+		}
+		inHeading = false
+		headingLevel = 0
+		headingStartRune = 0
+		headingAnchor = ""
+		headingText.Reset()
+	}
+
+	for {
+		tt := z.Next()
+		raw := z.Raw()
+		tokStartRune := runePos
+		runePos += utf8.RuneCount(raw)
+
+		if tt == html.ErrorToken {
+			flushHeading()
+			break
+		}
+
+		switch tt {
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tagName, hasAttr := z.TagName()
+			tag := strings.ToLower(string(tagName))
+			if level := htmlHeadingLevel(tag); level > 0 {
+				flushHeading()
+				inHeading = true
+				headingLevel = level
+				headingStartRune = tokStartRune
+				headingAnchor = ""
+				headingText.Reset()
+				for hasAttr {
+					k, v, more := z.TagAttr()
+					hasAttr = more
+					if headingAnchor == "" && strings.EqualFold(string(k), "id") {
+						headingAnchor = sanitizeAnchorID(string(v))
+					}
+				}
+				if tt == html.SelfClosingTagToken {
+					flushHeading()
+				}
+				continue
+			}
+			if !inHeading {
+				continue
+			}
+			var attrID, attrName, attrHref string
+			for hasAttr {
+				k, v, more := z.TagAttr()
+				hasAttr = more
+				switch strings.ToLower(string(k)) {
+				case "id":
+					attrID = string(v)
+				case "name":
+					attrName = string(v)
+				case "href":
+					attrHref = strings.TrimSpace(string(v))
+				}
+			}
+			if headingAnchor == "" {
+				if id := sanitizeAnchorID(attrID); id != "" {
+					headingAnchor = id
+				} else if tag == "a" {
+					if name := sanitizeAnchorID(attrName); name != "" {
+						headingAnchor = name
+					} else if frag := hrefFragment(attrHref); frag != "" {
+						headingAnchor = frag
+					}
+				}
+			}
+			if tag == "a" && tt == html.StartTagToken {
+				inAnchor = true
+				anchorIsHashHref = hrefFragment(attrHref) != ""
+				anchorText.Reset()
+			}
+		case html.EndTagToken:
+			if !inHeading {
+				continue
+			}
+			tagName, _ := z.TagName()
+			tag := strings.ToLower(string(tagName))
+			if tag == "a" && inAnchor {
+				if !anchorIsHashHref || !isDecorativePermalinkLabel(anchorText.String()) {
+					headingText.WriteString(anchorText.String())
+				}
+				inAnchor = false
+				anchorIsHashHref = false
+				anchorText.Reset()
+				continue
+			}
+			if htmlHeadingLevel(tag) == headingLevel {
+				flushHeading()
+			}
+		case html.TextToken:
+			if !inHeading {
+				continue
+			}
+			decoded := html.UnescapeString(string(z.Text()))
+			if inAnchor {
+				anchorText.WriteString(decoded)
+			} else {
+				headingText.WriteString(decoded)
+			}
 		}
 	}
 	return sections
 }
 
+func hrefFragment(href string) string {
+	href = strings.TrimSpace(href)
+	hash := strings.LastIndexByte(href, '#')
+	if hash < 0 || hash+1 >= len(href) {
+		return ""
+	}
+	return sanitizeAnchorID(href[hash+1:])
+}
+
+func isDecorativePermalinkLabel(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return trimmed == "" || trimmed == "#" || trimmed == "¶" || trimmed == "§"
+}
+
 func cleanHeadingTitle(s string) string {
 	s = normalizeInlineWhitespace(s)
-	s = strings.TrimRight(s, " #¶§")
-	s = strings.TrimLeft(s, "#¶§ ")
+	for {
+		prev := s
+		// Strip standalone whitespace-delimited decorative permalink markers while
+		// preserving literal '#' inside identifiers such as "C#", "F#", or "#pragma".
+		for _, suffix := range []string{" #", " ¶", " §", "¶", "§"} {
+			if strings.HasSuffix(s, suffix) {
+				s = strings.TrimSpace(strings.TrimSuffix(s, suffix))
+			}
+		}
+		for _, prefix := range []string{"# ", "¶ ", "§ ", "¶", "§"} {
+			if strings.HasPrefix(s, prefix) {
+				s = strings.TrimSpace(strings.TrimPrefix(s, prefix))
+			}
+		}
+		if s == prev {
+			break
+		}
+	}
 	return strings.TrimSpace(s)
 }
 

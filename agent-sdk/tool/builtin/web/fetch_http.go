@@ -15,6 +15,7 @@ import (
 
 	"github.com/caelis-labs/caelis/agent-sdk/errorcode"
 	"github.com/caelis-labs/caelis/agent-sdk/tool"
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 )
 
@@ -594,19 +595,57 @@ func decodeBody(raw []byte, contentType string, declaredCharset string, isHTML b
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	// Strip UTF-8 BOM and keep valid UTF-8 intact when no non-UTF-8 encoding is explicitly declared.
-	// Without this guard, x/net/html/charset defaults pure-ASCII-prefix documents to Windows-1252,
-	// corrupting UTF-8 characters appearing after byte 1024.
-	if declaredCharset == "" && !isUTF16Or32("", raw) && utf8.Valid(raw) {
-		if !isHTML {
+	// Precedence matches WHATWG Encoding / x/net/html/charset:
+	// 1. BOM (UTF-8 BOM always wins over HTTP header and HTML <meta>; UTF-16/32 BOM goes to charset.NewReader).
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		if utf8.Valid(raw) {
 			return bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}), nil
 		}
-		// For HTML, still honor an explicit non-UTF-8 <meta charset> in the leading 1024 bytes.
-		_, name, certain := charset.DetermineEncoding(raw, contentType)
-		if certain || name == "utf-8" || name == "windows-1252" {
-			return bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}), nil
+		reader, err := charset.NewReader(bytes.NewReader(raw), contentType)
+		if err != nil {
+			return nil, err
+		}
+		decoded, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.TrimPrefix(decoded, []byte{0xEF, 0xBB, 0xBF}), nil
+	}
+	if isUTF16Or32("", raw) {
+		reader, err := charset.NewReader(bytes.NewReader(raw), contentType)
+		if err != nil {
+			return nil, err
+		}
+		decoded, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.TrimPrefix(decoded, []byte{0xEF, 0xBB, 0xBF}), nil
+	}
+
+	// 2. Explicit, recognized HTTP Content-Type charset wins over HTML <meta> and sniffing.
+	hasRecognizedHTTPCharset := false
+	if declaredCharset != "" {
+		if enc, _ := charset.Lookup(declaredCharset); enc != nil {
+			hasRecognizedHTTPCharset = true
 		}
 	}
+
+	// 3. Without BOM or recognized HTTP charset, keep valid UTF-8 intact unless an HTML
+	// document explicitly declares a non-UTF-8 <meta charset> in the leading 1024 bytes.
+	// Note: x/net/html/charset.DetermineEncoding returns certain=false for BOTH explicit
+	// <meta> prescan hits and its default windows-1252 fallback, so we explicitly prescan
+	// <meta> to distinguish declared windows-1252/iso-8859-1 from undeclared ASCII prefixes.
+	if !hasRecognizedHTTPCharset && utf8.Valid(raw) {
+		if !isHTML {
+			return raw, nil
+		}
+		metaCharset := detectHTMLMetaCharset(raw)
+		if metaCharset == "" || metaCharset == "utf-8" {
+			return raw, nil
+		}
+	}
+
 	reader, err := charset.NewReader(bytes.NewReader(raw), contentType)
 	if err != nil {
 		return nil, err
@@ -616,6 +655,113 @@ func decodeBody(raw []byte, contentType string, declaredCharset string, isHTML b
 		return nil, err
 	}
 	return bytes.TrimPrefix(decoded, []byte{0xEF, 0xBB, 0xBF}), nil
+}
+
+// detectHTMLMetaCharset scans the leading 1024 bytes of raw HTML for an explicit
+// <meta charset="..."> or <meta http-equiv="content-type" content="...; charset=...">
+// declaration matching x/net/html/charset's prescan rules. Returns the canonical
+// WHATWG encoding name (with utf-16* normalized to utf-8 per WHATWG), or "" if none.
+func detectHTMLMetaCharset(raw []byte) string {
+	window := raw
+	if len(window) > 1024 {
+		window = window[:1024]
+	}
+	z := html.NewTokenizer(bytes.NewReader(window))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tagName, hasAttr := z.TagName()
+			if !bytes.Equal(tagName, []byte("meta")) {
+				continue
+			}
+			const (
+				dontKnow = iota
+				doNeedPragma
+				doNotNeedPragma
+			)
+			needPragma := dontKnow
+			gotPragma := false
+			seenAttrs := make(map[string]bool)
+			var name string
+			var found bool
+			for hasAttr {
+				key, val, more := z.TagAttr()
+				hasAttr = more
+				ks := string(key)
+				if seenAttrs[ks] {
+					continue
+				}
+				seenAttrs[ks] = true
+				valStr := strings.ToLower(string(val))
+				switch ks {
+				case "http-equiv":
+					if valStr == "content-type" {
+						gotPragma = true
+					}
+				case "content":
+					if !found {
+						if extracted := extractMetaContentCharset(valStr); extracted != "" {
+							if enc, canonical := charset.Lookup(extracted); enc != nil {
+								name = canonical
+								found = true
+								needPragma = doNeedPragma
+							}
+						}
+					}
+				case "charset":
+					if enc, canonical := charset.Lookup(valStr); enc != nil {
+						name = canonical
+						found = true
+						needPragma = doNotNeedPragma
+					} else {
+						name = ""
+						found = false
+						needPragma = doNotNeedPragma
+					}
+				}
+			}
+			if needPragma == dontKnow || (needPragma == doNeedPragma && !gotPragma) || !found {
+				continue
+			}
+			if strings.HasPrefix(name, "utf-16") {
+				return "utf-8"
+			}
+			return name
+		}
+	}
+}
+
+func extractMetaContentCharset(s string) string {
+	for s != "" {
+		idx := strings.Index(s, "charset")
+		if idx < 0 {
+			return ""
+		}
+		s = strings.TrimLeft(s[idx+len("charset"):], " \t\n\f\r")
+		if !strings.HasPrefix(s, "=") {
+			continue
+		}
+		s = strings.TrimLeft(s[1:], " \t\n\f\r")
+		if s == "" {
+			return ""
+		}
+		if q := s[0]; q == '"' || q == '\'' {
+			s = s[1:]
+			end := strings.IndexByte(s, q)
+			if end < 0 {
+				return ""
+			}
+			return s[:end]
+		}
+		end := strings.IndexAny(s, "; \t\n\f\r")
+		if end < 0 {
+			return s
+		}
+		return s[:end]
+	}
+	return ""
 }
 
 func validateFetchURL(raw string) (*url.URL, error) {
