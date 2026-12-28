@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.100.0](https://github.com/caelis-labs/caelis/compare/v0.99.0...v0.100.0) (2026-12-28)
+
+
+### Features
+
+* **sdk:** make WebFetch read technical references reliably ([#488](https://github.com/caelis-labs/caelis/issues/488)) ([4f0d663](https://github.com/caelis-labs/caelis/commit/4f0d66368d55224a1eeba4cf4f0e4fbcc0921b74))
+
+
+### Bug Fixes
+
+* bump built-in Desktop World to v0.7.6 ([#484](https://github.com/caelis-labs/caelis/issues/484)) ([24755e0](https://github.com/caelis-labs/caelis/commit/24755e0c5ec1383700e681c760c3bc5d4afd5d81))
+* **tui:** keep model selection local and show canonical ChatGPT labels ([#486](https://github.com/caelis-labs/caelis/issues/486)) ([6dd5181](https://github.com/caelis-labs/caelis/commit/6dd518122ac53ea4b8d7d2a04469cde635597e55))
+
 ## [0.99.0](https://github.com/caelis-labs/caelis/compare/v0.98.1...v0.99.0) (2026-12-25)
 
 
