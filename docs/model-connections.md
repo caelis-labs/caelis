@@ -92,6 +92,9 @@ Caelis reads `GET /v1/models`
 without a shared cache. Only entries with `visibility: list` appear, in server
 order, excluding models already connected on the endpoint. Labels use
 `display_name` and requests use `slug`. Connecting checks availability again.
+The model picker, switch confirmation and status bar show the vendor label
+`openai/<slug>`. The default ChatGPT route remains `chatgpt/<slug>` so it can
+coexist with other connections to the same model.
 After cancellation, an empty list or a failed request, go back and select
 ChatGPT again to retry. Shared canonical catalog metadata (`openai/<slug>`)
 from `models.dev` and the lightweight built-in catalog fills gaps only for
@@ -141,24 +144,22 @@ Canonical mapping is trusted and exact-only:
   prefix-inherit capabilities; valid `-YYYY-MM-DD` dated snapshots fall back
   only for non-sensitive metadata and strip `audio` input and speed modes.
 
-The Host fetches public read-only metadata on demand from
-`https://models.dev/api.json` during model discovery, connection assembly, or
-explicit catalog refresh (`ModelService.RefreshModelCatalog`):
+Model lists use local capability data only. The Host still asks the account
+or gateway which models are available. A cache miss falls back immediately to
+the built-in catalog and then to conservative defaults.
 
-- No CI snapshot is embedded in the binary and no user, account, credential or
-  custom model data is uploaded.
-- Inference and configuration-read hot paths never perform network I/O and there
-  is no background polling loop.
-- First-use sync is bounded by a short timeout, filters to trusted canonical
-  providers, and atomically persists `<storeDir>/control/models-dev-cache.json`
-  (`0600`).
-- Cached entries remain fresh for 24 hours. Stale reads return the cached data
-  immediately and trigger one singleflight conditional background refresh
-  (`If-None-Match` / HTTP `304 Not Modified`). Missing canonical keys can
-  trigger rate-limited refreshes (15-minute cooldown); manual refresh bypasses
-  TTL, cooldown and backoff. Failed fetches apply exponential backoff (1 minute
-  to 1 hour) and corrupt or unavailable cache files fall back cleanly to the
-  lightweight built-in catalog and safe defaults.
+When neither catalog has the exact selected canonical key, the
+Host can refresh `https://models.dev/api.json` in the background for later
+reads. The request contains no model name, account data or credentials.
+A dated snapshot can use its base model immediately while waiting for an
+exact match. Exact hits never trigger a refresh based on age. Inference
+and configuration reads stay offline.
+
+Concurrent misses share one request. The Host limits automatic refreshes to
+one per 15 minutes and backs off after failures from one minute to one hour.
+Explicit `ModelService.RefreshModelCatalog` calls bypass those limits and wait
+for the shared result. Both paths use conditional GET and atomically persist
+`<storeDir>/control/models-dev-cache.json` with owner-only permissions.
 
 [The built-in catalog](../control/modelcatalog/catalog.json) keeps only
 lightweight offline recommendations, verified limits and official channel
@@ -171,7 +172,7 @@ Capability and limit resolution follows one strict precedence chain:
 
 1. Explicit user field settings (`ModelSelection` or persisted overrides)
 2. Live connection declarations (such as ChatGPT or Magpie `/v1/models`)
-3. Cached or freshly synced `models.dev` metadata
+3. Locally cached `models.dev` metadata
 4. Lightweight built-in catalog recommendations and official channel overrides
 5. Safe conservative defaults
 
@@ -232,9 +233,13 @@ their negotiated selectors and wire values.
   remain distinct from missing capabilities. Older snapshots with a saved
   window or reasoning mode and no request budget retain 4,096 output tokens.
   A bare model reference still uses offline catalog defaults.
-- New connections store `capabilities_pinned: true`. Missing limits and
-  modalities stay unknown until reconnect. A catalog refresh cannot change a
-  frozen child placement or add tools between requests.
+- New connections store `capabilities_pinned: true` to freeze the running
+  snapshot. On an exact miss, `catalog_fallback` marks only inferred fields.
+  When the Host reopens the configuration store, an exact local entry can
+  complete those fields. The next save persists the result and removes the
+  marker. Account declarations and explicit selections take precedence.
+  Refresh alone cannot change a frozen child placement or add tools between
+  requests. Existing pins without provenance remain unchanged.
 - Older records without the marker hydrate omitted capabilities from the
   already-loaded local catalog without network I/O, subject to the same channel
   and transport constraints (omitted `audio_input` on proxy connections never

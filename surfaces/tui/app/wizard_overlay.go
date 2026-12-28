@@ -205,7 +205,7 @@ func (m *Model) wizardCatalogReady(err error) tea.Cmd {
 	s.text.selecting = false
 	m.cancelSelectionAutoScroll()
 	if err != nil {
-		s.err = m.wizardErrorText(err)
+		s.err = m.wizardErrorText(err, m.slashArgCommand)
 		s.blocked = shouldStopACPSetupAfterLoadError(m.slashArgCommand, err)
 		return nil
 	}
@@ -263,7 +263,7 @@ func (m *Model) finishWizardSubmission(msg TaskResultMsg) {
 		m.clearWizard()
 		return
 	}
-	s.err = m.wizardErrorText(msg.Err)
+	s.err = m.wizardErrorText(msg.Err, "")
 	outcome := activeSubmissionErrorOutcome(msg.Err)
 	if (outcome == appserver.OutcomeRejected || outcome == appserver.OutcomeConflicted) && len(s.parents) > 0 {
 		draft := s.parents[len(s.parents)-1]
@@ -286,7 +286,7 @@ func (m *Model) finishWizardSubmission(msg TaskResultMsg) {
 	delete(m.wizard.state, "apikey")
 }
 
-func (m *Model) wizardErrorText(err error) string {
+func (m *Model) wizardErrorText(err error, loadCommand string) string {
 	var receipt *appserver.CommandReceiptError
 	if errors.As(err, &receipt) && receipt.Receipt.Outcome == appserver.OutcomeRejected {
 		switch receipt.Receipt.ErrorKind {
@@ -302,6 +302,9 @@ func (m *Model) wizardErrorText(err error) string {
 		case appserver.ErrorKindChatGPTPreparation:
 			return "ChatGPT sign-in could not be prepared. Check the Host and retry."
 		}
+	}
+	if payload, ok := connectModelPayload(loadCommand); ok && payload.Provider == "chatgpt" {
+		return slashArgLoadFailureLabel(loadCommand, err)
 	}
 	detail := err.Error()
 	var remote *httpclient.RemoteError

@@ -109,7 +109,9 @@ func TestChatGPTSignInHTTP(t *testing.T) {
 	}
 	var catalogs atomic.Int32
 	m, err := chatgptauth.NewManager(chatgptauth.Options{CredentialPath: path, HTTPClient: &http.Client{Transport: profileFixtureTransport(func(req *http.Request) (*http.Response, error) {
-		catalogs.Add(1)
+		if catalogs.Add(1) > 1 {
+			return nil, errors.New("secret-fixture")
+		}
 		if req.URL.Path != "/v1/models" || req.Header.Get("Authorization") != "Bearer access" {
 			return nil, errors.New("unexpected account request")
 		}
@@ -127,6 +129,9 @@ func TestChatGPTSignInHTTP(t *testing.T) {
 		t.Fatalf("picker changed Host revision from %d to %d: %v", revision, after, err)
 	}
 
+	if _, err = adapter.CompleteSlashArg(t.Context(), "connect-model:"+state, "", 20); !errors.Is(err, connectwizard.ErrChatGPTModels) || strings.Contains(err.Error(), "secret-fixture") {
+		t.Fatal("missing or unsafe catalog failure classification")
+	}
 	// Run each failure through the picker and ordinary connection. Re-read
 	// each receipt with the same operation ID to exercise ledger replay.
 	for _, tc := range []struct {
@@ -167,7 +172,7 @@ func TestChatGPTSignInHTTP(t *testing.T) {
 			gatewayapp.SetChatGPTAuthForTest(host.stack, auth)
 			_, err = adapter.CompleteSlashArg(t.Context(), "connect-model:"+state, "", 20)
 			var receipt *appserver.CommandReceiptError
-			if !errors.As(err, &receipt) || receipt.Receipt.Outcome != tc.outcome || receipt.Receipt.ErrorKind != tc.kind || receipt.Receipt.Detail != "" || strings.Contains(err.Error(), "secret-fixture") {
+			if errors.Is(err, connectwizard.ErrChatGPTModels) || !errors.As(err, &receipt) || receipt.Receipt.Outcome != tc.outcome || receipt.Receipt.ErrorKind != tc.kind || receipt.Receipt.Detail != "" || strings.Contains(err.Error(), "secret-fixture") {
 				t.Fatalf("picker diagnosis: %v", err)
 			}
 			req := appserver.ConnectModelRequest{WriteBase: appserver.WriteBase{OperationID: "direct-" + tc.name, ExpectedRevision: &revision}, Config: appserver.ConnectConfig{Provider: "chatgpt", Model: "gpt-6-luna"}}

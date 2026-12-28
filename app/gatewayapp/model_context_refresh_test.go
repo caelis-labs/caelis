@@ -1,6 +1,7 @@
 package gatewayapp
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -201,7 +202,10 @@ func TestHostModelCatalogSyncRefreshAndExistingConnectionPolicy(t *testing.T) {
 		t.Fatalf("hot read triggered %d models.dev fetches, want 0", callsAfterHotRead)
 	}
 
-	// On-demand ResolveModelDefaults fetches models.dev once, persists atomic cache, and enforces channel boundaries.
+	// Explicitly seed the cache before checking local channel projections.
+	if _, err := stack.Models().RefreshModelCatalog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	defaultsProxy, err := stack.Models().ResolveModelDefaults(t.Context(), "custom-responses", "https://proxy.example.test/v1", "openai/gpt-6.4-remote")
 	if err != nil {
 		t.Fatalf("ResolveModelDefaults(proxy): %v", err)
@@ -634,5 +638,96 @@ func TestChildPlacementSurvivesLateCatalogRefresh(t *testing.T) {
 	after.Models[0].MaxOutputLimit = updated[0].MaxOutputLimit
 	if err = placement.ValidateFrozen(after, frozen); err == nil {
 		t.Fatal("accepted a changed connection")
+	}
+}
+
+func TestPendingCatalogReopensOfflineThroughHost(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	catalog := modelcatalog.NewStore(modelcatalog.StoreOptions{CachePath: modelcatalog.DefaultCachePath(root), HTTPClient: &http.Client{Transport: stubCatalogRoundTripper(func(r *http.Request) (*http.Response, error) {
+		once.Do(func() { close(started) })
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+		const data = `{"openai":{"models":{"gpt-6.4-remote":{"reasoning":true,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}],"modalities":{"input":["text","image","audio"],"output":["text"]},"limit":{"context":750000,"input":650000,"output":100000}}}}}`
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}})
+	defer catalog.Close()
+	store := configstore.NewWithCatalog(root, catalog)
+	configs, err := modelconfig.AssembleConnect(ctx, modelconfig.ConnectRequest{Catalog: catalog, Provider: "custom-chat", BaseURL: "https://proxy.invalid/v1", APIKey: "fixture", Models: []modelconfig.ModelSelection{{Name: "gpt-6.4-remote"}}}, modelconfig.ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	cfg := configs[0]
+	cfg.Token, cfg.PersistToken, cfg.CredentialRef = "", false, "apikey:custom:test"
+	profile, err := builder.FromProvider(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := AppConfig{Models: persistedModelConfig{Configs: []ModelConfig{cfg}}, ModelProfiles: modelprofile.Configuration{Profiles: []modelprofile.ModelProfile{profile}}}
+	if _, err = store.CompareAndSave(ctx, doc); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := placement.ResolveProfile(newPlacementSnapshotWithCatalog(before, catalog).placement, profile.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	// Join the background write (or explicitly confirm the same fixture).
+	if _, err = catalog.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeSnapshot := ptrToRuntimeConfigSnapshot(after, catalog)
+	if err = placement.ValidateFrozen(newPlacementSnapshotWithCatalog(*runtimeSnapshot, catalog).placement, frozen); err != nil {
+		t.Fatal(err)
+	}
+	reopened := configstore.New(root)
+	loaded, err := reopened.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup, err := newModelLookupFromDocumentWithCatalog(loaded, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := lookup.ResolveConfig(cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ContextWindowTokens != 750000 || got.MaxInputTokens != 650000 || got.MaxOutputTok != 100000 || got.MaxOutputLimit != 100000 || got.CatalogFallback != (modelconfig.CatalogFallback{}) || !got.CapabilitiesPinned || got.AudioInput != nil || len(got.SpeedModes) > 0 {
+		t.Fatalf("unexpected offline limits %d/%d/%d/%d or proxy capabilities", got.ContextWindowTokens, got.MaxInputTokens, got.MaxOutputTok, got.MaxOutputLimit)
+	}
+	lookup.resolveAPIKey = func(context.Context, string) (string, error) { return "fixture", nil }
+	built, err := lookup.ResolveModel(ctx, got.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, ok := model.CapabilitiesOf(built.Model)
+	window, hasWindow := built.Model.(interface{ ContextWindowTokens() int })
+	if !ok || !caps.ImageInput || caps.AudioInput || !hasWindow || window.ContextWindowTokens() != 750000 || built.DefaultReasoningEffort != "medium" {
+		t.Fatal("SDK did not receive the recovered proxy capabilities")
+	}
+	if _, err = reopened.CompareAndSave(ctx, loaded); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(modelcatalog.DefaultCachePath(root)); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := configstore.New(root).Load()
+	if err != nil || saved.Models.Configs[0].ContextWindowTokens != 750000 {
+		t.Fatalf("upgraded snapshot not retained: %v", err)
 	}
 }

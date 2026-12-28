@@ -89,7 +89,7 @@ func New(root string) *Store {
 	return NewWithCatalog(root, nil)
 }
 
-// NewWithCatalog opens the configuration location under root and shares catalog
+// NewWithCatalog opens the configuration location under root and snapshots catalog
 // for strictly offline restoration of omitted model capabilities during loads
 // and saves. When catalog is nil, Store lazily reads root's local
 // models-dev-cache.json without performing any network I/O.
@@ -103,6 +103,10 @@ func NewWithCatalog(root string, catalog *modelcatalog.Store) *Store {
 			CachePath:     modelcatalog.DefaultCachePath(root),
 			DisableRemote: true,
 		})
+	} else {
+		// A late catalog refresh must not change a frozen placement at the
+		// same configuration revision. Reopen to adopt newly cached metadata.
+		catalog = catalog.OfflineSnapshot()
 	}
 	return &Store{
 		path:    filepath.Join(root, "config.json"),
@@ -279,7 +283,7 @@ func normalizePersistedModelsForSaveWithCatalog(models PersistedModelConfig, cat
 	}
 	modelIDs := make(map[string]struct{}, len(rawConfigs))
 	for _, raw := range rawConfigs {
-		cfg := restoreSavedModel(raw, rawEndpoints, catalog)
+		cfg := restoreSavedModel(raw, rawEndpoints, catalog, modelconfig.RestoreSavedCapabilitiesWithCatalog)
 		if modelconfig.ConfigCarriesProviderEndpointFields(cfg) {
 			addEndpoint(modelconfig.ProviderEndpointFromConfig(cfg))
 		}
@@ -294,7 +298,7 @@ func normalizePersistedModelsForSaveWithCatalog(models PersistedModelConfig, cat
 // Resolve omitted capabilities against the original endpoint and optional
 // offline catalog without copying endpoint connection fields into the model
 // record or prematurely treating an unmerged empty BaseURL as official.
-func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderEndpointConfig, catalog *modelcatalog.Store) modelconfig.Config {
+func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderEndpointConfig, catalog *modelcatalog.Store, restore func(*modelcatalog.Store, modelconfig.Config) modelconfig.Config) modelconfig.Config {
 	configured := raw
 	for _, endpoint := range endpoints {
 		if strings.EqualFold(strings.TrimSpace(endpoint.ID), strings.TrimSpace(raw.ProviderEndpointID)) && strings.TrimSpace(endpoint.ID) != "" {
@@ -302,7 +306,8 @@ func restoreSavedModel(raw modelconfig.Config, endpoints []modelconfig.ProviderE
 			break
 		}
 	}
-	configured = modelconfig.RestoreSavedCapabilitiesWithCatalog(catalog, configured)
+	configured = restore(catalog, configured)
+	raw.CatalogFallback, raw.ReasoningEffort = configured.CatalogFallback, configured.ReasoningEffort
 	raw.ContextWindowTokens, raw.MaxInputTokens = configured.ContextWindowTokens, configured.MaxInputTokens
 	raw.MaxOutputTok, raw.MaxOutputLimit = configured.MaxOutputTok, configured.MaxOutputLimit
 	raw.ImageInput, raw.AudioInput, raw.ReasoningMode = configured.ImageInput, configured.AudioInput, configured.ReasoningMode

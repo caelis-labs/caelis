@@ -27,9 +27,7 @@ func (m *Model) slashMenuOpen() bool {
 
 func (m *Model) completionChrome() completionOverlayChrome {
 	var c completionOverlayChrome
-	if m.isModelPickerSpeedStep() {
-		c.headerRows = 1
-	} else if m.isModelPicker() && (m.slashArgRequestPending || (m.modelPicker != nil && m.modelPicker.loadFailed) || len(m.visibleSlashArgCandidates()) == 0) {
+	if m.isModelPicker() && !m.isModelPickerSpeedStep() && (m.slashArgRequestPending || (m.modelPicker != nil && m.modelPicker.loadFailed) || len(m.visibleSlashArgCandidates()) == 0) {
 		c.detailRows = 1
 	}
 	return c

@@ -187,3 +187,32 @@ func TestWindowsSandboxRecoveryWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestChatGPTStatusUsesVendorOnce(t *testing.T) {
+	for _, provider := range []string{"", "chatgpt"} {
+		display := ModelDisplayFromStatus(controlstatus.StatusModel{Display: "openai/gpt-6.3-astra [medium]", Provider: provider, ReasoningEffort: "medium"})
+		if got := display.Text(""); got != "openai/gpt-6.3-astra [medium]" {
+			t.Errorf("provider %q: %q", provider, got)
+		}
+	}
+}
+
+func TestStatusQualifiedModelPrefixes(t *testing.T) {
+	for _, tc := range []struct{ provider, name, want string }{
+		{"chatgpt", "team/gpt", "chatgpt/team/gpt"},
+		{"chatgpt", "team/chatgpt/gpt", "chatgpt/team/chatgpt/gpt"},
+		{"chatgpt", "openai/gpt", "openai/gpt"},
+		{"chatgpt", "openai/", "chatgpt/openai/"},
+		{"chatgpt", "deepseek/flash", "chatgpt/deepseek/flash"},
+		{"magpie", "deepseek/flash", "deepseek/flash"},
+		{"magpie", "team/flash", "magpie/team/flash"},
+		{"magpie", "codex/gpt", "codex/gpt"},
+		{"gemini", "google/gemini-pro", "google/gemini-pro"},
+		{"custom", "team/custom/model", "custom/team/custom/model"},
+		{"anthropic", "anthropic/claude", "anthropic/claude"},
+	} {
+		if got := (ModelDisplay{Provider: tc.provider, Model: tc.name}).Text(""); got != tc.want {
+			t.Errorf("%s %s: %q", tc.provider, tc.name, got)
+		}
+	}
+}

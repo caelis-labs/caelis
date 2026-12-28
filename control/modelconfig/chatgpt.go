@@ -36,8 +36,7 @@ func ChatGPTModels(ctx context.Context, client *http.Client) ([]SelectableModel,
 }
 
 // ChatGPTModelsWithCatalog reads the authenticated account's visible models
-// from ChatGPT /v1/models and fills omitted metadata from the unified catalog
-// (on-demand models.dev -> lightweight built-in -> safe defaults).
+// from ChatGPT /v1/models and fills omitted metadata locally.
 func ChatGPTModelsWithCatalog(ctx context.Context, client *http.Client, catalog *modelcatalog.Store) ([]SelectableModel, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -59,23 +58,12 @@ func ChatGPTModelsWithCatalog(ctx context.Context, client *http.Client, catalog 
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("ChatGPT model catalog: %w", err)
 	}
-	visible := make([]chatGPTModel, 0, len(payload.Models))
-	slugs := make([]string, 0, len(payload.Models))
+	models := make([]SelectableModel, 0, len(payload.Models))
 	for _, entry := range payload.Models {
 		name := strings.TrimSpace(entry.Slug)
 		if entry.Visibility != "list" || name == "" {
 			continue
 		}
-		visible = append(visible, entry)
-		slugs = append(slugs, name)
-	}
-	if len(visible) == 0 {
-		return nil, fmt.Errorf("no visible ChatGPT models for this account")
-	}
-	ensureCatalogForConnect(ctx, catalog, "chatgpt", model.APIChatGPT, ChatGPTOAuthBaseURL, slugs...)
-	models := make([]SelectableModel, 0, len(visible))
-	for _, entry := range visible {
-		name := strings.TrimSpace(entry.Slug)
 		defaults := entry.defaultsWithCatalog(catalog, name)
 		models = append(models, SelectableModel{
 			Name:             name,
@@ -85,6 +73,9 @@ func ChatGPTModelsWithCatalog(ctx context.Context, client *http.Client, catalog 
 			MetadataComplete: true,
 			ImageInputKnown:  defaults.ImageInput != nil,
 		})
+	}
+	if len(models) == 0 {
+		return nil, fmt.Errorf("no visible ChatGPT models for this account")
 	}
 	return uniqueSelectableModels(models), nil
 }

@@ -725,7 +725,7 @@ func TestRouterCompactReportsNoop(t *testing.T) {
 
 func TestRouterModelDirectSyntax(t *testing.T) {
 	const usage = "usage: /model <model> <effort> [fast]"
-	const display = "chatgpt/gpt-5.6-sol [xhigh]"
+	const display = "openai/gpt-5.6-sol [xhigh]"
 
 	for _, text := range []string{
 		"/model",

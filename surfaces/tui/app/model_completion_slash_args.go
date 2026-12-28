@@ -328,6 +328,9 @@ func (m *Model) handleSlashArgLoadResult(msg slashArgLoadResultMsg) tea.Cmd {
 			return nil
 		}
 	}
+	if payload, ok := connectModelPayload(command); ok && payload.Provider == "chatgpt" && errors.Is(msg.err, context.Canceled) {
+		return nil
+	}
 	if msg.err == nil {
 		m.slashArgLoaded = true
 		m.slashArgLoadedCommand = msg.command
@@ -341,12 +344,15 @@ func (m *Model) handleSlashArgLoadResult(msg slashArgLoadResultMsg) tea.Cmd {
 		return m.wizardCatalogReady(msg.err)
 	}
 	if msg.err != nil {
-		failureLabel := slashArgLoadFailureLabel(msg.command)
+		failureLabel := slashArgLoadFailureLabel(msg.command, msg.err)
 		if shouldStopACPSetupAfterLoadError(msg.command, msg.err) {
 			failureLabel = "ACP Agent setup stopped; preparation cleanup could not be proven"
 			m.clearWizard()
 		}
-		return m.showHint(fmt.Sprintf("%s: %v", failureLabel, msg.err), hintOptions{
+		if payload, ok := connectModelPayload(command); !ok || payload.Provider != "chatgpt" {
+			failureLabel = fmt.Sprintf("%s: %v", failureLabel, msg.err)
+		}
+		return m.showHint(failureLabel, hintOptions{
 			priority: HintPriorityHigh, clearOnMessage: true, clearAfter: systemHintDuration,
 		})
 	}
@@ -420,6 +426,9 @@ func slashArgLoadLabel(command string) string {
 	}
 	if payload, ok := connectModelPayload(command); ok {
 		provider := strings.TrimSpace(payload.Provider)
+		if provider == "chatgpt" {
+			return "Checking ChatGPT account"
+		}
 		if provider == "" {
 			provider = "model provider"
 		}
@@ -434,8 +443,14 @@ func slashArgLoadLabel(command string) string {
 	return "Preparing local ACP Agent"
 }
 
-func slashArgLoadFailureLabel(command string) string {
-	if _, ok := connectModelPayload(command); ok {
+func slashArgLoadFailureLabel(command string, err error) string {
+	if payload, ok := connectModelPayload(command); ok {
+		if payload.Provider == "chatgpt" {
+			if errors.Is(err, connectwizard.ErrChatGPTModels) {
+				return "Could not load ChatGPT models"
+			}
+			return "Could not authenticate ChatGPT account"
+		}
 		return "Model provider sign-in failed"
 	}
 	return "ACP Agent setup failed"

@@ -94,20 +94,11 @@ func offlineCatalogLookup(modelName string, opts modelcatalog.LookupOptions) (mo
 	return offlineCatalogStore.Lookup(modelName, opts)
 }
 
-// ensureCatalogForConnect triggers at most one bounded on-demand models.dev
-// synchronization pass for the full batch of candidate models on discovery and
-// connection assembly paths. Never call this on the inference hot path.
-func ensureCatalogForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, api model.APIType, baseURL string, modelNames ...string) {
-	if catalog == nil {
-		return
+// Only request enrichment for a selected model with a trusted catalog key.
+func ensureCatalogForConnect(ctx context.Context, catalog *modelcatalog.Store, provider string, api model.APIType, name string) {
+	if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), name); ok {
+		catalog.Ensure(ctx, key)
 	}
-	keys := make([]modelcatalog.CanonicalKey, 0, len(modelNames))
-	for _, name := range modelNames {
-		if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), name); ok {
-			keys = append(keys, key)
-		}
-	}
-	catalog.Ensure(ctx, keys...)
 }
 
 // connectionCapabilityDeclaration holds optional metadata reported directly by
@@ -159,6 +150,19 @@ func resolveModelDefaults(
 		return judgmentDefaults(), true
 	}
 
+	var fallback CatalogFallback
+	if key, ok := modelcatalog.ResolveCanonicalKey(provider, string(api), modelName); ok && !catalog.HasExact(key) {
+		fallback = CatalogFallback{
+			Window:    declared.ContextWindowTokens <= 0,
+			Input:     declared.MaxInputTokens <= 0,
+			Output:    declared.MaxOutputTokens <= 0,
+			Limit:     declared.MaxOutputTokens <= 0,
+			Reasoning: declared.ReasoningLevels == nil && declared.Reasoning == nil,
+			Image:     declared.ImageInput == nil,
+			Audio:     declared.AudioInput == nil && isDirectVendorChannel(provider, api, baseURL),
+			Speed:     isOfficialOpenAIOrChatGPTEndpoint(provider, api, baseURL),
+		}
+	}
 	caps, known := lookupCatalogCapabilities(catalog, provider, api, baseURL, modelName)
 
 	// 1. Reasoning controls: connection declaration > catalog > safe none.
@@ -290,6 +294,7 @@ func resolveModelDefaults(
 	}
 
 	return ModelDefaults{
+		fallback:               fallback,
 		ContextWindowTokens:    contextWindow,
 		MaxInputTokens:         maxInput,
 		MaxOutputTokens:        defaultMaxOutput,

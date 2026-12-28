@@ -2,12 +2,17 @@ package connectwizard
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/caelis-labs/caelis/control/modelconfig"
 )
+
+// ErrChatGPTModels identifies a catalog failure after successful authentication.
+// Progress notifications may arrive after the completion result.
+var ErrChatGPTModels = errors.New("could not load ChatGPT models")
 
 const DefaultConnectTimeoutSeconds = modelconfig.DefaultProviderRequestTimeoutSeconds
 

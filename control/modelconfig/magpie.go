@@ -38,19 +38,6 @@ func selectableMagpieModels(ctx context.Context, catalog *modelcatalog.Store, te
 	if err != nil {
 		return nil, fmt.Errorf("modelconfig: discover Magpie models: %w", err)
 	}
-	chatNames := make([]string, 0, len(remote))
-	for _, entry := range remote {
-		kind := strings.ToLower(strings.TrimSpace(entry.Kind))
-		if kind == "" || kind == "model" {
-			kind = knownMagpieModelKind(entry.Name)
-		}
-		if kind == "" || kind == "model" || kind == "chat" {
-			chatNames = append(chatNames, entry.Name)
-		}
-	}
-	if !judgmentOnly && len(chatNames) > 0 {
-		ensureCatalogForConnect(ctx, catalog, "magpie", model.APIOpenAIResponses, baseURL, chatNames...)
-	}
 	out := make([]SelectableModel, 0, len(remote))
 	lunaDecisions := SelectableModel{
 		Name: MagpieLunaDecisions, Judgment: true,

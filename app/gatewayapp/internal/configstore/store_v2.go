@@ -14,6 +14,7 @@ import (
 	controlagents "github.com/caelis-labs/caelis/control/agents"
 	"github.com/caelis-labs/caelis/control/mcpconfig"
 	"github.com/caelis-labs/caelis/control/modelcatalog"
+	"github.com/caelis-labs/caelis/control/modelconfig"
 	"github.com/caelis-labs/caelis/control/modelconfig/credentialstore"
 	"github.com/caelis-labs/caelis/platform/filelock"
 )
@@ -161,6 +162,13 @@ func decodeCurrentAppConfig(data []byte, catalog *modelcatalog.Store) (AppConfig
 	discardRetiredCodex(&doc)
 	if err := validateCurrentRecordIdentities(doc); err != nil {
 		return AppConfig{}, err
+	}
+	// Only adopt a cached exact match on disk read. Runtime snapshot
+	// normalization can also receive a live catalog and must never upgrade.
+	for i, cfg := range doc.Models.Configs {
+		if cfg.CatalogFallback != (modelconfig.CatalogFallback{}) {
+			doc.Models.Configs[i] = restoreSavedModel(cfg, doc.Models.ProviderEndpoints, catalog, modelconfig.CompleteCatalogFallback)
+		}
 	}
 	doc = NormalizeWithCatalog(doc, catalog)
 	if err := validateForLoadWithCatalog(doc, catalog); err != nil {

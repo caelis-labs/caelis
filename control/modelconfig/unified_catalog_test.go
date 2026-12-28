@@ -76,6 +76,9 @@ func TestCrossChannelSharedCanonicalKeyPreservesAuthRouteUpstreamIDAndConstraint
 	t.Parallel()
 	var fetches atomic.Int32
 	catalog := newFixtureCatalogStore(t, unifiedModelsDevFixture, &fetches)
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. ChatGPT login with gpt-6.3-astra (minimal account response -> filled from shared openai/gpt-6.3-astra + ChatGPT specials).
 	chatGPTClient := &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -224,6 +227,9 @@ func TestCrossChannelSharedCanonicalKeyPreservesAuthRouteUpstreamIDAndConstraint
 func TestCapabilityPrecedenceExplicitOverConnectionOverModelsDevOverBuiltin(t *testing.T) {
 	t.Parallel()
 	catalog := newFixtureCatalogStore(t, unifiedModelsDevFixture, nil)
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	no, yes := false, true
 
 	// Connection declares context=300000, max_output=64000, modalities=[text], reasoning=false.
@@ -427,37 +433,55 @@ func TestThirdPartyOpenAIBaseURLDoesNotEnableAudioOrFast(t *testing.T) {
 	}
 }
 
-func TestEnsureCatalogForConnectSingleBoundedWait(t *testing.T) {
-	t.Parallel()
-	var calls atomic.Int32
-	store := modelcatalog.NewStore(modelcatalog.StoreOptions{
-		HTTPClient: &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
-			calls.Add(1)
-			<-r.Context().Done()
-			return nil, r.Context().Err()
-		})},
-		InitialFetchTimeout: 40 * time.Millisecond,
-		RefreshTimeout:      5 * time.Second,
-	})
-	t.Cleanup(func() { _ = store.Close() })
-
-	// Pre-canceled context does not start a fetch.
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	ensureCatalogForConnect(canceled, store, "custom-responses", model.APIOpenAIResponses, "https://proxy.example/v1", "gpt-6.3-astra", "gpt-6.4-remote", "gpt-5.4-mini")
-	if calls.Load() != 0 {
-		t.Fatalf("pre-canceled ensureCatalogForConnect made %d fetches, want 0", calls.Load())
+func TestAccountListLocalAndUnknownSelectionAsync(t *testing.T) {
+	started := make(chan struct{}, 2)
+	catalog := modelcatalog.NewStore(modelcatalog.StoreOptions{HTTPClient: &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != modelcatalog.DefaultModelsDevURL {
+			t.Error("unexpected catalog target")
+		}
+		started <- struct{}{}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}})
+	defer catalog.Close()
+	client := &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return modelconfigHTTPResponse(r, 200, `{"models":[{"slug":"gpt-private","visibility":"list"},{"slug":"hidden","visibility":"hide"}]}`), nil
+	})}
+	rows, err := ChatGPTModelsWithCatalog(t.Context(), client, catalog)
+	if err != nil || len(rows) != 1 || rows[0].Name != "gpt-private" {
+		t.Fatalf("unexpected account list %v: %v", rows, err)
 	}
-
-	// Live batch waits at most one InitialFetchTimeout (~40ms), not 3x40ms.
-	start := time.Now()
-	ensureCatalogForConnect(t.Context(), store, "custom-responses", model.APIOpenAIResponses, "https://proxy.example/v1", "gpt-6.3-astra", "gpt-6.4-remote", "gpt-5.4-mini")
-	elapsed := time.Since(start)
-	if calls.Load() != 1 {
-		t.Fatalf("batched ensureCatalogForConnect made %d fetches, want 1", calls.Load())
+	known, err := ResolveModelDefaultsForConnect(t.Context(), catalog, "chatgpt", "", "gpt-6.3-astra")
+	if err != nil || known.ContextWindowTokens != 1050000 {
+		t.Fatalf("builtin defaults %v: %v", known, err)
 	}
-	if elapsed >= 110*time.Millisecond {
-		t.Fatalf("batched ensureCatalogForConnect waited %v, want single bounded wait (~40ms)", elapsed)
+	select {
+	case <-started:
+		t.Fatal("list or known model started catalog request")
+	default:
+	}
+	done := make(chan error, 1)
+	go func() {
+		for range 2 {
+			if _, err := ResolveModelDefaultsForConnect(t.Context(), catalog, "chatgpt", "", "gpt-private"); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("selection waited for blocked catalog")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing background refresh")
 	}
 }
 
@@ -477,7 +501,9 @@ func TestReasoningTrueWithoutOptionsStaysModeNoneEndToEnd(t *testing.T) {
 	  }
 	}`
 	catalog := newFixtureCatalogStore(t, payload, nil)
-	catalog.Ensure(t.Context(), modelcatalog.CanonicalKey{Provider: "openai", Model: "o3-unlabeled"})
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	defaults, known := resolveModelDefaults(catalog, "openai", model.APIOpenAI, "https://api.openai.com/v1", "o3-unlabeled", connectionCapabilityDeclaration{})
 	if !known {
@@ -541,5 +567,41 @@ func TestLateCatalogCannotChangeAcceptedImageTools(t *testing.T) {
 	restored := MergeConfigProviderEndpointWithCatalog(catalog, saved, ProviderEndpointFromConfig(cfg))
 	if ModelImageInputWithCatalog(catalog, cfg) != nil || restored.ImageInput != nil || ModelSupportsImagesWithCatalog(catalog, restored) {
 		t.Fatal("late refresh changed accepted image capability")
+	}
+}
+
+func TestCatalogFallbackPreservesExplicitAndAccountValues(t *testing.T) {
+	const name = "gpt-6.4-remote"
+	catalog := newFixtureCatalogStore(t, unifiedModelsDevFixture, nil)
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	explicit := ModelSelection{Name: name, ContextWindowTokens: 240000, MaxOutputTokens: 8192, ReasoningLevels: []string{}, ImageInput: boolPointer(false), AudioInput: boolPointer(false)}
+	configs, err := AssembleConnect(t.Context(), ConnectRequest{Provider: "custom-responses", BaseURL: "https://proxy.invalid/v1", APIKey: "fixture", Models: []ModelSelection{explicit}}, ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := CompleteCatalogFallback(catalog, configs[0])
+	if got.ContextWindowTokens != 240000 || got.MaxInputTokens != 0 || got.MaxOutputTok != 8192 || got.MaxOutputLimit != 200000 || got.ReasoningMode != "none" || got.ImageInput == nil || *got.ImageInput || got.AudioInput == nil || *got.AudioInput {
+		t.Fatal("overrode explicit selection or missed output ceiling")
+	}
+	old := configs[0]
+	old.CatalogFallback = CatalogFallback{}
+	if CompleteCatalogFallback(catalog, old).MaxOutputLimit != 0 {
+		t.Fatal("changed an original pin")
+	}
+	client := &http.Client{Transport: modelconfigRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return modelconfigHTTPResponse(r, 200, `{"models":[{"slug":"gpt-6.4-remote","visibility":"list","input_modalities":["text"],"supported_reasoning_levels":[],"context_window":120000,"max_output_tokens":7000}]}`), nil
+	})}
+	account, err := AssembleConnect(t.Context(), ConnectRequest{Provider: "chatgpt", Models: []ModelSelection{{Name: name}}}, ConnectOptions{
+		Authenticate:  func(context.Context, AuthenticateRequest) error { return nil },
+		ChatGPTModels: func(ctx context.Context) ([]SelectableModel, error) { return ChatGPTModels(ctx, client) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = CompleteCatalogFallback(catalog, account[0])
+	if got.ContextWindowTokens != 120000 || got.WorkingWindow() != 114000 || got.MaxInputTokens != 0 || got.MaxOutputLimit != 7000 || got.MaxOutputTok != 7000 || got.ReasoningMode != "none" || got.ImageInput == nil || *got.ImageInput || got.AudioInput == nil || *got.AudioInput {
+		t.Fatal("overrode account declaration")
 	}
 }
